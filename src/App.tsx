@@ -19,6 +19,7 @@ import {
   MaterialOrderStatus,
   MaterialRequisition,
   Project,
+  ProjectInfoBudgetUpdate,
   ProjectTabStatus,
   RoleId,
   SampleApprovalStatus,
@@ -34,12 +35,17 @@ import {
   COMPANY_LEGAL_NAME,
   COMPANY_TAX_ID,
 } from './utils/companyInfo';
+import { applyProjectInfoBudgetUpdate } from './utils/calculations';
 import {
   applyWarehouseDispatch,
   approveWarehousePendingChange,
   restockWarehouseItems,
 } from './utils/warehouse';
-import { canViewProject, getProjectTabStatus } from './utils/permissions';
+import {
+  canEditProjectInfoAndBudget,
+  canViewProject,
+  getProjectTabStatus,
+} from './utils/permissions';
 import {
   adminResetUserPasswordInList,
   adminUpdateUserInfoInList,
@@ -64,6 +70,7 @@ import {
   NikkohAppState,
   subscribeToNikkohRealtime,
   syncStateChangesToSupabase,
+  updateDuAnDirect,
   updateNhanSuDirect,
   updateNhanSuPasswordDirect,
   verifyNhanSuSessionUser,
@@ -614,6 +621,48 @@ export default function App() {
           : p
       ),
     }));
+  };
+
+  const handleUpdateProjectInfo = (
+    projectId: string,
+    updates: ProjectInfoBudgetUpdate
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) {
+      return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    }
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) {
+      return { ok: false, error: 'Không tìm thấy dự án cần chỉnh sửa.' };
+    }
+    if (!canEditProjectInfoAndBudget(currentUser, target)) {
+      return {
+        ok: false,
+        error: 'Chỉ Super Admin hoặc Giám đốc dự án phụ trách mới được chỉnh sửa thông số & dự toán.',
+      };
+    }
+
+    const updatedProject = applyProjectInfoBudgetUpdate(target, updates);
+    void updateDuAnDirect(updatedProject);
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+      notifications: [
+        {
+          id: `n-${Date.now()}`,
+          title: `Cập nhật thông số & dự toán — ${updatedProject.code}`,
+          message: `${currentUser.name} đã cập nhật thông số hợp đồng & dự toán ban đầu (${formatVND(updatedProject.contractValue)}).`,
+          type: 'info',
+          targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT', 'QS'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
+
+    return { ok: true };
   };
 
   // Expenses & Tax Handlers
@@ -1495,6 +1544,7 @@ export default function App() {
               onCreateRequisition={handleCreateRequisition}
               onApproveRequisition={handleApproveRequisition}
               onRejectRequisition={handleRejectRequisition}
+              onUpdateProjectInfo={handleUpdateProjectInfo}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
