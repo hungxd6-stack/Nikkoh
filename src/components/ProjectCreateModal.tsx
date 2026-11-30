@@ -93,7 +93,6 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     // Flow 1: Super Admin creates
     if (isSuperAdmin) {
       if (effectiveDirectPM) {
-        // Direct PM mode (auto < 1 tỷ OR manual toggle)
         if (directPmAssignmentMode === 'DIRECT' && selectedLeadPmId) {
           const questSlots: QuestRoleSlot[] = selectedQuestRoles
             .filter((r) => r !== 'PM')
@@ -156,7 +155,6 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           return;
         }
 
-        // Push PM slot onto 24h Quest Board
         const rolesForBoard: RoleId[] = Array.from(new Set(['PM', ...selectedQuestRoles]));
         const proj: Project = {
           id: `p-${Date.now()}`,
@@ -212,7 +210,6 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         return;
       }
 
-      // Standard Project (with GĐDA - 48h countdown)
       const proj: Project = {
         id: `p-${Date.now()}`,
         code: projectCode,
@@ -301,3 +298,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       materials: [],
       sampleHeader: {
         docCode: `${projectCode}-SMP-001`,
+        revision: 'Rev.01',
+        issueDate: nowIso.slice(0, 10),
+        designer: 'Nikkoh Interior Studio',
+        drawingBasis: 'Hồ sơ thiết kế cơ sở',
