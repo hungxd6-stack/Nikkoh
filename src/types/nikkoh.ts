@@ -267,6 +267,22 @@ export interface Project {
   handoverAccepted: boolean;
 }
 
+export interface ProjectInfoBudgetUpdate {
+  name: string;
+  client: string;
+  location: string;
+  startDate: string;
+  endDate: string;
+  contractValue: number;
+  estimatedSubcontractorCost: number;
+  estimatedMaterialCost: number;
+  managementCost: number;
+  diplomaticCost: number;
+  expectedProfitMargin: number;
+  bonusPoolRate: number;
+  suppliers: string[];
+}
+
 export interface AppNotification {
   id: string;
   title: string;

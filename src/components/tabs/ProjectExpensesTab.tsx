@@ -310,7 +310,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               </label>
               <input
                 type="number"
-                step={1}
+                step={1000000}
                 value={varAmount}
                 onChange={(e) => setVarAmount(Number(e.target.value))}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono-tabular"
@@ -427,7 +427,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 <input
                   type="number"
                   min={100000}
-                  step={1}
+                  step={1000000}
                   value={preTaxAmount}
                   onChange={(e) => setPreTaxAmount(Number(e.target.value))}
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono-tabular"

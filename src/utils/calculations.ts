@@ -3,6 +3,7 @@ import {
   ExpenseItem,
   MaterialItem,
   Project,
+  ProjectInfoBudgetUpdate,
   SampleItem,
   ScheduleTask,
   UserAccount,
@@ -32,6 +33,49 @@ export function getInitialBudgetTotal(project: Project): number {
     project.managementCost +
     project.diplomaticCost
   );
+}
+
+function normalizeNonNegativeVnd(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.round(value));
+}
+
+function normalizePercentage(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  const clamped = Math.min(max, Math.max(min, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function applyProjectInfoBudgetUpdate(
+  project: Project,
+  updates: ProjectInfoBudgetUpdate
+): Project {
+  const contractValue = normalizeNonNegativeVnd(updates.contractValue);
+  const estimatedSubcontractorCost = normalizeNonNegativeVnd(updates.estimatedSubcontractorCost);
+  const estimatedMaterialCost = normalizeNonNegativeVnd(updates.estimatedMaterialCost);
+  const managementCost = normalizeNonNegativeVnd(updates.managementCost);
+  const diplomaticCost = normalizeNonNegativeVnd(updates.diplomaticCost);
+  const expectedProfitMargin = normalizePercentage(updates.expectedProfitMargin, 0, 100);
+  const bonusPoolRate = normalizePercentage(updates.bonusPoolRate, 0, 50);
+  const suppliers = updates.suppliers.map((s) => s.trim()).filter(Boolean);
+
+  return {
+    ...project,
+    name: updates.name.trim(),
+    client: updates.client.trim(),
+    location: updates.location.trim(),
+    startDate: updates.startDate,
+    endDate: updates.endDate,
+    contractValue,
+    estimatedSubcontractorCost,
+    estimatedMaterialCost,
+    managementCost,
+    diplomaticCost,
+    expectedProfitMargin,
+    bonusPoolRate,
+    suppliers,
+    isAutoSmallProject: isAutoSmallProject(contractValue),
+  };
 }
 
 export function isExpenseApproved(item: Pick<ExpenseItem, 'approvalStatus'>): boolean {

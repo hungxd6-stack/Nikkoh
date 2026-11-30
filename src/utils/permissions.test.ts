@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   canCreateAccountForRole,
   canEditExpenseAmounts,
+  canEditProjectInfoAndBudget,
   canEditTaxRates,
   canViewProject,
   canViewSensitiveFinancials,
@@ -117,4 +118,30 @@ test('Sensitive financial lock & Accountant tax-only edit permissions', () => {
   assert.equal(canEditExpenseAmounts(acc, directProj), false);
   assert.equal(canEditTaxRates(acc), true);
   assert.equal(canEditExpenseAmounts(pmDirect, directProj), true);
+});
+
+test('Project info & initial budget editing is restricted to Super Admin and assigned/creator GĐDA', () => {
+  const sa = mkUser('u-sa', 'SUPER_ADMIN');
+  const gdAssigned = mkUser('u-gd1', 'PROJECT_DIRECTOR');
+  const gdCreator = mkUser('u-gd2', 'PROJECT_DIRECTOR');
+  const gdOther = mkUser('u-gd3', 'PROJECT_DIRECTOR');
+  const pmDirect = mkUser('u-pm1', 'PM');
+  const acc = mkUser('u-acc', 'ACCOUNTANT');
+  const qs = mkUser('u-qs', 'QS');
+
+  const proj = mkProject({
+    directorId: 'u-gd1',
+    createdById: 'u-gd2',
+    isDirectPM: true,
+    leadPmId: 'u-pm1',
+  });
+
+  assert.equal(canEditProjectInfoAndBudget(sa, proj), true);
+  assert.equal(canEditProjectInfoAndBudget(gdAssigned, proj), true);
+  assert.equal(canEditProjectInfoAndBudget(gdCreator, proj), true);
+  assert.equal(canViewSensitiveFinancials(gdCreator, proj), true);
+  assert.equal(canEditProjectInfoAndBudget(gdOther, proj), false);
+  assert.equal(canEditProjectInfoAndBudget(pmDirect, proj), false);
+  assert.equal(canEditProjectInfoAndBudget(acc, proj), false);
+  assert.equal(canEditProjectInfoAndBudget(qs, proj), false);
 });

@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyGanttDragDelta,
+  applyProjectInfoBudgetUpdate,
   calculateBonusDistribution,
   calculateExpenseAfterTax,
   evaluateBudgetAlerts,
   evaluateMaterialTiming,
   evaluateSampleAlert,
   getGanttTimelineDates,
+  getInitialBudgetTotal,
   getPersonalBonusForUser,
   getTaskDurationDays,
   isAutoSmallProject,
@@ -361,5 +363,68 @@ test('isExpenseApproved excludes pending and rejected expenses from budget alert
   const alertsApproved = evaluateBudgetAlerts(projApproved);
   assert.equal(alertsApproved.actualTotal, 1_500_000_000);
   assert.equal(alertsApproved.isOverTotalBudget, true);
+});
+
+test('applyProjectInfoBudgetUpdate preserves exact 1-VND precision and recalculates initial budget, alerts, and bonus pool', () => {
+  const projWithExpense: Project = {
+    ...baseProject,
+    expenses: [
+      {
+        id: 'e-1',
+        category: 'Thầu phụ thi công',
+        description: 'Thanh toán đợt 1',
+        preTaxAmount: 900_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'PM',
+        enteredByRole: 'PM',
+        attachmentName: 'hd.pdf',
+        date: '2026-11-10',
+      },
+    ],
+  };
+
+  const updated = applyProjectInfoBudgetUpdate(projWithExpense, {
+    name: 'Showroom Nikkoh Revised',
+    client: 'Tập đoàn Mới',
+    location: 'Hà Nội',
+    startDate: '2026-10-05',
+    endDate: '2027-01-10',
+    contractValue: 1_234_567_891,
+    estimatedSubcontractorCost: 456_789_012,
+    estimatedMaterialCost: 234_567_890,
+    managementCost: 123_456_789,
+    diplomaticCost: 12_345_678,
+    expectedProfitMargin: 28.5,
+    bonusPoolRate: 15,
+    suppliers: ['Gỗ An Cường', 'Dulux'],
+  });
+
+  assert.equal(updated.name, 'Showroom Nikkoh Revised');
+  assert.equal(updated.contractValue, 1_234_567_891);
+  assert.equal(updated.estimatedSubcontractorCost, 456_789_012);
+  assert.equal(updated.estimatedMaterialCost, 234_567_890);
+  assert.equal(updated.managementCost, 123_456_789);
+  assert.equal(updated.diplomaticCost, 12_345_678);
+  assert.equal(updated.isAutoSmallProject, false);
+  assert.equal(updated.bonusPoolRate, 15);
+  assert.deepEqual(updated.suppliers, ['Gỗ An Cường', 'Dulux']);
+
+  const expectedInitialBudget = 456_789_012 + 234_567_890 + 123_456_789 + 12_345_678;
+  assert.equal(getInitialBudgetTotal(updated), expectedInitialBudget);
+
+  // Actual cost is 900,000,000 > expectedInitialBudget (827,159,369) -> triggers over-budget alert automatically
+  const alerts = evaluateBudgetAlerts(updated);
+  assert.equal(alerts.initialBudget, expectedInitialBudget);
+  assert.equal(alerts.isOverTotalBudget, true);
+  assert.equal(alerts.overBudgetCategories.includes('Thầu phụ thi công'), true);
+
+  // Bonus cashflow automatically recalculates from updated contractValue, initialBudget, and bonusPoolRate
+  const bonus = calculateBonusDistribution(updated, []);
+  assert.equal(bonus.effectiveContractValue, 1_234_567_891);
+  assert.equal(bonus.initialBudget, expectedInitialBudget);
+  assert.equal(bonus.bonusPoolRate, 15);
+  assert.equal(bonus.netProfit, 1_234_567_891 - 900_000_000);
 });
 

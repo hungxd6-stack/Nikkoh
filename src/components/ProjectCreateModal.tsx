@@ -436,8 +436,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                 <input
                   id="prj-contract"
                   type="number"
-                  min={0}
-                  step={1}
+                  min={10000000}
+                  step={10000000}
                   value={contractValue}
                   onChange={(e) => setContractValue(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -452,7 +452,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-sub"
                   type="number"
                   min={0}
-                  step={1}
+                  step={10000000}
                   value={estimatedSubcontractorCost}
                   onChange={(e) => setEstimatedSubcontractorCost(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -467,7 +467,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-mat"
                   type="number"
                   min={0}
-                  step={1}
+                  step={10000000}
                   value={estimatedMaterialCost}
                   onChange={(e) => setEstimatedMaterialCost(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -482,7 +482,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-mgmt"
                   type="number"
                   min={0}
-                  step={1}
+                  step={5000000}
                   value={managementCost}
                   onChange={(e) => setManagementCost(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -497,7 +497,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-dip"
                   type="number"
                   min={0}
-                  step={1}
+                  step={5000000}
                   value={diplomaticCost}
                   onChange={(e) => setDiplomaticCost(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
