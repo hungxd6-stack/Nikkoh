@@ -437,7 +437,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-contract"
                   type="number"
                   min={10000000}
-                  step={10000000}
+                  step={1}
                   value={contractValue}
                   onChange={(e) => setContractValue(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -452,7 +452,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-sub"
                   type="number"
                   min={0}
-                  step={10000000}
+                  step={1}
                   value={estimatedSubcontractorCost}
                   onChange={(e) => setEstimatedSubcontractorCost(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
@@ -467,7 +467,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   id="prj-mat"
                   type="number"
                   min={0}
-                  step={10000000}
+                  step={1}
                   value={estimatedMaterialCost}
                   onChange={(e) => setEstimatedMaterialCost(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular focus:outline-none focus:ring-2 focus:ring-slate-900"
