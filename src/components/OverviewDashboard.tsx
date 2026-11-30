@@ -22,6 +22,7 @@ import { formatVND, getRoleLabel } from '../utils/formatters';
 import {
   evaluateBudgetAlerts,
   evaluateMaterialTiming,
+  evaluatePayment70Milestone,
   evaluateScheduleVariance,
   getEffectiveContractValue,
   getTotalExpensesAfterTax,
@@ -31,6 +32,7 @@ import {
   canViewSensitiveFinancials,
   getProjectTabStatus,
 } from '../utils/permissions';
+import { Payment70AlertCard } from './Payment70AlertCard';
 
 interface OverviewDashboardProps {
   currentUser: UserAccount;
@@ -38,6 +40,14 @@ interface OverviewDashboardProps {
   projects: Project[];
   onOpenProject: (projectId: string) => void;
   onNavigateTab: (menu: 'projects' | 'accounts' | 'quest') => void;
+  onAccountantConfirmPayment70?: (
+    projectId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectorClosePayment70?: (
+    projectId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
@@ -46,6 +56,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   projects,
   onOpenProject,
   onNavigateTab,
+  onAccountantConfirmPayment70,
+  onDirectorClosePayment70,
 }) => {
   const visibleProjects = projects.filter((p) => canViewProject(p, currentUser));
   const pendingProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'PENDING');
@@ -63,6 +75,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const lateMaterialsCount = activeProjects.reduce(
     (acc, p) => acc + p.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk).length,
     0
+  );
+  const openPayment70Projects = visibleProjects.filter(
+    (p) => evaluatePayment70Milestone(p).isUrgentOpen
   );
 
   const chartData = visibleProjects
@@ -176,6 +191,40 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Urgent 70% Payment Alerts for Accountant & Super Admin */}
+      {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        openPayment70Projects.length > 0 && (
+          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Nhắc việc &amp; Tác vụ Hồ sơ Thanh toán 70% ({openPayment70Projects.length})
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500">
+                {currentUser.role === 'ACCOUNTANT'
+                  ? 'Kế toán lập hồ sơ và bấm xác nhận hoàn thành để trình Giám đốc đóng cảnh báo'
+                  : 'Giám đốc xác nhận đóng cảnh báo sau khi Kế toán hoàn tất hồ sơ 70%'}
+              </span>
+            </div>
+            <div className="space-y-3">
+              {openPayment70Projects.map((p) => (
+                <Payment70AlertCard
+                  key={p.id}
+                  project={p}
+                  currentUser={currentUser}
+                  compactProjectHeader={true}
+                  showClosedHistory={false}
+                  onOpenProject={onOpenProject}
+                  onAccountantConfirmPayment70={onAccountantConfirmPayment70}
+                  onDirectorClosePayment70={onDirectorClosePayment70}
+                />
+              ))}
+            </div>
+          </div>
+        )}
 
       {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

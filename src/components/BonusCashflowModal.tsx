@@ -15,12 +15,28 @@ import {
   calculateBonusDistribution,
   getPersonalBonusForUser,
 } from '../utils/calculations';
+import { PenaltyAdjustmentPanel } from './PenaltyAdjustmentPanel';
 
 interface BonusCashflowModalProps {
   project: Project;
   currentUser: UserAccount;
   users: UserAccount[];
   onClose: () => void;
+  onDirectAdjustPenalty?: (
+    projectId: string,
+    amount: number,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onProposePenaltyAdjustment?: (
+    projectId: string,
+    proposedAmount: number,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewPenaltyProposal?: (
+    projectId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
@@ -28,6 +44,9 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
   currentUser,
   users,
   onClose,
+  onDirectAdjustPenalty,
+  onProposePenaltyAdjustment,
+  onReviewPenaltyProposal,
 }) => {
   const [showFormula, setShowFormula] = useState(false);
 
@@ -309,6 +328,22 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {(currentUser.role === 'SUPER_ADMIN' ||
+            (currentUser.role === 'PROJECT_DIRECTOR' &&
+              (project.directorId === currentUser.id ||
+                project.createdById === currentUser.id)) ||
+            Boolean(project.penaltyAdjustment?.pendingProposal) ||
+            (project.penaltyAdjustment?.history?.length ?? 0) > 0) && (
+            <PenaltyAdjustmentPanel
+              project={project}
+              currentUser={currentUser}
+              summary={summary}
+              onDirectAdjustPenalty={onDirectAdjustPenalty}
+              onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+              onReviewPenaltyProposal={onReviewPenaltyProposal}
+            />
           )}
 
           {/* Expandable Formula Breakdown */}

@@ -111,6 +111,29 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     updates: ProjectInfoBudgetUpdate
   ) => { ok: boolean; error?: string } | void;
+  onDirectAdjustPenalty?: (
+    projectId: string,
+    amount: number,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onProposePenaltyAdjustment?: (
+    projectId: string,
+    proposedAmount: number,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewPenaltyProposal?: (
+    projectId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantConfirmPayment70?: (
+    projectId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectorClosePayment70?: (
+    projectId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 type DetailTab = 'overview' | 'expenses' | 'materials' | 'schedule' | 'handover';
@@ -150,6 +173,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onRejectRequisition,
   onUpdateProjectInfo,
   onRefreshProjectExpenses,
+  onDirectAdjustPenalty,
+  onProposePenaltyAdjustment,
+  onReviewPenaltyProposal,
+  onAccountantConfirmPayment70,
+  onDirectorClosePayment70,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showEditModal, setShowEditModal] = useState(false);
@@ -506,6 +534,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onRejectExpense={onRejectExpense}
           onUpdateTaxRates={onUpdateTaxRates}
           onAddVariation={onAddVariation}
+          onAccountantConfirmPayment70={onAccountantConfirmPayment70}
+          onDirectorClosePayment70={onDirectorClosePayment70}
         />
       )}
 
@@ -555,6 +585,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAddWarrantyIncident={onAddWarrantyIncident}
           onToggleWarrantyStatus={onToggleWarrantyStatus}
           onOpenBonusPopup={() => setShowBonusPopup(true)}
+          onDirectAdjustPenalty={onDirectAdjustPenalty}
+          onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+          onReviewPenaltyProposal={onReviewPenaltyProposal}
         />
       )}
 
@@ -564,6 +597,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           currentUser={currentUser}
           users={users}
           onClose={() => setShowBonusPopup(false)}
+          onDirectAdjustPenalty={onDirectAdjustPenalty}
+          onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+          onReviewPenaltyProposal={onReviewPenaltyProposal}
         />
       )}
 
