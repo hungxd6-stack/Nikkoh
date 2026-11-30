@@ -691,6 +691,17 @@ export async function deleteNhanSuDirect(userId: string): Promise<void> {
   await supabase.from(SUPABASE_TABLES.nhanSu).delete().eq('id', userId);
 }
 
+export async function updateDuAnDirect(project: Project): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase
+    .from(SUPABASE_TABLES.duAn)
+    .update({
+      ...toDuAnRow(project),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', project.id);
+}
+
 export interface SessionVerificationResult {
   ok: boolean;
   user?: UserAccount;
