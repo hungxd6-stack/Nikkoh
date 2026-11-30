@@ -67,7 +67,11 @@ export function canViewSensitiveFinancials(user: UserAccount, project?: Project)
   if (user.role === 'SUPER_ADMIN') return true;
   if (user.role === 'PROJECT_DIRECTOR') {
     if (!project) return true;
-    return project.directorId === user.id || project.stage === 'WAITING_DIRECTOR_CLAIM';
+    return (
+      project.directorId === user.id ||
+      project.createdById === user.id ||
+      project.stage === 'WAITING_DIRECTOR_CLAIM'
+    );
   }
   return false;
 }
@@ -109,5 +113,16 @@ export function canManageProjectTeam(user: UserAccount, project: Project): boole
   if (user.role === 'SUPER_ADMIN') return true;
   if (user.role === 'PROJECT_DIRECTOR' && project.directorId === user.id) return true;
   if (project.isDirectPM && user.role === 'PM' && project.leadPmId === user.id) return true;
+  return false;
+}
+
+export function canEditProjectInfoAndBudget(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
   return false;
 }
