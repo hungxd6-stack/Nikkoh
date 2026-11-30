@@ -2,6 +2,9 @@ import {
   ExpenseCategory,
   ExpenseItem,
   MaterialItem,
+  Payment70Status,
+  PenaltyAdjustmentHistoryItem,
+  PenaltyAdjustmentState,
   Project,
   ProjectInfoBudgetUpdate,
   SampleItem,
@@ -288,14 +291,20 @@ export interface ProjectBonusSummary {
   // Step 2: Real-time tracking indicators & penalties
   currentExpectedEndDate: string;
   scheduleDelayDays: number;
+  autoSchedulePenalty: number;
   totalSchedulePenalty: number;
   overBudgetAmount: number;
+  autoBudgetPenalty: number;
   totalBudgetPenalty: number;
   settlementDueDate: string;
   settlementRefDate: string;
   settlementDelayDays: number;
   settlementDelayMonths: number;
+  autoSettlementPenalty: number;
   totalSettlementPenalty: number;
+  autoTotalPenalty: number;
+  effectiveTotalPenalty: number;
+  isPenaltyOverridden: boolean;
 
   rows: BonusDistributionRow[];
 }
@@ -371,11 +380,11 @@ export function calculateBonusDistribution(
     currentExpectedEndDate && project.endDate
       ? Math.max(0, diffDays(currentExpectedEndDate, project.endDate))
       : 0;
-  const totalSchedulePenalty =
+  const autoSchedulePenalty =
     scheduleDelayDays > 0 ? Math.round(scheduleDelayDays * 0.001 * effectiveContractValue) : 0;
 
   const overBudgetAmount = Math.max(0, actualCost - initialBudget);
-  const totalBudgetPenalty = Math.round(overBudgetAmount);
+  const autoBudgetPenalty = Math.round(overBudgetAmount);
 
   const settlementDueDays = project.settlementDueDays ?? 30;
   const settlementBaseDate = project.completedDate || currentExpectedEndDate || project.endDate;
@@ -389,8 +398,48 @@ export function calculateBonusDistribution(
       : 0;
   const settlementDelayMonths =
     settlementDelayDays > 0 ? Math.round((settlementDelayDays / 30) * 100) / 100 : 0;
-  const totalSettlementPenalty =
+  const autoSettlementPenalty =
     settlementDelayMonths > 0 ? Math.round(settlementDelayMonths * 0.01 * netProfit) : 0;
+
+  const autoTotalPenalty =
+    autoSchedulePenalty + autoBudgetPenalty + autoSettlementPenalty;
+
+  const overrideValue = project.penaltyAdjustment?.approvedAmount;
+  const isPenaltyOverridden =
+    typeof overrideValue === 'number' && Number.isFinite(overrideValue);
+  const effectiveTotalPenalty = isPenaltyOverridden
+    ? normalizeNonNegativeVnd(overrideValue)
+    : autoTotalPenalty;
+
+  let totalSchedulePenalty = autoSchedulePenalty;
+  let totalBudgetPenalty = autoBudgetPenalty;
+  let totalSettlementPenalty = autoSettlementPenalty;
+
+  if (isPenaltyOverridden) {
+    if (effectiveTotalPenalty === 0) {
+      totalSchedulePenalty = 0;
+      totalBudgetPenalty = 0;
+      totalSettlementPenalty = 0;
+    } else if (autoTotalPenalty === 0) {
+      totalSchedulePenalty = effectiveTotalPenalty;
+      totalBudgetPenalty = 0;
+      totalSettlementPenalty = 0;
+    } else {
+      const ratio = effectiveTotalPenalty / autoTotalPenalty;
+      totalSchedulePenalty = Math.min(
+        effectiveTotalPenalty,
+        Math.round(autoSchedulePenalty * ratio)
+      );
+      totalBudgetPenalty = Math.min(
+        effectiveTotalPenalty - totalSchedulePenalty,
+        Math.round(autoBudgetPenalty * ratio)
+      );
+      totalSettlementPenalty = Math.max(
+        0,
+        effectiveTotalPenalty - totalSchedulePenalty - totalBudgetPenalty
+      );
+    }
+  }
 
   const findUserByRole = (
     role: UserAccount['role'],
@@ -623,14 +672,20 @@ export function calculateBonusDistribution(
       : 'Trường hợp 1: Dự án tiêu chuẩn (Có GĐDA điều phối)',
     currentExpectedEndDate,
     scheduleDelayDays,
+    autoSchedulePenalty,
     totalSchedulePenalty,
     overBudgetAmount,
+    autoBudgetPenalty,
     totalBudgetPenalty,
     settlementDueDate,
     settlementRefDate,
     settlementDelayDays,
     settlementDelayMonths,
+    autoSettlementPenalty,
     totalSettlementPenalty,
+    autoTotalPenalty,
+    effectiveTotalPenalty,
+    isPenaltyOverridden,
     rows,
   };
 }
@@ -795,6 +850,393 @@ export function getGanttTimelineDates(
     timelineStart,
     timelineEnd: dates[dates.length - 1] || timelineEnd,
     dates,
+  };
+}
+
+// ============================================================================
+// PENALTY ADJUSTMENT & APPROVAL WORKFLOW (SUPER_ADMIN & PROJECT_DIRECTOR)
+// ============================================================================
+
+export function canDirectAdjustPenalty(user: UserAccount): boolean {
+  return user.role === 'SUPER_ADMIN';
+}
+
+export function canProposePenaltyAdjustment(user: UserAccount, project: Project): boolean {
+  if (user.role !== 'PROJECT_DIRECTOR') return false;
+  return project.directorId === user.id || project.createdById === user.id;
+}
+
+export interface ProjectWorkflowUpdateResult {
+  ok: boolean;
+  project?: Project;
+  error?: string;
+}
+
+export function applyDirectPenaltyAdjustment(
+  project: Project,
+  actor: UserAccount,
+  users: UserAccount[],
+  newAmount: number,
+  reason: string,
+  nowIso = new Date().toISOString()
+): ProjectWorkflowUpdateResult {
+  if (!canDirectAdjustPenalty(actor)) {
+    return { ok: false, error: 'Chỉ Giám đốc công ty (Super Admin) mới được điều chỉnh trực tiếp khấu trừ phạt.' };
+  }
+  if (!Number.isFinite(newAmount) || newAmount < 0) {
+    return { ok: false, error: 'Giá trị khấu trừ phạt phải là số nguyên không âm (>= 0).' };
+  }
+  const cleanReason = reason.trim();
+  if (!cleanReason) {
+    return { ok: false, error: 'Vui lòng nhập lý do điều chỉnh khấu trừ phạt.' };
+  }
+
+  const normalizedAmount = normalizeNonNegativeVnd(newAmount);
+  const currentSummary = calculateBonusDistribution(project, users);
+  const previousAmount = currentSummary.effectiveTotalPenalty;
+  const prevState: PenaltyAdjustmentState = project.penaltyAdjustment ?? { history: [] };
+
+  const historyItem: PenaltyAdjustmentHistoryItem = {
+    id: `pen-hist-${Date.now()}`,
+    action: 'DIRECT_ADJUST',
+    amount: normalizedAmount,
+    previousAmount,
+    reason: cleanReason,
+    actorId: actor.id,
+    actorName: actor.name,
+    actorRole: actor.role,
+    timestamp: nowIso,
+  };
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      penaltyAdjustment: {
+        ...prevState,
+        approvedAmount: normalizedAmount,
+        lastUpdatedBy: actor.name,
+        lastUpdatedAt: nowIso,
+        lastReason: cleanReason,
+        pendingProposal:
+          prevState.pendingProposal?.status === 'PENDING'
+            ? {
+                ...prevState.pendingProposal,
+                status: 'APPROVED',
+                reviewedByName: actor.name,
+                reviewedAt: nowIso,
+                reviewNote: `Giám đốc điều chỉnh trực tiếp (${cleanReason})`,
+              }
+            : prevState.pendingProposal ?? null,
+        history: [historyItem, ...(prevState.history ?? [])],
+      },
+    },
+  };
+}
+
+export function applyProposePenaltyAdjustment(
+  project: Project,
+  actor: UserAccount,
+  users: UserAccount[],
+  proposedAmount: number,
+  reason: string,
+  nowIso = new Date().toISOString()
+): ProjectWorkflowUpdateResult {
+  if (!canProposePenaltyAdjustment(actor, project)) {
+    return {
+      ok: false,
+      error: 'Chỉ Giám đốc dự án (GĐDA) phụ trách dự án này mới được gửi đề xuất điều chỉnh mức phạt.',
+    };
+  }
+  if (!Number.isFinite(proposedAmount) || proposedAmount < 0) {
+    return { ok: false, error: 'Mức phạt đề xuất phải lớn hơn hoặc bằng 0 VNĐ.' };
+  }
+  const cleanReason = reason.trim();
+  if (!cleanReason) {
+    return { ok: false, error: 'Vui lòng nhập lý do giải trình gửi Giám đốc công ty.' };
+  }
+
+  const normalizedAmount = normalizeNonNegativeVnd(proposedAmount);
+  const currentSummary = calculateBonusDistribution(project, users);
+  const previousAmount = currentSummary.effectiveTotalPenalty;
+  const prevState: PenaltyAdjustmentState = project.penaltyAdjustment ?? { history: [] };
+  const proposalId = `pen-prop-${Date.now()}`;
+
+  const historyItem: PenaltyAdjustmentHistoryItem = {
+    id: `pen-hist-${Date.now()}`,
+    action: 'PROPOSED',
+    amount: normalizedAmount,
+    previousAmount,
+    reason: cleanReason,
+    actorId: actor.id,
+    actorName: actor.name,
+    actorRole: actor.role,
+    timestamp: nowIso,
+  };
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      penaltyAdjustment: {
+        ...prevState,
+        pendingProposal: {
+          id: proposalId,
+          proposedAmount: normalizedAmount,
+          reason: cleanReason,
+          proposedById: actor.id,
+          proposedByName: actor.name,
+          proposedAt: nowIso,
+          status: 'PENDING',
+        },
+        history: [historyItem, ...(prevState.history ?? [])],
+      },
+    },
+  };
+}
+
+export function applyReviewPenaltyProposal(
+  project: Project,
+  reviewer: UserAccount,
+  users: UserAccount[],
+  decision: 'APPROVED' | 'REJECTED',
+  reviewNote = '',
+  nowIso = new Date().toISOString()
+): ProjectWorkflowUpdateResult {
+  if (!canDirectAdjustPenalty(reviewer)) {
+    return { ok: false, error: 'Chỉ Giám đốc công ty (Super Admin) mới có quyền phê duyệt hoặc từ chối đề xuất.' };
+  }
+  const prevState = project.penaltyAdjustment;
+  const pending = prevState?.pendingProposal;
+  if (!pending || pending.status !== 'PENDING') {
+    return { ok: false, error: 'Hiện không có đề xuất điều chỉnh mức phạt nào đang chờ phê duyệt.' };
+  }
+
+  const currentSummary = calculateBonusDistribution(project, users);
+  const previousAmount = currentSummary.effectiveTotalPenalty;
+  const cleanReviewNote = reviewNote.trim();
+
+  if (decision === 'APPROVED') {
+    const approvedVal = normalizeNonNegativeVnd(pending.proposedAmount);
+    const historyItem: PenaltyAdjustmentHistoryItem = {
+      id: `pen-hist-${Date.now()}`,
+      action: 'APPROVED',
+      amount: approvedVal,
+      previousAmount,
+      reason: cleanReviewNote || pending.reason,
+      actorId: reviewer.id,
+      actorName: reviewer.name,
+      actorRole: reviewer.role,
+      timestamp: nowIso,
+    };
+
+    return {
+      ok: true,
+      project: {
+        ...project,
+        penaltyAdjustment: {
+          ...prevState,
+          approvedAmount: approvedVal,
+          lastUpdatedBy: reviewer.name,
+          lastUpdatedAt: nowIso,
+          lastReason: cleanReviewNote || pending.reason,
+          pendingProposal: {
+            ...pending,
+            status: 'APPROVED',
+            reviewedByName: reviewer.name,
+            reviewedAt: nowIso,
+            reviewNote: cleanReviewNote || undefined,
+          },
+          history: [historyItem, ...(prevState?.history ?? [])],
+        },
+      },
+    };
+  }
+
+  // REJECTED -> keep auto-calculated initial penalty
+  const historyItem: PenaltyAdjustmentHistoryItem = {
+    id: `pen-hist-${Date.now()}`,
+    action: 'REJECTED',
+    amount: currentSummary.autoTotalPenalty,
+    previousAmount,
+    reason: cleanReviewNote || `Từ chối đề xuất (${pending.reason}), giữ nguyên mức phạt tự động`,
+    actorId: reviewer.id,
+    actorName: reviewer.name,
+    actorRole: reviewer.role,
+    timestamp: nowIso,
+  };
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      penaltyAdjustment: {
+        ...prevState,
+        approvedAmount: null,
+        lastUpdatedBy: reviewer.name,
+        lastUpdatedAt: nowIso,
+        lastReason: cleanReviewNote || 'Giữ nguyên mức phạt tính tự động ban đầu',
+        pendingProposal: {
+          ...pending,
+          status: 'REJECTED',
+          reviewedByName: reviewer.name,
+          reviewedAt: nowIso,
+          reviewNote: cleanReviewNote || undefined,
+        },
+        history: [historyItem, ...(prevState?.history ?? [])],
+      },
+    },
+  };
+}
+
+// ============================================================================
+// 70% PAYMENT MILESTONE ALERT & TWO-STEP CLOSURE WORKFLOW
+// ============================================================================
+
+export interface Payment70MilestoneEvaluation {
+  isMilestoneReached: boolean;
+  isUrgentOpen: boolean;
+  status: Payment70Status;
+  triggerReasons: string[];
+  scheduleProgressPercent: number;
+  contractTimeProgressPercent: number;
+  budgetUtilizationPercent: number;
+  payment70ValueVnd: number;
+}
+
+export function evaluatePayment70Milestone(
+  project: Project,
+  referenceDate = new Date().toISOString().slice(0, 10)
+): Payment70MilestoneEvaluation {
+  const effectiveContract = getEffectiveContractValue(project);
+  const payment70ValueVnd = Math.round(effectiveContract * 0.7);
+  const sched = evaluateScheduleVariance(project.scheduleTasks);
+  const budget = evaluateBudgetAlerts(project);
+
+  let contractTimeProgressPercent = 0;
+  if (project.startDate && project.endDate) {
+    const totalSpan = diffDays(project.endDate, project.startDate);
+    if (totalSpan > 0) {
+      const elapsed = diffDays(referenceDate, project.startDate);
+      contractTimeProgressPercent = Math.max(
+        0,
+        Math.min(100, Math.round((elapsed / totalSpan) * 1000) / 10)
+      );
+    }
+  }
+
+  const isStartedProject =
+    project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED' || project.handoverAccepted;
+
+  const triggerReasons: string[] = [];
+  if (isStartedProject) {
+    if (sched.totalTasks > 0 && sched.avgActualProgress >= 70) {
+      triggerReasons.push(`Tiến độ thi công đạt ${sched.avgActualProgress}% (≥ 70%)`);
+    }
+    if (contractTimeProgressPercent >= 70) {
+      triggerReasons.push(`Mốc thời gian hợp đồng đạt ${contractTimeProgressPercent}% (≥ 70%)`);
+    }
+    if (budget.utilizationPercent >= 70) {
+      triggerReasons.push(`Chi phí giải ngân đạt ${budget.utilizationPercent}% dự toán (≥ 70%)`);
+    }
+    if (project.stage === 'COMPLETED' || project.handoverAccepted) {
+      if (triggerReasons.length === 0) {
+        triggerReasons.push('Dự án đã nghiệm thu / hoàn thành thi công');
+      }
+    }
+  }
+
+  const workflow = project.payment70Workflow;
+  const isMilestoneReached = triggerReasons.length > 0 || Boolean(workflow);
+  const status: Payment70Status = workflow?.status ?? 'ALERT_OPEN';
+  const isUrgentOpen = isMilestoneReached && status !== 'CLOSED';
+
+  return {
+    isMilestoneReached,
+    isUrgentOpen,
+    status,
+    triggerReasons,
+    scheduleProgressPercent: sched.avgActualProgress,
+    contractTimeProgressPercent,
+    budgetUtilizationPercent: budget.utilizationPercent,
+    payment70ValueVnd,
+  };
+}
+
+export function applyAccountantConfirmPayment70(
+  project: Project,
+  actor: UserAccount,
+  note = '',
+  nowIso = new Date().toISOString()
+): ProjectWorkflowUpdateResult {
+  if (actor.role !== 'ACCOUNTANT') {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán (Accountant) mới được xác nhận đã hoàn thành hồ sơ thanh toán 70%.',
+    };
+  }
+  const evalState = evaluatePayment70Milestone(project, nowIso.slice(0, 10));
+  if (!evalState.isMilestoneReached) {
+    return {
+      ok: false,
+      error: 'Dự án chưa đạt mốc kích hoạt hồ sơ thanh toán 70%.',
+    };
+  }
+  if (project.payment70Workflow?.status === 'CLOSED') {
+    return {
+      ok: false,
+      error: 'Cảnh báo hồ sơ thanh toán 70% của dự án này đã được Giám đốc đóng hoàn tất.',
+    };
+  }
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      payment70Workflow: {
+        ...(project.payment70Workflow ?? {}),
+        status: 'ACCOUNTANT_CONFIRMED',
+        accountantConfirmedById: actor.id,
+        accountantConfirmedByName: actor.name,
+        accountantConfirmedAt: nowIso,
+        accountantNote: note.trim() || undefined,
+      },
+    },
+  };
+}
+
+export function applyDirectorClosePayment70(
+  project: Project,
+  actor: UserAccount,
+  note = '',
+  nowIso = new Date().toISOString()
+): ProjectWorkflowUpdateResult {
+  if (actor.role !== 'SUPER_ADMIN') {
+    return {
+      ok: false,
+      error: 'Chỉ Giám đốc công ty (Super Admin) mới được xác nhận và đóng cảnh báo hồ sơ 70%.',
+    };
+  }
+  if (project.payment70Workflow?.status !== 'ACCOUNTANT_CONFIRMED') {
+    return {
+      ok: false,
+      error: 'Cần Kế toán xác nhận đã hoàn thành hồ sơ 70% trước khi Giám đốc đóng cảnh báo.',
+    };
+  }
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      payment70Workflow: {
+        ...project.payment70Workflow,
+        status: 'CLOSED',
+        directorClosedById: actor.id,
+        directorClosedByName: actor.name,
+        directorClosedAt: nowIso,
+        directorCloseNote: note.trim() || 'Đã hoàn tất hồ sơ thanh toán 70%',
+      },
+    },
   };
 }
 
