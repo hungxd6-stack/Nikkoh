@@ -216,6 +216,54 @@ export interface QuestRoleSlot {
   openedAt: string;
 }
 
+export interface PenaltyAdjustmentHistoryItem {
+  id: string;
+  action: 'DIRECT_ADJUST' | 'PROPOSED' | 'APPROVED' | 'REJECTED';
+  amount: number;
+  previousAmount: number;
+  reason: string;
+  actorId: string;
+  actorName: string;
+  actorRole: RoleId;
+  timestamp: string;
+}
+
+export interface PenaltyAdjustmentProposal {
+  id: string;
+  proposedAmount: number;
+  reason: string;
+  proposedById: string;
+  proposedByName: string;
+  proposedAt: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export interface PenaltyAdjustmentState {
+  approvedAmount?: number | null;
+  lastUpdatedBy?: string;
+  lastUpdatedAt?: string;
+  lastReason?: string;
+  pendingProposal?: PenaltyAdjustmentProposal | null;
+  history: PenaltyAdjustmentHistoryItem[];
+}
+
+export type Payment70Status = 'ALERT_OPEN' | 'ACCOUNTANT_CONFIRMED' | 'CLOSED';
+
+export interface Payment70WorkflowState {
+  status: Payment70Status;
+  accountantConfirmedById?: string;
+  accountantConfirmedByName?: string;
+  accountantConfirmedAt?: string;
+  accountantNote?: string;
+  directorClosedById?: string;
+  directorClosedByName?: string;
+  directorClosedAt?: string;
+  directorCloseNote?: string;
+}
+
 export interface Project {
   id: string;
   code: string;
@@ -265,6 +313,8 @@ export interface Project {
   dailyReports?: DailyProgressReport[];
   warrantyIncidents?: WarrantyIncident[];
   handoverAccepted: boolean;
+  penaltyAdjustment?: PenaltyAdjustmentState;
+  payment70Workflow?: Payment70WorkflowState;
 }
 
 export interface ProjectInfoBudgetUpdate {
