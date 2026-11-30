@@ -20,6 +20,7 @@ import {
   FileSpreadsheet,
   Plus,
   Table2,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { DailyProgressReport, Project, ScheduleTask, UserAccount } from '../../types/nikkoh';
@@ -54,6 +55,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const [viewMode, setViewMode] = useState<'gantt' | 'table'>('gantt');
   const [uploadStatus, setUploadStatus] = useState<string>('');
   const [uploadError, setUploadError] = useState<string>('');
+  const [confirmClearSchedule, setConfirmClearSchedule] = useState(false);
 
   // Daily progress report + site photo upload
   const [reportSummary, setReportSummary] = useState('');
@@ -107,19 +109,32 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
     if (!file) return;
     setUploadError('');
     setUploadStatus('');
+    setConfirmClearSchedule(false);
     try {
-      const parsed = await parseScheduleFile(file);
+      const parsed = await parseScheduleFile(file, {
+        projectStartDate: project.startDate,
+        projectEndDate: project.endDate,
+      });
       if (parsed.length === 0) {
-        setUploadError('Không đọc được danh sách đầu việc hợp lệ từ tệp tải lên. Vui lòng kiểm tra định dạng cột.');
+        setUploadError(
+          'Không tìm thấy dòng đầu việc hợp lệ nào (phải có cột Description/Hạng mục và ngày Start/End hợp lệ trong file). Các dòng thông tin chung/tiêu đề không có ngày đã bị lọc bỏ.'
+        );
         return;
       }
       onReplaceScheduleTasks(project.id, parsed);
-      setUploadStatus(`Đã nhập thành công ${parsed.length} đầu việc từ tệp "${file.name}".`);
+      setUploadStatus(`Đã nhập thành công ${parsed.length} đầu việc hợp lệ từ tệp "${file.name}".`);
       setViewMode('gantt');
     } catch {
       setUploadError('Lỗi đọc tệp tiến độ. Hỗ trợ định dạng .xlsx, .csv hoặc .xml (MS Project).');
     }
     e.target.value = '';
+  };
+
+  const handleConfirmClearSchedule = () => {
+    onReplaceScheduleTasks(project.id, []);
+    setConfirmClearSchedule(false);
+    setUploadError('');
+    setUploadStatus('Đã xóa toàn bộ danh sách tiến độ hiện tại. Bạn có thể tải lên tệp Excel mới.');
   };
 
   const handleDownloadSampleCsv = () => {
@@ -212,8 +227,53 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                 className="hidden"
               />
             </label>
+
+            {canUpdateProgress && (
+              <button
+                type="button"
+                disabled={project.scheduleTasks.length === 0}
+                onClick={() => setConfirmClearSchedule(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-300 bg-white hover:bg-red-50 disabled:opacity-45 disabled:cursor-not-allowed text-red-700 text-xs font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xóa toàn bộ tiến độ</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {confirmClearSchedule && (
+          <div
+            role="alertdialog"
+            aria-label="Xác nhận xóa toàn bộ tiến độ"
+            className="p-4 rounded-xl bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-3 text-xs"
+          >
+            <div className="text-red-900">
+              <p className="font-bold">
+                Xác nhận xóa toàn bộ {project.scheduleTasks.length} đầu việc tiến độ hiện tại?
+              </p>
+              <p className="text-red-700 mt-0.5">
+                Thao tác này sẽ làm trống bảng tiến độ để bạn nhập lại tệp Excel mới sạch sẽ.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearSchedule(false)}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmClearSchedule}
+                className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer"
+              >
+                Xác nhận xóa toàn bộ
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* View Switcher */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
