@@ -37,6 +37,11 @@ import {
 } from './utils/companyInfo';
 import { applyProjectInfoBudgetUpdate } from './utils/calculations';
 import {
+  applyChiPhiRealtimeDelta,
+  buildExpenseNotificationId,
+  buildExpenseSyncNotification,
+} from './utils/expenseSync';
+import {
   applyWarehouseDispatch,
   approveWarehousePendingChange,
   restockWarehouseItems,
@@ -65,14 +70,19 @@ import {
   authenticateWithNhanSu,
   createProductionSeedState,
   deleteNhanSuDirect,
+  fetchLatestDuAnAndChiPhi,
   hydrateNikkohState,
   insertNhanSuDirect,
   NikkohAppState,
   subscribeToNikkohRealtime,
   syncStateChangesToSupabase,
+  updateChiPhiStatusDirect,
+  updateChiPhiTaxDirect,
   updateDuAnDirect,
   updateNhanSuDirect,
   updateNhanSuPasswordDirect,
+  upsertChiPhiExpenseDirect,
+  upsertChiPhiVariationDirect,
   verifyNhanSuSessionUser,
 } from './services/nikkohStore';
 import { NikkohLogo } from './components/NikkohLogo';
@@ -104,6 +114,24 @@ export default function App() {
 
   const isRemoteSyncRef = useRef(false);
   const lastTouchMsRef = useRef(0);
+  const lastProjectsRefreshMsRef = useRef(0);
+
+  const refreshLatestProjectsFromSupabase = async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastProjectsRefreshMsRef.current < 1500) {
+      return;
+    }
+    lastProjectsRefreshMsRef.current = now;
+    const res = await fetchLatestDuAnAndChiPhi();
+    if (res.ok && res.projects) {
+      const freshProjects = res.projects;
+      isRemoteSyncRef.current = true;
+      setState((prev) => ({
+        ...prev,
+        projects: freshProjects,
+      }));
+    }
+  };
 
   // Hydrate from Supabase, verify stored 30-day session against nhan_su, and subscribe real-time
   useEffect(() => {
@@ -154,10 +182,47 @@ export default function App() {
       setIsHydrating(false);
     })();
 
-    const unsubscribe = subscribeToNikkohRealtime((fresh) => {
-      if (!active) return;
-      isRemoteSyncRef.current = true;
-      setState(fresh);
+    const unsubscribe = subscribeToNikkohRealtime({
+      onRefreshState: (fresh) => {
+        if (!active) return;
+        isRemoteSyncRef.current = true;
+        setState((prev) => ({
+          ...fresh,
+          notifications: prev.notifications,
+        }));
+      },
+      onChiPhiChange: ({ eventType, newRow, oldRow }) => {
+        if (!active) return;
+        isRemoteSyncRef.current = true;
+        setState((prev) => {
+          const delta = applyChiPhiRealtimeDelta(prev.projects, eventType, newRow, oldRow);
+          let nextNotifications = prev.notifications;
+          if (
+            eventType === 'INSERT' &&
+            delta.wasInserted &&
+            delta.affectedProject &&
+            delta.changedExpense
+          ) {
+            const notifId = buildExpenseNotificationId(delta.changedExpense.id, 'created');
+            if (!prev.notifications.some((n) => n.id === notifId)) {
+              nextNotifications = [
+                buildExpenseSyncNotification(
+                  delta.affectedProject,
+                  delta.changedExpense,
+                  prev.users,
+                  { id: notifId }
+                ),
+                ...prev.notifications,
+              ];
+            }
+          }
+          return {
+            ...prev,
+            projects: delta.projects,
+            notifications: nextNotifications,
+          };
+        });
+      },
     });
 
     return () => {
@@ -178,7 +243,7 @@ export default function App() {
     }
   };
 
-  // Refresh lastActiveAt when user interacts or switches browser tabs
+  // Refresh lastActiveAt & pull latest chi_phi / du_an on focus or tab visibility change
   useEffect(() => {
     if (!currentUser) return;
     const handleActivity = () => {
@@ -188,17 +253,24 @@ export default function App() {
         touchStoredAuthSession(currentUser, now);
       }
     };
+    const handleWindowFocus = () => {
+      handleActivity();
+      void refreshLatestProjectsFromSupabase();
+    };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         handleActivity();
+        void refreshLatestProjectsFromSupabase();
       }
     };
     window.addEventListener('pointerdown', handleActivity, { passive: true });
     window.addEventListener('keydown', handleActivity);
+    window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('pointerdown', handleActivity);
       window.removeEventListener('keydown', handleActivity);
+      window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [currentUser?.id, currentUser?.email]);
@@ -665,37 +737,56 @@ export default function App() {
     return { ok: true };
   };
 
-  // Expenses & Tax Handlers
-  const handleAddExpense = (projectId: string, item: ExpenseItem) => {
+  // Expenses & Tax Handlers (direct write to Supabase `chi_phi` with explicit error check)
+  const handleAddExpense = async (
+    projectId: string,
+    item: ExpenseItem
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await upsertChiPhiExpenseDirect(projectId, item);
+    if (!res.ok) {
+      return res;
+    }
+
     updateState((prev) => {
       const targetProj = prev.projects.find((p) => p.id === projectId);
-      const nextNotifs =
-        item.approvalStatus === 'Chờ duyệt' && targetProj
-          ? [
-              {
-                id: `n-${Date.now()}`,
-                title: `Đề xuất chi phí mới chờ duyệt — ${targetProj.code}`,
-                message: `${item.enteredBy} đề xuất chi "${item.description}" (${formatVND(item.preTaxAmount)}).`,
-                type: 'info' as const,
-                targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT'] as RoleId[],
-                projectId,
-                createdAt: new Date().toISOString(),
-                read: false,
-              },
-              ...prev.notifications,
-            ]
-          : prev.notifications;
+      let nextNotifs = prev.notifications;
+      if (targetProj) {
+        const notifId = buildExpenseNotificationId(item.id, 'created');
+        if (!prev.notifications.some((n) => n.id === notifId)) {
+          nextNotifs = [
+            buildExpenseSyncNotification(targetProj, item, prev.users, { id: notifId }),
+            ...prev.notifications,
+          ];
+        }
+      }
       return {
         ...prev,
-        projects: prev.projects.map((p) =>
-          p.id === projectId ? { ...p, expenses: [...p.expenses, item] } : p
-        ),
+        projects: prev.projects.map((p) => {
+          if (p.id !== projectId) return p;
+          const exists = p.expenses.some((e) => e.id === item.id);
+          return {
+            ...p,
+            expenses: exists
+              ? p.expenses.map((e) => (e.id === item.id ? item : e))
+              : [...p.expenses, item],
+          };
+        }),
         notifications: nextNotifs,
       };
     });
+
+    return { ok: true };
   };
 
-  const handleApproveExpense = (projectId: string, expenseId: string) => {
+  const handleApproveExpense = async (
+    projectId: string,
+    expenseId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await updateChiPhiStatusDirect(expenseId, 'Đã duyệt');
+    if (!res.ok) {
+      return res;
+    }
+
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -709,9 +800,19 @@ export default function App() {
           : p
       ),
     }));
+
+    return { ok: true };
   };
 
-  const handleRejectExpense = (projectId: string, expenseId: string) => {
+  const handleRejectExpense = async (
+    projectId: string,
+    expenseId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await updateChiPhiStatusDirect(expenseId, 'Từ chối');
+    if (!res.ok) {
+      return res;
+    }
+
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -725,14 +826,21 @@ export default function App() {
           : p
       ),
     }));
+
+    return { ok: true };
   };
 
-  const handleUpdateTaxRates = (
+  const handleUpdateTaxRates = async (
     projectId: string,
     expenseId: string,
     vat: number,
     tncn: number
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await updateChiPhiTaxDirect(expenseId, vat, tncn);
+    if (!res.ok) {
+      return res;
+    }
+
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => {
@@ -745,9 +853,19 @@ export default function App() {
         };
       }),
     }));
+
+    return { ok: true };
   };
 
-  const handleAddVariation = (projectId: string, variation: ContractVariation) => {
+  const handleAddVariation = async (
+    projectId: string,
+    variation: ContractVariation
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await upsertChiPhiVariationDirect(projectId, variation);
+    if (!res.ok) {
+      return res;
+    }
+
     updateState((prev) => {
       const targetProj = prev.projects.find((p) => p.id === projectId);
       const nextNotifs = [...prev.notifications];
@@ -765,14 +883,21 @@ export default function App() {
       }
       return {
         ...prev,
-        projects: prev.projects.map((p) =>
-          p.id === projectId
-            ? { ...p, contractVariations: [...p.contractVariations, variation] }
-            : p
-        ),
+        projects: prev.projects.map((p) => {
+          if (p.id !== projectId) return p;
+          const exists = p.contractVariations.some((v) => v.id === variation.id);
+          return {
+            ...p,
+            contractVariations: exists
+              ? p.contractVariations.map((v) => (v.id === variation.id ? variation : v))
+              : [...p.contractVariations, variation],
+          };
+        }),
         notifications: nextNotifs,
       };
     });
+
+    return { ok: true };
   };
 
   // Materials & Samples Handlers
@@ -1545,6 +1670,7 @@ export default function App() {
               onApproveRequisition={handleApproveRequisition}
               onRejectRequisition={handleRejectRequisition}
               onUpdateProjectInfo={handleUpdateProjectInfo}
+              onRefreshProjectExpenses={() => void refreshLatestProjectsFromSupabase(true)}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard

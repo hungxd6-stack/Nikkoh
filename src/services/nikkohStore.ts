@@ -42,6 +42,12 @@ import {
   normalizePhone,
 } from '../utils/accounts';
 import { hashPassword, verifyPassword } from '../utils/authCrypto';
+import {
+  ChiPhiRealtimeEventType,
+  ChiPhiRecordRow,
+  toChiPhiExpenseRow,
+  toChiPhiVariationRow,
+} from '../utils/expenseSync';
 
 export interface NikkohAppState {
   users: UserAccount[];
@@ -702,6 +708,218 @@ export async function updateDuAnDirect(project: Project): Promise<void> {
     .eq('id', project.id);
 }
 
+export interface SupabaseWriteResult {
+  ok: boolean;
+  error?: string;
+}
+
+export async function upsertChiPhiExpenseDirect(
+  projectId: string,
+  expense: ExpenseItem
+): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const row = toChiPhiExpenseRow(projectId, expense);
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.chiPhi)
+      .upsert(
+        {
+          ...row,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể lưu khoản chi phí lên Supabase (bảng chi_phi): ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể lưu khoản chi phí lên Supabase (bảng chi_phi): ${msg}`,
+    };
+  }
+}
+
+export async function updateChiPhiStatusDirect(
+  expenseId: string,
+  approvalStatus: ExpenseApprovalStatus
+): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.chiPhi)
+      .update({
+        trang_thai_duyet: approvalStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', expenseId);
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể cập nhật trạng thái duyệt chi phí lên Supabase: ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể cập nhật trạng thái duyệt chi phí lên Supabase: ${msg}`,
+    };
+  }
+}
+
+export async function updateChiPhiTaxDirect(
+  expenseId: string,
+  vatPercent: number,
+  tncnPercent: number
+): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.chiPhi)
+      .update({
+        thue_vat: Number(vatPercent) || 0,
+        thue_tncn: Number(tncnPercent) || 0,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', expenseId);
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể cập nhật thuế VAT/TNCN lên Supabase: ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể cập nhật thuế VAT/TNCN lên Supabase: ${msg}`,
+    };
+  }
+}
+
+export async function upsertChiPhiVariationDirect(
+  projectId: string,
+  variation: ContractVariation
+): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const row = toChiPhiVariationRow(projectId, variation);
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.chiPhi)
+      .upsert(
+        {
+          ...row,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể lưu phát sinh hợp đồng CĐT lên Supabase: ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể lưu phát sinh hợp đồng CĐT lên Supabase: ${msg}`,
+    };
+  }
+}
+
+export async function fetchLatestDuAnAndChiPhi(): Promise<{
+  ok: boolean;
+  projects?: Project[];
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const [daRes, cpRes] = await Promise.all([
+      supabase.from(SUPABASE_TABLES.duAn).select('*'),
+      supabase.from(SUPABASE_TABLES.chiPhi).select('*'),
+    ]);
+    if (daRes.error || cpRes.error) {
+      return {
+        ok: false,
+        error: `Không thể tải dữ liệu mới từ Supabase: ${daRes.error?.message || cpRes.error?.message}`,
+      };
+    }
+
+    const duAnRows = (daRes.data as DuAnRow[] | null) ?? [];
+    const chiPhiRows = (cpRes.data as ChiPhiRow[] | null) ?? [];
+
+    const expensesByProject = new Map<string, ExpenseItem[]>();
+    const variationsByProject = new Map<string, ContractVariation[]>();
+
+    for (const row of chiPhiRows) {
+      if (row.loai_ban_ghi === 'PHAT_SINH_CDT') {
+        const list = variationsByProject.get(row.du_an_id) ?? [];
+        list.push({
+          id: row.id,
+          title: row.dien_giai,
+          amount: Number(row.so_tien_truoc_thue) || 0,
+          createdAt: row.ngay_chi,
+          createdBy: row.nguoi_nhap,
+          note: row.ghi_chu ?? '',
+        });
+        variationsByProject.set(row.du_an_id, list);
+      } else {
+        const list = expensesByProject.get(row.du_an_id) ?? [];
+        list.push({
+          id: row.id,
+          category: row.hang_muc as ExpenseCategory,
+          description: row.dien_giai,
+          preTaxAmount: Number(row.so_tien_truoc_thue) || 0,
+          vatPercent: Number(row.thue_vat) || 0,
+          tncnPercent: Number(row.thue_tncn) || 0,
+          approvalStatus: row.trang_thai_duyet ?? 'Đã duyệt',
+          enteredBy: row.nguoi_nhap,
+          enteredByRole: row.vai_tro_nguoi_nhap as RoleId,
+          attachmentName: row.chung_tu_ten ?? '',
+          attachmentUrl: row.chung_tu_url ?? undefined,
+          date: row.ngay_chi,
+          isVariation: Boolean(row.la_phat_sinh),
+        });
+        expensesByProject.set(row.du_an_id, list);
+      }
+    }
+
+    const projects = duAnRows.map((row) =>
+      fromDuAnRow(
+        row,
+        expensesByProject.get(row.id) ?? [],
+        variationsByProject.get(row.id) ?? []
+      )
+    );
+    return { ok: true, projects };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Lỗi kết nối Supabase.',
+    };
+  }
+}
+
 export interface SessionVerificationResult {
   ok: boolean;
   user?: UserAccount;
@@ -992,15 +1210,33 @@ export async function syncStateChangesToSupabase(
   ]);
 }
 
+export interface ChiPhiRealtimeChangePayload {
+  eventType: ChiPhiRealtimeEventType;
+  newRow: ChiPhiRecordRow | null;
+  oldRow: { id?: string; du_an_id?: string } | null;
+}
+
+export interface NikkohRealtimeHandlers {
+  onRefreshState: (fresh: NikkohAppState) => void;
+  onChiPhiChange?: (payload: ChiPhiRealtimeChangePayload) => void;
+}
+
 /**
  * Kích hoạt Supabase Realtime (`postgres_changes`) trên cả 6 bảng độc lập.
+ * Riêng bảng `public.chi_phi` đăng ký đầy đủ sự kiện INSERT, UPDATE, DELETE
+ * để cập nhật tức thời mảng `expenses` và chỉ số chi phí/thưởng dự án.
  */
 export function subscribeToNikkohRealtime(
-  onRefreshState: (fresh: NikkohAppState) => void
+  handlersOrCallback: NikkohRealtimeHandlers | ((fresh: NikkohAppState) => void)
 ): () => void {
   if (!isSupabaseConfigured || !supabase) {
     return () => {};
   }
+
+  const handlers: NikkohRealtimeHandlers =
+    typeof handlersOrCallback === 'function'
+      ? { onRefreshState: handlersOrCallback }
+      : handlersOrCallback;
 
   const client = supabase;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1009,15 +1245,38 @@ export function subscribeToNikkohRealtime(
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(async () => {
       const fresh = await hydrateNikkohState();
-      onRefreshState(fresh);
+      handlers.onRefreshState(fresh);
     }, 250);
+  };
+
+  const handleChiPhiEvent = (
+    eventType: ChiPhiRealtimeEventType,
+    payload: { new?: unknown; old?: unknown }
+  ) => {
+    if (handlers.onChiPhiChange) {
+      handlers.onChiPhiChange({
+        eventType,
+        newRow: (payload.new as ChiPhiRecordRow | null | undefined) ?? null,
+        oldRow: (payload.old as { id?: string; du_an_id?: string } | null | undefined) ?? null,
+      });
+    } else {
+      scheduleRefresh();
+    }
   };
 
   const channel = client
     .channel('nikkoh-erp-6tables-realtime')
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.nhanSu }, scheduleRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.duAn }, scheduleRefresh)
-    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.chiPhi }, scheduleRefresh)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: SUPABASE_TABLES.chiPhi }, (payload) =>
+      handleChiPhiEvent('INSERT', payload)
+    )
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: SUPABASE_TABLES.chiPhi }, (payload) =>
+      handleChiPhiEvent('UPDATE', payload)
+    )
+    .on('postgres_changes', { event: 'DELETE', schema: 'public', table: SUPABASE_TABLES.chiPhi }, (payload) =>
+      handleChiPhiEvent('DELETE', payload)
+    )
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.nghiemThu }, scheduleRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.khoVatTu }, scheduleRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.yeuCauXuatKho }, scheduleRefresh)

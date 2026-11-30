@@ -33,14 +33,36 @@ import {
 } from '../../utils/permissions';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 
+interface ExpenseMutationResult {
+  ok: boolean;
+  error?: string;
+}
+
 interface ProjectExpensesTabProps {
   project: Project;
   currentUser: UserAccount;
-  onAddExpense: (projectId: string, item: ExpenseItem) => void;
-  onApproveExpense: (projectId: string, expenseId: string) => void;
-  onRejectExpense: (projectId: string, expenseId: string) => void;
-  onUpdateTaxRates: (projectId: string, expenseId: string, vat: number, tncn: number) => void;
-  onAddVariation: (projectId: string, variation: ContractVariation) => void;
+  onAddExpense: (
+    projectId: string,
+    item: ExpenseItem
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onApproveExpense: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onRejectExpense: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onUpdateTaxRates: (
+    projectId: string,
+    expenseId: string,
+    vat: number,
+    tncn: number
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onAddVariation: (
+    projectId: string,
+    variation: ContractVariation
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
 }
 
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -88,6 +110,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const [attachmentUrl, setAttachmentUrl] = useState<string>('');
   const [isUploadingDoc, setIsUploadingDoc] = useState(false);
   const [uploadErr, setUploadErr] = useState('');
+  const [syncError, setSyncError] = useState('');
+  const [isSavingExpense, setIsSavingExpense] = useState(false);
 
   // Contract Variation form state (Super Admin only)
   const [showVariationForm, setShowVariationForm] = useState(false);
@@ -114,33 +138,68 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     }
   };
 
-  const handleAddExpenseSubmit = (e: React.FormEvent) => {
+  const handleAddExpenseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!description.trim() || preTaxAmount <= 0) return;
-    onAddExpense(project.id, {
-      id: `exp-${Date.now()}`,
-      category,
-      description: description.trim(),
-      preTaxAmount,
-      vatPercent,
-      tncnPercent,
-      approvalStatus: canDirectApproveExpense ? 'Đã duyệt' : 'Chờ duyệt',
-      enteredBy: currentUser.name,
-      enteredByRole: currentUser.role,
-      attachmentName: attachmentName.trim() || 'ChungTu.pdf',
-      attachmentUrl: attachmentUrl || undefined,
-      date: new Date().toISOString().slice(0, 10),
-      isVariation: category === 'Phát sinh thầu phụ',
-    });
-    setDescription('');
-    setAttachmentUrl('');
-    setShowExpenseForm(false);
+    if (!description.trim() || preTaxAmount <= 0 || isSavingExpense) return;
+    setSyncError('');
+    setIsSavingExpense(true);
+    try {
+      const res = await onAddExpense(project.id, {
+        id: `exp-${Date.now()}`,
+        category,
+        description: description.trim(),
+        preTaxAmount,
+        vatPercent,
+        tncnPercent,
+        approvalStatus: canDirectApproveExpense ? 'Đã duyệt' : 'Chờ duyệt',
+        enteredBy: currentUser.name,
+        enteredByRole: currentUser.role,
+        attachmentName: attachmentName.trim() || 'ChungTu.pdf',
+        attachmentUrl: attachmentUrl || undefined,
+        date: new Date().toISOString().slice(0, 10),
+        isVariation: category === 'Phát sinh thầu phụ',
+      });
+      if (res && res.ok === false) {
+        setSyncError(res.error || 'Không thể lưu khoản chi phí lên Supabase.');
+        return;
+      }
+      setDescription('');
+      setAttachmentUrl('');
+      setShowExpenseForm(false);
+    } finally {
+      setIsSavingExpense(false);
+    }
   };
 
-  const handleAddVariationSubmit = (e: React.FormEvent) => {
+  const handleApproveClick = async (expenseId: string) => {
+    setSyncError('');
+    const res = await onApproveExpense(project.id, expenseId);
+    if (res && res.ok === false) {
+      setSyncError(res.error || 'Không thể phê duyệt chi phí trên Supabase.');
+    }
+  };
+
+  const handleRejectClick = async (expenseId: string) => {
+    setSyncError('');
+    const res = await onRejectExpense(project.id, expenseId);
+    if (res && res.ok === false) {
+      setSyncError(res.error || 'Không thể từ chối chi phí trên Supabase.');
+    }
+  };
+
+  const handleTaxUpdate = async (expenseId: string, vat: number, tncn: number) => {
+    setSyncError('');
+    const res = await onUpdateTaxRates(project.id, expenseId, vat, tncn);
+    if (res && res.ok === false) {
+      setSyncError(res.error || 'Không thể cập nhật thuế VAT/TNCN lên Supabase.');
+    }
+  };
+
+  const handleAddVariationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!varTitle.trim() || varAmount === 0) return;
-    onAddVariation(project.id, {
+    setSyncError('');
+    const res = await onAddVariation(project.id, {
       id: `var-${Date.now()}`,
       title: varTitle.trim(),
       amount: varAmount,
@@ -148,6 +207,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       createdBy: currentUser.name,
       note: varNote.trim(),
     });
+    if (res && res.ok === false) {
+      setSyncError(res.error || 'Không thể lưu phát sinh hợp đồng lên Supabase.');
+      return;
+    }
     setVarTitle('');
     setVarNote('');
     setShowVariationForm(false);
@@ -174,6 +237,28 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {syncError && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-red-50 border border-red-300 flex items-start justify-between gap-3 text-xs text-red-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Lỗi đồng bộ dữ liệu chi phí với Supabase (bảng chi_phi)</p>
+              <p className="mt-0.5">{syncError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncError('')}
+            className="text-red-700 font-semibold underline shrink-0 cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
+
       {/* 67% - 70% Advance Warning Banner */}
       {budgetAlerts.shouldTriggerAdvanceRequest && (
         <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-3">
@@ -310,7 +395,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               </label>
               <input
                 type="number"
-                step={1}
+                step={1000000}
                 value={varAmount}
                 onChange={(e) => setVarAmount(Number(e.target.value))}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono-tabular"
@@ -426,7 +511,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Giá trị trước thuế</label>
                 <input
                   type="number"
-                  min={100000}
+                  min={1}
                   step={1}
                   value={preTaxAmount}
                   onChange={(e) => setPreTaxAmount(Number(e.target.value))}
@@ -499,9 +584,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                  disabled={isSavingExpense}
+                  className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
                 >
-                  {canDirectApproveExpense ? 'Lưu khoản chi' : 'Gửi đề xuất duyệt'}
+                  {isSavingExpense
+                    ? 'Đang lưu...'
+                    : canDirectApproveExpense
+                    ? 'Lưu khoản chi'
+                    : 'Gửi đề xuất duyệt'}
                 </button>
               </div>
             </div>
@@ -570,8 +660,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           step={1}
                           value={item.vatPercent}
                           onChange={(e) =>
-                            onUpdateTaxRates(
-                              project.id,
+                            void handleTaxUpdate(
                               item.id,
                               Number(e.target.value),
                               item.tncnPercent
@@ -593,8 +682,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           step={1}
                           value={item.tncnPercent}
                           onChange={(e) =>
-                            onUpdateTaxRates(
-                              project.id,
+                            void handleTaxUpdate(
                               item.id,
                               item.vatPercent,
                               Number(e.target.value)
@@ -632,7 +720,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => onApproveExpense(project.id, item.id)}
+                        onClick={() => void handleApproveClick(item.id)}
                         className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -640,7 +728,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => onRejectExpense(project.id, item.id)}
+                        onClick={() => void handleRejectClick(item.id)}
                         className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
                       >
                         <XCircle className="w-3.5 h-3.5" />
@@ -728,8 +816,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             step={1}
                             value={item.vatPercent}
                             onChange={(e) =>
-                              onUpdateTaxRates(
-                                project.id,
+                              void handleTaxUpdate(
                                 item.id,
                                 Number(e.target.value),
                                 item.tncnPercent
@@ -752,8 +839,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             step={1}
                             value={item.tncnPercent}
                             onChange={(e) =>
-                              onUpdateTaxRates(
-                                project.id,
+                              void handleTaxUpdate(
                                 item.id,
                                 item.vatPercent,
                                 Number(e.target.value)
@@ -806,7 +892,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => onApproveExpense(project.id, item.id)}
+                              onClick={() => void handleApproveClick(item.id)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
                             >
                               <CheckCircle2 className="w-3 h-3" />
@@ -814,7 +900,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onRejectExpense(project.id, item.id)}
+                              onClick={() => void handleRejectClick(item.id)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-[11px] font-semibold cursor-pointer"
                             >
                               <XCircle className="w-3 h-3" />

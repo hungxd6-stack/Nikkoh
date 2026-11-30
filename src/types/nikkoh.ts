@@ -289,6 +289,7 @@ export interface AppNotification {
   message: string;
   type: 'info' | 'warning' | 'danger' | 'success';
   targetRoles: RoleId[];
+  targetUserIds?: string[];
   projectId?: string;
   createdAt: string;
   read: boolean;

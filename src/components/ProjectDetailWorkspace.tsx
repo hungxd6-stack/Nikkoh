@@ -53,11 +53,29 @@ interface ProjectDetailWorkspaceProps {
   onOpenStaffProfile: (staff: UserAccount) => void;
   onReplaceTeamRole: (projectId: string, role: 'PM' | 'SITE_SUPERVISOR', newUserId: string) => void;
   onCompleteProjectHandover: (projectId: string) => void;
-  onAddExpense: (projectId: string, item: ExpenseItem) => void;
-  onApproveExpense: (projectId: string, expenseId: string) => void;
-  onRejectExpense: (projectId: string, expenseId: string) => void;
-  onUpdateTaxRates: (projectId: string, expenseId: string, vat: number, tncn: number) => void;
-  onAddVariation: (projectId: string, variation: ContractVariation) => void;
+  onAddExpense: (
+    projectId: string,
+    item: ExpenseItem
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onApproveExpense: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onRejectExpense: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onUpdateTaxRates: (
+    projectId: string,
+    expenseId: string,
+    vat: number,
+    tncn: number
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onAddVariation: (
+    projectId: string,
+    variation: ContractVariation
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onRefreshProjectExpenses?: (projectId: string) => Promise<void> | void;
   onAddMaterial: (projectId: string, item: MaterialItem) => void;
   onUpdateMaterialStatus: (projectId: string, materialId: string, status: MaterialOrderStatus) => void;
   onAddSample: (projectId: string, sample: SampleItem) => void;
@@ -131,6 +149,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onApproveRequisition,
   onRejectRequisition,
   onUpdateProjectInfo,
+  onRefreshProjectExpenses,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showEditModal, setShowEditModal] = useState(false);
@@ -141,6 +160,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   useEffect(() => {
     setShowBonusPopup(shouldAutoShowBonusPopup(project, currentUser));
   }, [project.id, currentUser.id]);
+
+  useEffect(() => {
+    if (activeTab === 'expenses') {
+      void onRefreshProjectExpenses?.(project.id);
+    }
+  }, [activeTab, project.id]);
 
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageTeam = canManageProjectTeam(currentUser, project);

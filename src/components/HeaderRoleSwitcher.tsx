@@ -41,7 +41,12 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const activeUsers = users.filter((u) => u.status === 'ACTIVE');
 
-  const visibleNotifs = notifications.filter((n) => n.targetRoles.includes(currentUser.role));
+  const visibleNotifs = notifications.filter((n) => {
+    if (n.targetUserIds && n.targetUserIds.length > 0) {
+      return n.targetUserIds.includes(currentUser.id);
+    }
+    return n.targetRoles.includes(currentUser.role);
+  });
   const unreadCount = visibleNotifs.filter((n) => !n.read).length;
 
   return (
