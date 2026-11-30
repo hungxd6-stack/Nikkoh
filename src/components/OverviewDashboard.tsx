@@ -1,0 +1,333 @@
+import React from 'react';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+} from 'recharts';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  Clock,
+  TrendingUp,
+} from 'lucide-react';
+import { Project, UserAccount } from '../types/nikkoh';
+import { formatVND, getRoleLabel } from '../utils/formatters';
+import {
+  evaluateBudgetAlerts,
+  evaluateMaterialTiming,
+  evaluateScheduleVariance,
+  getEffectiveContractValue,
+  getTotalExpensesAfterTax,
+} from '../utils/calculations';
+import {
+  canViewProject,
+  canViewSensitiveFinancials,
+  getProjectTabStatus,
+} from '../utils/permissions';
+
+interface OverviewDashboardProps {
+  currentUser: UserAccount;
+  users: UserAccount[];
+  projects: Project[];
+  onOpenProject: (projectId: string) => void;
+  onNavigateTab: (menu: 'projects' | 'accounts' | 'quest') => void;
+}
+
+export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
+  currentUser,
+  users,
+  projects,
+  onOpenProject,
+  onNavigateTab,
+}) => {
+  const visibleProjects = projects.filter((p) => canViewProject(p, currentUser));
+  const pendingProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'PENDING');
+  const activeProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'ACTIVE');
+  const completedProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'COMPLETED');
+
+  const totalActiveContract = activeProjects.reduce((sum, p) => sum + getEffectiveContractValue(p), 0);
+  const totalActiveExpenses = activeProjects.reduce((sum, p) => sum + getTotalExpensesAfterTax(p), 0);
+  const pendingUserApprovals = users.filter((u) => u.status === 'PENDING_APPROVAL').length;
+
+  // Material & budget alerts across visible active projects
+  const advanceAlertProjects = activeProjects.filter(
+    (p) => evaluateBudgetAlerts(p).shouldTriggerAdvanceRequest
+  );
+  const lateMaterialsCount = activeProjects.reduce(
+    (acc, p) => acc + p.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk).length,
+    0
+  );
+
+  const chartData = visibleProjects
+    .filter((p) => getProjectTabStatus(p) !== 'PENDING')
+    .slice(0, 6)
+    .map((p) => {
+      const sched = evaluateScheduleVariance(p.scheduleTasks);
+      return {
+        name: p.code,
+        fullName: p.name,
+        contract: Math.round(getEffectiveContractValue(p) / 1_000_000),
+        expense: Math.round(getTotalExpensesAfterTax(p) / 1_000_000),
+        plannedPct: sched.avgPlannedProgress,
+        actualPct: sched.avgActualProgress,
+      };
+    });
+
+  const showFinancialAggregate = canViewSensitiveFinancials(currentUser) || currentUser.role === 'ACCOUNTANT' || currentUser.role === 'QS';
+
+  return (
+    <div className="space-y-6">
+      {/* Executive Welcome */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-amber-700">
+            {getRoleLabel(currentUser.role)} · Chế độ bảo mật Phương án A
+          </p>
+          <h1 className="text-2xl font-bold text-slate-900 mt-1">
+            Tổng quan điều hành thi công Nikkoh
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Hiển thị {visibleProjects.length} dự án thuộc phạm vi quyền hạn của {currentUser.name}.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {currentUser.role === 'SUPER_ADMIN' && pendingUserApprovals > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('accounts')}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+            >
+              <Clock className="w-4 h-4" />
+              <span>{pendingUserApprovals} tài khoản chờ duyệt</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigateTab('projects')}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+          >
+            <span>Danh sách dự án (3 Tab)</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* 4 KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Đang thực hiện</span>
+            <Building2 className="w-4 h-4 text-slate-400" />
+          </div>
+          <p className="text-2xl font-bold text-slate-900 font-mono-tabular mt-2">
+            {activeProjects.length} công trình
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            {pendingProjects.length} chờ nhận · {completedProjects.length} đã hoàn thành
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Tổng giá trị HĐ đang thi công</span>
+            <TrendingUp className="w-4 h-4 text-emerald-600" />
+          </div>
+          <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-2">
+            {showFinancialAggregate ? formatVND(totalActiveContract) : 'Phạm vi quản lý'}
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            {showFinancialAggregate
+              ? `Đã chi sau thuế: ${formatVND(totalActiveExpenses)}`
+              : 'Chi tiết tài chính hiển thị theo vai trò'}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Cảnh báo tạm ứng (67%–70%)</span>
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+          </div>
+          <p className="text-2xl font-bold text-amber-700 font-mono-tabular mt-2">
+            {advanceAlertProjects.length} dự án
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Cần lập hồ sơ đề nghị tạm ứng lần 2
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Vật tư cận/trễ hạn (≤ 3 ngày)</span>
+            <CheckCircle2 className="w-4 h-4 text-red-600" />
+          </div>
+          <p className="text-2xl font-bold text-red-600 font-mono-tabular mt-2">
+            {lateMaterialsCount} mã vật tư
+          </p>
+          <p className="text-xs text-slate-500 mt-1">
+            Theo dõi ngày đặt hàng + thời gian SX
+          </p>
+        </div>
+      </div>
+
+      {/* Charts Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white border border-slate-200 rounded-xl p-6">
+          <div className="mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Giá trị Hợp đồng &amp; Chi phí thực tế (Triệu VNĐ)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              So sánh theo các dự án đang thi công và đã hoàn thành thuộc quyền xem
+            </p>
+          </div>
+          {chartData.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-xs text-slate-400">
+              Chưa có dữ liệu dự án để hiển thị biểu đồ.
+            </div>
+          ) : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
+                  <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                  <Tooltip
+                    formatter={(val: unknown) => `${new Intl.NumberFormat('vi-VN').format(Number(val))} Tr ₫`}
+                    contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E2E8F0' }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="contract" name="Giá trị HĐ" fill="#0F172A" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="expense" name="Chi phí sau thuế" fill="#D97706" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-6">
+          <div className="mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Đối soát Tiến độ Kế hoạch vs Thực tế (%)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Tự động tổng hợp từ bảng đầu việc Gantt / MS Project
+            </p>
+          </div>
+          {chartData.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-xs text-slate-400">
+              Chưa có dữ liệu tiến độ để đối soát.
+            </div>
+          ) : (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#475569' }} />
+                  <Tooltip
+                    formatter={(val: unknown) => `${val}%`}
+                    contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E2E8F0' }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="plannedPct" name="% Kế hoạch" fill="#64748B" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="actualPct" name="% Thực tế" fill="#16A34A" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Active Projects Quick Access */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-900">
+            Công trình đang thi công cần theo dõi ({activeProjects.length})
+          </h3>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('quest')}
+            className="text-xs font-semibold text-amber-700 hover:text-amber-800 cursor-pointer"
+          >
+            Xem Bảng nhận nhiệm vụ ({pendingProjects.length})
+          </button>
+        </div>
+
+        {activeProjects.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">
+            Không có dự án đang thi công nào thuộc danh sách phụ trách của tài khoản này.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {activeProjects.map((p) => {
+              const budget = evaluateBudgetAlerts(p);
+              const sched = evaluateScheduleVariance(p.scheduleTasks);
+              const lateMats = p.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk).length;
+              return (
+                <div
+                  key={p.id}
+                  className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <span className="font-mono-tabular font-semibold text-slate-700">{p.code}</span>
+                      <span>·</span>
+                      <span>{p.client}</span>
+                      {p.isDirectPM && (
+                        <>
+                          <span>·</span>
+                          <span className="text-amber-700 font-semibold">Giao thẳng PM</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-sm font-bold text-slate-900 mt-0.5">{p.name}</p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-6 text-xs">
+                    <div>
+                      <p className="text-slate-400">Ngân sách đã dùng</p>
+                      <p
+                        className={`font-mono-tabular font-bold ${
+                          budget.shouldTriggerAdvanceRequest ? 'text-amber-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {budget.utilizationPercent}%
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-400">Tiến độ thực tế</p>
+                      <p className="font-mono-tabular font-bold text-slate-900">
+                        {sched.avgActualProgress}% / {sched.avgPlannedProgress}%
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-400">Vật tư cảnh báo</p>
+                      <p className={`font-mono-tabular font-bold ${lateMats > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                        {lateMats} mã
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(p.id)}
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white hover:border-slate-900 text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
+                    >
+                      Mở chi tiết
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

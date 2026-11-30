@@ -1,0 +1,6 @@
+{
+  "name": "Nikkoh - Quản Lý Thi Công Xây Dựng & Nội Thất",
+  "description": "Hệ thống quản trị toàn diện thi công xây dựng và nội thất Nikkoh: phân quyền 9 vai trò, quản lý dự án, chi phí thuế, vật tư trình mẫu A4 và tiến độ thi công.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

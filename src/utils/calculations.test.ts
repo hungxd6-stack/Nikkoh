@@ -1,0 +1,365 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyGanttDragDelta,
+  calculateBonusDistribution,
+  calculateExpenseAfterTax,
+  evaluateBudgetAlerts,
+  evaluateMaterialTiming,
+  evaluateSampleAlert,
+  getGanttTimelineDates,
+  getPersonalBonusForUser,
+  getTaskDurationDays,
+  isAutoSmallProject,
+  isExpenseApproved,
+  shouldAutoShowBonusPopup,
+} from './calculations';
+import { parseCsvSchedule, parseMsProjectXml } from './scheduleParser';
+import { MaterialItem, Project, SampleItem, UserAccount } from '../types/nikkoh';
+
+const baseProject: Project = {
+  id: 'p-test',
+  code: 'NK-TEST',
+  name: 'Showroom Nikkoh Test',
+  client: 'Tập đoàn Test',
+  location: 'TP.HCM',
+  startDate: '2026-10-01',
+  endDate: '2026-12-30',
+  contractValue: 2_000_000_000,
+  estimatedSubcontractorCost: 800_000_000,
+  suppliers: ['An Cường'],
+  estimatedMaterialCost: 400_000_000,
+  managementCost: 100_000_000,
+  diplomaticCost: 50_000_000,
+  expectedProfitMargin: 25,
+  bonusPoolRate: 12,
+  isDirectPM: false,
+  isAutoSmallProject: false,
+  directPMNote: '',
+  createdById: 'u-sa',
+  createdByRole: 'SUPER_ADMIN',
+  stage: 'IN_EXECUTION',
+  directorId: 'u-gd',
+  rejectedDirectorIds: [],
+  teamMemberIds: ['u-pm', 'u-gs'],
+  leadPmId: 'u-pm',
+  questSlots: [],
+  expenses: [],
+  contractVariations: [],
+  materials: [],
+  sampleHeader: {
+    docCode: 'TEST-SMP-001',
+    revision: 'Rev.01',
+    issueDate: '2026-11-01',
+    designer: 'Nikkoh Design',
+    drawingBasis: 'ID-01',
+    contactPerson: 'Nguyễn Văn A',
+  },
+  samples: [],
+  scheduleTasks: [],
+  handoverAccepted: false,
+};
+
+test('isAutoSmallProject detects contracts strictly below 1 billion VND', () => {
+  assert.equal(isAutoSmallProject(950_000_000), true);
+  assert.equal(isAutoSmallProject(1_000_000_000), false);
+  assert.equal(isAutoSmallProject(1_500_000_000), false);
+});
+
+test('calculateExpenseAfterTax computes VAT and TNCN accurately', () => {
+  const total = calculateExpenseAfterTax({
+    preTaxAmount: 100_000_000,
+    vatPercent: 8,
+    tncnPercent: 2,
+  });
+  assert.equal(total, 110_000_000);
+});
+
+test('evaluateBudgetAlerts triggers 67% advance warning and over-budget category detection', () => {
+  // Initial budget = 800 + 400 + 100 + 50 = 1,350,000,000
+  const proj: Project = {
+    ...baseProject,
+    expenses: [
+      {
+        id: 'e1',
+        category: 'Thầu phụ thi công',
+        description: 'Gói trần vách',
+        preTaxAmount: 850_000_000,
+        vatPercent: 8,
+        tncnPercent: 0,
+        enteredBy: 'GĐDA',
+        enteredByRole: 'PROJECT_DIRECTOR',
+        attachmentName: 'hd1.pdf',
+        date: '2026-11-10',
+      },
+    ],
+  };
+  const alerts = evaluateBudgetAlerts(proj);
+  // 850M * 1.08 = 918M -> 918 / 1350 = 68%
+  assert.equal(alerts.shouldTriggerAdvanceRequest, true);
+  assert.equal(alerts.isOverTotalBudget, false);
+  assert.deepEqual(alerts.overBudgetCategories, ['Thầu phụ thi công']);
+});
+
+test('evaluateMaterialTiming flags late and <= 3 days buffer deliveries', () => {
+  const matLate: MaterialItem = {
+    id: 'm1',
+    category: 'Gỗ – Laminate – Melamine – Chỉ nẹp',
+    code: 'LM-01',
+    colorCode: 'LK-402',
+    nameAndSpec: 'Laminate óc chó',
+    manufacturerAndDrawingCode: 'An Cường',
+    areaAndLocation: 'Quầy lễ tân',
+    drawingRefAndNotes: 'ID-04',
+    productionDays: 14,
+    orderDate: '2026-11-10',
+    requiredOnSiteDate: '2026-11-26', // arrives Nov 24 -> 2 days buffer <= 3
+    status: 'Đang sản xuất',
+  };
+  const res = evaluateMaterialTiming(matLate);
+  assert.equal(res.isLateOrAtRisk, true);
+  assert.equal(res.bufferDays, 2);
+
+  const matArrived: MaterialItem = { ...matLate, status: 'Đã tới công trường' };
+  assert.equal(evaluateMaterialTiming(matArrived).isLateOrAtRisk, false);
+});
+
+test('evaluateSampleAlert flags overdue and near-deadline unsubmitted samples', () => {
+  const overdueSample: SampleItem = {
+    id: 's1',
+    sampleCode: 'PT-01',
+    revision: 'Rev.01',
+    materialAndSpec: 'Sơn mờ Dulux',
+    locationAndDrawingRef: 'Sảnh chính',
+    submittedDate: '2026-11-10',
+    responseDueDate: '2026-11-20',
+    status: 'Đã trình - Chờ duyệt',
+    clientFeedback: '',
+    approverName: '',
+    approvedDate: '',
+  };
+  assert.equal(evaluateSampleAlert(overdueSample, '2026-11-25').alertLevel, 'danger');
+
+  const unsubmittedSoon: SampleItem = {
+    ...overdueSample,
+    submittedDate: '',
+    responseDueDate: '2026-11-28',
+    status: 'Chưa trình',
+  };
+  assert.equal(evaluateSampleAlert(unsubmittedSoon, '2026-11-25').alertLevel, 'warning');
+});
+
+test('calculateBonusDistribution switches between Standard (with GĐDA 35%) and Direct PM (40%) with >25% excess profit and penalties', () => {
+  const users: UserAccount[] = [
+    {
+      id: 'u-gd',
+      name: 'Trần Minh Khôi',
+      email: 'khoi@nikkoh.vn',
+      passwordHash: 'nk1$test$test',
+      role: 'PROJECT_DIRECTOR',
+      status: 'ACTIVE',
+      createdBy: 'u-sa',
+      createdAt: '2026-01-01',
+      phone: '0901',
+      salary: 45_000_000,
+      onTimeRate: 95,
+      qaScore: 94,
+      completedCount: 8,
+      specialty: 'Nội thất văn phòng',
+      personalTaxRate: 10,
+    },
+    {
+      id: 'u-pm',
+      name: 'Lê Hoàng Nam',
+      email: 'nam@nikkoh.vn',
+      passwordHash: 'nk1$test$test',
+      role: 'PM',
+      status: 'ACTIVE',
+      createdBy: 'u-gd',
+      createdAt: '2026-01-02',
+      phone: '0902',
+      salary: 28_000_000,
+      onTimeRate: 92,
+      qaScore: 91,
+      completedCount: 6,
+      specialty: 'Fit-out',
+      personalTaxRate: 10,
+    },
+    {
+      id: 'u-gs',
+      name: 'Đặng Tuấn Kiệt',
+      email: 'kiet@nikkoh.vn',
+      passwordHash: 'nk1$test$test',
+      role: 'SITE_SUPERVISOR',
+      status: 'ACTIVE',
+      createdBy: 'u-gd',
+      createdAt: '2026-01-03',
+      phone: '0903',
+      salary: 18_000_000,
+      onTimeRate: 90,
+      qaScore: 90,
+      completedCount: 4,
+      specialty: 'Hoàn thiện',
+      personalTaxRate: 10,
+    },
+  ];
+
+  // Contract 2B, Initial Budget = 1.35B -> Projected Net Profit = 650M (32.5% > 25% standard 500M)
+  // Base pool = 500M * 12% = 60M; Excess profit = 150M -> 30% to team = 45M; Total pool = 105M
+  const stdBonus = calculateBonusDistribution(baseProject, users);
+  assert.equal(stdBonus.rows[0].sharePercentOfPool, 35);
+  assert.equal(stdBonus.isExceedingStandard, true);
+  assert.equal(stdBonus.baseTeamBonusPool, 60_000_000);
+  assert.equal(stdBonus.excessTeamBonusPool, 45_000_000);
+  assert.equal(stdBonus.bonusPoolAmount, 105_000_000);
+
+  const gdPersonal = getPersonalBonusForUser(stdBonus, baseProject, users[0]);
+  // 35% of 60M = 21M base; 35% of 45M = 15.75M excess; total = 36.75M; 10% TNCN = 3.675M -> 33.075M
+  assert.equal(gdPersonal.baseBonus, 21_000_000);
+  assert.equal(gdPersonal.excessBonus, 15_750_000);
+  assert.equal(gdPersonal.netBonus, 33_075_000);
+
+  // Direct PM mode + 5 days late + 20M over-budget + 15 days (0.5 month) late settlement
+  const directPenalizedProj: Project = {
+    ...baseProject,
+    isDirectPM: true,
+    directorId: null,
+    stage: 'COMPLETED',
+    handoverAccepted: true,
+    endDate: '2026-12-20',
+    completedDate: '2026-12-25', // 5 days late -> 5 * 0.001 * 2B = 10,000,000 penalty (PM 60% = 6M, GS 40% = 4M)
+    settlementDueDays: 30, // due 2027-01-24
+    settlementCompletedDate: '2027-02-08', // 15 days late = 0.5 month -> 0.5 * 0.01 * netProfit
+    expenses: [
+      {
+        id: 'e-over',
+        category: 'Thầu phụ thi công',
+        description: 'Chi phí quyết toán vượt dự toán 20M',
+        preTaxAmount: 1_370_000_000, // initial budget is 1,350,000,000 -> over by 20,000,000 (PM bears 100%)
+        vatPercent: 0,
+        tncnPercent: 0,
+        enteredBy: 'PM',
+        enteredByRole: 'PM',
+        attachmentName: 'qt.pdf',
+        date: '2026-12-25',
+      },
+    ],
+  };
+
+  const directBonus = calculateBonusDistribution(directPenalizedProj, users);
+  assert.equal(directBonus.rows[0].sharePercentOfPool, 40);
+  assert.equal(directBonus.scheduleDelayDays, 5);
+  assert.equal(directBonus.totalSchedulePenalty, 10_000_000);
+  assert.equal(directBonus.totalBudgetPenalty, 20_000_000);
+  assert.equal(directBonus.settlementDelayMonths, 0.5);
+
+  const pmPersonal = getPersonalBonusForUser(directBonus, directPenalizedProj, users[1]);
+  assert.equal(pmPersonal.schedulePenalty, 6_000_000);
+  assert.equal(pmPersonal.budgetPenalty, 20_000_000);
+  assert.equal(shouldAutoShowBonusPopup(directPenalizedProj, users[1]), true);
+});
+
+test('scheduleParser parses CSV and MS Project XML into tasks', () => {
+  const csv = `WBS,Tên công việc,Bắt đầu,Kết thúc,Kế hoạch,Thực tế,Phụ trách
+1.1,Phá dỡ mặt bằng,2026-11-01,2026-11-05,100,100,Giám sát
+1.2,Thi công vách thạch cao,2026-11-06,2026-11-15,80,60,Giám sát`;
+  const csvTasks = parseCsvSchedule(csv);
+  assert.equal(csvTasks.length, 2);
+  assert.equal(csvTasks[1].actualProgress, 60);
+
+  const xml = `<Project><Tasks>
+    <Task><Summary>1</Summary><Name>Root</Name></Task>
+    <Task><WBS>2.1</WBS><Name>Lắp đặt tủ gỗ</Name><Start>2026-11-10T08:00:00</Start><Finish>2026-11-20T17:00:00</Finish><PercentComplete>50</PercentComplete><PlannedPercent>75</PlannedPercent></Task>
+  </Tasks></Project>`;
+  const xmlTasks = parseMsProjectXml(xml);
+  assert.equal(xmlTasks.length, 1);
+  assert.equal(xmlTasks[0].name, 'Lắp đặt tủ gỗ');
+  assert.equal(xmlTasks[0].actualProgress, 50);
+});
+
+test('applyGanttDragDelta moves and resizes task dates with 1-day minimum clamping', () => {
+  const moved = applyGanttDragDelta('2026-11-10', '2026-11-14', 'move', 3);
+  assert.equal(moved.plannedStart, '2026-11-13');
+  assert.equal(moved.plannedEnd, '2026-11-17');
+  assert.equal(getTaskDurationDays(moved.plannedStart, moved.plannedEnd), 5);
+
+  const shrunkStart = applyGanttDragDelta('2026-11-10', '2026-11-14', 'resize-start', 10);
+  assert.equal(shrunkStart.plannedStart, '2026-11-14');
+  assert.equal(shrunkStart.plannedEnd, '2026-11-14');
+
+  const shrunkEnd = applyGanttDragDelta('2026-11-10', '2026-11-14', 'resize-end', -10);
+  assert.equal(shrunkEnd.plannedStart, '2026-11-10');
+  assert.equal(shrunkEnd.plannedEnd, '2026-11-10');
+
+  const timeline = getGanttTimelineDates(
+    [{
+      id: 't',
+      wbs: '1',
+      name: 'Test',
+      plannedStart: '2026-11-10',
+      plannedEnd: '2026-11-12',
+      plannedProgress: 50,
+      actualProgress: 50,
+      assigneeRole: 'PM',
+    }],
+    '2026-11-01',
+    '2026-11-30'
+  );
+  assert.equal(timeline.timelineStart, '2026-11-08');
+  assert.equal(timeline.dates.length, 8);
+});
+
+test('isExpenseApproved excludes pending and rejected expenses from budget alerts and bonus cashflow', () => {
+  assert.equal(isExpenseApproved({ approvalStatus: undefined }), true);
+  assert.equal(isExpenseApproved({ approvalStatus: 'Đã duyệt' }), true);
+  assert.equal(isExpenseApproved({ approvalStatus: 'Chờ duyệt' }), false);
+  assert.equal(isExpenseApproved({ approvalStatus: 'Từ chối' }), false);
+
+  const projWithPending: Project = {
+    ...baseProject,
+    expenses: [
+      {
+        id: 'e-pending',
+        category: 'Thầu phụ thi công',
+        description: 'Đề xuất chi phí chờ duyệt',
+        preTaxAmount: 1_500_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Chờ duyệt',
+        enteredBy: 'Giám sát',
+        enteredByRole: 'SITE_SUPERVISOR',
+        attachmentName: 'dexuat.pdf',
+        date: '2026-11-15',
+      },
+      {
+        id: 'e-rejected',
+        category: 'Vật tư hoàn thiện',
+        description: 'Khoản chi bị từ chối',
+        preTaxAmount: 500_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Từ chối',
+        enteredBy: 'Giám sát',
+        enteredByRole: 'SITE_SUPERVISOR',
+        attachmentName: 'tuchoi.pdf',
+        date: '2026-11-16',
+      },
+    ],
+  };
+
+  const alertsPending = evaluateBudgetAlerts(projWithPending);
+  assert.equal(alertsPending.actualTotal, 0);
+  assert.equal(alertsPending.isOverTotalBudget, false);
+
+  const projApproved: Project = {
+    ...projWithPending,
+    expenses: [
+      { ...projWithPending.expenses[0], approvalStatus: 'Đã duyệt' },
+      projWithPending.expenses[1],
+    ],
+  };
+  const alertsApproved = evaluateBudgetAlerts(projApproved);
+  assert.equal(alertsApproved.actualTotal, 1_500_000_000);
+  assert.equal(alertsApproved.isOverTotalBudget, true);
+});
+

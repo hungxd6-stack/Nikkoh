@@ -1,0 +1,332 @@
+export type RoleId =
+  | 'SUPER_ADMIN'
+  | 'PROJECT_DIRECTOR'
+  | 'PM'
+  | 'SITE_SUPERVISOR'
+  | 'ACCOUNTANT'
+  | 'ADMIN'
+  | 'PURCHASING'
+  | 'QS'
+  | 'DESIGN_MARKETING';
+
+export type AccountStatus = 'ACTIVE' | 'PENDING_APPROVAL' | 'REJECTED' | 'ARCHIVED';
+
+export type NhanSuTrangThaiVN =
+  | 'Đã kích hoạt'
+  | 'Chờ Giám đốc phê duyệt'
+  | 'Từ chối'
+  | 'Đã nghỉ việc';
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  isFirstLogin?: boolean;
+  position?: string; // Chức vụ cụ thể
+  role: RoleId;
+  subRoleLabel?: string;
+  status: AccountStatus;
+  archivedAt?: string;
+  archivedReason?: string;
+  createdBy: string;
+  createdAt: string;
+  phone: string;
+  salary: number;
+  onTimeRate: number;
+  qaScore: number;
+  completedCount: number;
+  specialty: string;
+  personalTaxRate?: number;
+}
+
+export type ProjectTabStatus = 'PENDING' | 'ACTIVE' | 'COMPLETED';
+
+export type ProjectWorkflowStage =
+  | 'WAITING_DIRECTOR_APPROVAL'
+  | 'WAITING_DIRECTOR_CLAIM'
+  | 'OPEN_QUEST_BOARD'
+  | 'IN_EXECUTION'
+  | 'COMPLETED';
+
+export type MaterialCategory =
+  | 'Sơn'
+  | 'Gỗ – Laminate – Melamine – Chỉ nẹp'
+  | 'Gạch – Đá'
+  | 'Bọc nệm'
+  | 'Thiết bị/Phụ kiện';
+
+export type MaterialOrderStatus =
+  | 'Chưa đặt hàng'
+  | 'Đang sản xuất'
+  | 'Đang vận chuyển'
+  | 'Đã tới công trường';
+
+export interface MaterialItem {
+  id: string;
+  category: MaterialCategory;
+  code: string;
+  colorCode: string;
+  swatchColor?: string;
+  photoUrl?: string;
+  nameAndSpec: string;
+  manufacturerAndDrawingCode: string;
+  areaAndLocation: string;
+  drawingRefAndNotes: string;
+  productionDays: number;
+  orderDate: string;
+  requiredOnSiteDate: string;
+  status: MaterialOrderStatus;
+}
+
+export type SampleApprovalStatus =
+  | 'Chưa trình'
+  | 'Đã trình - Chờ duyệt'
+  | 'Đã duyệt - Approved'
+  | 'Yêu cầu trình lại - Revise & Resubmit';
+
+export interface SampleHeaderInfo {
+  docCode: string;
+  revision: string;
+  issueDate: string;
+  designer: string;
+  drawingBasis: string;
+  contactPerson: string;
+}
+
+export interface SampleItem {
+  id: string;
+  photoUrl?: string;
+  swatchColor?: string;
+  sampleCode: string;
+  revision: string;
+  materialAndSpec: string;
+  locationAndDrawingRef: string;
+  submittedDate: string;
+  responseDueDate: string;
+  status: SampleApprovalStatus;
+  clientFeedback: string;
+  approverName: string;
+  approvedDate: string;
+}
+
+export type ExpenseCategory =
+  | 'Thầu phụ thi công'
+  | 'Vật tư hoàn thiện'
+  | 'Nhân công công trường'
+  | 'Chi phí quản lý'
+  | 'Chi phí ngoại giao'
+  | 'Phát sinh thầu phụ'
+  | 'Chi phí khác';
+
+export type ExpenseApprovalStatus = 'Chờ duyệt' | 'Đã duyệt' | 'Từ chối';
+
+export interface ExpenseItem {
+  id: string;
+  category: ExpenseCategory;
+  description: string;
+  preTaxAmount: number;
+  vatPercent: number;
+  tncnPercent: number;
+  approvalStatus?: ExpenseApprovalStatus; // 'Đã duyệt' counts toward real-time budget & bonus
+  enteredBy: string;
+  enteredByRole: RoleId;
+  attachmentName: string;
+  attachmentUrl?: string;
+  date: string;
+  isVariation?: boolean;
+}
+
+export interface ContractVariation {
+  id: string;
+  title: string;
+  amount: number;
+  createdAt: string;
+  createdBy: string;
+  note: string;
+}
+
+export interface ScheduleTask {
+  id: string;
+  wbs: string;
+  name: string;
+  plannedStart: string;
+  plannedEnd: string;
+  actualStart?: string;
+  actualEnd?: string;
+  plannedProgress: number;
+  actualProgress: number;
+  assigneeRole: string;
+}
+
+export interface DailyProgressReport {
+  id: string;
+  date: string;
+  reporterName: string;
+  reporterRole: RoleId;
+  summary: string;
+  photoUrls: string[];
+}
+
+export type WarrantyStatus = 'Đang xử lý' | 'Đã khắc phục';
+
+export interface WarrantyIncident {
+  id: string;
+  title: string;
+  description: string;
+  severity: 'Nhẹ' | 'Trung bình' | 'Nghiêm trọng';
+  status: WarrantyStatus;
+  reportedByName: string;
+  reportedAt: string;
+  resolvedAt?: string;
+  photoUrls: string[];
+}
+
+export type AcceptanceType = 'NGHIEM_THU_VAT_TU' | 'NGHIEM_THU_HANG_MUC';
+export type AcceptanceStatus = 'Chờ nghiệm thu' | 'Đạt' | 'Yêu cầu sửa chữa';
+
+export interface AcceptanceChecklistItem {
+  id: string;
+  label: string;
+  passed: boolean;
+  note?: string;
+}
+
+export interface AcceptanceRecord {
+  id: string;
+  projectId: string;
+  type: AcceptanceType;
+  category: string; // Material lot OR 1 of 7 construction categories
+  title: string;
+  status: AcceptanceStatus;
+  checklist: AcceptanceChecklistItem[];
+  fixDeadline?: string; // han_chinh_sua YYYY-MM-DD
+  photoUrls: string[]; // hinh_anh_urls stored in nikkoh_files
+  createdById: string;
+  createdByName: string;
+  approvedByName?: string;
+  date: string;
+  note: string;
+}
+
+export interface QuestRoleSlot {
+  role: RoleId;
+  requiredCount: number;
+  claimedUserIds: string[];
+  openedAt: string;
+}
+
+export interface Project {
+  id: string;
+  code: string;
+  name: string;
+  client: string;
+  location: string;
+  startDate: string;
+  endDate: string;
+  expectedCompletionDate?: string;
+  completedDate?: string;
+  settlementDueDays?: number;
+  settlementCompletedDate?: string;
+  contractValue: number;
+  estimatedSubcontractorCost: number;
+  suppliers: string[];
+  estimatedMaterialCost: number;
+  managementCost: number;
+  diplomaticCost: number;
+  expectedProfitMargin: number;
+  bonusPoolRate: number;
+
+  // Direct PM routing (khong_can_gdda)
+  isDirectPM: boolean;
+  isAutoSmallProject: boolean;
+  directPMNote: string;
+
+  // Ownership & Stage
+  createdById: string;
+  createdByRole: RoleId;
+  stage: ProjectWorkflowStage;
+  directorId: string | null;
+  directorClaimDeadline?: string;
+  rejectedDirectorIds: string[];
+
+  // Team & Quest Board
+  teamMemberIds: string[];
+  leadPmId: string | null;
+  questSlots: QuestRoleSlot[];
+
+  // Project Modules Data
+  expenses: ExpenseItem[];
+  contractVariations: ContractVariation[];
+  materials: MaterialItem[];
+  sampleHeader: SampleHeaderInfo;
+  samples: SampleItem[];
+  scheduleTasks: ScheduleTask[];
+  dailyReports?: DailyProgressReport[];
+  warrantyIncidents?: WarrantyIncident[];
+  handoverAccepted: boolean;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  type: 'info' | 'warning' | 'danger' | 'success';
+  targetRoles: RoleId[];
+  projectId?: string;
+  createdAt: string;
+  read: boolean;
+}
+
+export type WarehouseCategory =
+  | 'Gỗ & Ván công nghiệp'
+  | 'Sơn & Hóa chất'
+  | 'Gạch & Đá hoàn thiện'
+  | 'Phụ kiện & Kim khí'
+  | 'Thiết bị điện & Chiếu sáng'
+  | 'Vật tư MEP & Thạch cao';
+
+export type WarehouseApprovalStatus = 'Đã duyệt' | 'Chờ Giám đốc phê duyệt';
+
+export interface WarehouseItem {
+  id: string;
+  sku: string;
+  name: string;
+  category: WarehouseCategory;
+  unit: string;
+  stockQuantity: number;
+  minStockThreshold: number;
+  unitPrice: number;
+  warehouseLocation: string;
+  supplier: string;
+  approvalStatus?: WarehouseApprovalStatus;
+  proposedBy?: string;
+  pendingAddQuantity?: number;
+  pendingUnitPrice?: number;
+  lastUpdated: string;
+}
+
+export type RequisitionStatus = 'Chờ duyệt xuất kho' | 'Đã duyệt xuất kho' | 'Từ chối';
+
+export interface MaterialRequisition {
+  id: string;
+  code: string;
+  projectId: string;
+  warehouseItemId: string;
+  itemSku: string;
+  itemName: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  neededAtSiteTime: string; // thoi_gian_can_tai_cong_truong
+  purposeAndArea: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedByRole: RoleId;
+  requestedAt: string;
+  status: RequisitionStatus;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectReason?: string;
+}

@@ -1,0 +1,932 @@
+import {
+  AcceptanceChecklistItem,
+  AcceptanceRecord,
+  AcceptanceStatus,
+  AcceptanceType,
+  AppNotification,
+  ContractVariation,
+  DailyProgressReport,
+  ExpenseApprovalStatus,
+  ExpenseCategory,
+  ExpenseItem,
+  MaterialItem,
+  MaterialRequisition,
+  Project,
+  ProjectWorkflowStage,
+  QuestRoleSlot,
+  RequisitionStatus,
+  RoleId,
+  SampleHeaderInfo,
+  SampleItem,
+  ScheduleTask,
+  UserAccount,
+  WarehouseApprovalStatus,
+  WarehouseCategory,
+  WarehouseItem,
+  WarrantyIncident,
+} from '../types/nikkoh';
+import {
+  createSeedNotifications,
+  createSeedProjects,
+  createSeedRequisitions,
+  createSeedUsers,
+  createSeedWarehouseItems,
+} from '../data/seedData';
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import {
+  authenticateUser,
+  AuthResult,
+  mapAccountStatusToVN,
+  mapVNToAccountStatus,
+  normalizeIdentifier,
+  normalizePhone,
+} from '../utils/accounts';
+import { hashPassword, verifyPassword } from '../utils/authCrypto';
+
+export interface NikkohAppState {
+  users: UserAccount[];
+  projects: Project[];
+  acceptanceRecords: AcceptanceRecord[];
+  notifications: AppNotification[];
+  warehouseItems: WarehouseItem[];
+  materialRequisitions: MaterialRequisition[];
+  companyLogoUrl?: string;
+}
+
+export function createProductionSeedState(): NikkohAppState {
+  return {
+    users: createSeedUsers(),
+    projects: createSeedProjects(),
+    acceptanceRecords: [],
+    notifications: createSeedNotifications(),
+    warehouseItems: createSeedWarehouseItems().map((item) => ({
+      ...item,
+      approvalStatus: item.approvalStatus ?? 'Đã duyệt',
+    })),
+    materialRequisitions: createSeedRequisitions(),
+    companyLogoUrl: undefined,
+  };
+}
+
+export const SUPABASE_TABLES = {
+  nhanSu: 'nhan_su',
+  duAn: 'du_an',
+  chiPhi: 'chi_phi',
+  nghiemThu: 'nghiem_thu',
+  khoVatTu: 'kho_vat_tu',
+  yeuCauXuatKho: 'yeu_cau_xuat_kho',
+} as const;
+
+// ============================================================================
+// ROW MAPPERS (Snake_case PostgreSQL <-> CamelCase TypeScript)
+// ============================================================================
+
+interface NhanSuRow {
+  id: string;
+  ho_ten: string;
+  email: string;
+  so_dien_thoai: string;
+  mat_khau: string;
+  doi_mat_khau_lan_dau: boolean;
+  vai_tro: string;
+  bo_phan_chuyen_mon?: string | null;
+  chuc_vu?: string | null;
+  trang_thai: string;
+  ngay_nghi_viec?: string | null;
+  ly_do_nghi_viec?: string | null;
+  muc_luong: number;
+  ty_le_thue_tncn: number;
+  chuyen_mon: string;
+  ty_le_dung_han: number;
+  diem_qa: number;
+  so_du_an_hoan_thanh: number;
+  nguoi_tao: string;
+  ngay_tao: string;
+}
+
+export function toNhanSuRow(u: UserAccount): NhanSuRow {
+  return {
+    id: u.id,
+    ho_ten: u.name,
+    email: u.email.trim().toLowerCase(),
+    so_dien_thoai: u.phone,
+    mat_khau: u.passwordHash,
+    doi_mat_khau_lan_dau: Boolean(u.isFirstLogin),
+    vai_tro: u.role,
+    bo_phan_chuyen_mon: u.subRoleLabel ?? null,
+    chuc_vu: u.position ?? null,
+    trang_thai: mapAccountStatusToVN(u.status),
+    ngay_nghi_viec: u.archivedAt ?? null,
+    ly_do_nghi_viec: u.archivedReason ?? null,
+    muc_luong: Number(u.salary) || 0,
+    ty_le_thue_tncn: Number(u.personalTaxRate ?? 10),
+    chuyen_mon: u.specialty,
+    ty_le_dung_han: Number(u.onTimeRate ?? 100),
+    diem_qa: Number(u.qaScore ?? 100),
+    so_du_an_hoan_thanh: Number(u.completedCount ?? 0),
+    nguoi_tao: u.createdBy,
+    ngay_tao: u.createdAt,
+  };
+}
+
+export function fromNhanSuRow(r: NhanSuRow): UserAccount {
+  return {
+    id: r.id,
+    name: r.ho_ten,
+    email: r.email,
+    phone: r.so_dien_thoai ?? '',
+    passwordHash: r.mat_khau,
+    isFirstLogin: Boolean(r.doi_mat_khau_lan_dau),
+    role: r.vai_tro as RoleId,
+    subRoleLabel: r.bo_phan_chuyen_mon ?? undefined,
+    position: r.chuc_vu ?? undefined,
+    status: mapVNToAccountStatus(r.trang_thai),
+    archivedAt: r.ngay_nghi_viec ?? undefined,
+    archivedReason: r.ly_do_nghi_viec ?? undefined,
+    salary: Number(r.muc_luong) || 0,
+    personalTaxRate: Number(r.ty_le_thue_tncn ?? 10),
+    specialty: r.chuyen_mon ?? '',
+    onTimeRate: Number(r.ty_le_dung_han ?? 100),
+    qaScore: Number(r.diem_qa ?? 100),
+    completedCount: Number(r.so_du_an_hoan_thanh ?? 0),
+    createdBy: r.nguoi_tao ?? 'SYSTEM',
+    createdAt: r.ngay_tao ?? new Date().toISOString().slice(0, 10),
+  };
+}
+
+interface DuAnRow {
+  id: string;
+  ma_du_an: string;
+  ten_du_an: string;
+  chu_dau_tu: string;
+  dia_diem: string;
+  ngay_bat_dau: string;
+  ngay_ket_thuc: string;
+  ngay_du_kien_hoan_thanh?: string | null;
+  ngay_hoan_thanh?: string | null;
+  han_quyet_toan_ngay: number;
+  ngay_quyet_toan_thuc_te?: string | null;
+  gia_tri_hop_dong: number;
+  du_toan_thau_phu: number;
+  du_toan_vat_tu: number;
+  chi_phi_quan_ly: number;
+  chi_phi_ngoai_giao: number;
+  ty_le_loi_nhuan_du_kien: number;
+  ty_le_quy_thuong: number;
+  nha_cung_cap: string[];
+  khong_can_gdda: boolean;
+  du_an_nho_tu_dong: boolean;
+  ghi_chu_giao_thang_pm: string;
+  nguoi_tao_id: string;
+  vai_tro_nguoi_tao: string;
+  giai_doan: string;
+  gdda_id?: string | null;
+  han_nhan_viec_gdda?: string | null;
+  gdda_tu_choi: string[];
+  team_thanh_vien: string[];
+  lead_pm_id?: string | null;
+  quest_slots: QuestRoleSlot[];
+  vat_tu_hoan_thien: MaterialItem[];
+  sample_header: SampleHeaderInfo;
+  trinh_duyet_mau: SampleItem[];
+  tien_do_chi_tiet: ScheduleTask[];
+  bao_cao_ngay?: DailyProgressReport[];
+  su_co_bao_hanh?: WarrantyIncident[];
+  da_nghiem_thu_ban_giao: boolean;
+}
+
+function toDuAnRow(p: Project): DuAnRow {
+  return {
+    id: p.id,
+    ma_du_an: p.code,
+    ten_du_an: p.name,
+    chu_dau_tu: p.client,
+    dia_diem: p.location,
+    ngay_bat_dau: p.startDate,
+    ngay_ket_thuc: p.endDate,
+    ngay_du_kien_hoan_thanh: p.expectedCompletionDate ?? null,
+    ngay_hoan_thanh: p.completedDate ?? null,
+    han_quyet_toan_ngay: Number(p.settlementDueDays ?? 30),
+    ngay_quyet_toan_thuc_te: p.settlementCompletedDate ?? null,
+    gia_tri_hop_dong: Number(p.contractValue) || 0,
+    du_toan_thau_phu: Number(p.estimatedSubcontractorCost) || 0,
+    du_toan_vat_tu: Number(p.estimatedMaterialCost) || 0,
+    chi_phi_quan_ly: Number(p.managementCost) || 0,
+    chi_phi_ngoai_giao: Number(p.diplomaticCost) || 0,
+    ty_le_loi_nhuan_du_kien: Number(p.expectedProfitMargin) || 0,
+    ty_le_quy_thuong: Number(p.bonusPoolRate) || 12,
+    nha_cung_cap: p.suppliers ?? [],
+    khong_can_gdda: Boolean(p.isDirectPM),
+    du_an_nho_tu_dong: Boolean(p.isAutoSmallProject),
+    ghi_chu_giao_thang_pm: p.directPMNote ?? '',
+    nguoi_tao_id: p.createdById,
+    vai_tro_nguoi_tao: p.createdByRole,
+    giai_doan: p.stage,
+    gdda_id: p.directorId ?? null,
+    han_nhan_viec_gdda: p.directorClaimDeadline ?? null,
+    gdda_tu_choi: p.rejectedDirectorIds ?? [],
+    team_thanh_vien: p.teamMemberIds ?? [],
+    lead_pm_id: p.leadPmId ?? null,
+    quest_slots: p.questSlots ?? [],
+    vat_tu_hoan_thien: p.materials ?? [],
+    sample_header: p.sampleHeader,
+    trinh_duyet_mau: p.samples ?? [],
+    tien_do_chi_tiet: p.scheduleTasks ?? [],
+    bao_cao_ngay: p.dailyReports ?? [],
+    su_co_bao_hanh: p.warrantyIncidents ?? [],
+    da_nghiem_thu_ban_giao: Boolean(p.handoverAccepted),
+  };
+}
+
+function fromDuAnRow(
+  r: DuAnRow,
+  expenses: ExpenseItem[],
+  contractVariations: ContractVariation[]
+): Project {
+  return {
+    id: r.id,
+    code: r.ma_du_an,
+    name: r.ten_du_an,
+    client: r.chu_dau_tu,
+    location: r.dia_diem ?? '',
+    startDate: r.ngay_bat_dau,
+    endDate: r.ngay_ket_thuc,
+    expectedCompletionDate: r.ngay_du_kien_hoan_thanh ?? undefined,
+    completedDate: r.ngay_hoan_thanh ?? undefined,
+    settlementDueDays: Number(r.han_quyet_toan_ngay ?? 30),
+    settlementCompletedDate: r.ngay_quyet_toan_thuc_te ?? undefined,
+    contractValue: Number(r.gia_tri_hop_dong) || 0,
+    estimatedSubcontractorCost: Number(r.du_toan_thau_phu) || 0,
+    estimatedMaterialCost: Number(r.du_toan_vat_tu) || 0,
+    managementCost: Number(r.chi_phi_quan_ly) || 0,
+    diplomaticCost: Number(r.chi_phi_ngoai_giao) || 0,
+    expectedProfitMargin: Number(r.ty_le_loi_nhuan_du_kien) || 25,
+    bonusPoolRate: Number(r.ty_le_quy_thuong) || 12,
+    suppliers: Array.isArray(r.nha_cung_cap) ? r.nha_cung_cap : [],
+    isDirectPM: Boolean(r.khong_can_gdda),
+    isAutoSmallProject: Boolean(r.du_an_nho_tu_dong),
+    directPMNote: r.ghi_chu_giao_thang_pm ?? '',
+    createdById: r.nguoi_tao_id,
+    createdByRole: r.vai_tro_nguoi_tao as RoleId,
+    stage: r.giai_doan as ProjectWorkflowStage,
+    directorId: r.gdda_id ?? null,
+    directorClaimDeadline: r.han_nhan_viec_gdda ?? undefined,
+    rejectedDirectorIds: Array.isArray(r.gdda_tu_choi) ? r.gdda_tu_choi : [],
+    teamMemberIds: Array.isArray(r.team_thanh_vien) ? r.team_thanh_vien : [],
+    leadPmId: r.lead_pm_id ?? null,
+    questSlots: Array.isArray(r.quest_slots) ? r.quest_slots : [],
+    materials: Array.isArray(r.vat_tu_hoan_thien) ? r.vat_tu_hoan_thien : [],
+    sampleHeader: r.sample_header,
+    samples: Array.isArray(r.trinh_duyet_mau) ? r.trinh_duyet_mau : [],
+    scheduleTasks: Array.isArray(r.tien_do_chi_tiet) ? r.tien_do_chi_tiet : [],
+    dailyReports: Array.isArray(r.bao_cao_ngay) ? r.bao_cao_ngay : [],
+    warrantyIncidents: Array.isArray(r.su_co_bao_hanh) ? r.su_co_bao_hanh : [],
+    handoverAccepted: Boolean(r.da_nghiem_thu_ban_giao),
+    expenses,
+    contractVariations,
+  };
+}
+
+interface ChiPhiRow {
+  id: string;
+  du_an_id: string;
+  loai_ban_ghi: 'CHI_PHI' | 'PHAT_SINH_CDT';
+  hang_muc: string;
+  dien_giai: string;
+  so_tien_truoc_thue: number;
+  thue_vat: number;
+  thue_tncn: number;
+  trang_thai_duyet: ExpenseApprovalStatus;
+  nguoi_nhap: string;
+  vai_tro_nguoi_nhap: string;
+  chung_tu_ten: string;
+  chung_tu_url?: string | null;
+  ngay_chi: string;
+  la_phat_sinh: boolean;
+  ghi_chu: string;
+}
+
+function toChiPhiRowFromExpense(projectId: string, e: ExpenseItem): ChiPhiRow {
+  return {
+    id: e.id,
+    du_an_id: projectId,
+    loai_ban_ghi: 'CHI_PHI',
+    hang_muc: e.category,
+    dien_giai: e.description,
+    so_tien_truoc_thue: Number(e.preTaxAmount) || 0,
+    thue_vat: Number(e.vatPercent) || 0,
+    thue_tncn: Number(e.tncnPercent) || 0,
+    trang_thai_duyet: e.approvalStatus ?? 'Đã duyệt',
+    nguoi_nhap: e.enteredBy,
+    vai_tro_nguoi_nhap: e.enteredByRole,
+    chung_tu_ten: e.attachmentName,
+    chung_tu_url: e.attachmentUrl ?? null,
+    ngay_chi: e.date,
+    la_phat_sinh: Boolean(e.isVariation),
+    ghi_chu: '',
+  };
+}
+
+function toChiPhiRowFromVariation(projectId: string, v: ContractVariation): ChiPhiRow {
+  return {
+    id: v.id,
+    du_an_id: projectId,
+    loai_ban_ghi: 'PHAT_SINH_CDT',
+    hang_muc: 'Phát sinh hợp đồng CĐT',
+    dien_giai: v.title,
+    so_tien_truoc_thue: Number(v.amount) || 0,
+    thue_vat: 0,
+    thue_tncn: 0,
+    trang_thai_duyet: 'Đã duyệt',
+    nguoi_nhap: v.createdBy,
+    vai_tro_nguoi_nhap: 'SUPER_ADMIN',
+    chung_tu_ten: 'PhuLuc_HopDong_CDT.pdf',
+    chung_tu_url: null,
+    ngay_chi: v.createdAt,
+    la_phat_sinh: true,
+    ghi_chu: v.note ?? '',
+  };
+}
+
+interface NghiemThuRow {
+  id: string;
+  du_an_id: string;
+  loai_nghiem_thu: AcceptanceType;
+  hang_muc: string;
+  tieu_de: string;
+  trang_thai: AcceptanceStatus;
+  checklist: AcceptanceChecklistItem[];
+  han_chinh_sua?: string | null;
+  hinh_anh_urls: string[];
+  nguoi_tao_id: string;
+  nguoi_tao_ten: string;
+  nguoi_duyet_ten?: string | null;
+  ngay_nghiem_thu: string;
+  ghi_chu: string;
+}
+
+function toNghiemThuRow(rec: AcceptanceRecord): NghiemThuRow {
+  return {
+    id: rec.id,
+    du_an_id: rec.projectId,
+    loai_nghiem_thu: rec.type,
+    hang_muc: rec.category,
+    tieu_de: rec.title,
+    trang_thai: rec.status,
+    checklist: rec.checklist ?? [],
+    han_chinh_sua: rec.fixDeadline ?? null,
+    hinh_anh_urls: rec.photoUrls ?? [],
+    nguoi_tao_id: rec.createdById,
+    nguoi_tao_ten: rec.createdByName,
+    nguoi_duyet_ten: rec.approvedByName ?? null,
+    ngay_nghiem_thu: rec.date,
+    ghi_chu: rec.note ?? '',
+  };
+}
+
+function fromNghiemThuRow(r: NghiemThuRow): AcceptanceRecord {
+  return {
+    id: r.id,
+    projectId: r.du_an_id,
+    type: r.loai_nghiem_thu,
+    category: r.hang_muc,
+    title: r.tieu_de,
+    status: r.trang_thai,
+    checklist: Array.isArray(r.checklist) ? r.checklist : [],
+    fixDeadline: r.han_chinh_sua ?? undefined,
+    photoUrls: Array.isArray(r.hinh_anh_urls) ? r.hinh_anh_urls : [],
+    createdById: r.nguoi_tao_id,
+    createdByName: r.nguoi_tao_ten,
+    approvedByName: r.nguoi_duyet_ten ?? undefined,
+    date: r.ngay_nghiem_thu,
+    note: r.ghi_chu ?? '',
+  };
+}
+
+interface KhoVatTuRow {
+  id: string;
+  ma_sku: string;
+  ten_vat_tu: string;
+  nhom_vat_tu: string;
+  don_vi_tinh: string;
+  so_luong_ton: number;
+  dinh_muc_toi_thieu: number;
+  don_gia: number;
+  vi_tri_kho: string;
+  nha_cung_cap: string;
+  trang_thai_duyet: WarehouseApprovalStatus;
+  de_xuat_boi?: string | null;
+  de_xuat_so_luong_them?: number | null;
+  de_xuat_don_gia_moi?: number | null;
+  ngay_cap_nhat: string;
+}
+
+function toKhoVatTuRow(w: WarehouseItem): KhoVatTuRow {
+  return {
+    id: w.id,
+    ma_sku: w.sku,
+    ten_vat_tu: w.name,
+    nhom_vat_tu: w.category,
+    don_vi_tinh: w.unit,
+    so_luong_ton: Number(w.stockQuantity) || 0,
+    dinh_muc_toi_thieu: Number(w.minStockThreshold) || 0,
+    don_gia: Number(w.unitPrice) || 0,
+    vi_tri_kho: w.warehouseLocation,
+    nha_cung_cap: w.supplier,
+    trang_thai_duyet: w.approvalStatus ?? 'Đã duyệt',
+    de_xuat_boi: w.proposedBy ?? null,
+    de_xuat_so_luong_them: w.pendingAddQuantity ?? null,
+    de_xuat_don_gia_moi: w.pendingUnitPrice ?? null,
+    ngay_cap_nhat: w.lastUpdated,
+  };
+}
+
+function fromKhoVatTuRow(r: KhoVatTuRow): WarehouseItem {
+  return {
+    id: r.id,
+    sku: r.ma_sku,
+    name: r.ten_vat_tu,
+    category: r.nhom_vat_tu as WarehouseCategory,
+    unit: r.don_vi_tinh,
+    stockQuantity: Number(r.so_luong_ton) || 0,
+    minStockThreshold: Number(r.dinh_muc_toi_thieu) || 0,
+    unitPrice: Number(r.don_gia) || 0,
+    warehouseLocation: r.vi_tri_kho,
+    supplier: r.nha_cung_cap,
+    approvalStatus: r.trang_thai_duyet ?? 'Đã duyệt',
+    proposedBy: r.de_xuat_boi ?? undefined,
+    pendingAddQuantity:
+      r.de_xuat_so_luong_them !== null && r.de_xuat_so_luong_them !== undefined
+        ? Number(r.de_xuat_so_luong_them)
+        : undefined,
+    pendingUnitPrice:
+      r.de_xuat_don_gia_moi !== null && r.de_xuat_don_gia_moi !== undefined
+        ? Number(r.de_xuat_don_gia_moi)
+        : undefined,
+    lastUpdated: r.ngay_cap_nhat,
+  };
+}
+
+interface YeuCauXuatKhoRow {
+  id: string;
+  ma_phieu: string;
+  du_an_id: string;
+  vat_tu_id: string;
+  ma_sku: string;
+  ten_vat_tu: string;
+  don_vi_tinh: string;
+  so_luong: number;
+  don_gia: number;
+  thoi_gian_can_tai_cong_truong: string;
+  muc_dich_vi_tri: string;
+  nguoi_yeu_cau_id: string;
+  nguoi_yeu_cau_ten: string;
+  vai_tro_nguoi_yeu_cau: string;
+  ngay_yeu_cau: string;
+  trang_thai: string;
+  nguoi_duyet_ten?: string | null;
+  ngay_duyet?: string | null;
+  ly_do_tu_choi?: string | null;
+}
+
+function toYeuCauXuatKhoRow(req: MaterialRequisition): YeuCauXuatKhoRow {
+  return {
+    id: req.id,
+    ma_phieu: req.code,
+    du_an_id: req.projectId,
+    vat_tu_id: req.warehouseItemId,
+    ma_sku: req.itemSku,
+    ten_vat_tu: req.itemName,
+    don_vi_tinh: req.unit,
+    so_luong: Number(req.quantity) || 0,
+    don_gia: Number(req.unitPrice) || 0,
+    thoi_gian_can_tai_cong_truong: req.neededAtSiteTime || req.requestedAt,
+    muc_dich_vi_tri: req.purposeAndArea,
+    nguoi_yeu_cau_id: req.requestedById,
+    nguoi_yeu_cau_ten: req.requestedByName,
+    vai_tro_nguoi_yeu_cau: req.requestedByRole,
+    ngay_yeu_cau: req.requestedAt,
+    trang_thai: req.status,
+    nguoi_duyet_ten: req.approvedByName ?? null,
+    ngay_duyet: req.approvedAt ?? null,
+    ly_do_tu_choi: req.rejectReason ?? null,
+  };
+}
+
+function fromYeuCauXuatKhoRow(r: YeuCauXuatKhoRow): MaterialRequisition {
+  const qty = Number(r.so_luong) || 0;
+  const price = Number(r.don_gia) || 0;
+  let status: RequisitionStatus = 'Chờ duyệt xuất kho';
+  if (r.trang_thai === 'Đã duyệt xuất kho' || r.trang_thai === 'Đã xuất kho') {
+    status = 'Đã duyệt xuất kho';
+  } else if (r.trang_thai === 'Từ chối') {
+    status = 'Từ chối';
+  }
+  return {
+    id: r.id,
+    code: r.ma_phieu,
+    projectId: r.du_an_id,
+    warehouseItemId: r.vat_tu_id,
+    itemSku: r.ma_sku,
+    itemName: r.ten_vat_tu,
+    unit: r.don_vi_tinh,
+    quantity: qty,
+    unitPrice: price,
+    totalAmount: Math.round(qty * price),
+    neededAtSiteTime: r.thoi_gian_can_tai_cong_truong ?? r.ngay_yeu_cau,
+    purposeAndArea: r.muc_dich_vi_tri,
+    requestedById: r.nguoi_yeu_cau_id,
+    requestedByName: r.nguoi_yeu_cau_ten,
+    requestedByRole: r.vai_tro_nguoi_yeu_cau as RoleId,
+    requestedAt: r.ngay_yeu_cau,
+    status,
+    approvedByName: r.nguoi_duyet_ten ?? undefined,
+    approvedAt: r.ngay_duyet ?? undefined,
+    rejectReason: r.ly_do_tu_choi ?? undefined,
+  };
+}
+
+// ============================================================================
+// DIRECT SUPABASE OPERATIONS FOR AUTH & NHÂN SỰ (Requirement 1-4)
+// ============================================================================
+
+/**
+ * Truy vấn trực tiếp bảng `nhan_su` trên Supabase theo email/SĐT và kiểm tra `mat_khau` + `trang_thai === 'Đã kích hoạt'`.
+ * Nếu chưa cấu hình biến môi trường Supabase, tự động kiểm tra trên bộ dữ liệu nội bộ.
+ */
+export async function authenticateWithNhanSu(
+  identifier: string,
+  rawPassword: string,
+  localUsers: UserAccount[]
+): Promise<AuthResult> {
+  const normId = normalizeIdentifier(identifier);
+  if (!normId || !rawPassword) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập đầy đủ Email hoặc SĐT và mật khẩu.',
+    };
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    return authenticateUser(localUsers, identifier, rawPassword);
+  }
+
+  try {
+    let matchedRow: NhanSuRow | null = null;
+    if (normId.includes('@')) {
+      const { data, error } = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .select('*')
+        .eq('email', normId)
+        .maybeSingle();
+      if (!error && data) {
+        matchedRow = data as NhanSuRow;
+      }
+    } else {
+      const { data, error } = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .select('*');
+      if (!error && Array.isArray(data)) {
+        matchedRow =
+          (data as NhanSuRow[]).find((r) => {
+            const p = normalizePhone(r.so_dien_thoai ?? '');
+            return p.length >= 6 && p === normId;
+          }) ?? null;
+      }
+    }
+
+    if (!matchedRow) {
+      return {
+        ok: false,
+        error: 'Không tìm thấy tài khoản trong hệ thống nhân sự Nikkoh.',
+      };
+    }
+
+    if (!verifyPassword(rawPassword, matchedRow.mat_khau)) {
+      return {
+        ok: false,
+        error: 'Email/SĐT hoặc mật khẩu không chính xác. Vui lòng kiểm tra lại.',
+      };
+    }
+
+    if (matchedRow.trang_thai === 'Chờ Giám đốc phê duyệt') {
+      return {
+        ok: false,
+        error: 'Tài khoản đang ở trạng thái "Chờ Giám đốc phê duyệt" nên chưa thể đăng nhập.',
+      };
+    }
+    if (matchedRow.trang_thai === 'Từ chối') {
+      return {
+        ok: false,
+        error: 'Tài khoản này đã bị từ chối kích hoạt bởi Ban Giám đốc.',
+      };
+    }
+    if (matchedRow.trang_thai === 'Đã nghỉ việc') {
+      return {
+        ok: false,
+        error:
+          'Tài khoản đã chuyển trạng thái "Đã nghỉ việc" (lưu trữ 365 ngày) và bị khóa đăng nhập.',
+      };
+    }
+    if (matchedRow.trang_thai !== 'Đã kích hoạt') {
+      return {
+        ok: false,
+        error: `Tài khoản chưa được kích hoạt (trạng thái hiện tại: ${matchedRow.trang_thai}).`,
+      };
+    }
+
+    // Upgrade plaintext SQL-seeded password into salted SHA-256 hash automatically
+    if (!matchedRow.mat_khau.startsWith('nk1$')) {
+      const upgradedHash = hashPassword(rawPassword);
+      await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({ mat_khau: upgradedHash, updated_at: new Date().toISOString() })
+        .eq('id', matchedRow.id);
+      matchedRow = { ...matchedRow, mat_khau: upgradedHash };
+    }
+
+    return { ok: true, user: fromNhanSuRow(matchedRow) };
+  } catch {
+    return authenticateUser(localUsers, identifier, rawPassword);
+  }
+}
+
+export async function insertNhanSuDirect(user: UserAccount): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase.from(SUPABASE_TABLES.nhanSu).insert({
+    ...toNhanSuRow(user),
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export async function updateNhanSuPasswordDirect(
+  userId: string,
+  newPasswordHash: string,
+  isFirstLogin: boolean
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase
+    .from(SUPABASE_TABLES.nhanSu)
+    .update({
+      mat_khau: newPasswordHash,
+      doi_mat_khau_lan_dau: isFirstLogin,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', userId);
+}
+
+export async function updateNhanSuDirect(user: UserAccount): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase
+    .from(SUPABASE_TABLES.nhanSu)
+    .update({
+      ...toNhanSuRow(user),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', user.id);
+}
+
+export async function deleteNhanSuDirect(userId: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  await supabase.from(SUPABASE_TABLES.nhanSu).delete().eq('id', userId);
+}
+
+// ============================================================================
+// HYDRATE & SYNC ALL 6 INDEPENDENT SUPABASE TABLES + REALTIME
+// ============================================================================
+
+async function upsertRows<T extends Record<string, unknown>>(
+  table: string,
+  rows: T[]
+): Promise<void> {
+  if (!supabase || rows.length === 0) return;
+  const payload = rows.map((r) => ({
+    ...r,
+    updated_at: new Date().toISOString(),
+  }));
+  await supabase.from(table).upsert(payload, { onConflict: 'id' });
+}
+
+async function deleteRowsById(table: string, ids: string[]): Promise<void> {
+  if (!supabase || ids.length === 0) return;
+  await supabase.from(table).delete().in('id', ids);
+}
+
+export async function hydrateNikkohState(): Promise<NikkohAppState> {
+  const seed = createProductionSeedState();
+  if (!isSupabaseConfigured || !supabase) {
+    return seed;
+  }
+
+  try {
+    const [nsRes, daRes, cpRes, ntRes, kvtRes, xkRes] = await Promise.all([
+      supabase.from(SUPABASE_TABLES.nhanSu).select('*'),
+      supabase.from(SUPABASE_TABLES.duAn).select('*'),
+      supabase.from(SUPABASE_TABLES.chiPhi).select('*'),
+      supabase.from(SUPABASE_TABLES.nghiemThu).select('*'),
+      supabase.from(SUPABASE_TABLES.khoVatTu).select('*'),
+      supabase.from(SUPABASE_TABLES.yeuCauXuatKho).select('*'),
+    ]);
+
+    if (
+      nsRes.error ||
+      daRes.error ||
+      cpRes.error ||
+      ntRes.error ||
+      kvtRes.error ||
+      xkRes.error
+    ) {
+      return seed;
+    }
+
+    const nhanSuRows = (nsRes.data as NhanSuRow[] | null) ?? [];
+    const duAnRows = (daRes.data as DuAnRow[] | null) ?? [];
+    const chiPhiRows = (cpRes.data as ChiPhiRow[] | null) ?? [];
+    const nghiemThuRows = (ntRes.data as NghiemThuRow[] | null) ?? [];
+    const khoVatTuRows = (kvtRes.data as KhoVatTuRow[] | null) ?? [];
+    const yeuCauRows = (xkRes.data as YeuCauXuatKhoRow[] | null) ?? [];
+
+    let users = nhanSuRows.map(fromNhanSuRow);
+    if (users.length === 0) {
+      users = seed.users;
+      await upsertRows(
+        SUPABASE_TABLES.nhanSu,
+        seed.users.map((u) => toNhanSuRow(u) as unknown as Record<string, unknown>)
+      );
+    }
+
+    let warehouseItems = khoVatTuRows.map(fromKhoVatTuRow);
+    if (warehouseItems.length === 0) {
+      warehouseItems = seed.warehouseItems;
+      await upsertRows(
+        SUPABASE_TABLES.khoVatTu,
+        seed.warehouseItems.map((w) => toKhoVatTuRow(w) as unknown as Record<string, unknown>)
+      );
+    }
+
+    const expensesByProject = new Map<string, ExpenseItem[]>();
+    const variationsByProject = new Map<string, ContractVariation[]>();
+
+    for (const row of chiPhiRows) {
+      if (row.loai_ban_ghi === 'PHAT_SINH_CDT') {
+        const list = variationsByProject.get(row.du_an_id) ?? [];
+        list.push({
+          id: row.id,
+          title: row.dien_giai,
+          amount: Number(row.so_tien_truoc_thue) || 0,
+          createdAt: row.ngay_chi,
+          createdBy: row.nguoi_nhap,
+          note: row.ghi_chu ?? '',
+        });
+        variationsByProject.set(row.du_an_id, list);
+      } else {
+        const list = expensesByProject.get(row.du_an_id) ?? [];
+        list.push({
+          id: row.id,
+          category: row.hang_muc as ExpenseCategory,
+          description: row.dien_giai,
+          preTaxAmount: Number(row.so_tien_truoc_thue) || 0,
+          vatPercent: Number(row.thue_vat) || 0,
+          tncnPercent: Number(row.thue_tncn) || 0,
+          approvalStatus: row.trang_thai_duyet ?? 'Đã duyệt',
+          enteredBy: row.nguoi_nhap,
+          enteredByRole: row.vai_tro_nguoi_nhap as RoleId,
+          attachmentName: row.chung_tu_ten ?? '',
+          attachmentUrl: row.chung_tu_url ?? undefined,
+          date: row.ngay_chi,
+          isVariation: Boolean(row.la_phat_sinh),
+        });
+        expensesByProject.set(row.du_an_id, list);
+      }
+    }
+
+    const projects = duAnRows.map((row) =>
+      fromDuAnRow(
+        row,
+        expensesByProject.get(row.id) ?? [],
+        variationsByProject.get(row.id) ?? []
+      )
+    );
+
+    const acceptanceRecords = nghiemThuRows.map(fromNghiemThuRow);
+    const materialRequisitions = yeuCauRows.map(fromYeuCauXuatKhoRow);
+
+    return {
+      users,
+      projects,
+      acceptanceRecords,
+      warehouseItems,
+      materialRequisitions,
+      notifications: [],
+    };
+  } catch {
+    return seed;
+  }
+}
+
+function flattenChiPhiRows(projects: Project[]): ChiPhiRow[] {
+  const rows: ChiPhiRow[] = [];
+  for (const p of projects) {
+    for (const e of p.expenses) {
+      rows.push(toChiPhiRowFromExpense(p.id, e));
+    }
+    for (const v of p.contractVariations) {
+      rows.push(toChiPhiRowFromVariation(p.id, v));
+    }
+  }
+  return rows;
+}
+
+export async function syncStateChangesToSupabase(
+  prev: NikkohAppState,
+  next: NikkohAppState
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+
+  const syncTable = async <T extends { id: string }>(
+    table: string,
+    oldRows: T[],
+    newRows: T[]
+  ) => {
+    const oldMap = new Map(oldRows.map((r) => [r.id, JSON.stringify(r)]));
+    const newIds = new Set(newRows.map((r) => r.id));
+
+    const toUpsert = newRows.filter((r) => oldMap.get(r.id) !== JSON.stringify(r));
+    const toDeleteIds = oldRows.filter((r) => !newIds.has(r.id)).map((r) => r.id);
+
+    await Promise.all([
+      upsertRows(table, toUpsert as unknown as Record<string, unknown>[]),
+      deleteRowsById(table, toDeleteIds),
+    ]);
+  };
+
+  await Promise.all([
+    syncTable(
+      SUPABASE_TABLES.nhanSu,
+      prev.users.map(toNhanSuRow),
+      next.users.map(toNhanSuRow)
+    ),
+    syncTable(
+      SUPABASE_TABLES.duAn,
+      prev.projects.map(toDuAnRow),
+      next.projects.map(toDuAnRow)
+    ),
+    syncTable(
+      SUPABASE_TABLES.chiPhi,
+      flattenChiPhiRows(prev.projects),
+      flattenChiPhiRows(next.projects)
+    ),
+    syncTable(
+      SUPABASE_TABLES.nghiemThu,
+      prev.acceptanceRecords.map(toNghiemThuRow),
+      next.acceptanceRecords.map(toNghiemThuRow)
+    ),
+    syncTable(
+      SUPABASE_TABLES.khoVatTu,
+      prev.warehouseItems.map(toKhoVatTuRow),
+      next.warehouseItems.map(toKhoVatTuRow)
+    ),
+    syncTable(
+      SUPABASE_TABLES.yeuCauXuatKho,
+      prev.materialRequisitions.map(toYeuCauXuatKhoRow),
+      next.materialRequisitions.map(toYeuCauXuatKhoRow)
+    ),
+  ]);
+}
+
+/**
+ * Kích hoạt Supabase Realtime (`postgres_changes`) trên cả 6 bảng độc lập.
+ */
+export function subscribeToNikkohRealtime(
+  onRefreshState: (fresh: NikkohAppState) => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) {
+    return () => {};
+  }
+
+  const client = supabase;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(async () => {
+      const fresh = await hydrateNikkohState();
+      onRefreshState(fresh);
+    }, 250);
+  };
+
+  const channel = client
+    .channel('nikkoh-erp-6tables-realtime')
+    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.nhanSu }, scheduleRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.duAn }, scheduleRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.chiPhi }, scheduleRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.nghiemThu }, scheduleRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.khoVatTu }, scheduleRefresh)
+    .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.yeuCauXuatKho }, scheduleRefresh)
+    .subscribe();
+
+  return () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    client.removeChannel(channel);
+  };
+}

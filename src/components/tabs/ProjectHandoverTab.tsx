@@ -1,0 +1,1221 @@
+import React, { useState } from 'react';
+import {
+  AlertTriangle,
+  Award,
+  Camera,
+  CheckCircle2,
+  ClipboardCheck,
+  Lock,
+  Plus,
+  ShieldAlert,
+  Wallet,
+  Wrench,
+} from 'lucide-react';
+import {
+  AcceptanceChecklistItem,
+  AcceptanceRecord,
+  AcceptanceStatus,
+  AcceptanceType,
+  Project,
+  ProjectTabStatus,
+  UserAccount,
+  WarrantyIncident,
+} from '../../types/nikkoh';
+import { formatDateVN, formatVND } from '../../utils/formatters';
+import {
+  calculateBonusDistribution,
+  getPersonalBonusForUser,
+} from '../../utils/calculations';
+import { canViewSensitiveFinancials } from '../../utils/permissions';
+import { uploadFileToNikkohStorage } from '../../services/storageService';
+
+export const SEVEN_CONSTRUCTION_CATEGORIES = [
+  'Phá dỡ & Che chắn',
+  'Xây trát & Chống thấm',
+  'Hệ thống MEP & PCCC',
+  'Trần & Vách thạch cao',
+  'Sơn bả hoàn thiện',
+  'Lát gạch, Đá & Sàn gỗ',
+  'Lắp đặt Đồ gỗ Nội thất & Phụ kiện',
+] as const;
+
+const MATERIAL_LOT_CATEGORIES = [
+  'Vật tư Gỗ & Ván công nghiệp',
+  'Vật tư Sơn & Hóa chất',
+  'Vật tư Gạch, Đá & Sàn gỗ',
+  'Vật tư MEP, PCCC & Điện chiếu sáng',
+  'Phụ kiện Kim khí & Thiết bị nội thất',
+] as const;
+
+const DEFAULT_CHECKLISTS: Record<string, string[]> = {
+  'Phá dỡ & Che chắn': [
+    'Che chắn khu vực chung, thang máy, hành lang theo quy định tòa nhà',
+    'Đấu nối điện nước thi công tạm an toàn, có aptomat chống giật',
+    'Thu gom và vận chuyển xà bần đúng nơi quy định',
+  ],
+  'Xây trát & Chống thấm': [
+    'Kiểm tra độ phẳng, độ thẳng đứng tường xây và mạch vữa',
+    'Ngâm thử nước chống thấm khu vệ sinh / logia tối thiểu 24–48 giờ',
+    'Xử lý bo góc chân tường và cổ ống xuyên sàn đạt yêu cầu',
+  ],
+  'Hệ thống MEP & PCCC': [
+    'Đo thông mạch, cách điện dây dẫn và kiểm tra tiếp địa',
+    'Thử áp lực đường ống cấp thoát nước và ống đồng điều hòa',
+    'Kiểm tra cao độ đầu phun Sprinkler, đầu báo cháy đúng bản vẽ Shopdrawing',
+  ],
+  'Trần & Vách thạch cao': [
+    'Kiểm tra khoảng cách ty treo, xương chính/xương phụ đúng tiêu chuẩn',
+    'Kiểm tra xử lý mối nối, băng keo lưới và cao độ trần giật cấp',
+    'Chừa lỗ thăm trần, hốc rèm và vị trí đèn/cửa gió điều hòa chính xác',
+  ],
+  'Sơn bả hoàn thiện': [
+    'Bề mặt bả matit phẳng mịn, không gợn sóng dưới ánh sáng xiên',
+    'Đúng mã màu sơn đã được Chủ đầu tư ký duyệt mẫu',
+    'Che phủ sạch sẽ các thiết bị, không lem sơn sang gỗ/nhôm kính',
+  ],
+  'Lát gạch, Đá & Sàn gỗ': [
+    'Kiểm tra cốt cao độ hoàn thiện, độ dốc thoát nước sàn khu ướt',
+    'Mạch gạch/đá đều, thẳng hàng, không bộp rỗng khi gõ kiểm tra',
+    'Bề mặt sàn gỗ phẳng, khe hở giãn nở chân tường đúng kỹ thuật',
+  ],
+  'Lắp đặt Đồ gỗ Nội thất & Phụ kiện': [
+    'Đúng mã vật liệu, màu sắc Laminate/Melamine/Veneer theo mẫu trình duyệt',
+    'Cánh tủ, ngăn kéo đóng mở êm, bản lề/ray trượt căn chỉnh khe hở đều',
+    'Đường keo silicone hoàn thiện sắc nét, vệ sinh sạch sẽ sau lắp đặt',
+  ],
+};
+
+function buildDefaultChecklist(type: AcceptanceType, category: string): AcceptanceChecklistItem[] {
+  if (type === 'NGHIEM_THU_VAT_TU') {
+    return [
+      { id: `chk-${Date.now()}-1`, label: 'Đúng chủng loại, mã hiệu & xuất xứ theo hồ sơ trình mẫu', passed: false },
+      { id: `chk-${Date.now()}-2`, label: 'Số lượng, quy cách đóng gói nguyên vẹn, không trầy xước/ẩm mốc', passed: false },
+      { id: `chk-${Date.now()}-3`, label: 'Đầy đủ CO/CQ hoặc phiếu xuất kho hợp lệ', passed: false },
+    ];
+  }
+  const templates = DEFAULT_CHECKLISTS[category] ?? [
+    'Đúng kích thước, cao độ theo bản vẽ thi công được duyệt',
+    'Đảm bảo chất lượng kỹ thuật, mỹ thuật và vệ sinh công trường',
+  ];
+  return templates.map((label, idx) => ({
+    id: `chk-${Date.now()}-${idx + 1}`,
+    label,
+    passed: false,
+  }));
+}
+
+interface ProjectHandoverTabProps {
+  project: Project;
+  currentUser: UserAccount;
+  users: UserAccount[];
+  acceptanceRecords: AcceptanceRecord[];
+  canManageTeam: boolean;
+  tabStatus: ProjectTabStatus;
+  onCompleteProjectHandover: (projectId: string) => void;
+  onUpdateSettlementDates: (
+    projectId: string,
+    settlementDueDays: number,
+    settlementCompletedDate: string
+  ) => void;
+  onAddAcceptanceRecord: (record: AcceptanceRecord) => void;
+  onUpdateAcceptanceRecord: (recordId: string, updates: Partial<AcceptanceRecord>) => void;
+  onAddWarrantyIncident: (projectId: string, incident: WarrantyIncident) => void;
+  onToggleWarrantyStatus: (projectId: string, incidentId: string) => void;
+  onOpenBonusPopup: () => void;
+}
+
+export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
+  project,
+  currentUser,
+  users,
+  acceptanceRecords,
+  canManageTeam,
+  tabStatus,
+  onCompleteProjectHandover,
+  onUpdateSettlementDates,
+  onAddAcceptanceRecord,
+  onUpdateAcceptanceRecord,
+  onAddWarrantyIncident,
+  onToggleWarrantyStatus,
+  onOpenBonusPopup,
+}) => {
+  const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
+  const bonusSummary = calculateBonusDistribution(project, users);
+  const personalBonus = getPersonalBonusForUser(bonusSummary, project, currentUser);
+
+  const canInspectOrApprove =
+    currentUser.role === 'SUPER_ADMIN' ||
+    currentUser.role === 'PROJECT_DIRECTOR' ||
+    currentUser.role === 'PM' ||
+    currentUser.role === 'SITE_SUPERVISOR' ||
+    currentUser.role === 'QS';
+
+  // Acceptance Form State
+  const [showAcceptForm, setShowAcceptForm] = useState(false);
+  const [acceptType, setAcceptType] = useState<AcceptanceType>('NGHIEM_THU_HANG_MUC');
+  const [acceptCategory, setAcceptCategory] = useState<string>(SEVEN_CONSTRUCTION_CATEGORIES[0]);
+  const [acceptTitle, setAcceptTitle] = useState('');
+  const [acceptNote, setAcceptNote] = useState('');
+  const [acceptStatus, setAcceptStatus] = useState<AcceptanceStatus>('Chờ nghiệm thu');
+  const [acceptFixDeadline, setAcceptFixDeadline] = useState('');
+  const [acceptChecklist, setAcceptChecklist] = useState<AcceptanceChecklistItem[]>(() =>
+    buildDefaultChecklist('NGHIEM_THU_HANG_MUC', SEVEN_CONSTRUCTION_CATEGORIES[0])
+  );
+  const [customChecklistText, setCustomChecklistText] = useState('');
+  const [acceptPhotos, setAcceptPhotos] = useState<string[]>([]);
+  const [uploadingAcceptPhoto, setUploadingAcceptPhoto] = useState(false);
+  const [acceptFilter, setAcceptFilter] = useState<'ALL' | AcceptanceType>('ALL');
+  const [uploadError, setUploadError] = useState('');
+
+  // Warranty Incident Form State
+  const [showWarrantyForm, setShowWarrantyForm] = useState(false);
+  const [warTitle, setWarTitle] = useState('');
+  const [warSeverity, setWarSeverity] = useState<WarrantyIncident['severity']>('Trung bình');
+  const [warDesc, setWarDesc] = useState('');
+  const [warPhotos, setWarPhotos] = useState<string[]>([]);
+  const [uploadingWarPhoto, setUploadingWarPhoto] = useState(false);
+
+  const handleTypeChange = (nextType: AcceptanceType) => {
+    setAcceptType(nextType);
+    const nextCat =
+      nextType === 'NGHIEM_THU_HANG_MUC'
+        ? SEVEN_CONSTRUCTION_CATEGORIES[0]
+        : MATERIAL_LOT_CATEGORIES[0];
+    setAcceptCategory(nextCat);
+    setAcceptChecklist(buildDefaultChecklist(nextType, nextCat));
+  };
+
+  const handleCategoryChange = (nextCat: string) => {
+    setAcceptCategory(nextCat);
+    setAcceptChecklist(buildDefaultChecklist(acceptType, nextCat));
+  };
+
+  const handleAcceptPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadError('');
+    setUploadingAcceptPhoto(true);
+    try {
+      const res = await uploadFileToNikkohStorage(file, 'acceptance', project.id);
+      if (!res.ok || !res.publicUrl) {
+        setUploadError(res.error ?? 'Tải ảnh nghiệm thu thất bại.');
+        return;
+      }
+      setAcceptPhotos((prev) => [...prev, res.publicUrl!]);
+    } finally {
+      setUploadingAcceptPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleWarPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadError('');
+    setUploadingWarPhoto(true);
+    try {
+      const res = await uploadFileToNikkohStorage(file, 'warranty', project.id);
+      if (!res.ok || !res.publicUrl) {
+        setUploadError(res.error ?? 'Tải ảnh sự cố thất bại.');
+        return;
+      }
+      setWarPhotos((prev) => [...prev, res.publicUrl!]);
+    } finally {
+      setUploadingWarPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleCreateAcceptance = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!acceptTitle.trim()) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const newRecord: AcceptanceRecord = {
+      id: `nt-${Date.now()}`,
+      projectId: project.id,
+      type: acceptType,
+      category: acceptCategory,
+      title: acceptTitle.trim(),
+      status: acceptStatus,
+      checklist: acceptChecklist,
+      fixDeadline: acceptStatus === 'Yêu cầu sửa chữa' && acceptFixDeadline ? acceptFixDeadline : undefined,
+      photoUrls: acceptPhotos,
+      createdById: currentUser.id,
+      createdByName: currentUser.name,
+      approvedByName: acceptStatus === 'Đạt' ? currentUser.name : undefined,
+      date: todayStr,
+      note: acceptNote.trim(),
+    };
+    onAddAcceptanceRecord(newRecord);
+    setAcceptTitle('');
+    setAcceptNote('');
+    setAcceptFixDeadline('');
+    setAcceptPhotos([]);
+    setAcceptStatus('Chờ nghiệm thu');
+    setAcceptChecklist(buildDefaultChecklist(acceptType, acceptCategory));
+    setShowAcceptForm(false);
+  };
+
+  const handleCreateWarranty = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!warTitle.trim()) return;
+    const incident: WarrantyIncident = {
+      id: `war-${Date.now()}`,
+      title: warTitle.trim(),
+      description: warDesc.trim(),
+      severity: warSeverity,
+      status: 'Đang xử lý',
+      reportedByName: currentUser.name,
+      reportedAt: new Date().toISOString().slice(0, 10),
+      photoUrls: warPhotos,
+    };
+    onAddWarrantyIncident(project.id, incident);
+    setWarTitle('');
+    setWarDesc('');
+    setWarPhotos([]);
+    setShowWarrantyForm(false);
+  };
+
+  const filteredAcceptance = acceptanceRecords.filter((r) =>
+    acceptFilter === 'ALL' ? true : r.type === acceptFilter
+  );
+  const passedCategoriesSet = new Set(
+    acceptanceRecords
+      .filter((r) => r.type === 'NGHIEM_THU_HANG_MUC' && r.status === 'Đạt')
+      .map((r) => r.category)
+  );
+  const warrantyList = project.warrantyIncidents ?? [];
+
+  return (
+    <div className="space-y-6">
+      {uploadError && (
+        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+
+      {/* SECTION 1: NGHIỆM THU VẬT TƯ ĐẦU VÀO & 7 HẠNG MỤC THI CÔNG */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <ClipboardCheck className="w-5 h-5 text-amber-600" />
+              <h3 className="text-base font-bold text-slate-900">
+                Nghiệm thu Vật tư đầu vào &amp; 7 Hạng mục Công tác Thi công
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              Đồng bộ trực tiếp bảng <span className="font-mono-tabular">nghiem_thu</span> trên Supabase và lưu ảnh biên bản vào Storage{' '}
+              <span className="font-mono-tabular">nikkoh_files</span>.
+            </p>
+          </div>
+
+          {canInspectOrApprove && (
+            <button
+              type="button"
+              onClick={() => setShowAcceptForm((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{showAcceptForm ? 'Đóng biểu mẫu' : 'Lập biên bản Nghiệm thu'}</span>
+            </button>
+          )}
+        </div>
+
+        {/* 7 Construction Categories Matrix */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+          {SEVEN_CONSTRUCTION_CATEGORIES.map((cat, idx) => {
+            const catRecords = acceptanceRecords.filter(
+              (r) => r.type === 'NGHIEM_THU_HANG_MUC' && r.category === cat
+            );
+            const hasPass = passedCategoriesSet.has(cat);
+            const needsFix = catRecords.some((r) => r.status === 'Yêu cầu sửa chữa');
+            return (
+              <div
+                key={cat}
+                className={`p-3 rounded-lg border ${
+                  hasPass
+                    ? 'border-emerald-200 bg-emerald-50/60'
+                    : needsFix
+                    ? 'border-red-200 bg-red-50/60'
+                    : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular text-[11px] font-bold text-slate-500">
+                    HM 0{idx + 1}
+                  </span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      hasPass
+                        ? 'text-emerald-700'
+                        : needsFix
+                        ? 'text-red-700'
+                        : 'text-slate-500'
+                    }`}
+                  >
+                    {hasPass
+                      ? 'Đạt nghiệm thu'
+                      : needsFix
+                      ? 'Cần sửa chữa'
+                      : `${catRecords.length} phiếu`}
+                  </span>
+                </div>
+                <p className="font-semibold text-slate-900 mt-1">{cat}</p>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Create Acceptance Record Form */}
+        {showAcceptForm && (
+          <form
+            onSubmit={handleCreateAcceptance}
+            className="p-4 rounded-xl border border-amber-200 bg-amber-50/40 space-y-4 text-xs"
+          >
+            <h4 className="font-bold text-slate-900">Biên bản Nghiệm thu mới</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="nt-type" className="block font-semibold text-slate-700 mb-1">
+                  Loại nghiệm thu
+                </label>
+                <select
+                  id="nt-type"
+                  value={acceptType}
+                  onChange={(e) => handleTypeChange(e.target.value as AcceptanceType)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="NGHIEM_THU_HANG_MUC">Nghiệm thu 7 Hạng mục Công tác</option>
+                  <option value="NGHIEM_THU_VAT_TU">Nghiệm thu Vật tư đầu vào công trường</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="nt-cat" className="block font-semibold text-slate-700 mb-1">
+                  {acceptType === 'NGHIEM_THU_HANG_MUC'
+                    ? 'Hạng mục công tác (7 chuẩn Nikkoh)'
+                    : 'Nhóm vật tư đầu vào'}
+                </label>
+                <select
+                  id="nt-cat"
+                  value={acceptCategory}
+                  onChange={(e) => handleCategoryChange(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  {(acceptType === 'NGHIEM_THU_HANG_MUC'
+                    ? SEVEN_CONSTRUCTION_CATEGORIES
+                    : MATERIAL_LOT_CATEGORIES
+                  ).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="nt-status" className="block font-semibold text-slate-700 mb-1">
+                  Kết luận nghiệm thu
+                </label>
+                <select
+                  id="nt-status"
+                  value={acceptStatus}
+                  onChange={(e) => setAcceptStatus(e.target.value as AcceptanceStatus)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="Chờ nghiệm thu">Chờ nghiệm thu</option>
+                  <option value="Đạt">Đạt</option>
+                  <option value="Yêu cầu sửa chữa">Yêu cầu sửa chữa</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label htmlFor="nt-title" className="block font-semibold text-slate-700 mb-1">
+                  Tiêu đề / Khu vực nghiệm thu *
+                </label>
+                <input
+                  id="nt-title"
+                  type="text"
+                  required
+                  value={acceptTitle}
+                  onChange={(e) => setAcceptTitle(e.target.value)}
+                  placeholder="VD: Nghiệm thu trần thạch cao khu vực Sảnh lễ tân tầng 1"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+
+              {acceptStatus === 'Yêu cầu sửa chữa' && (
+                <div>
+                  <label htmlFor="nt-fix-date" className="block font-semibold text-red-700 mb-1">
+                    Hạn chỉnh sửa (Bắt buộc khắc phục)
+                  </label>
+                  <input
+                    id="nt-fix-date"
+                    type="date"
+                    value={acceptFixDeadline}
+                    onChange={(e) => setAcceptFixDeadline(e.target.value)}
+                    className="w-full px-3 py-2 border border-red-300 rounded-lg bg-white font-mono-tabular"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Checklist editor */}
+            <div className="space-y-2">
+              <p className="font-semibold text-slate-800">Checklist kiểm tra kỹ thuật</p>
+              <div className="space-y-1.5">
+                {acceptChecklist.map((chk) => (
+                  <label
+                    key={chk.id}
+                    className="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={chk.passed}
+                      onChange={(e) =>
+                        setAcceptChecklist((prev) =>
+                          prev.map((item) =>
+                            item.id === chk.id ? { ...item, passed: e.target.checked } : item
+                          )
+                        )
+                      }
+                      className="mt-0.5 rounded border-slate-300"
+                    />
+                    <span className="text-slate-700">{chk.label}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={customChecklistText}
+                  onChange={(e) => setCustomChecklistText(e.target.value)}
+                  placeholder="Thêm tiêu chí kiểm tra riêng..."
+                  className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!customChecklistText.trim()) return;
+                    setAcceptChecklist((prev) => [
+                      ...prev,
+                      { id: `chk-${Date.now()}`, label: customChecklistText.trim(), passed: false },
+                    ]);
+                    setCustomChecklistText('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer"
+                >
+                  + Thêm dòng
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+              <div>
+                <label htmlFor="nt-note" className="block font-semibold text-slate-700 mb-1">
+                  Ghi chú hiện trường
+                </label>
+                <input
+                  id="nt-note"
+                  type="text"
+                  value={acceptNote}
+                  onChange={(e) => setAcceptNote(e.target.value)}
+                  placeholder="Nhận xét của Giám sát / PM / Chủ đầu tư..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+
+              <div>
+                <span className="block font-semibold text-slate-700 mb-1">
+                  Ảnh nghiệm thu thực tế (nikkoh_files)
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer">
+                    <Camera className="w-3.5 h-3.5 text-amber-600" />
+                    <span>{uploadingAcceptPhoto ? 'Đang tải ảnh...' : 'Tải ảnh hiện trường'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploadingAcceptPhoto}
+                      onChange={handleAcceptPhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {acceptPhotos.map((url, i) => (
+                    <a
+                      key={url + i}
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-10 h-10 rounded-lg border border-slate-200 overflow-hidden block"
+                    >
+                      <img src={url} alt={`Ảnh nghiệm thu ${i + 1}`} className="w-full h-full object-cover" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAcceptForm(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+              >
+                Lưu biên bản Nghiệm thu
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Filter bar */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {[
+            { id: 'ALL' as const, label: `Tất cả (${acceptanceRecords.length})` },
+            {
+              id: 'NGHIEM_THU_HANG_MUC' as const,
+              label: `7 Hạng mục (${
+                acceptanceRecords.filter((r) => r.type === 'NGHIEM_THU_HANG_MUC').length
+              })`,
+            },
+            {
+              id: 'NGHIEM_THU_VAT_TU' as const,
+              label: `Vật tư đầu vào (${
+                acceptanceRecords.filter((r) => r.type === 'NGHIEM_THU_VAT_TU').length
+              })`,
+            },
+          ].map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setAcceptFilter(f.id)}
+              className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                acceptFilter === f.id
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Records List */}
+        {filteredAcceptance.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+            Chưa có biên bản nghiệm thu vật tư hoặc hạng mục nào cho dự án này.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredAcceptance.map((rec) => {
+              const passedCount = rec.checklist.filter((c) => c.passed).length;
+              return (
+                <div
+                  key={rec.id}
+                  className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold text-[11px]">
+                          {rec.type === 'NGHIEM_THU_VAT_TU' ? 'Vật tư đầu vào' : 'Hạng mục thi công'}
+                        </span>
+                        <span className="font-semibold text-amber-800">{rec.category}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="font-mono-tabular text-slate-500">{formatDateVN(rec.date)}</span>
+                      </div>
+                      <h4 className="font-bold text-slate-900 text-sm mt-1">{rec.title}</h4>
+                      <p className="text-slate-500 mt-0.5">
+                        Lập bởi: <strong>{rec.createdByName}</strong>
+                        {rec.approvedByName && (
+                          <>
+                            {' '}· Duyệt bởi: <strong className="text-emerald-700">{rec.approvedByName}</strong>
+                          </>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canInspectOrApprove ? (
+                        <select
+                          aria-label={`Trạng thái nghiệm thu ${rec.title}`}
+                          value={rec.status}
+                          onChange={(e) => {
+                            const nextStatus = e.target.value as AcceptanceStatus;
+                            onUpdateAcceptanceRecord(rec.id, {
+                              status: nextStatus,
+                              approvedByName:
+                                nextStatus === 'Đạt' ? currentUser.name : rec.approvedByName,
+                            });
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg border font-semibold ${
+                            rec.status === 'Đạt'
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                              : rec.status === 'Yêu cầu sửa chữa'
+                              ? 'border-red-300 bg-red-50 text-red-800'
+                              : 'border-amber-300 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          <option value="Chờ nghiệm thu">Chờ nghiệm thu</option>
+                          <option value="Đạt">Đạt</option>
+                          <option value="Yêu cầu sửa chữa">Yêu cầu sửa chữa</option>
+                        </select>
+                      ) : (
+                        <span
+                          className={`px-2.5 py-1 rounded-lg font-semibold ${
+                            rec.status === 'Đạt'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : rec.status === 'Yêu cầu sửa chữa'
+                              ? 'bg-red-100 text-red-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {rec.status}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {rec.status === 'Yêu cầu sửa chữa' && (
+                    <div className="flex flex-wrap items-center gap-2 text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Hạn chỉnh sửa khắc phục:</span>
+                      {canInspectOrApprove ? (
+                        <input
+                          type="date"
+                          value={rec.fixDeadline ?? ''}
+                          onChange={(e) =>
+                            onUpdateAcceptanceRecord(rec.id, { fixDeadline: e.target.value })
+                          }
+                          className="px-2 py-0.5 rounded border border-red-300 bg-white font-mono-tabular"
+                        />
+                      ) : (
+                        <strong className="font-mono-tabular">
+                          {rec.fixDeadline ? formatDateVN(rec.fixDeadline) : 'Chưa ấn định'}
+                        </strong>
+                      )}
+                    </div>
+                  )}
+
+                  {rec.checklist.length > 0 && (
+                    <div className="space-y-1">
+                      <p className="font-semibold text-slate-700">
+                        Checklist đạt {passedCount}/{rec.checklist.length} tiêu chí
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                        {rec.checklist.map((chk) => (
+                          <label
+                            key={chk.id}
+                            className="flex items-start gap-2 p-2 rounded bg-white border border-slate-200 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!canInspectOrApprove}
+                              checked={chk.passed}
+                              onChange={(e) => {
+                                const updatedList = rec.checklist.map((c) =>
+                                  c.id === chk.id ? { ...c, passed: e.target.checked } : c
+                                );
+                                onUpdateAcceptanceRecord(rec.id, { checklist: updatedList });
+                              }}
+                              className="mt-0.5 rounded border-slate-300"
+                            />
+                            <span className={chk.passed ? 'text-slate-900' : 'text-slate-600'}>
+                              {chk.label}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {rec.note && (
+                    <p className="text-slate-600">
+                      <strong>Ghi chú:</strong> {rec.note}
+                    </p>
+                  )}
+
+                  {rec.photoUrls.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {rec.photoUrls.map((url, i) => (
+                        <a
+                          key={url + i}
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="w-16 h-16 rounded-lg border border-slate-200 overflow-hidden block hover:opacity-90"
+                        >
+                          <img
+                            src={url}
+                            alt={`Nghiệm thu ${rec.title} #${i + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION 2: SỰ CỐ & BẢO HÀNH CÔNG TRÌNH */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-5 h-5 text-red-600" />
+              <h3 className="text-base font-bold text-slate-900">
+                Theo dõi Sự cố &amp; Bảo hành Công trình
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              Ghi nhận các lỗi phát sinh sau thi công/bàn giao kèm ảnh hiện trạng lưu trữ trên{' '}
+              <span className="font-mono-tabular">nikkoh_files</span>.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowWarrantyForm((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+          >
+            <Wrench className="w-3.5 h-3.5 text-red-600" />
+            <span>{showWarrantyForm ? 'Đóng' : 'Ghi nhận Sự cố / Bảo hành'}</span>
+          </button>
+        </div>
+
+        {showWarrantyForm && (
+          <form
+            onSubmit={handleCreateWarranty}
+            className="p-4 rounded-xl border border-red-200 bg-red-50/40 space-y-3 text-xs"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label htmlFor="war-title" className="block font-semibold text-slate-700 mb-1">
+                  Tên sự cố / hạng mục cần bảo hành *
+                </label>
+                <input
+                  id="war-title"
+                  type="text"
+                  required
+                  value={warTitle}
+                  onChange={(e) => setWarTitle(e.target.value)}
+                  placeholder="VD: Thấm nhẹ góc trần hộp kỹ thuật WC tầng 2"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="war-sev" className="block font-semibold text-slate-700 mb-1">
+                  Mức độ nghiêm trọng
+                </label>
+                <select
+                  id="war-sev"
+                  value={warSeverity}
+                  onChange={(e) =>
+                    setWarSeverity(e.target.value as WarrantyIncident['severity'])
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="Nhẹ">Nhẹ</option>
+                  <option value="Trung bình">Trung bình</option>
+                  <option value="Nghiêm trọng">Nghiêm trọng</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+              <div>
+                <label htmlFor="war-desc" className="block font-semibold text-slate-700 mb-1">
+                  Mô tả chi tiết &amp; Phương án xử lý
+                </label>
+                <input
+                  id="war-desc"
+                  type="text"
+                  value={warDesc}
+                  onChange={(e) => setWarDesc(e.target.value)}
+                  placeholder="Nguyên nhân sơ bộ và đội phụ trách bảo hành..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+
+              <div>
+                <span className="block font-semibold text-slate-700 mb-1">
+                  Ảnh hiện trạng sự cố
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer">
+                    <Camera className="w-3.5 h-3.5 text-red-600" />
+                    <span>{uploadingWarPhoto ? 'Đang tải...' : 'Đính kèm ảnh sự cố'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={uploadingWarPhoto}
+                      onChange={handleWarPhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {warPhotos.map((url, idx) => (
+                    <a
+                      key={url + idx}
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-10 h-10 rounded-lg border border-slate-200 overflow-hidden block"
+                    >
+                      <img src={url} alt={`Sự cố ${idx + 1}`} className="w-full h-full object-cover" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowWarrantyForm(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer"
+              >
+                Lưu phiếu sự cố
+              </button>
+            </div>
+          </form>
+        )}
+
+        {warrantyList.length === 0 ? (
+          <p className="text-xs text-slate-500">Chưa có sự cố bảo hành nào được ghi nhận.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            {warrantyList.map((inc) => (
+              <div
+                key={inc.id}
+                className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded font-semibold text-[11px] ${
+                          inc.severity === 'Nghiêm trọng'
+                            ? 'bg-red-100 text-red-800'
+                            : inc.severity === 'Trung bình'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {inc.severity}
+                      </span>
+                      <span className="font-mono-tabular text-slate-500">
+                        {formatDateVN(inc.reportedAt)}
+                      </span>
+                    </div>
+                    <h4 className="font-bold text-slate-900 mt-1">{inc.title}</h4>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onToggleWarrantyStatus(project.id, inc.id)}
+                    className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer shrink-0 ${
+                      inc.status === 'Đã khắc phục'
+                        ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                        : 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                    }`}
+                  >
+                    {inc.status}
+                  </button>
+                </div>
+
+                {inc.description && <p className="text-slate-600">{inc.description}</p>}
+
+                <p className="text-slate-500">
+                  Báo cáo: <strong>{inc.reportedByName}</strong>
+                  {inc.resolvedAt && ` · Hoàn tất: ${formatDateVN(inc.resolvedAt)}`}
+                </p>
+
+                {inc.photoUrls.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {inc.photoUrls.map((url, i) => (
+                      <a
+                        key={url + i}
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="w-14 h-14 rounded-lg border border-slate-200 overflow-hidden block"
+                      >
+                        <img src={url} alt={`Bảo hành ${i + 1}`} className="w-full h-full object-cover" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* SECTION 3: NGHIỆM THU BÀN GIAO & QUỸ THƯỞNG DỰ ÁN */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Award className="w-5 h-5 text-amber-600" />
+              <h3 className="text-base font-bold text-slate-900">
+                Nghiệm thu Bàn giao &amp; Bảng chia Quỹ thưởng Dự án ({project.bonusPoolRate}%)
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">{bonusSummary.modeLabel}</p>
+          </div>
+
+          {tabStatus !== 'COMPLETED' && (currentUser.role === 'SUPER_ADMIN' || canManageTeam) ? (
+            <button
+              type="button"
+              onClick={() => onCompleteProjectHandover(project.id)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Xác nhận Nghiệm thu &amp; Chuyển vào Tab Đã hoàn thành</span>
+            </button>
+          ) : (
+            tabStatus === 'COMPLETED' && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Đã nghiệm thu bàn giao ({formatDateVN(project.completedDate)})</span>
+              </span>
+            )
+          )}
+        </div>
+
+        {(currentUser.role === 'SUPER_ADMIN' ||
+          currentUser.role === 'ACCOUNTANT' ||
+          canManageTeam) && (
+          <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div>
+              <label
+                htmlFor="settlement-due-days"
+                className="block font-semibold text-slate-700 mb-1"
+              >
+                Thời hạn quyết toán sau bàn giao (ngày)
+              </label>
+              <input
+                id="settlement-due-days"
+                type="number"
+                min={7}
+                max={180}
+                value={project.settlementDueDays ?? 30}
+                onChange={(e) =>
+                  onUpdateSettlementDates(
+                    project.id,
+                    Math.max(1, Number(e.target.value)),
+                    project.settlementCompletedDate ?? ''
+                  )
+                }
+                className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="settlement-completed-date"
+                className="block font-semibold text-slate-700 mb-1"
+              >
+                Ngày hoàn tất quyết toán thực tế
+              </label>
+              <input
+                id="settlement-completed-date"
+                type="date"
+                value={project.settlementCompletedDate ?? ''}
+                onChange={(e) =>
+                  onUpdateSettlementDates(
+                    project.id,
+                    project.settlementDueDays ?? 30,
+                    e.target.value
+                  )
+                }
+                className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono-tabular"
+              />
+            </div>
+            <div className="flex flex-col justify-center">
+              <p className="text-slate-500">Mốc hạn quyết toán</p>
+              <p className="font-mono-tabular font-bold text-slate-900 mt-0.5">
+                {formatDateVN(bonusSummary.settlementDueDate)}
+                {bonusSummary.settlementDelayDays > 0 && (
+                  <span className="ml-2 text-red-600">
+                    (Chậm {bonusSummary.settlementDelayMonths} tháng)
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!canSeeSensitive ? (
+          <div className="space-y-4">
+            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+              <div className="flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>
+                  Bảo mật Phương án A: Bạn chỉ xem được phần thưởng dự kiến của cá nhân{' '}
+                  <strong>{currentUser.name}</strong>; dữ liệu thưởng/lương của các thành viên khác và tỷ suất lợi nhuận công ty được ẩn bảo mật.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenBonusPopup}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+              >
+                <Wallet className="w-3.5 h-3.5 text-amber-400" />
+                <span>Mở Pop-up Dòng tiền thưởng</span>
+              </button>
+            </div>
+
+            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between font-semibold text-slate-800">
+                <span>Thưởng dự kiến cá nhân: {personalBonus.roleLabel}</span>
+                <span className="font-mono-tabular">
+                  Tỷ lệ hưởng quỹ: {personalBonus.sharePercentOfPool}%
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4">
+                <div>
+                  <p className="text-slate-500">Thưởng gốc + Vượt chuẩn</p>
+                  <p className="font-mono-tabular font-bold text-slate-900 mt-1">
+                    {formatVND(personalBonus.baseBonus + personalBonus.excessBonus)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Tổng khấu trừ (Tiến độ/Chi phí/QT)</p>
+                  <p
+                    className={`font-mono-tabular font-bold mt-1 ${
+                      personalBonus.schedulePenalty +
+                        personalBonus.budgetPenalty +
+                        personalBonus.settlementPenalty >
+                      0
+                        ? 'text-red-600'
+                        : 'text-slate-700'
+                    }`}
+                  >
+                    -{' '}
+                    {formatVND(
+                      personalBonus.schedulePenalty +
+                        personalBonus.budgetPenalty +
+                        personalBonus.settlementPenalty
+                    )}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Thuế TNCN tạm tính ({personalBonus.tncnRate}%)</p>
+                  <p className="font-mono-tabular font-bold text-slate-700 mt-1">
+                    - {formatVND(personalBonus.tncnAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-slate-500">Thực nhận dự kiến (Net)</p>
+                  <p className="font-mono-tabular font-bold text-lg text-amber-800 mt-0.5">
+                    {formatVND(personalBonus.netBonus)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
+                <p className="text-xs text-slate-500">Tổng giá trị HĐ hiệu lực</p>
+                <p className="text-base font-bold font-mono-tabular text-slate-900 mt-1">
+                  {formatVND(bonusSummary.effectiveContractValue)}
+                </p>
+              </div>
+              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
+                <p className="text-xs text-slate-500">Chi phí dự kiến / thực tế</p>
+                <p className="text-base font-bold font-mono-tabular text-slate-900 mt-1">
+                  {formatVND(bonusSummary.projectedTotalCost)}
+                </p>
+              </div>
+              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
+                <p className="text-xs text-slate-500">Lợi nhuận ròng dự kiến</p>
+                <p className="text-base font-bold font-mono-tabular text-emerald-700 mt-1">
+                  {formatVND(bonusSummary.netProfit)} ({bonusSummary.netProfitMargin}%)
+                </p>
+                {bonusSummary.isExceedingStandard && (
+                  <p className="text-[11px] text-emerald-700 mt-0.5">
+                    Vượt chuẩn 25% (+{bonusSummary.excessProfitPercent}% · 30% vào quỹ team)
+                  </p>
+                )}
+              </div>
+              <div className="p-4 rounded-lg border border-amber-200 bg-amber-50">
+                <p className="text-xs text-amber-800">
+                  Tổng quỹ thưởng ({bonusSummary.bonusPoolRate}% + Vượt chuẩn)
+                </p>
+                <p className="text-base font-bold font-mono-tabular text-amber-900 mt-1">
+                  {formatVND(bonusSummary.bonusPoolAmount)}
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="py-3 px-4">Vai trò trong dự án</th>
+                    <th className="py-3 px-4">Nhân sự phụ trách</th>
+                    <th className="py-3 px-4 text-right">Tỷ lệ quỹ</th>
+                    <th className="py-3 px-4 text-right">Thưởng gốc + Vượt chuẩn</th>
+                    <th className="py-3 px-4 text-right">Khấu trừ phạt</th>
+                    <th className="py-3 px-4 text-right">Thuế TNCN</th>
+                    <th className="py-3 px-4 text-right">Thực nhận Net (VNĐ)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {bonusSummary.rows.map((r) => {
+                    const totalPen =
+                      r.schedulePenalty + r.budgetPenalty + r.settlementPenalty;
+                    return (
+                      <tr key={r.slotKey} className="hover:bg-slate-50">
+                        <td className="py-3 px-4 font-semibold text-slate-900">{r.roleLabel}</td>
+                        <td className="py-3 px-4 text-slate-700">{r.userName}</td>
+                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold">
+                          {r.sharePercentOfPool}%
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-800">
+                          {formatVND(r.grossBonus)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-mono-tabular ${
+                            totalPen > 0 ? 'text-red-600 font-semibold' : 'text-slate-400'
+                          }`}
+                        >
+                          {totalPen > 0 ? `- ${formatVND(totalPen)}` : '0 ₫'}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-600">
+                          {r.tncnAmount > 0 ? `- ${formatVND(r.tncnAmount)}` : '0 ₫'}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-tabular font-bold text-amber-800">
+                          {formatVND(r.netBonus)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
