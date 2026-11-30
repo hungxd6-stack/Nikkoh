@@ -18,6 +18,7 @@ import {
   mapAccountStatusToVN,
   mapVNToAccountStatus,
   permanentlyDeleteArchivedUser,
+  permanentlyDeleteUserByAdmin,
 } from './accounts';
 import { UserAccount } from '../types/nikkoh';
 
@@ -158,3 +159,41 @@ test('mapAccountStatusToVN and mapVNToAccountStatus round-trip all nhan_su statu
   assert.equal(mapVNToAccountStatus('Từ chối'), 'REJECTED');
   assert.equal(mapVNToAccountStatus('Đã nghỉ việc'), 'ARCHIVED');
 });
+
+test('permanentlyDeleteUserByAdmin allows Super Admin to remove active or archived staff immediately while protecting self', () => {
+  const sa = createSeedUsers()[0];
+  const staff: UserAccount = {
+    id: 'u-temp-1',
+    name: 'Tài khoản Test',
+    email: 'mistyped@nikkoh.vn',
+    passwordHash: hashPassword('Test@123'),
+    isFirstLogin: true,
+    position: 'Giám sát',
+    role: 'SITE_SUPERVISOR',
+    status: 'ACTIVE',
+    createdBy: sa.id,
+    createdAt: '2026-01-10',
+    phone: '0988777666',
+    salary: 18_000_000,
+    onTimeRate: 100,
+    qaScore: 100,
+    completedCount: 0,
+    specialty: 'Nội thất',
+    personalTaxRate: 10,
+  };
+
+  // Non-Super Admin cannot permanently delete
+  const nonAdminTry = permanentlyDeleteUserByAdmin([sa, staff], staff, staff.id);
+  assert.equal(nonAdminTry.ok, false);
+
+  // Super Admin cannot delete self
+  const selfTry = permanentlyDeleteUserByAdmin([sa, staff], sa, sa.id);
+  assert.equal(selfTry.ok, false);
+
+  // Super Admin can permanently delete active/mistyped staff immediately
+  const adminDelete = permanentlyDeleteUserByAdmin([sa, staff], sa, staff.id);
+  assert.equal(adminDelete.ok, true);
+  assert.equal(adminDelete.users.length, 1);
+  assert.equal(adminDelete.users.some((u) => u.email === 'mistyped@nikkoh.vn'), false);
+});
+

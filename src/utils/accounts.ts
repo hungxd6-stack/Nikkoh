@@ -332,3 +332,38 @@ export function permanentlyDeleteArchivedUser(
     users: users.filter((u) => u.id !== targetUserId),
   };
 }
+
+/**
+ * Super Admin xóa vĩnh viễn tài khoản nhân sự (dùng khi tạo nhầm Email/SĐT hoặc dùng thử),
+ * áp dụng cho cả nhân sự đang hoạt động hoặc đã nghỉ việc (trừ tài khoản Super Admin đang đăng nhập).
+ */
+export function permanentlyDeleteUserByAdmin(
+  users: UserAccount[],
+  actor: UserAccount,
+  targetUserId: string
+): { ok: boolean; users: UserAccount[]; error?: string } {
+  if (actor.role !== 'SUPER_ADMIN') {
+    return {
+      ok: false,
+      users,
+      error: 'Chỉ Super Admin mới có quyền xóa vĩnh viễn tài khoản nhân sự.',
+    };
+  }
+  const target = users.find((u) => u.id === targetUserId);
+  if (!target) {
+    return { ok: false, users, error: 'Không tìm thấy tài khoản nhân sự cần xóa.' };
+  }
+  if (target.id === actor.id || target.role === 'SUPER_ADMIN') {
+    return {
+      ok: false,
+      users,
+      error: 'Không thể xóa vĩnh viễn tài khoản Super Admin đang điều hành.',
+    };
+  }
+
+  return {
+    ok: true,
+    users: users.filter((u) => u.id !== targetUserId),
+  };
+}
+

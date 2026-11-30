@@ -691,6 +691,93 @@ export async function deleteNhanSuDirect(userId: string): Promise<void> {
   await supabase.from(SUPABASE_TABLES.nhanSu).delete().eq('id', userId);
 }
 
+export interface SessionVerificationResult {
+  ok: boolean;
+  user?: UserAccount;
+  reason?: string;
+}
+
+/**
+ * Đối chiếu trạng thái mới nhất của tài khoản từ bảng `nhan_su` trên Supabase khi khôi phục phiên đăng nhập.
+ * Nếu tài khoản đã bị xóa hoặc chuyển sang 'Đã nghỉ việc' / trạng thái khác 'Đã kích hoạt' thì từ chối khôi phục phiên.
+ */
+export async function verifyNhanSuSessionUser(
+  userId: string,
+  email: string,
+  localUsers: UserAccount[]
+): Promise<SessionVerificationResult> {
+  const verifyLocal = (): SessionVerificationResult => {
+    const found =
+      localUsers.find((u) => u.id === userId) ??
+      localUsers.find((u) => u.email.trim().toLowerCase() === email.trim().toLowerCase());
+    if (!found) {
+      return {
+        ok: false,
+        reason: 'Tài khoản không còn tồn tại trong hệ thống nhân sự Nikkoh. Vui lòng đăng nhập lại.',
+      };
+    }
+    if (found.status !== 'ACTIVE') {
+      return {
+        ok: false,
+        reason:
+          found.status === 'ARCHIVED'
+            ? 'Tài khoản đã chuyển sang trạng thái Nghỉ việc nên phiên làm việc đã bị đăng xuất.'
+            : 'Tài khoản hiện không ở trạng thái Đã kích hoạt.',
+      };
+    }
+    return { ok: true, user: found };
+  };
+
+  if (!isSupabaseConfigured || !supabase) {
+    return verifyLocal();
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from(SUPABASE_TABLES.nhanSu)
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (error) {
+      return verifyLocal();
+    }
+
+    let matchedRow = data as NhanSuRow | null;
+    if (!matchedRow && email.trim()) {
+      const byEmail = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .select('*')
+        .eq('email', email.trim().toLowerCase())
+        .maybeSingle();
+      if (!byEmail.error && byEmail.data) {
+        matchedRow = byEmail.data as NhanSuRow;
+      }
+    }
+
+    if (!matchedRow) {
+      return {
+        ok: false,
+        reason: 'Tài khoản đã bị xóa khỏi hệ thống nhân sự Nikkoh. Vui lòng liên hệ Super Admin.',
+      };
+    }
+
+    if (matchedRow.trang_thai !== 'Đã kích hoạt') {
+      return {
+        ok: false,
+        reason:
+          matchedRow.trang_thai === 'Đã nghỉ việc'
+            ? 'Tài khoản đã chuyển sang trạng thái "Đã nghỉ việc" và tự động đăng xuất để bảo mật.'
+            : `Tài khoản đang ở trạng thái "${matchedRow.trang_thai}" nên không thể tiếp tục phiên đăng nhập.`,
+      };
+    }
+
+    return { ok: true, user: fromNhanSuRow(matchedRow) };
+  } catch {
+    return verifyLocal();
+  }
+}
+
 // ============================================================================
 // HYDRATE & SYNC ALL 6 INDEPENDENT SUPABASE TABLES + REALTIME
 // ============================================================================

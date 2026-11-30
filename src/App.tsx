@@ -46,7 +46,15 @@ import {
   archiveUserInList,
   changeOwnPasswordInList,
   permanentlyDeleteArchivedUser,
+  permanentlyDeleteUserByAdmin,
 } from './utils/accounts';
+import {
+  clearStoredAuthSession,
+  isSessionExpired,
+  readStoredAuthSession,
+  SESSION_EXPIRED_MESSAGE,
+  touchStoredAuthSession,
+} from './utils/authSession';
 import {
   authenticateWithNhanSu,
   createProductionSeedState,
@@ -58,6 +66,7 @@ import {
   syncStateChangesToSupabase,
   updateNhanSuDirect,
   updateNhanSuPasswordDirect,
+  verifyNhanSuSessionUser,
 } from './services/nikkohStore';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
@@ -77,6 +86,7 @@ export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
   const [isHydrating, setIsHydrating] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [navSection, setNavSection] = useState<NavSection>('overview');
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -86,16 +96,56 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isRemoteSyncRef = useRef(false);
+  const lastTouchMsRef = useRef(0);
 
-  // Hydrate from Supabase (or clean production seed if env vars are unconfigured) and subscribe real-time
+  // Hydrate from Supabase, verify stored 30-day session against nhan_su, and subscribe real-time
   useEffect(() => {
     let active = true;
-    hydrateNikkohState().then((hydrated) => {
+    (async () => {
+      const hydrated = await hydrateNikkohState();
       if (!active) return;
+
+      const stored = readStoredAuthSession();
+      let restoredUser: UserAccount | null = null;
+      let nextUsers = hydrated.users;
+
+      if (stored) {
+        if (isSessionExpired(stored)) {
+          clearStoredAuthSession();
+          setSessionNotice(SESSION_EXPIRED_MESSAGE);
+        } else {
+          const verification = await verifyNhanSuSessionUser(
+            stored.userId,
+            stored.email,
+            hydrated.users
+          );
+          if (!active) return;
+
+          if (!verification.ok || !verification.user) {
+            clearStoredAuthSession();
+            setSessionNotice(
+              verification.reason ??
+                'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.'
+            );
+          } else {
+            restoredUser = verification.user;
+            const existsInList = nextUsers.some((u) => u.id === restoredUser!.id);
+            nextUsers = existsInList
+              ? nextUsers.map((u) => (u.id === restoredUser!.id ? restoredUser! : u))
+              : [restoredUser, ...nextUsers];
+            touchStoredAuthSession(restoredUser);
+            lastTouchMsRef.current = Date.now();
+          }
+        }
+      }
+
       isRemoteSyncRef.current = true;
-      setState(hydrated);
+      setState({ ...hydrated, users: nextUsers });
+      if (restoredUser) {
+        setCurrentUserId(restoredUser.id);
+      }
       setIsHydrating(false);
-    });
+    })();
 
     const unsubscribe = subscribeToNikkohRealtime((fresh) => {
       if (!active) return;
@@ -109,8 +159,46 @@ export default function App() {
     };
   }, []);
 
-  // Helper to update state & push changes to Supabase in real time (zero localStorage)
+  const currentUser =
+    state.users.find((u) => u.id === currentUserId && u.status === 'ACTIVE') ?? null;
+
+  const touchActivity = (user: UserAccount | null = currentUser) => {
+    if (!user) return;
+    const now = Date.now();
+    if (now - lastTouchMsRef.current >= 5000) {
+      lastTouchMsRef.current = now;
+      touchStoredAuthSession(user, now);
+    }
+  };
+
+  // Refresh lastActiveAt when user interacts or switches browser tabs
+  useEffect(() => {
+    if (!currentUser) return;
+    const handleActivity = () => {
+      const now = Date.now();
+      if (now - lastTouchMsRef.current >= 15_000) {
+        lastTouchMsRef.current = now;
+        touchStoredAuthSession(currentUser, now);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleActivity();
+      }
+    };
+    window.addEventListener('pointerdown', handleActivity, { passive: true });
+    window.addEventListener('keydown', handleActivity);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pointerdown', handleActivity);
+      window.removeEventListener('keydown', handleActivity);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [currentUser?.id, currentUser?.email]);
+
+  // Helper to update state & push changes to Supabase in real time
   const updateState = (updater: (prev: NikkohAppState) => NikkohAppState) => {
+    touchActivity();
     setState((prev) => {
       const next = updater(prev);
       if (next !== prev) {
@@ -120,14 +208,15 @@ export default function App() {
     });
   };
 
-  const currentUser =
-    state.users.find((u) => u.id === currentUserId && u.status === 'ACTIVE') ?? null;
-
-  // If currently logged-in user was archived/locked remotely, force sign-out cleanly
+  // If currently logged-in user was archived/deleted remotely, force sign-out and clear session
   useEffect(() => {
     if (currentUserId && !currentUser) {
+      clearStoredAuthSession();
       setCurrentUserId(null);
       setSelectedProjectId(null);
+      setSessionNotice(
+        'Tài khoản đã bị xóa hoặc chuyển trạng thái Nghỉ việc nên phiên đăng nhập đã tự động đóng.'
+      );
     }
   }, [currentUserId, currentUser]);
 
@@ -138,6 +227,8 @@ export default function App() {
     const target = state.users.find((u) => u.id === userId && u.status === 'ACTIVE');
     if (!target) return;
     setCurrentUserId(target.id);
+    touchStoredAuthSession(target);
+    lastTouchMsRef.current = Date.now();
     if (selectedProject && !canViewProject(selectedProject, target)) {
       setSelectedProjectId(null);
     }
@@ -295,6 +386,17 @@ export default function App() {
   ): { ok: boolean; error?: string } => {
     if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
     const res = permanentlyDeleteArchivedUser(state.users, currentUser, userId);
+    if (!res.ok) return { ok: false, error: res.error };
+    void deleteNhanSuDirect(userId);
+    updateState((prev) => ({ ...prev, users: res.users }));
+    return { ok: true };
+  };
+
+  const handlePermanentDeleteUser = (
+    userId: string
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+    const res = permanentlyDeleteUserByAdmin(state.users, currentUser, userId);
     if (!res.ok) return { ok: false, error: res.error };
     void deleteNhanSuDirect(userId);
     updateState((prev) => ({ ...prev, users: res.users }));
@@ -1046,12 +1148,17 @@ export default function App() {
     return (
       <LoginScreen
         companyLogoUrl={state.companyLogoUrl}
+        sessionNotice={sessionNotice}
+        onDismissSessionNotice={() => setSessionNotice(null)}
         onAuthenticate={(identifier, password) =>
           authenticateWithNhanSu(identifier, password, state.users)
         }
         onLoginSuccess={(user) => {
+          setSessionNotice(null);
           setUsersSafeAfterLogin(user);
           setCurrentUserId(user.id);
+          touchStoredAuthSession(user);
+          lastTouchMsRef.current = Date.now();
           setNavSection('overview');
           setSelectedProjectId(null);
         }}
@@ -1096,6 +1203,10 @@ export default function App() {
     : 'Nhân sự & Tài khoản';
 
   const navigateTo = (section: NavSection) => {
+    if (currentUser) {
+      touchStoredAuthSession(currentUser);
+      lastTouchMsRef.current = Date.now();
+    }
     setNavSection(section);
     if (section === 'quest') setProjectInitialTab('PENDING');
     if (section === 'projects') setProjectInitialTab('ACTIVE');
@@ -1281,6 +1392,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  clearStoredAuthSession();
+                  setSessionNotice(null);
                   setCurrentUserId(null);
                   setSelectedProjectId(null);
                   setMobileMenuOpen(false);
@@ -1329,12 +1442,15 @@ export default function App() {
           onSelectProjectFromNotification={(pid) => {
             const found = state.projects.find((p) => p.id === pid);
             if (found && canViewProject(found, currentUser)) {
+              touchActivity();
               setSelectedProjectId(pid);
               setNavSection('projects');
             }
           }}
           onOpenChangePassword={() => setShowChangePasswordModal(true)}
           onLogout={() => {
+            clearStoredAuthSession();
+            setSessionNotice(null);
             setCurrentUserId(null);
             setSelectedProjectId(null);
           }}
@@ -1424,6 +1540,7 @@ export default function App() {
               onAdminResetPassword={handleAdminResetPassword}
               onArchiveUser={handleArchiveUser}
               onPermanentDeleteArchivedUser={handlePermanentDeleteArchivedUser}
+              onPermanentDeleteUser={handlePermanentDeleteUser}
               onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
               onUpdateCompanyLogo={handleUpdateCompanyLogo}
             />

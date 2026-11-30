@@ -11,12 +11,16 @@ import {
 
 interface LoginScreenProps {
   companyLogoUrl?: string;
+  sessionNotice?: string | null;
+  onDismissSessionNotice?: () => void;
   onAuthenticate: (identifier: string, password: string) => Promise<AuthResult>;
   onLoginSuccess: (user: UserAccount) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   companyLogoUrl,
+  sessionNotice,
+  onDismissSessionNotice,
   onAuthenticate,
   onLoginSuccess,
 }) => {
@@ -28,6 +32,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    onDismissSessionNotice?.();
     setIsSubmitting(true);
     try {
       const result = await onAuthenticate(identifier, password);
@@ -93,6 +98,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               Sử dụng Email công việc hoặc Số điện thoại đã được Ban Giám đốc cấp phát.
             </p>
           </div>
+
+          {sessionNotice && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2.5 p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950"
+            >
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span className="leading-relaxed font-medium">{sessionNotice}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
