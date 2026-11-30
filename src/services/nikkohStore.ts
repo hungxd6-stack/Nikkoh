@@ -11,6 +11,8 @@ import {
   ExpenseItem,
   MaterialItem,
   MaterialRequisition,
+  Payment70WorkflowState,
+  PenaltyAdjustmentState,
   Project,
   ProjectWorkflowStage,
   QuestRoleSlot,
@@ -160,6 +162,11 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
   };
 }
 
+type DuAnSampleHeaderPayload = SampleHeaderInfo & {
+  _penaltyAdjustment?: PenaltyAdjustmentState;
+  _payment70Workflow?: Payment70WorkflowState;
+};
+
 interface DuAnRow {
   id: string;
   ma_du_an: string;
@@ -193,7 +200,7 @@ interface DuAnRow {
   lead_pm_id?: string | null;
   quest_slots: QuestRoleSlot[];
   vat_tu_hoan_thien: MaterialItem[];
-  sample_header: SampleHeaderInfo;
+  sample_header: DuAnSampleHeaderPayload;
   trinh_duyet_mau: SampleItem[];
   tien_do_chi_tiet: ScheduleTask[];
   bao_cao_ngay?: DailyProgressReport[];
@@ -235,7 +242,11 @@ function toDuAnRow(p: Project): DuAnRow {
     lead_pm_id: p.leadPmId ?? null,
     quest_slots: p.questSlots ?? [],
     vat_tu_hoan_thien: p.materials ?? [],
-    sample_header: p.sampleHeader,
+    sample_header: {
+      ...p.sampleHeader,
+      ...(p.penaltyAdjustment ? { _penaltyAdjustment: p.penaltyAdjustment } : {}),
+      ...(p.payment70Workflow ? { _payment70Workflow: p.payment70Workflow } : {}),
+    },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
     bao_cao_ngay: p.dailyReports ?? [],
@@ -249,6 +260,9 @@ function fromDuAnRow(
   expenses: ExpenseItem[],
   contractVariations: ContractVariation[]
 ): Project {
+  const rawHeader = (r.sample_header ?? {}) as DuAnSampleHeaderPayload;
+  const { _penaltyAdjustment, _payment70Workflow, ...cleanSampleHeader } = rawHeader;
+
   return {
     id: r.id,
     code: r.ma_du_an,
@@ -282,12 +296,14 @@ function fromDuAnRow(
     leadPmId: r.lead_pm_id ?? null,
     questSlots: Array.isArray(r.quest_slots) ? r.quest_slots : [],
     materials: Array.isArray(r.vat_tu_hoan_thien) ? r.vat_tu_hoan_thien : [],
-    sampleHeader: r.sample_header,
+    sampleHeader: cleanSampleHeader as SampleHeaderInfo,
     samples: Array.isArray(r.trinh_duyet_mau) ? r.trinh_duyet_mau : [],
     scheduleTasks: Array.isArray(r.tien_do_chi_tiet) ? r.tien_do_chi_tiet : [],
     dailyReports: Array.isArray(r.bao_cao_ngay) ? r.bao_cao_ngay : [],
     warrantyIncidents: Array.isArray(r.su_co_bao_hanh) ? r.su_co_bao_hanh : [],
     handoverAccepted: Boolean(r.da_nghiem_thu_ban_giao),
+    penaltyAdjustment: _penaltyAdjustment,
+    payment70Workflow: _payment70Workflow,
     expenses,
     contractVariations,
   };
@@ -697,15 +713,32 @@ export async function deleteNhanSuDirect(userId: string): Promise<void> {
   await supabase.from(SUPABASE_TABLES.nhanSu).delete().eq('id', userId);
 }
 
-export async function updateDuAnDirect(project: Project): Promise<void> {
-  if (!isSupabaseConfigured || !supabase) return;
-  await supabase
-    .from(SUPABASE_TABLES.duAn)
-    .update({
-      ...toDuAnRow(project),
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', project.id);
+export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.duAn)
+      .update({
+        ...toDuAnRow(project),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', project.id);
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${msg}`,
+    };
+  }
 }
 
 export interface SupabaseWriteResult {
