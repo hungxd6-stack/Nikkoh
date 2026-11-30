@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Lock,
+  Pencil,
   Users,
   UserCheck,
   Wallet,
@@ -15,6 +16,7 @@ import {
   MaterialOrderStatus,
   MaterialRequisition,
   Project,
+  ProjectInfoBudgetUpdate,
   SampleApprovalStatus,
   SampleItem,
   ScheduleTask,
@@ -25,14 +27,17 @@ import {
 import { formatDateVN, formatVND, getRoleLabel } from '../utils/formatters';
 import {
   getEffectiveContractValue,
+  getInitialBudgetTotal,
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
 import {
+  canEditProjectInfoAndBudget,
   canManageProjectTeam,
   canViewSensitiveFinancials,
   getProjectTabStatus,
 } from '../utils/permissions';
 import { BonusCashflowModal } from './BonusCashflowModal';
+import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectScheduleTab } from './tabs/ProjectScheduleTab';
@@ -84,6 +89,10 @@ interface ProjectDetailWorkspaceProps {
   onCreateRequisition: (req: MaterialRequisition) => void;
   onApproveRequisition: (reqId: string) => { ok: boolean; error?: string };
   onRejectRequisition: (reqId: string, reason: string) => void;
+  onUpdateProjectInfo: (
+    projectId: string,
+    updates: ProjectInfoBudgetUpdate
+  ) => { ok: boolean; error?: string } | void;
 }
 
 type DetailTab = 'overview' | 'expenses' | 'materials' | 'schedule' | 'handover';
@@ -121,8 +130,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCreateRequisition,
   onApproveRequisition,
   onRejectRequisition,
+  onUpdateProjectInfo,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
+  const [showEditModal, setShowEditModal] = useState(false);
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     shouldAutoShowBonusPopup(project, currentUser)
   );
@@ -133,8 +144,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageTeam = canManageProjectTeam(currentUser, project);
+  const canEditProjectInfo = canEditProjectInfoAndBudget(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
+  const initialBudgetTotal = getInitialBudgetTotal(project);
 
   const directorUser = users.find((u) => u.id === project.directorId);
   const leadPmUser = users.find((u) => u.id === project.leadPmId);
@@ -239,9 +252,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left: Financial & Scope Overview */}
           <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <h3 className="text-sm font-bold text-slate-900">
-              Thông số hợp đồng &amp; Dự toán công trình
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Thông số hợp đồng &amp; Dự toán công trình
+              </h3>
+              {canEditProjectInfo && (
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Chỉnh sửa thông số &amp; Dự toán</span>
+                </button>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
@@ -287,6 +312,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
                 <p className="text-base font-bold text-amber-700 font-mono-tabular mt-1">
                   {canSeeSensitive ? `${project.expectedProfitMargin}%` : 'Chỉ Giám đốc & GĐDA'}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/50">
+                <p className="text-slate-600">Tổng dự toán chi phí ban đầu</p>
+                <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                  {formatVND(initialBudgetTotal)}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                <p className="text-slate-500">Tỷ lệ quỹ thưởng dự án</p>
+                <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                  {project.bonusPoolRate}%
                 </p>
               </div>
             </div>
@@ -500,6 +539,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           currentUser={currentUser}
           users={users}
           onClose={() => setShowBonusPopup(false)}
+        />
+      )}
+
+      {showEditModal && canEditProjectInfo && (
+        <ProjectEditModal
+          project={project}
+          onClose={() => setShowEditModal(false)}
+          onSave={onUpdateProjectInfo}
         />
       )}
     </div>
