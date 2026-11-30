@@ -35,7 +35,14 @@ import {
   COMPANY_LEGAL_NAME,
   COMPANY_TAX_ID,
 } from './utils/companyInfo';
-import { applyProjectInfoBudgetUpdate } from './utils/calculations';
+import {
+  applyAccountantConfirmPayment70,
+  applyDirectPenaltyAdjustment,
+  applyDirectorClosePayment70,
+  applyProjectInfoBudgetUpdate,
+  applyProposePenaltyAdjustment,
+  applyReviewPenaltyProposal,
+} from './utils/calculations';
 import {
   applyChiPhiRealtimeDelta,
   buildExpenseNotificationId,
@@ -734,6 +741,222 @@ export default function App() {
       ],
     }));
 
+    return { ok: true };
+  };
+
+  const handleDirectAdjustPenalty = async (
+    projectId: string,
+    amount: number,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const result = applyDirectPenaltyAdjustment(target, currentUser, state.users, amount, reason);
+    if (!result.ok || !result.project) {
+      return { ok: false, error: result.error };
+    }
+
+    const dbRes = await updateDuAnDirect(result.project);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const updatedProj = result.project;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-pen-adj-${Date.now()}`,
+          title: `Điều chỉnh khấu trừ phạt — ${updatedProj.code}`,
+          message: `${currentUser.name} đã điều chỉnh mức khấu trừ phạt thành ${formatVND(amount)} (${reason}). Quỹ thưởng dự án đã được tính lại.`,
+          type: 'info',
+          targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
+    return { ok: true };
+  };
+
+  const handleProposePenaltyAdjustment = async (
+    projectId: string,
+    proposedAmount: number,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const result = applyProposePenaltyAdjustment(
+      target,
+      currentUser,
+      state.users,
+      proposedAmount,
+      reason
+    );
+    if (!result.ok || !result.project) {
+      return { ok: false, error: result.error };
+    }
+
+    const dbRes = await updateDuAnDirect(result.project);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const updatedProj = result.project;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-pen-prop-${Date.now()}`,
+          title: `Đề xuất điều chỉnh mức phạt — ${updatedProj.code}`,
+          message: `GĐDA ${currentUser.name} đề xuất mức khấu trừ phạt ${formatVND(proposedAmount)} (${reason}) · Chờ Giám đốc phê duyệt.`,
+          type: 'warning',
+          targetRoles: ['SUPER_ADMIN'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
+    return { ok: true };
+  };
+
+  const handleReviewPenaltyProposal = async (
+    projectId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const result = applyReviewPenaltyProposal(
+      target,
+      currentUser,
+      state.users,
+      decision,
+      reviewNote
+    );
+    if (!result.ok || !result.project) {
+      return { ok: false, error: result.error };
+    }
+
+    const dbRes = await updateDuAnDirect(result.project);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const updatedProj = result.project;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-pen-rev-${Date.now()}`,
+          title:
+            decision === 'APPROVED'
+              ? `Đã phê duyệt đề xuất phạt — ${updatedProj.code}`
+              : `Đã từ chối đề xuất phạt — ${updatedProj.code}`,
+          message:
+            decision === 'APPROVED'
+              ? `${currentUser.name} đã phê duyệt đề xuất điều chỉnh mức phạt. Quỹ thưởng thực tế đã được cập nhật.`
+              : `${currentUser.name} đã từ chối đề xuất điều chỉnh và giữ nguyên mức phạt tự động ban đầu.`,
+          type: decision === 'APPROVED' ? 'success' : 'warning',
+          targetRoles: ['PROJECT_DIRECTOR', 'PM', 'SUPER_ADMIN'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
+    return { ok: true };
+  };
+
+  const handleAccountantConfirmPayment70 = async (
+    projectId: string,
+    note = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const result = applyAccountantConfirmPayment70(target, currentUser, note);
+    if (!result.ok || !result.project) {
+      return { ok: false, error: result.error };
+    }
+
+    const dbRes = await updateDuAnDirect(result.project);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const updatedProj = result.project;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-pay70-kt-${Date.now()}`,
+          title: `Hồ sơ thanh toán 70% — ${updatedProj.code}`,
+          message: `Kế toán ${currentUser.name} đã hoàn thành hồ sơ 70% — Chờ Giám đốc xác nhận đóng cảnh báo.${note.trim() ? ` (${note.trim()})` : ''}`,
+          type: 'info',
+          targetRoles: ['SUPER_ADMIN'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
+    return { ok: true };
+  };
+
+  const handleDirectorClosePayment70 = async (
+    projectId: string,
+    note = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const result = applyDirectorClosePayment70(target, currentUser, note);
+    if (!result.ok || !result.project) {
+      return { ok: false, error: result.error };
+    }
+
+    const dbRes = await updateDuAnDirect(result.project);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const updatedProj = result.project;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-pay70-close-${Date.now()}`,
+          title: `Đã hoàn tất hồ sơ thanh toán 70% — ${updatedProj.code}`,
+          message: `${currentUser.name} đã xác nhận & đóng cảnh báo hồ sơ thanh toán 70% cho dự án ${updatedProj.name}.`,
+          type: 'success',
+          targetRoles: ['ACCOUNTANT', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
     return { ok: true };
   };
 
@@ -1671,6 +1894,11 @@ export default function App() {
               onRejectRequisition={handleRejectRequisition}
               onUpdateProjectInfo={handleUpdateProjectInfo}
               onRefreshProjectExpenses={() => void refreshLatestProjectsFromSupabase(true)}
+              onDirectAdjustPenalty={handleDirectAdjustPenalty}
+              onProposePenaltyAdjustment={handleProposePenaltyAdjustment}
+              onReviewPenaltyProposal={handleReviewPenaltyProposal}
+              onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
+              onDirectorClosePayment70={handleDirectorClosePayment70}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
@@ -1686,6 +1914,8 @@ export default function App() {
                 if (menu === 'quest') setProjectInitialTab('PENDING');
                 if (menu === 'projects') setProjectInitialTab('ACTIVE');
               }}
+              onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
+              onDirectorClosePayment70={handleDirectorClosePayment70}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView
