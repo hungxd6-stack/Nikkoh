@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Award,
   BarChart3,
   Check,
   ShieldAlert,
@@ -10,6 +11,7 @@ import {
 import {
   AcceptanceRecord,
   Project,
+  ProjectBonusShareItem,
   ProjectContractor,
   QuestRoleSlot,
   RoleId,
@@ -21,8 +23,16 @@ import {
   calculateTotalContractorQuotes,
   isAutoSmallProject,
 } from '../utils/calculations';
+import {
+  BonusMemberInput,
+  computeSuggestedBonusShares,
+  createBonusShareHistoryEntry,
+  roundToTenth,
+  validateBonusSharesTotal,
+} from '../utils/bonusShares';
 import { calculateStaffKpiSummary, StaffKpiSummary } from '../utils/kpi';
 import { syncContractorsToKt02Entries } from '../utils/kt02';
+import { BonusShareAllocationTable } from './BonusShareAllocationTable';
 import { ContractorTablePanel } from './ContractorTablePanel';
 import { StaffKpiHistoryModal } from './StaffKpiHistoryModal';
 
@@ -126,8 +136,92 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   );
 
   const expectedProfitAmount = Math.max(0, contractValue - expectedCostBudget);
+  const estimatedBonusPool = useMemo(() => {
+    const basePool = Math.round((expectedProfitAmount * bonusPoolRate) / 100);
+    const standardProfit25 = Math.round(contractValue * 0.25);
+    const excessProfit = Math.max(0, expectedProfitAmount - standardProfit25);
+    const excessPool = Math.round(excessProfit * 0.3);
+    return basePool + excessPool;
+  }, [contractValue, expectedProfitAmount, bonusPoolRate]);
+
   const autoSmall = isAutoSmallProject(contractValue);
   const effectiveDirectPM = isSuperAdmin && (autoSmall || manualDirectPM);
+
+  // Dynamically selected actual staff for Bonus Share Allocation (ZERO blank slots)
+  const selectedBonusMembers = useMemo<BonusMemberInput[]>(() => {
+    const list: BonusMemberInput[] = [];
+    const seen = new Set<string>();
+    const pushMember = (userId: string, role: RoleId) => {
+      if (!userId || seen.has(userId)) return;
+      seen.add(userId);
+      list.push({ userId, role });
+    };
+
+    if (!effectiveDirectPM) {
+      if (isSuperAdmin && selectedGddaId) {
+        pushMember(selectedGddaId, 'PROJECT_DIRECTOR');
+      } else if (!isSuperAdmin) {
+        pushMember(currentUser.id, 'PROJECT_DIRECTOR');
+      }
+    }
+
+    for (const role of RECRUITABLE_ROLES) {
+      const ids = selectedStaffByRole[role] ?? [];
+      ids.forEach((uid) => pushMember(uid, role));
+    }
+
+    return list;
+  }, [
+    effectiveDirectPM,
+    isSuperAdmin,
+    selectedGddaId,
+    currentUser.id,
+    selectedStaffByRole,
+  ]);
+
+  const bonusMembersSignature = useMemo(
+    () =>
+      `${effectiveDirectPM ? 'D' : 'G'}|${selectedBonusMembers
+        .map((m) => `${m.userId}:${m.role}`)
+        .join(',')}`,
+    [effectiveDirectPM, selectedBonusMembers]
+  );
+
+  const [bonusShares, setBonusShares] = useState<ProjectBonusShareItem[]>([]);
+  const [bonusReservePercent, setBonusReservePercent] = useState<number>(0);
+  const [bonusSuggestionNotes, setBonusSuggestionNotes] = useState<string[]>([]);
+
+  useEffect(() => {
+    const suggested = computeSuggestedBonusShares(selectedBonusMembers, {
+      isDirectPM: effectiveDirectPM,
+    });
+    setBonusShares(suggested.shares);
+    setBonusReservePercent(suggested.reservePercent);
+    setBonusSuggestionNotes(suggested.notes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bonusMembersSignature]);
+
+  const bonusValidation = useMemo(
+    () => validateBonusSharesTotal(bonusShares, bonusReservePercent),
+    [bonusShares, bonusReservePercent]
+  );
+
+  const handleResetSuggestedBonusShares = () => {
+    const suggested = computeSuggestedBonusShares(selectedBonusMembers, {
+      isDirectPM: effectiveDirectPM,
+    });
+    setBonusShares(suggested.shares);
+    setBonusReservePercent(suggested.reservePercent);
+    setBonusSuggestionNotes(suggested.notes);
+  };
+
+  const handleChangeBonusShare = (userId: string, nextPercent: number) => {
+    setBonusShares((prev) =>
+      prev.map((item) =>
+        item.userId === userId ? { ...item, sharePercent: roundToTenth(nextPercent) } : item
+      )
+    );
+  };
 
   const toggleStaffMember = (role: RoleId, userId: string) => {
     setSelectedStaffByRole((prev) => {
@@ -279,6 +373,12 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       setError('Tỷ lệ quỹ thưởng team dự án phải nằm trong khoảng 10% - 15%.');
       return;
     }
+    if (selectedBonusMembers.length > 0 && !bonusValidation.isValid) {
+      setError(
+        `Tổng tỷ lệ chia thưởng cá nhân phải đúng 100% (hiện tại ${bonusValidation.total}%). Vui lòng điều chỉnh hoặc bấm "Tính lại tỷ lệ gợi ý".`
+      );
+      return;
+    }
 
     const nowIso = new Date().toISOString();
     const cleanedContractors = contractors
@@ -339,6 +439,22 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       samples: [],
       scheduleTasks: [],
       handoverAccepted: false,
+      ...(bonusShares.length > 0
+        ? {
+            customBonusShares: bonusShares.map((s) => ({ ...s })),
+            customBonusReservePercent: roundToTenth(bonusReservePercent),
+            bonusShareHistory: [
+              createBonusShareHistoryEntry({
+                actor: currentUser,
+                action: 'INITIAL_CREATE',
+                summary: `Chốt bảng phân bổ thưởng khởi tạo cho ${bonusShares.length} nhân sự (Tổng 100%).`,
+                sharesSnapshot: bonusShares,
+                reservePercent: bonusReservePercent,
+                timestamp: nowIso,
+              }),
+            ],
+          }
+        : {}),
     };
 
     // Flow 1: SUPER_ADMIN creates -> Activates immediately
@@ -829,6 +945,32 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                 )}
               </section>
 
+              {/* SECTION 5: Bảng Đề xuất & Điều chỉnh Tỷ lệ Chia thưởng Cá nhân */}
+              <section className="space-y-3 pt-2 border-t border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-amber-700 flex items-center gap-1.5">
+                      <Award className="w-4 h-4" />
+                      <span>5. Đề xuất &amp; Tùy chỉnh Tỷ lệ Chia thưởng Cá nhân (Dự kiến)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Tự động tính theo đúng nhân sự được tích chọn (không hiển thị vị trí trống), tự động cộng dồn kiêm nhiệm &amp; trích Quỹ dự phòng khi thêm vị trí ngoài chuẩn. Có thể sửa trực tiếp trước khi khởi tạo.
+                    </p>
+                  </div>
+                </div>
+
+                <BonusShareAllocationTable
+                  shares={bonusShares}
+                  reservePercent={bonusReservePercent}
+                  users={users}
+                  estimatedBonusPool={estimatedBonusPool}
+                  suggestionNotes={bonusSuggestionNotes}
+                  onChangeShare={handleChangeBonusShare}
+                  onChangeReserve={(val) => setBonusReservePercent(roundToTenth(val))}
+                  onResetSuggested={handleResetSuggestedBonusShares}
+                />
+              </section>
+
               {error && (
                 <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 font-semibold">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -847,7 +989,9 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                disabled={selectedBonusMembers.length > 0 && !bonusValidation.isValid}
+                data-testid="create-project-submit-btn"
+                className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer transition-colors"
               >
                 {isSuperAdmin
                   ? effectiveDirectPM

@@ -2,10 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Award,
   Lock,
   Pencil,
+  SlidersHorizontal,
   Trash2,
   UserCheck,
+  UserMinus,
+  UserPlus,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -18,6 +22,7 @@ import {
   MaterialOrderStatus,
   MaterialRequisition,
   Project,
+  ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
   RoleId,
@@ -35,11 +40,13 @@ import {
   getRoleLabel,
 } from '../utils/formatters';
 import {
+  calculateBonusDistribution,
   evaluatePayment70Milestone,
   getEffectiveContractValue,
   getInitialBudgetTotal,
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
+import { resolveProjectBonusShares } from '../utils/bonusShares';
 import {
   AccountantUpsertKt02Payload,
   FieldPaymentRequestPayload,
@@ -47,6 +54,7 @@ import {
 import {
   canDeleteProject,
   canDirectAssignQuestAfter24h,
+  canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
   canManageProjectContractors,
   canManageProjectTeam,
@@ -55,6 +63,7 @@ import {
 } from '../utils/permissions';
 import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
 import { BonusCashflowModal } from './BonusCashflowModal';
+import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ContractorTablePanel } from './ContractorTablePanel';
 import { ProjectEditModal } from './ProjectEditModal';
 import { scrollToAndHighlightDomId, TabAlertBanner } from './TabAlertBanner';
@@ -212,6 +221,20 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusShares?: (
+    projectId: string,
+    shares: ProjectBonusShareItem[],
+    reservePercent: number,
+    reason: string
+  ) => void;
+  onAddTeamMember?: (
+    projectId: string,
+    userId: string
+  ) => { ok: boolean; summary?: string } | void;
+  onRemoveTeamMember?: (
+    projectId: string,
+    userId: string
+  ) => { ok: boolean; summary?: string } | void;
 }
 
 type DetailTab = 'overview' | 'expenses' | 'materials' | 'schedule' | 'handover';
@@ -269,10 +292,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onReviewPenaltyProposal,
   onAccountantConfirmPayment70,
   onDirectorClosePayment70,
+  onUpdateBonusShares,
+  onAddTeamMember,
+  onRemoveTeamMember,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showBonusShareModal, setShowBonusShareModal] = useState(false);
+  const [selectedAddMemberId, setSelectedAddMemberId] = useState<string>('');
+  const [rebalanceNotice, setRebalanceNotice] = useState<string>('');
   const [slotSelectMap, setSlotSelectMap] = useState<Record<string, string>>({});
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     shouldAutoShowBonusPopup(project, currentUser)
@@ -280,6 +309,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   useEffect(() => {
     setShowBonusPopup(shouldAutoShowBonusPopup(project, currentUser));
+    setRebalanceNotice('');
   }, [project.id, currentUser.id]);
 
   useEffect(() => {
@@ -291,11 +321,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageTeam = canManageProjectTeam(currentUser, project);
   const canEditProjectInfo = canEditProjectInfoAndBudget(currentUser, project);
+  const canEditBonusShares = canEditProjectBonusShares(currentUser, project);
   const allowDelete = Boolean(onDeleteProject && canDeleteProject(currentUser, project));
   const canEditContractors = canManageProjectContractors(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
   const initialBudgetTotal = getInitialBudgetTotal(project);
+
+  const bonusSummary = useMemo(
+    () => calculateBonusDistribution(project, users),
+    [project, users]
+  );
+  const resolvedBonusShares = useMemo(
+    () => resolveProjectBonusShares(project, users),
+    [project, users]
+  );
+  const sharePercentByUserId = useMemo(
+    () => new Map(resolvedBonusShares.shares.map((s) => [s.userId, s.sharePercent])),
+    [resolvedBonusShares]
+  );
 
   const overviewAlerts = useMemo(
     () => evaluateOverviewTabAlerts(project),
@@ -306,6 +350,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const directorUser = users.find((u) => u.id === project.directorId);
   const leadPmUser = users.find((u) => u.id === project.leadPmId);
   const teamUsers = users.filter((u) => project.teamMemberIds.includes(u.id));
+  const availableUsersToAdd = useMemo(
+    () =>
+      users.filter(
+        (u) =>
+          u.status === 'ACTIVE' &&
+          u.role !== 'SUPER_ADMIN' &&
+          !project.teamMemberIds.includes(u.id) &&
+          u.id !== project.directorId
+      ),
+    [users, project.teamMemberIds, project.directorId]
+  );
 
   const activePMs = users.filter((u) => u.role === 'PM' && u.status === 'ACTIVE');
   const activeSupervisors = users.filter(
@@ -693,17 +748,66 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
             {/* Right: Team & Replacement */}
             <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5 h-fit">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-slate-600" />
                   <h3 className="text-sm font-bold text-slate-900">
                     Đội ngũ thực hiện
                   </h3>
                 </div>
-                <span className="text-xs font-mono-tabular text-slate-500">
-                  {teamUsers.length} nhân sự
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-mono-tabular text-slate-500">
+                    {teamUsers.length} nhân sự
+                  </span>
+                </div>
               </div>
+
+              {canEditBonusShares && (
+                <button
+                  type="button"
+                  onClick={() => setShowBonusShareModal(true)}
+                  data-testid="open-bonus-share-editor-overview"
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Điều chỉnh tỷ lệ chia thưởng</span>
+                  {(project.bonusShareHistory?.length ?? 0) > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-amber-200/80 text-amber-950 font-mono-tabular text-[10px]">
+                      {project.bonusShareHistory?.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {rebalanceNotice && (
+                <div
+                  data-testid="bonus-rebalance-banner"
+                  className="p-3 rounded-lg border border-emerald-200 bg-emerald-50 text-xs text-emerald-900 space-y-2"
+                >
+                  <div className="flex items-start gap-2">
+                    <Award className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{rebalanceNotice}</span>
+                  </div>
+                  {canEditBonusShares && (
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRebalanceNotice('')}
+                        className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        Đã hiểu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBonusShareModal(true)}
+                        className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Mở bảng điều chỉnh
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-3 text-xs">
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
@@ -799,28 +903,114 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               )}
 
+              {(canManageTeam || canEditBonusShares) &&
+                tabStatus !== 'COMPLETED' &&
+                onAddTeamMember &&
+                availableUsersToAdd.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2">
+                    <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <UserPlus className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Bổ sung thành viên vào dự án</span>
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Chọn nhân sự bổ sung"
+                        data-testid="add-team-member-select"
+                        value={selectedAddMemberId || availableUsersToAdd[0]?.id || ''}
+                        onChange={(e) => setSelectedAddMemberId(e.target.value)}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        {availableUsersToAdd.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} ({getRoleLabel(u.role)})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        data-testid="add-team-member-btn"
+                        onClick={() => {
+                          const targetId =
+                            selectedAddMemberId || availableUsersToAdd[0]?.id || '';
+                          if (!targetId) return;
+                          const res = onAddTeamMember(project.id, targetId);
+                          if (res && res.summary) {
+                            setRebalanceNotice(res.summary);
+                          }
+                          setSelectedAddMemberId('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                      >
+                        Thêm
+                      </button>
+                    </div>
+                  </div>
+                )}
+
               <div className="pt-3 border-t border-slate-100">
                 <p className="text-xs font-semibold text-slate-700 mb-2">
                   Thành viên tham gia (bấm tên để xem hồ sơ)
                 </p>
                 <div className="divide-y divide-slate-100">
-                  {teamUsers.map((member) => (
-                    <div
-                      key={member.id}
-                      className="py-2 flex items-center justify-between text-xs"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpenStaffProfile(member)}
-                        className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
+                  {teamUsers.map((member) => {
+                    const sharePct = sharePercentByUserId.get(member.id);
+                    const showShare =
+                      typeof sharePct === 'number' &&
+                      (canSeeSensitive || member.id === currentUser.id);
+                    const canRemoveMember =
+                      (canManageTeam || canEditBonusShares) &&
+                      tabStatus !== 'COMPLETED' &&
+                      Boolean(onRemoveTeamMember) &&
+                      member.id !== project.directorId;
+                    return (
+                      <div
+                        key={member.id}
+                        data-testid={`team-member-row-${member.id}`}
+                        className="py-2 flex items-center justify-between gap-2 text-xs"
                       >
-                        {member.name}
-                      </button>
-                      <span className="text-slate-500">
-                        {getRoleLabel(member.role)}
-                      </span>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenStaffProfile(member)}
+                            className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer truncate block max-w-full"
+                          >
+                            {member.name}
+                          </button>
+                          <span className="text-[11px] text-slate-500">
+                            {getRoleLabel(member.role)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {showShare && (
+                            <span
+                              title="Tỷ lệ chia quỹ thưởng dự kiến"
+                              data-testid={`member-share-badge-${member.id}`}
+                              className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono-tabular text-[11px] font-bold"
+                            >
+                              {sharePct}%
+                            </span>
+                          )}
+                          {canRemoveMember && (
+                            <button
+                              type="button"
+                              title={`Gỡ ${member.name} khỏi dự án`}
+                              aria-label={`Gỡ ${member.name} khỏi dự án`}
+                              data-testid={`remove-team-member-${member.id}`}
+                              onClick={() => {
+                                const res = onRemoveTeamMember?.(project.id, member.id);
+                                if (res && res.summary) {
+                                  setRebalanceNotice(res.summary);
+                                }
+                              }}
+                              className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -918,6 +1108,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDirectAdjustPenalty={onDirectAdjustPenalty}
           onProposePenaltyAdjustment={onProposePenaltyAdjustment}
           onReviewPenaltyProposal={onReviewPenaltyProposal}
+          canEditBonusShares={canEditBonusShares}
+          onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
         />
       )}
 
@@ -927,9 +1119,24 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           currentUser={currentUser}
           users={users}
           onClose={() => setShowBonusPopup(false)}
+          canEditBonusShares={canEditBonusShares}
+          onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
           onDirectAdjustPenalty={onDirectAdjustPenalty}
           onProposePenaltyAdjustment={onProposePenaltyAdjustment}
           onReviewPenaltyProposal={onReviewPenaltyProposal}
+        />
+      )}
+
+      {showBonusShareModal && canEditBonusShares && (
+        <BonusShareEditorModal
+          project={project}
+          users={users}
+          estimatedBonusPool={bonusSummary.bonusPoolAmount}
+          onClose={() => setShowBonusShareModal(false)}
+          onSave={(shares, reservePercent, reason) => {
+            onUpdateBonusShares?.(project.id, shares, reservePercent, reason);
+            setRebalanceNotice('');
+          }}
         />
       )}
 

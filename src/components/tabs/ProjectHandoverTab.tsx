@@ -8,6 +8,7 @@ import {
   Lock,
   Plus,
   ShieldAlert,
+  SlidersHorizontal,
   Wallet,
   Wrench,
 } from 'lucide-react';
@@ -140,6 +141,8 @@ interface ProjectHandoverTabProps {
     decision: 'APPROVED' | 'REJECTED',
     reviewNote?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  canEditBonusShares?: boolean;
+  onOpenBonusShareEditor?: () => void;
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -159,6 +162,8 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onDirectAdjustPenalty,
   onProposePenaltyAdjustment,
   onReviewPenaltyProposal,
+  canEditBonusShares = false,
+  onOpenBonusShareEditor,
 }) => {
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const bonusSummary = calculateBonusDistribution(project, users);
@@ -1022,23 +1027,42 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             <p className="text-xs text-slate-500 mt-1">{bonusSummary.modeLabel}</p>
           </div>
 
-          {tabStatus !== 'COMPLETED' && (currentUser.role === 'SUPER_ADMIN' || canManageTeam) ? (
-            <button
-              type="button"
-              onClick={() => onCompleteProjectHandover(project.id)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Xác nhận Nghiệm thu &amp; Chuyển vào Tab Đã hoàn thành</span>
-            </button>
-          ) : (
-            tabStatus === 'COMPLETED' && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+          <div className="flex flex-wrap items-center gap-2">
+            {canEditBonusShares && onOpenBonusShareEditor && (
+              <button
+                type="button"
+                onClick={onOpenBonusShareEditor}
+                data-testid="open-bonus-share-editor-handover"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer transition-colors"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Điều chỉnh tỷ lệ chia thưởng</span>
+                {(project.bonusShareHistory?.length ?? 0) > 0 && (
+                  <span className="ml-0.5 px-1.5 py-0.2 rounded bg-amber-200/80 text-amber-950 font-mono-tabular text-[10px]">
+                    {project.bonusShareHistory?.length}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {tabStatus !== 'COMPLETED' && (currentUser.role === 'SUPER_ADMIN' || canManageTeam) ? (
+              <button
+                type="button"
+                onClick={() => onCompleteProjectHandover(project.id)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+              >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Đã nghiệm thu bàn giao ({formatDateVN(project.completedDate)})</span>
-              </span>
-            )
-          )}
+                <span>Xác nhận Nghiệm thu &amp; Chuyển vào Tab Đã hoàn thành</span>
+              </button>
+            ) : (
+              tabStatus === 'COMPLETED' && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Đã nghiệm thu bàn giao ({formatDateVN(project.completedDate)})</span>
+                </span>
+              )
+            )}
+          </div>
         </div>
 
         {(currentUser.role === 'SUPER_ADMIN' ||

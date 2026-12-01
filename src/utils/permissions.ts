@@ -145,6 +145,10 @@ export function canDeleteProject(user: UserAccount, project: Project): boolean {
   return user.role === 'SUPER_ADMIN' || project.createdById === user.id;
 }
 
+export function canEditProjectBonusShares(user: UserAccount, project: Project): boolean {
+  return user.role === 'SUPER_ADMIN' || project.createdById === user.id;
+}
+
 export function canManageProjectContractors(user: UserAccount, project: Project): boolean {
   if (user.role === 'SUPER_ADMIN') return true;
   if (project.createdById === user.id) return true;

@@ -20,6 +20,7 @@ import {
   MaterialOrderStatus,
   MaterialRequisition,
   Project,
+  ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
   ProjectTabStatus,
@@ -50,6 +51,15 @@ import {
   applyUpdateProjectContractors,
 } from './utils/calculations';
 import {
+  createBonusShareHistoryEntry,
+  rebalanceBonusSharesOnMemberAdd,
+  rebalanceBonusSharesOnMemberRemove,
+  rebalanceBonusSharesOnMemberReplace,
+  resolveProjectBonusShares,
+  roundToTenth,
+  validateBonusSharesTotal,
+} from './utils/bonusShares';
+import {
   AccountantUpsertKt02Payload,
   FieldPaymentRequestPayload,
   accountantAddKt02Installment,
@@ -75,6 +85,7 @@ import {
 } from './utils/warehouse';
 import {
   canDeleteProject,
+  canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
   canViewProject,
   getProjectTabStatus,
@@ -695,6 +706,8 @@ export default function App() {
 
   const handleClaimProjectAsGdda = (projectId: string) => {
     if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return;
     const nowIso = new Date().toISOString();
     const defaultRoles: RoleId[] = [
       'PM',
@@ -704,25 +717,44 @@ export default function App() {
       'PURCHASING',
       'ADMIN',
     ];
+    const resolved = resolveProjectBonusShares(target, state.users);
+    const rebalanced = rebalanceBonusSharesOnMemberAdd(
+      resolved.shares,
+      resolved.reservePercent,
+      { userId: currentUser.id, role: 'PROJECT_DIRECTOR' },
+      { isDirectPM: false, newMemberName: currentUser.name }
+    );
+    const updatedProj: Project = {
+      ...target,
+      directorId: currentUser.id,
+      teamMemberIds: Array.from(new Set([...target.teamMemberIds, currentUser.id])),
+      stage: 'OPEN_QUEST_BOARD',
+      questSlots:
+        target.questSlots.length > 0
+          ? target.questSlots
+          : defaultRoles.map((r) => ({
+              role: r,
+              requiredCount: 1,
+              claimedUserIds: [],
+              openedAt: nowIso,
+            })),
+      customBonusShares: rebalanced.shares,
+      customBonusReservePercent: rebalanced.reservePercent,
+      bonusShareHistory: [
+        ...(target.bonusShareHistory ?? []),
+        createBonusShareHistoryEntry({
+          actor: currentUser,
+          action: 'AUTO_MEMBER_ADDED',
+          summary: rebalanced.summary,
+          sharesSnapshot: rebalanced.shares,
+          reservePercent: rebalanced.reservePercent,
+        }),
+      ],
+    };
+    void updateDuAnDirect(updatedProj);
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) => {
-        if (p.id !== projectId) return p;
-        return {
-          ...p,
-          directorId: currentUser.id,
-          stage: 'OPEN_QUEST_BOARD',
-          questSlots:
-            p.questSlots.length > 0
-              ? p.questSlots
-              : defaultRoles.map((r) => ({
-                  role: r,
-                  requiredCount: 1,
-                  claimedUserIds: [],
-                  openedAt: nowIso,
-                })),
-        };
-      }),
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
   };
 
@@ -742,29 +774,50 @@ export default function App() {
   };
 
   const handleAssignGddaOverride = (projectId: string, directorId: string) => {
-    if (!directorId) return;
+    if (!directorId || !currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    const directorUser = state.users.find((u) => u.id === directorId);
+    if (!target) return;
     const nowIso = new Date().toISOString();
     const defaultRoles: RoleId[] = ['PM', 'SITE_SUPERVISOR', 'QS', 'PURCHASING', 'ACCOUNTANT'];
+    const resolved = resolveProjectBonusShares(target, state.users);
+    const rebalanced = rebalanceBonusSharesOnMemberAdd(
+      resolved.shares,
+      resolved.reservePercent,
+      { userId: directorId, role: 'PROJECT_DIRECTOR' },
+      { isDirectPM: false, newMemberName: directorUser?.name ?? directorId }
+    );
+    const updatedProj: Project = {
+      ...target,
+      directorId,
+      teamMemberIds: Array.from(new Set([...target.teamMemberIds, directorId])),
+      stage: 'OPEN_QUEST_BOARD',
+      questSlots:
+        target.questSlots.length > 0
+          ? target.questSlots
+          : defaultRoles.map((r) => ({
+              role: r,
+              requiredCount: 1,
+              claimedUserIds: [],
+              openedAt: nowIso,
+            })),
+      customBonusShares: rebalanced.shares,
+      customBonusReservePercent: rebalanced.reservePercent,
+      bonusShareHistory: [
+        ...(target.bonusShareHistory ?? []),
+        createBonusShareHistoryEntry({
+          actor: currentUser,
+          action: 'AUTO_MEMBER_ADDED',
+          summary: rebalanced.summary,
+          sharesSnapshot: rebalanced.shares,
+          reservePercent: rebalanced.reservePercent,
+        }),
+      ],
+    };
+    void updateDuAnDirect(updatedProj);
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === projectId
-          ? {
-              ...p,
-              directorId,
-              stage: 'OPEN_QUEST_BOARD',
-              questSlots:
-                p.questSlots.length > 0
-                  ? p.questSlots
-                  : defaultRoles.map((r) => ({
-                      role: r,
-                      requiredCount: 1,
-                      claimedUserIds: [],
-                      openedAt: nowIso,
-                    })),
-            }
-          : p
-      ),
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
   };
 
@@ -777,20 +830,47 @@ export default function App() {
     if (userId !== currentUser.id) {
       const directRes = applyDirectAssignQuestUser(targetProj, currentUser, role, userId);
       if (directRes.ok && directRes.project) {
-        const updatedProj = directRes.project;
+        const targetStaff = state.users.find((u) => u.id === userId);
+        let updatedProj = directRes.project;
+        if (targetStaff) {
+          const resolved = resolveProjectBonusShares(updatedProj, state.users);
+          const rebalanced = rebalanceBonusSharesOnMemberAdd(
+            resolved.shares,
+            resolved.reservePercent,
+            { userId: targetStaff.id, role: targetStaff.role },
+            {
+              isDirectPM: updatedProj.isDirectPM || !updatedProj.directorId,
+              newMemberName: targetStaff.name,
+            }
+          );
+          updatedProj = {
+            ...updatedProj,
+            customBonusShares: rebalanced.shares,
+            customBonusReservePercent: rebalanced.reservePercent,
+            bonusShareHistory: [
+              ...(updatedProj.bonusShareHistory ?? []),
+              createBonusShareHistoryEntry({
+                actor: currentUser,
+                action: 'AUTO_MEMBER_ADDED',
+                summary: rebalanced.summary,
+                sharesSnapshot: rebalanced.shares,
+                reservePercent: rebalanced.reservePercent,
+              }),
+            ],
+          };
+        }
         void updateDuAnDirect(updatedProj);
         updateState((prev) => ({
           ...prev,
           projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
         }));
-        const targetStaff = state.users.find((u) => u.id === userId);
         dispatchAppNotification({
           id: `n-direct-assign-${projectId}-${role}-${Date.now()}`,
           title: `Gán chỉ định trực tiếp (${getRoleLabel(role)}) — ${updatedProj.code}`,
-          message: `${currentUser.name} đã chỉ định ${targetStaff?.name ?? 'nhân sự'} đảm nhận vị trí ${getRoleLabel(role)} tại dự án "${updatedProj.name}" sau hạn 24h.`,
+          message: `${currentUser.name} đã chỉ định ${targetStaff?.name ?? 'nhân sự'} đảm nhận vị trí ${getRoleLabel(role)} tại dự án "${updatedProj.name}" sau hạn 24h. Bảng chia thưởng đã tự động cân đối tổng 100%.`,
           type: 'warning',
-          targetRoles: [role],
-          targetUserIds: [userId],
+          targetRoles: [role, 'SUPER_ADMIN'],
+          targetUserIds: Array.from(new Set([userId, updatedProj.createdById])),
           projectId,
           createdAt: new Date().toISOString(),
           read: false,
@@ -799,29 +879,61 @@ export default function App() {
       return;
     }
 
+    const claimingStaff = state.users.find((u) => u.id === userId);
+    const updatedSlots = targetProj.questSlots.map((slot) => {
+      if (slot.role !== role) return slot;
+      if (slot.claimedUserIds.includes(userId) || slot.claimedUserIds.length >= slot.requiredCount) {
+        return slot;
+      }
+      return {
+        ...slot,
+        claimedUserIds: [...slot.claimedUserIds, userId],
+      };
+    });
+    const updatedTeam = Array.from(new Set([...targetProj.teamMemberIds, userId]));
+    const nextLeadPm = role === 'PM' && !targetProj.leadPmId ? userId : targetProj.leadPmId;
+    let nextProj: Project = {
+      ...targetProj,
+      questSlots: updatedSlots,
+      teamMemberIds: updatedTeam,
+      leadPmId: nextLeadPm,
+    };
+
+    if (claimingStaff) {
+      const resolved = resolveProjectBonusShares(nextProj, state.users);
+      const alreadyInShares = resolved.shares.some((s) => s.userId === claimingStaff.id);
+      if (!alreadyInShares) {
+        const rebalanced = rebalanceBonusSharesOnMemberAdd(
+          resolved.shares,
+          resolved.reservePercent,
+          { userId: claimingStaff.id, role: claimingStaff.role },
+          {
+            isDirectPM: nextProj.isDirectPM || !nextProj.directorId,
+            newMemberName: claimingStaff.name,
+          }
+        );
+        nextProj = {
+          ...nextProj,
+          customBonusShares: rebalanced.shares,
+          customBonusReservePercent: rebalanced.reservePercent,
+          bonusShareHistory: [
+            ...(nextProj.bonusShareHistory ?? []),
+            createBonusShareHistoryEntry({
+              actor: currentUser,
+              action: 'AUTO_MEMBER_ADDED',
+              summary: rebalanced.summary,
+              sharesSnapshot: rebalanced.shares,
+              reservePercent: rebalanced.reservePercent,
+            }),
+          ],
+        };
+      }
+    }
+
+    void updateDuAnDirect(nextProj);
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) => {
-        if (p.id !== projectId) return p;
-        const updatedSlots = p.questSlots.map((slot) => {
-          if (slot.role !== role) return slot;
-          if (slot.claimedUserIds.includes(userId) || slot.claimedUserIds.length >= slot.requiredCount) {
-            return slot;
-          }
-          return {
-            ...slot,
-            claimedUserIds: [...slot.claimedUserIds, userId],
-          };
-        });
-        const updatedTeam = Array.from(new Set([...p.teamMemberIds, userId]));
-        const nextLeadPm = role === 'PM' && !p.leadPmId ? userId : p.leadPmId;
-        return {
-          ...p,
-          questSlots: updatedSlots,
-          teamMemberIds: updatedTeam,
-          leadPmId: nextLeadPm,
-        };
-      }),
+      projects: prev.projects.map((p) => (p.id === projectId ? nextProj : p)),
     }));
   };
 
@@ -840,22 +952,241 @@ export default function App() {
     role: 'PM' | 'SITE_SUPERVISOR',
     newUserId: string
   ) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    const incoming = state.users.find((u) => u.id === newUserId);
+    if (!target || !incoming) return;
+
+    const roleUserIds = new Set(
+      state.users.filter((u) => u.role === role).map((u) => u.id)
+    );
+    const outgoingIds = target.teamMemberIds.filter((id) => roleUserIds.has(id));
+    const filteredTeam = target.teamMemberIds.filter((id) => !roleUserIds.has(id));
+    const nextTeam = Array.from(new Set([...filteredTeam, newUserId]));
+
+    const resolved = resolveProjectBonusShares(target, state.users);
+    const rebalanced = rebalanceBonusSharesOnMemberReplace(
+      resolved.shares,
+      resolved.reservePercent,
+      outgoingIds,
+      { userId: incoming.id, role: incoming.role },
+      {
+        isDirectPM: target.isDirectPM || !target.directorId,
+        incomingMemberName: incoming.name,
+      }
+    );
+
+    const updatedProj: Project = {
+      ...target,
+      teamMemberIds: nextTeam,
+      leadPmId: role === 'PM' ? newUserId : target.leadPmId,
+      customBonusShares: rebalanced.shares,
+      customBonusReservePercent: rebalanced.reservePercent,
+      bonusShareHistory: [
+        ...(target.bonusShareHistory ?? []),
+        createBonusShareHistoryEntry({
+          actor: currentUser,
+          action: 'AUTO_MEMBER_REPLACED',
+          summary: rebalanced.summary,
+          sharesSnapshot: rebalanced.shares,
+          reservePercent: rebalanced.reservePercent,
+        }),
+      ],
+    };
+
+    void updateDuAnDirect(updatedProj);
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) => {
-        if (p.id !== projectId) return p;
-        const roleUserIds = new Set(
-          prev.users.filter((u) => u.role === role).map((u) => u.id)
-        );
-        const filteredTeam = p.teamMemberIds.filter((id) => !roleUserIds.has(id));
-        const nextTeam = Array.from(new Set([...filteredTeam, newUserId]));
-        return {
-          ...p,
-          teamMemberIds: nextTeam,
-          leadPmId: role === 'PM' ? newUserId : p.leadPmId,
-        };
-      }),
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
+  };
+
+  const handleUpdateProjectBonusShares = (
+    projectId: string,
+    shares: ProjectBonusShareItem[],
+    reservePercent: number,
+    reason: string
+  ) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target || !canEditProjectBonusShares(currentUser, target)) return;
+
+    const validation = validateBonusSharesTotal(shares, reservePercent);
+    if (!validation.isValid) return;
+
+    const cleanShares = shares.map((s) => ({
+      ...s,
+      sharePercent: roundToTenth(s.sharePercent),
+    }));
+    const cleanReserve = roundToTenth(reservePercent);
+
+    const updatedProj: Project = {
+      ...target,
+      customBonusShares: cleanShares,
+      customBonusReservePercent: cleanReserve,
+      bonusShareHistory: [
+        ...(target.bonusShareHistory ?? []),
+        createBonusShareHistoryEntry({
+          actor: currentUser,
+          action: 'MANUAL_ADJUST',
+          summary: `${currentUser.name} đã cập nhật tỷ lệ chia thưởng cho ${cleanShares.length} nhân sự${
+            cleanReserve > 0 ? ` (+ ${cleanReserve}% Quỹ dự phòng)` : ''
+          } — Tổng 100%.`,
+          reason,
+          sharesSnapshot: cleanShares,
+          reservePercent: cleanReserve,
+        }),
+      ],
+    };
+
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-bonus-shares-${projectId}-${Date.now()}`,
+      title: `Cập nhật tỷ lệ chia thưởng — ${updatedProj.code}`,
+      message: `${currentUser.name} đã điều chỉnh bảng phân bổ thưởng cá nhân tại dự án "${updatedProj.name}"${
+        reason ? ` (${reason})` : ''
+      }.`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+      targetUserIds: Array.from(new Set([updatedProj.createdById, ...updatedProj.teamMemberIds])),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+  };
+
+  const handleAddTeamMember = (
+    projectId: string,
+    userId: string
+  ): { ok: boolean; summary?: string } => {
+    if (!currentUser) return { ok: false };
+    const target = state.projects.find((p) => p.id === projectId);
+    const member = state.users.find((u) => u.id === userId);
+    if (!target || !member) return { ok: false };
+
+    const nextTeam = Array.from(new Set([...target.teamMemberIds, userId]));
+    const nextLeadPm = member.role === 'PM' && !target.leadPmId ? userId : target.leadPmId;
+    const resolved = resolveProjectBonusShares(target, state.users);
+    const rebalanced = rebalanceBonusSharesOnMemberAdd(
+      resolved.shares,
+      resolved.reservePercent,
+      { userId: member.id, role: member.role },
+      {
+        isDirectPM: target.isDirectPM || !target.directorId,
+        newMemberName: member.name,
+      }
+    );
+
+    const updatedProj: Project = {
+      ...target,
+      teamMemberIds: nextTeam,
+      leadPmId: nextLeadPm,
+      customBonusShares: rebalanced.shares,
+      customBonusReservePercent: rebalanced.reservePercent,
+      bonusShareHistory: [
+        ...(target.bonusShareHistory ?? []),
+        createBonusShareHistoryEntry({
+          actor: currentUser,
+          action: 'AUTO_MEMBER_ADDED',
+          summary: rebalanced.summary,
+          sharesSnapshot: rebalanced.shares,
+          reservePercent: rebalanced.reservePercent,
+        }),
+      ],
+    };
+
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-team-add-${projectId}-${userId}-${Date.now()}`,
+      title: `Bổ sung nhân sự & Đề xuất tỷ lệ thưởng — ${updatedProj.code}`,
+      message: `${member.name} (${getRoleLabel(member.role)}) đã tham gia dự án "${updatedProj.name}". ${rebalanced.summary} Giám đốc/Người khởi tạo có thể điều chỉnh lại bất kỳ lúc nào.`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: Array.from(new Set([updatedProj.createdById, userId])),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true, summary: rebalanced.summary };
+  };
+
+  const handleRemoveTeamMember = (
+    projectId: string,
+    userId: string
+  ): { ok: boolean; summary?: string } => {
+    if (!currentUser) return { ok: false };
+    const target = state.projects.find((p) => p.id === projectId);
+    const member = state.users.find((u) => u.id === userId);
+    if (!target || !member) return { ok: false };
+
+    const nextTeam = target.teamMemberIds.filter((id) => id !== userId);
+    const nextLeadPm =
+      target.leadPmId === userId
+        ? nextTeam.find((id) => state.users.find((u) => u.id === id)?.role === 'PM') ?? null
+        : target.leadPmId;
+    const nextQuestSlots = target.questSlots.map((slot) => ({
+      ...slot,
+      claimedUserIds: slot.claimedUserIds.filter((id) => id !== userId),
+      invitedUserIds: slot.invitedUserIds?.filter((id) => id !== userId),
+    }));
+
+    const resolved = resolveProjectBonusShares(target, state.users);
+    const rebalanced = rebalanceBonusSharesOnMemberRemove(
+      resolved.shares,
+      resolved.reservePercent,
+      userId,
+      { removedMemberName: member.name }
+    );
+
+    const updatedProj: Project = {
+      ...target,
+      teamMemberIds: nextTeam,
+      leadPmId: nextLeadPm,
+      questSlots: nextQuestSlots,
+      customBonusShares: rebalanced.shares,
+      customBonusReservePercent: rebalanced.reservePercent,
+      bonusShareHistory: [
+        ...(target.bonusShareHistory ?? []),
+        createBonusShareHistoryEntry({
+          actor: currentUser,
+          action: 'AUTO_MEMBER_REMOVED',
+          summary: rebalanced.summary,
+          sharesSnapshot: rebalanced.shares,
+          reservePercent: rebalanced.reservePercent,
+        }),
+      ],
+    };
+
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-team-rem-${projectId}-${userId}-${Date.now()}`,
+      title: `Gỡ nhân sự & Cân đối lại thưởng — ${updatedProj.code}`,
+      message: `${rebalanced.summary} (Dự án "${updatedProj.name}").`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: [updatedProj.createdById],
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true, summary: rebalanced.summary };
   };
 
   const handleCompleteProjectHandover = (projectId: string) => {
@@ -2406,6 +2737,9 @@ export default function App() {
               onReviewPenaltyProposal={handleReviewPenaltyProposal}
               onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
               onDirectorClosePayment70={handleDirectorClosePayment70}
+              onUpdateBonusShares={handleUpdateProjectBonusShares}
+              onAddTeamMember={handleAddTeamMember}
+              onRemoveTeamMember={handleRemoveTeamMember}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard

@@ -518,9 +518,88 @@ export function calculateBonusDistribution(
     settlePenPct: number;
   }
 
-  let defs: RoleSplitDef[];
+  const ROLE_BONUS_LABEL: Record<RoleId, string> = {
+    SUPER_ADMIN: 'Giám đốc công ty',
+    PROJECT_DIRECTOR: 'Giám đốc dự án (GĐDA)',
+    PM: isDirectPMMode ? 'PM phụ trách chính (Không GĐDA)' : 'Quản lý dự án (PM)',
+    SITE_SUPERVISOR: 'Giám sát công trình',
+    QS: 'QS (Khối lượng & Quyết toán)',
+    PURCHASING: 'Thu mua (Purchasing)',
+    ACCOUNTANT: 'Kế toán dự án',
+    ADMIN: 'Admin dự án',
+    DESIGN_MARKETING: 'Thiết kế / Marketing',
+  };
 
-  if (isDirectPMMode) {
+  let defs: RoleSplitDef[];
+  const hasCustomBonusShares = Boolean(
+    project.customBonusShares && project.customBonusShares.length > 0
+  );
+
+  if (hasCustomBonusShares && project.customBonusShares) {
+    const customShares = project.customBonusShares;
+    // Compute raw penalty weights per member role and normalize active responsible roles to 100%
+    const roleCounts = new Map<RoleId, number>();
+    customShares.forEach((s) => {
+      roleCounts.set(s.role, (roleCounts.get(s.role) ?? 0) + 1);
+    });
+
+    const getRawRolePenalty = (role: RoleId) => {
+      if (isDirectPMMode) {
+        if (role === 'PM') return { sched: 60, budget: 100, settle: 70 };
+        if (role === 'SITE_SUPERVISOR') return { sched: 40, budget: 0, settle: 30 };
+        return { sched: 0, budget: 0, settle: 0 };
+      }
+      if (role === 'PROJECT_DIRECTOR') return { sched: 50, budget: 70, settle: 60 };
+      if (role === 'PM') return { sched: 30, budget: 30, settle: 25 };
+      if (role === 'SITE_SUPERVISOR') return { sched: 20, budget: 0, settle: 15 };
+      return { sched: 0, budget: 0, settle: 0 };
+    };
+
+    const rawEntries = customShares.map((item) => {
+      const u = users.find((x) => x.id === item.userId);
+      const count = roleCounts.get(item.role) ?? 1;
+      const basePen = getRawRolePenalty(item.role);
+      return {
+        item,
+        user: u,
+        rawSched: basePen.sched / count,
+        rawBudget: basePen.budget / count,
+        rawSettle: basePen.settle / count,
+      };
+    });
+
+    const sumSched = rawEntries.reduce((s, e) => s + e.rawSched, 0);
+    const sumBudget = rawEntries.reduce((s, e) => s + e.rawBudget, 0);
+    const sumSettle = rawEntries.reduce((s, e) => s + e.rawSettle, 0);
+
+    defs = rawEntries.map((entry) => ({
+      slotKey: `USER_${entry.item.userId}`,
+      roleId: entry.item.role,
+      roleLabel: entry.item.note
+        ? `${ROLE_BONUS_LABEL[entry.item.role] ?? entry.item.role} · ${entry.item.note}`
+        : ROLE_BONUS_LABEL[entry.item.role] ?? entry.item.role,
+      user: entry.user,
+      userNameOverride: entry.user?.name ?? entry.item.userId,
+      pct: entry.item.sharePercent,
+      schedPenPct: sumSched > 0 ? (entry.rawSched / sumSched) * 100 : 0,
+      budgetPenPct: sumBudget > 0 ? (entry.rawBudget / sumBudget) * 100 : 0,
+      settlePenPct: sumSettle > 0 ? (entry.rawSettle / sumSettle) * 100 : 0,
+    }));
+
+    const customReserve = Number(project.customBonusReservePercent ?? 0);
+    if (customReserve > 0) {
+      defs.push({
+        slotKey: 'RESERVE',
+        roleId: 'RESERVE',
+        roleLabel: 'Quỹ dự phòng team',
+        userNameOverride: 'Quỹ dự phòng (Điều phối)',
+        pct: customReserve,
+        schedPenPct: 0,
+        budgetPenPct: 0,
+        settlePenPct: 0,
+      });
+    }
+  } else if (isDirectPMMode) {
     const pmUser = findUserByRole('PM', project.leadPmId);
     const qsUser = findUserByRole('QS');
     const gsUser = findUserByRole('SITE_SUPERVISOR');
@@ -719,9 +798,15 @@ export function calculateBonusDistribution(
     companyExcessShare,
     bonusPoolAmount,
     isDirectPMMode,
-    modeLabel: isDirectPMMode
-      ? 'Trường hợp 2: Dự án giao thẳng PM (Không có GĐDA)'
-      : 'Trường hợp 1: Dự án tiêu chuẩn (Có GĐDA điều phối)',
+    modeLabel: hasCustomBonusShares
+      ? `${
+          isDirectPMMode
+            ? 'Trường hợp 2: Dự án giao thẳng PM (Không có GĐDA)'
+            : 'Trường hợp 1: Dự án tiêu chuẩn (Có GĐDA điều phối)'
+        } · Tỷ lệ tùy chỉnh theo nhân sự thực tế`
+      : isDirectPMMode
+        ? 'Trường hợp 2: Dự án giao thẳng PM (Không có GĐDA)'
+        : 'Trường hợp 1: Dự án tiêu chuẩn (Có GĐDA điều phối)',
     currentExpectedEndDate,
     scheduleDelayDays,
     autoSchedulePenalty,
@@ -747,9 +832,11 @@ export function getPersonalBonusForUser(
   project: Project,
   user: UserAccount
 ): PersonalBonusCashflow {
-  const matched =
-    summary.rows.find((r) => r.userId === user.id) ??
-    summary.rows.find((r) => r.roleId === user.role);
+  const hasCustom = Boolean(project.customBonusShares && project.customBonusShares.length > 0);
+  const matched = hasCustom
+    ? summary.rows.find((r) => r.userId === user.id)
+    : summary.rows.find((r) => r.userId === user.id) ??
+      summary.rows.find((r) => r.roleId === user.role);
 
   if (matched) {
     return {

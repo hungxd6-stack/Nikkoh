@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Lock,
+  SlidersHorizontal,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -22,6 +23,8 @@ interface BonusCashflowModalProps {
   currentUser: UserAccount;
   users: UserAccount[];
   onClose: () => void;
+  canEditBonusShares?: boolean;
+  onOpenBonusShareEditor?: () => void;
   onDirectAdjustPenalty?: (
     projectId: string,
     amount: number,
@@ -44,6 +47,8 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
   currentUser,
   users,
   onClose,
+  canEditBonusShares = false,
+  onOpenBonusShareEditor,
   onDirectAdjustPenalty,
   onProposePenaltyAdjustment,
   onReviewPenaltyProposal,
@@ -247,6 +252,49 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                   <span className="text-xl font-bold font-mono-tabular text-amber-800">
                     {formatVND(summary.rows.reduce((s, r) => s + r.netBonus, 0))}
                   </span>
+                </div>
+              </div>
+
+              {/* Per-member share breakdown for Super Admin */}
+              <div className="border-t border-slate-200 bg-white">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">
+                    Phân bổ theo nhân sự thực tế ({summary.rows.length} hạng mục)
+                  </span>
+                  {canEditBonusShares && onOpenBonusShareEditor && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenBonusShareEditor();
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      <span>Điều chỉnh tỷ lệ chia thưởng</span>
+                    </button>
+                  )}
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {summary.rows.map((r) => (
+                    <div
+                      key={r.slotKey}
+                      className="px-4 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-slate-900">{r.userName}</span>
+                        <span className="text-slate-500 ml-1.5">({r.roleLabel})</span>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 font-mono-tabular">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                          {r.sharePercentOfPool}%
+                        </span>
+                        <span className="font-bold text-amber-800 w-28 text-right">
+                          {formatVND(r.netBonus)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>

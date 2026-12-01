@@ -4,6 +4,7 @@ import {
   AcceptanceStatus,
   AcceptanceType,
   AppNotification,
+  BonusShareHistoryItem,
   ContractVariation,
   DailyProgressReport,
   ExpenseApprovalStatus,
@@ -15,6 +16,7 @@ import {
   Payment70WorkflowState,
   PenaltyAdjustmentState,
   Project,
+  ProjectBonusShareItem,
   ProjectBudgetMode,
   ProjectContractor,
   ProjectWorkflowStage,
@@ -172,6 +174,9 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _budgetMode?: ProjectBudgetMode;
   _contractors?: ProjectContractor[];
   _kt02Entries?: Kt02Entry[];
+  _customBonusShares?: ProjectBonusShareItem[];
+  _customBonusReservePercent?: number;
+  _bonusShareHistory?: BonusShareHistoryItem[];
 };
 
 interface DuAnRow {
@@ -256,6 +261,11 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.budgetMode ? { _budgetMode: p.budgetMode } : {}),
       ...(p.contractors ? { _contractors: p.contractors } : {}),
       ...(p.kt02Entries ? { _kt02Entries: p.kt02Entries } : {}),
+      ...(p.customBonusShares ? { _customBonusShares: p.customBonusShares } : {}),
+      ...(typeof p.customBonusReservePercent === 'number'
+        ? { _customBonusReservePercent: p.customBonusReservePercent }
+        : {}),
+      ...(p.bonusShareHistory ? { _bonusShareHistory: p.bonusShareHistory } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -277,6 +287,9 @@ function fromDuAnRow(
     _budgetMode,
     _contractors,
     _kt02Entries,
+    _customBonusShares,
+    _customBonusReservePercent,
+    _bonusShareHistory,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -324,6 +337,10 @@ function fromDuAnRow(
     budgetMode: _budgetMode,
     contractors: Array.isArray(_contractors) ? _contractors : undefined,
     kt02Entries: Array.isArray(_kt02Entries) ? _kt02Entries : undefined,
+    customBonusShares: Array.isArray(_customBonusShares) ? _customBonusShares : undefined,
+    customBonusReservePercent:
+      typeof _customBonusReservePercent === 'number' ? _customBonusReservePercent : undefined,
+    bonusShareHistory: Array.isArray(_bonusShareHistory) ? _bonusShareHistory : undefined,
     expenses,
     contractVariations,
   };

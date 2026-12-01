@@ -352,6 +352,33 @@ export interface Payment70WorkflowState {
   directorCloseNote?: string;
 }
 
+export interface ProjectBonusShareItem {
+  userId: string;
+  role: RoleId;
+  sharePercent: number;
+  note?: string;
+}
+
+export type BonusShareHistoryAction =
+  | 'INITIAL_CREATE'
+  | 'MANUAL_ADJUST'
+  | 'AUTO_MEMBER_ADDED'
+  | 'AUTO_MEMBER_REMOVED'
+  | 'AUTO_MEMBER_REPLACED';
+
+export interface BonusShareHistoryItem {
+  id: string;
+  timestamp: string;
+  actorId: string;
+  actorName: string;
+  actorRole: RoleId;
+  action: BonusShareHistoryAction;
+  summary: string;
+  reason?: string;
+  sharesSnapshot: ProjectBonusShareItem[];
+  reservePercent: number;
+}
+
 export interface Project {
   id: string;
   code: string;
@@ -406,6 +433,9 @@ export interface Project {
   handoverAccepted: boolean;
   penaltyAdjustment?: PenaltyAdjustmentState;
   payment70Workflow?: Payment70WorkflowState;
+  customBonusShares?: ProjectBonusShareItem[];
+  customBonusReservePercent?: number;
+  bonusShareHistory?: BonusShareHistoryItem[];
 }
 
 export interface ProjectInfoBudgetUpdate {
