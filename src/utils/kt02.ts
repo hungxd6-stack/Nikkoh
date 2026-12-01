@@ -1,0 +1,814 @@
+import {
+  Kt02Category,
+  Kt02EditHistoryItem,
+  Kt02Entry,
+  Kt02Installment,
+  Project,
+  ProjectContractor,
+  UserAccount,
+} from '../types/nikkoh';
+import { formatVND } from './formatters';
+
+export const KT02_CATEGORIES: Kt02Category[] = [
+  'Nhà thầu phụ',
+  'Tổ thợ - Nhân công',
+  'Vật tư công trường',
+  'Vật tư - Thiết bị đặt mua',
+  'Chi phí khác',
+];
+
+function normalizeVnd(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.round(value));
+}
+
+function normalizePercent(value: number, min = 0, max = 100): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.round(Math.min(max, Math.max(min, value)) * 100) / 100;
+}
+
+export interface Kt02RowMetrics {
+  basePreTaxWithVariation: number;
+  vatAmount: number;
+  tncnAmount: number;
+  contractValueAfterTax: number;
+  paidTotal: number;
+  pendingInstallmentsTotal: number;
+  paidPercent: number;
+  effectiveBaseline: number;
+  warrantyRetentionAmount: number;
+  remainingTotal: number;
+  remainingPayableNow: number;
+}
+
+export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
+  const preTax = normalizeVnd(entry.preTaxAmount);
+  const variation = Number.isFinite(entry.variationAmount)
+    ? Math.round(entry.variationAmount)
+    : 0;
+  const basePreTaxWithVariation = Math.max(0, preTax + variation);
+  const vatPct = normalizePercent(entry.vatPercent, 0, 50);
+  const tncnPct = normalizePercent(entry.tncnPercent, 0, 50);
+
+  const vatAmount = Math.round((basePreTaxWithVariation * vatPct) / 100);
+  const tncnAmount = Math.round((basePreTaxWithVariation * tncnPct) / 100);
+  const contractValueAfterTax = Math.max(
+    0,
+    basePreTaxWithVariation + vatAmount + tncnAmount
+  );
+
+  const paidTotal = entry.installments.reduce(
+    (sum, inst) => sum + normalizeVnd(inst.amount),
+    0
+  );
+  const pendingInstallmentsTotal = entry.installments
+    .filter((inst) => !inst.approved)
+    .reduce((sum, inst) => sum + normalizeVnd(inst.amount), 0);
+
+  const effectiveBaseline = entry.isSettled
+    ? normalizeVnd(entry.settledAmount)
+    : contractValueAfterTax;
+
+  const paidPercent =
+    effectiveBaseline > 0
+      ? Math.round((paidTotal / effectiveBaseline) * 1000) / 10
+      : 0;
+
+  const warrantyPct = entry.hasWarrantyRetention
+    ? normalizePercent(entry.warrantyPercent ?? 5, 0, 30)
+    : 0;
+  const warrantyRetentionAmount = entry.hasWarrantyRetention
+    ? Math.round((effectiveBaseline * warrantyPct) / 100)
+    : 0;
+
+  const remainingTotal = Math.max(0, effectiveBaseline - paidTotal);
+  const remainingPayableNow = Math.max(
+    0,
+    effectiveBaseline - warrantyRetentionAmount - paidTotal
+  );
+
+  return {
+    basePreTaxWithVariation,
+    vatAmount,
+    tncnAmount,
+    contractValueAfterTax,
+    paidTotal,
+    pendingInstallmentsTotal,
+    paidPercent,
+    effectiveBaseline,
+    warrantyRetentionAmount,
+    remainingTotal,
+    remainingPayableNow,
+  };
+}
+
+export interface Kt02ProjectSummary {
+  rowCount: number;
+  totalContractValue: number;
+  totalPaid: number;
+  totalSettled: number;
+  settledRowCount: number;
+  totalWarrantyRetention: number;
+  totalRemaining: number;
+  totalRemainingPayableNow: number;
+  totalEffectiveCostForBudget: number;
+  pendingAccountantCount: number;
+  pendingApprovalCount: number;
+  editWarningCount: number;
+  clientContractValue: number;
+  clientVariationsTotal: number;
+  clientEffectiveContractValue: number;
+  projectedGrossMarginValue: number;
+  projectedGrossMarginPercent: number;
+}
+
+export function getKt02EffectiveCostTotal(entries?: Kt02Entry[]): number {
+  if (!entries || entries.length === 0) return 0;
+  return entries.reduce((sum, entry) => {
+    if (entry.isSettled) {
+      return sum + normalizeVnd(entry.settledAmount);
+    }
+    const m = computeKt02RowMetrics(entry);
+    // Include paid amounts for approved/active entries so budget tracking reflects real cash outflow
+    if (entry.status === 'Đã duyệt chi' || entry.status === 'Đã quyết toán') {
+      return sum + m.paidTotal;
+    }
+    // Include approved installments even if a newer installment is waiting approval
+    const approvedPaid = entry.installments
+      .filter((inst) => inst.approved)
+      .reduce((s, inst) => s + normalizeVnd(inst.amount), 0);
+    return sum + approvedPaid;
+  }, 0);
+}
+
+export function computeKt02ProjectTotals(
+  entries: Kt02Entry[],
+  project: Project
+): Kt02ProjectSummary {
+  let totalContractValue = 0;
+  let totalPaid = 0;
+  let totalSettled = 0;
+  let settledRowCount = 0;
+  let totalWarrantyRetention = 0;
+  let totalRemaining = 0;
+  let totalRemainingPayableNow = 0;
+  let pendingAccountantCount = 0;
+  let pendingApprovalCount = 0;
+  let editWarningCount = 0;
+
+  for (const entry of entries) {
+    const m = computeKt02RowMetrics(entry);
+    totalContractValue += m.contractValueAfterTax;
+    totalPaid += m.paidTotal;
+    if (entry.isSettled) {
+      totalSettled += normalizeVnd(entry.settledAmount);
+      settledRowCount += 1;
+    }
+    totalWarrantyRetention += m.warrantyRetentionAmount;
+    totalRemaining += m.remainingTotal;
+    totalRemainingPayableNow += m.remainingPayableNow;
+
+    if (entry.status === 'Chờ Kế toán xử lý') pendingAccountantCount += 1;
+    if (entry.status === 'Chờ duyệt chi') pendingApprovalCount += 1;
+    if (entry.hasEditWarning) editWarningCount += 1;
+  }
+
+  const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(entries);
+  const clientVariationsTotal = project.contractVariations.reduce(
+    (sum, v) => sum + v.amount,
+    0
+  );
+  const clientEffectiveContractValue =
+    project.contractValue + clientVariationsTotal;
+  const baselineCost = Math.max(totalContractValue, totalEffectiveCostForBudget);
+  const projectedGrossMarginValue = clientEffectiveContractValue - baselineCost;
+  const projectedGrossMarginPercent =
+    clientEffectiveContractValue > 0
+      ? Math.round(
+          (projectedGrossMarginValue / clientEffectiveContractValue) * 1000
+        ) / 10
+      : 0;
+
+  return {
+    rowCount: entries.length,
+    totalContractValue,
+    totalPaid,
+    totalSettled,
+    settledRowCount,
+    totalWarrantyRetention,
+    totalRemaining,
+    totalRemainingPayableNow,
+    totalEffectiveCostForBudget,
+    pendingAccountantCount,
+    pendingApprovalCount,
+    editWarningCount,
+    clientContractValue: project.contractValue,
+    clientVariationsTotal,
+    clientEffectiveContractValue,
+    projectedGrossMarginValue,
+    projectedGrossMarginPercent,
+  };
+}
+
+/**
+ * Tự động đồng bộ danh sách Nhà thầu dự kiến từ lúc khởi tạo dự án thành các dòng KT-02
+ * mà không ghi đè dữ liệu Kế toán đã chỉnh sửa trước đó.
+ */
+export function syncContractorsToKt02Entries(
+  contractors: ProjectContractor[] | undefined,
+  existingEntries: Kt02Entry[] | undefined,
+  creator: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  nowIso = new Date().toISOString()
+): Kt02Entry[] {
+  const current = existingEntries ? [...existingEntries] : [];
+  if (!contractors || contractors.length === 0) return current;
+
+  const existingByContractorId = new Map<string, number>();
+  current.forEach((entry, idx) => {
+    if (entry.contractorId) {
+      existingByContractorId.set(entry.contractorId, idx);
+    }
+  });
+
+  for (const c of contractors) {
+    if (!c.name.trim()) continue;
+    const existingIdx = existingByContractorId.get(c.id);
+    if (existingIdx !== undefined) {
+      // Only sync basic name/scope/quote if Accountant hasn't manually edited or settled yet
+      const target = current[existingIdx];
+      if (
+        target.editHistory.length === 0 &&
+        target.installments.length === 0 &&
+        !target.isSettled
+      ) {
+        current[existingIdx] = {
+          ...target,
+          vendorName: c.name.trim(),
+          workScope: c.trade.trim() || target.workScope,
+          preTaxAmount: normalizeVnd(c.quotedAmount),
+          note: c.note.trim() || target.note,
+        };
+      }
+      continue;
+    }
+
+    current.push({
+      id: `kt02-c-${c.id}`,
+      contractorId: c.id,
+      category: 'Nhà thầu phụ',
+      vendorName: c.name.trim(),
+      workScope: c.trade.trim() || 'Thi công hạng mục thầu phụ',
+      preTaxAmount: normalizeVnd(c.quotedAmount),
+      vatPercent: 0,
+      tncnPercent: 0,
+      variationAmount: 0,
+      hasAdvance: false,
+      advancePercent: 0,
+      requestedAdvanceAmount: 0,
+      installments: [],
+      isSettled: false,
+      settledAmount: 0,
+      hasWarrantyRetention: true,
+      warrantyPercent: 5,
+      status:
+        c.status === 'Đã chuyển Kế toán'
+          ? 'Chờ Kế toán xử lý'
+          : 'Nháp Kế toán',
+      hasEditWarning: false,
+      editHistory: [],
+      note: c.note.trim(),
+      createdById: creator.id,
+      createdByName: creator.name,
+      createdByRole: creator.role,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
+  return current;
+}
+
+// ============================================================================
+// RBAC & WORKFLOW MUTATORS (4-ROLE MODEL)
+// ============================================================================
+
+export function canAccountantEditKt02(user: UserAccount): boolean {
+  return user.role === 'ACCOUNTANT';
+}
+
+export function canLeaderApproveKt02(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'PROJECT_DIRECTOR') {
+    return (
+      !project.isDirectPM &&
+      (project.directorId === user.id || project.createdById === user.id)
+    );
+  }
+  return false;
+}
+
+export function getKt02ApproverRoleLabel(project: Project): string {
+  return project.isDirectPM || !project.directorId
+    ? 'Giám đốc công ty (Super Admin)'
+    : 'Giám đốc dự án (GĐDA)';
+}
+
+export interface Kt02MutationResult {
+  ok: boolean;
+  entries?: Kt02Entry[];
+  entry?: Kt02Entry;
+  error?: string;
+}
+
+export interface FieldPaymentRequestPayload {
+  category: Kt02Category;
+  vendorName: string;
+  workScope: string;
+  preTaxAmount: number;
+  hasAdvance: boolean;
+  advancePercent: number;
+  note?: string;
+}
+
+/**
+ * Giám sát công trường (+ Báo Tổ thợ / Vật tư ngoài)
+ * hoặc Mua hàng (+ Báo Vật tư / Thiết bị đặt mua)
+ * gửi yêu cầu sang Kế toán xử lý.
+ */
+export function createFieldKt02Request(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  payload: FieldPaymentRequestPayload,
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (actor.role !== 'SITE_SUPERVISOR' && actor.role !== 'PURCHASING') {
+    return {
+      ok: false,
+      error:
+        'Chỉ Giám sát công trình hoặc Mua hàng mới sử dụng biểu mẫu báo chi phí hiện trường / đặt mua này.',
+    };
+  }
+  if (!payload.vendorName.trim() || !payload.workScope.trim()) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập đầy đủ Tên đối tượng/NCC và Nội dung công việc/vật tư.',
+    };
+  }
+  const preTax = normalizeVnd(payload.preTaxAmount);
+  if (preTax <= 0) {
+    return { ok: false, error: 'Số tiền trước thuế phải lớn hơn 0 VNĐ.' };
+  }
+
+  const hasAdvance = Boolean(payload.hasAdvance);
+  const advancePercent = hasAdvance
+    ? normalizePercent(payload.advancePercent, 0, 100)
+    : 0;
+  const requestedAdvanceAmount = hasAdvance
+    ? Math.round((preTax * advancePercent) / 100)
+    : 0;
+
+  const newEntry: Kt02Entry = {
+    id: `kt02-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    category: payload.category,
+    vendorName: payload.vendorName.trim(),
+    workScope: payload.workScope.trim(),
+    preTaxAmount: preTax,
+    vatPercent: 0,
+    tncnPercent: 0,
+    variationAmount: 0,
+    hasAdvance,
+    advancePercent,
+    requestedAdvanceAmount,
+    installments: [],
+    isSettled: false,
+    settledAmount: 0,
+    hasWarrantyRetention: false,
+    warrantyPercent: 5,
+    status: 'Chờ Kế toán xử lý',
+    hasEditWarning: false,
+    editHistory: [],
+    note: (payload.note ?? '').trim(),
+    createdById: actor.id,
+    createdByName: actor.name,
+    createdByRole: actor.role,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    entry: newEntry,
+    entries: [newEntry, ...existingEntries],
+  };
+}
+
+export interface AccountantUpsertKt02Payload {
+  id?: string;
+  category: Kt02Category;
+  vendorName: string;
+  workScope: string;
+  preTaxAmount: number;
+  vatPercent: number;
+  tncnPercent: number;
+  variationAmount: number;
+  hasWarrantyRetention: boolean;
+  warrantyPercent: number;
+  note?: string;
+}
+
+/**
+ * Kế toán thêm mới hoặc chỉnh sửa dòng công nợ KT-02.
+ * Khi chỉnh sửa dòng đã có, hệ thống TỰ ĐỘNG gắn Tam giác cảnh báo màu vàng (hasEditWarning = true)
+ * và lưu lịch sử thay đổi (số cũ -> số mới, thời gian, người sửa).
+ */
+export function accountantUpsertKt02Entry(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  payload: AccountantUpsertKt02Payload,
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (!canAccountantEditKt02(actor)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ Kế toán (Accountant) mới có quyền nhập và chỉnh sửa số liệu bảng công nợ KT-02.',
+    };
+  }
+  if (!payload.vendorName.trim() || !payload.workScope.trim()) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập Tên nhà thầu / đối tượng và Nội dung công việc.',
+    };
+  }
+
+  const preTaxAmount = normalizeVnd(payload.preTaxAmount);
+  const vatPercent = normalizePercent(payload.vatPercent, 0, 50);
+  const tncnPercent = normalizePercent(payload.tncnPercent, 0, 50);
+  const variationAmount = Number.isFinite(payload.variationAmount)
+    ? Math.round(payload.variationAmount)
+    : 0;
+  const warrantyPercent = normalizePercent(payload.warrantyPercent ?? 5, 0, 30);
+
+  if (!payload.id) {
+    const created: Kt02Entry = {
+      id: `kt02-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      category: payload.category,
+      vendorName: payload.vendorName.trim(),
+      workScope: payload.workScope.trim(),
+      preTaxAmount,
+      vatPercent,
+      tncnPercent,
+      variationAmount,
+      hasAdvance: false,
+      advancePercent: 0,
+      requestedAdvanceAmount: 0,
+      installments: [],
+      isSettled: false,
+      settledAmount: 0,
+      hasWarrantyRetention: Boolean(payload.hasWarrantyRetention),
+      warrantyPercent,
+      status: 'Nháp Kế toán',
+      hasEditWarning: false,
+      editHistory: [],
+      note: (payload.note ?? '').trim(),
+      createdById: actor.id,
+      createdByName: actor.name,
+      createdByRole: actor.role,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    return {
+      ok: true,
+      entry: created,
+      entries: [created, ...existingEntries],
+    };
+  }
+
+  const existing = existingEntries.find((e) => e.id === payload.id);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ cần chỉnh sửa.' };
+  }
+
+  const diffLogs: Kt02EditHistoryItem[] = [];
+  const pushDiff = (fieldLabel: string, oldVal: string, newVal: string) => {
+    if (oldVal !== newVal) {
+      diffLogs.push({
+        id: `kt02-h-${Date.now()}-${diffLogs.length}`,
+        fieldLabel,
+        oldValue: oldVal,
+        newValue: newVal,
+        editedBy: actor.name,
+        editedAt: nowIso,
+      });
+    }
+  };
+
+  pushDiff('Phân loại', existing.category, payload.category);
+  pushDiff('Nhà thầu / Đối tượng', existing.vendorName, payload.vendorName.trim());
+  pushDiff('Nội dung công việc', existing.workScope, payload.workScope.trim());
+  pushDiff(
+    'Giá trị HĐ/BG/PO (trước thuế)',
+    formatVND(existing.preTaxAmount),
+    formatVND(preTaxAmount)
+  );
+  pushDiff('Thuế VAT (%)', `${existing.vatPercent}%`, `${vatPercent}%`);
+  pushDiff('Thuế TNCN (%)', `${existing.tncnPercent}%`, `${tncnPercent}%`);
+  pushDiff(
+    'Phát sinh HĐ/PO',
+    formatVND(existing.variationAmount),
+    formatVND(variationAmount)
+  );
+  pushDiff(
+    'Giữ bảo hành',
+    existing.hasWarrantyRetention ? `${existing.warrantyPercent}%` : 'Không',
+    payload.hasWarrantyRetention ? `${warrantyPercent}%` : 'Không'
+  );
+
+  const hasChanges = diffLogs.length > 0;
+  const updated: Kt02Entry = {
+    ...existing,
+    category: payload.category,
+    vendorName: payload.vendorName.trim(),
+    workScope: payload.workScope.trim(),
+    preTaxAmount,
+    vatPercent,
+    tncnPercent,
+    variationAmount,
+    hasWarrantyRetention: Boolean(payload.hasWarrantyRetention),
+    warrantyPercent,
+    note: (payload.note ?? '').trim(),
+    hasEditWarning: existing.hasEditWarning || hasChanges,
+    editHistory: [...diffLogs, ...existing.editHistory],
+    status:
+      existing.status === 'Chờ Kế toán xử lý' ? 'Nháp Kế toán' : existing.status,
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    entry: updated,
+    entries: existingEntries.map((e) => (e.id === existing.id ? updated : e)),
+  };
+}
+
+export function accountantDeleteKt02Entry(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  entryId: string
+): Kt02MutationResult {
+  if (!canAccountantEditKt02(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán (Accountant) mới có quyền xóa dòng công nợ KT-02.',
+    };
+  }
+  const target = existingEntries.find((e) => e.id === entryId);
+  if (!target) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  return {
+    ok: true,
+    entry: target,
+    entries: existingEntries.filter((e) => e.id !== entryId),
+  };
+}
+
+export function accountantAddKt02Installment(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  entryId: string,
+  payload: { label?: string; amount: number; date: string; note?: string },
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (!canAccountantEditKt02(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán mới có quyền thêm đợt tạm ứng / thanh toán.',
+    };
+  }
+  const existing = existingEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  const amount = normalizeVnd(payload.amount);
+  if (amount <= 0) {
+    return { ok: false, error: 'Số tiền đợt thanh toán phải lớn hơn 0 VNĐ.' };
+  }
+
+  const nextIndex = existing.installments.length + 1;
+  const label = (payload.label ?? '').trim() || `Lần ${nextIndex}`;
+  const newInst: Kt02Installment = {
+    id: `kt02-inst-${Date.now()}-${nextIndex}`,
+    label,
+    amount,
+    date: payload.date || nowIso.slice(0, 10),
+    note: (payload.note ?? '').trim(),
+    approved: false,
+  };
+
+  const oldPaid = computeKt02RowMetrics(existing).paidTotal;
+  const newPaid = oldPaid + amount;
+  const editItem: Kt02EditHistoryItem = {
+    id: `kt02-h-${Date.now()}`,
+    fieldLabel: `Thêm đợt chi (${label})`,
+    oldValue: formatVND(oldPaid),
+    newValue: formatVND(newPaid),
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+
+  const updated: Kt02Entry = {
+    ...existing,
+    installments: [...existing.installments, newInst],
+    hasEditWarning: true,
+    editHistory: [editItem, ...existing.editHistory],
+    status:
+      existing.status === 'Chờ Kế toán xử lý' ? 'Nháp Kế toán' : existing.status,
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    entry: updated,
+    entries: existingEntries.map((e) => (e.id === entryId ? updated : e)),
+  };
+}
+
+export function accountantRemoveKt02Installment(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  entryId: string,
+  installmentId: string,
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (!canAccountantEditKt02(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán mới có quyền xóa đợt thanh toán.',
+    };
+  }
+  const existing = existingEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  const target = existing.installments.find((i) => i.id === installmentId);
+  if (!target) {
+    return { ok: false, error: 'Không tìm thấy đợt thanh toán.' };
+  }
+
+  const oldPaid = computeKt02RowMetrics(existing).paidTotal;
+  const newPaid = Math.max(0, oldPaid - normalizeVnd(target.amount));
+  const editItem: Kt02EditHistoryItem = {
+    id: `kt02-h-${Date.now()}`,
+    fieldLabel: `Xóa đợt chi (${target.label})`,
+    oldValue: formatVND(oldPaid),
+    newValue: formatVND(newPaid),
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+
+  const updated: Kt02Entry = {
+    ...existing,
+    installments: existing.installments.filter((i) => i.id !== installmentId),
+    hasEditWarning: true,
+    editHistory: [editItem, ...existing.editHistory],
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    entry: updated,
+    entries: existingEntries.map((e) => (e.id === entryId ? updated : e)),
+  };
+}
+
+export function accountantSubmitKt02ForApproval(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  entryId: string,
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (!canAccountantEditKt02(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán mới có quyền gửi duyệt chi cho Trưởng dự án.',
+    };
+  }
+  const existing = existingEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  const updated: Kt02Entry = {
+    ...existing,
+    status: 'Chờ duyệt chi',
+    updatedAt: nowIso,
+  };
+  return {
+    ok: true,
+    entry: updated,
+    entries: existingEntries.map((e) => (e.id === entryId ? updated : e)),
+  };
+}
+
+export function accountantSettleKt02Entry(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  entryId: string,
+  settledAmount: number,
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (!canAccountantEditKt02(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán mới có quyền chốt Quyết toán hạng mục công nợ.',
+    };
+  }
+  const existing = existingEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  const normalized = normalizeVnd(settledAmount);
+  if (normalized <= 0) {
+    return { ok: false, error: 'Giá trị quyết toán phải lớn hơn 0 VNĐ.' };
+  }
+
+  const prevLabel = existing.isSettled
+    ? formatVND(existing.settledAmount)
+    : 'Chưa quyết toán';
+  const editItem: Kt02EditHistoryItem = {
+    id: `kt02-h-${Date.now()}`,
+    fieldLabel: 'Chốt Giá trị Quyết toán',
+    oldValue: prevLabel,
+    newValue: formatVND(normalized),
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+
+  const updated: Kt02Entry = {
+    ...existing,
+    isSettled: true,
+    settledAmount: normalized,
+    status: 'Đã quyết toán',
+    settledByName: actor.name,
+    settledAt: nowIso,
+    hasEditWarning: existing.isSettled ? true : existing.hasEditWarning,
+    editHistory: [editItem, ...existing.editHistory],
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    entry: updated,
+    entries: existingEntries.map((e) => (e.id === entryId ? updated : e)),
+  };
+}
+
+export function leaderApproveKt02Entry(
+  existingEntries: Kt02Entry[],
+  actor: UserAccount,
+  project: Project,
+  entryId: string,
+  nowIso = new Date().toISOString()
+): Kt02MutationResult {
+  if (!canLeaderApproveKt02(actor, project)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ Giám đốc công ty hoặc Giám đốc dự án phụ trách mới có quyền phê duyệt chi / điều chỉnh.',
+    };
+  }
+  const existing = existingEntries.find((e) => e.id === entryId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+
+  const approvedInstallments = existing.installments.map((inst) =>
+    inst.approved
+      ? inst
+      : {
+          ...inst,
+          approved: true,
+          approvedBy: actor.name,
+          approvedAt: nowIso,
+        }
+  );
+
+  const updated: Kt02Entry = {
+    ...existing,
+    installments: approvedInstallments,
+    status: existing.isSettled ? 'Đã quyết toán' : 'Đã duyệt chi',
+    approvedByName: actor.name,
+    approvedAt: nowIso,
+    hasEditWarning: false,
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    entry: updated,
+    entries: existingEntries.map((e) => (e.id === entryId ? updated : e)),
+  };
+}

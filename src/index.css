@@ -27,6 +27,21 @@
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes nikkoh-flash-highlight {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0);
+  }
+  20%, 60% {
+    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.72), 0 0 22px rgba(217, 119, 6, 0.25);
+    background-color: rgba(254, 243, 199, 0.75);
+  }
+}
+
+.nikkoh-scroll-highlight {
+  animation: nikkoh-flash-highlight 2.4s ease-out 1;
+  scroll-margin-top: 108px;
+}
+
 @media print {
   @page {
     size: A4 landscape;

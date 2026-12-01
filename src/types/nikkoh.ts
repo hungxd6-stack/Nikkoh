@@ -237,6 +237,73 @@ export interface ProjectContractor {
 
 export type ProjectBudgetMode = 'PROFIT_TARGET' | 'ITEMIZED';
 
+export type Kt02Category =
+  | 'Nhà thầu phụ'
+  | 'Tổ thợ - Nhân công'
+  | 'Vật tư công trường'
+  | 'Vật tư - Thiết bị đặt mua'
+  | 'Chi phí khác';
+
+export type Kt02WorkflowStatus =
+  | 'Chờ Kế toán xử lý'
+  | 'Nháp Kế toán'
+  | 'Chờ duyệt chi'
+  | 'Đã duyệt chi'
+  | 'Đã quyết toán';
+
+export interface Kt02Installment {
+  id: string;
+  label: string;
+  amount: number;
+  date: string;
+  note: string;
+  approved: boolean;
+  approvedBy?: string;
+  approvedAt?: string;
+}
+
+export interface Kt02EditHistoryItem {
+  id: string;
+  fieldLabel: string;
+  oldValue: string;
+  newValue: string;
+  editedBy: string;
+  editedAt: string;
+}
+
+export interface Kt02Entry {
+  id: string;
+  contractorId?: string;
+  category: Kt02Category;
+  vendorName: string;
+  workScope: string;
+  preTaxAmount: number;
+  vatPercent: number;
+  tncnPercent: number;
+  variationAmount: number;
+  hasAdvance: boolean;
+  advancePercent: number;
+  requestedAdvanceAmount: number;
+  installments: Kt02Installment[];
+  isSettled: boolean;
+  settledAmount: number;
+  hasWarrantyRetention: boolean;
+  warrantyPercent: number;
+  status: Kt02WorkflowStatus;
+  hasEditWarning: boolean;
+  editHistory: Kt02EditHistoryItem[];
+  note: string;
+  createdById: string;
+  createdByName: string;
+  createdByRole: RoleId;
+  createdAt: string;
+  updatedAt: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  settledByName?: string;
+  settledAt?: string;
+}
+
 export interface PenaltyAdjustmentHistoryItem {
   id: string;
   action: 'DIRECT_ADJUST' | 'PROPOSED' | 'APPROVED' | 'REJECTED';
@@ -328,6 +395,7 @@ export interface Project {
 
   // Project Modules Data
   expenses: ExpenseItem[];
+  kt02Entries?: Kt02Entry[];
   contractVariations: ContractVariation[];
   materials: MaterialItem[];
   sampleHeader: SampleHeaderInfo;
@@ -368,10 +436,9 @@ export interface AppNotification {
   projectId?: string;
   createdAt: string;
   read: boolean;
-  emailStatus?: 'SENT' | 'FALLBACK' | 'FAILED';
+  pushedToDevice?: boolean;
+  emailStatus?: 'SENT' | 'FALLBACK_LOGGED' | 'NOT_CONFIGURED';
   emailRecipients?: string[];
-  emailSentAt?: string;
-  emailNote?: string;
 }
 
 export type WarehouseCategory =

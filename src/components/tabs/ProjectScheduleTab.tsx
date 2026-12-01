@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   BarChart,
@@ -12,8 +12,6 @@ import {
 } from 'recharts';
 import {
   AlertCircle,
-  AlertTriangle,
-  ArrowDownRight,
   CalendarRange,
   Camera,
   CheckCircle2,
@@ -28,10 +26,10 @@ import {
 import { DailyProgressReport, Project, ScheduleTask, UserAccount } from '../../types/nikkoh';
 import { formatDateVN, getRoleShortLabel } from '../../utils/formatters';
 import { evaluateScheduleVariance, getTaskDurationDays } from '../../utils/calculations';
-import { evaluateScheduleTabAlerts } from '../../utils/tabAlerts';
-import { scrollToVisibleElement } from '../../utils/scrollAlertTarget';
 import { parseScheduleFile } from '../../utils/scheduleParser';
+import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { InteractiveGanttChart } from './InteractiveGanttChart';
 
 interface ProjectScheduleTabProps {
@@ -65,27 +63,8 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const [reportSummary, setReportSummary] = useState('');
   const [reportPhotos, setReportPhotos] = useState<string[]>([]);
   const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
-  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
 
   const summary = evaluateScheduleVariance(project.scheduleTasks);
-  const scheduleAlerts = evaluateScheduleTabAlerts(project);
-
-  useEffect(() => {
-    if (!highlightedTaskId) return;
-    const t = setTimeout(() => setHighlightedTaskId(null), 3000);
-    return () => clearTimeout(t);
-  }, [highlightedTaskId]);
-
-  const handleGoToDelayedTask = (taskId: string) => {
-    setHighlightedTaskId(taskId);
-    requestAnimationFrame(() => {
-      if (viewMode === 'gantt') {
-        scrollToVisibleElement([`gantt-bar-${taskId}`, `gantt-row-${taskId}`]);
-      } else {
-        scrollToVisibleElement([`sched-row-${taskId}`]);
-      }
-    });
-  };
 
   const handleDailyPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -207,63 +186,17 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
     currentUser.role === 'PM' ||
     currentUser.role === 'SITE_SUPERVISOR';
 
+  const tabAlerts = evaluateScheduleTabAlerts(project);
+
   return (
     <div className="space-y-6">
-      {/* Top Delayed Schedule Tasks Alert Banner */}
-      {scheduleAlerts.hasAnyAlert && (
-        <div className="p-4 rounded-xl bg-red-50/85 border border-red-300 space-y-2.5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-start gap-3 flex-1 min-w-[240px]">
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-red-900">
-                <p className="font-bold text-sm">
-                  Cảnh báo{' '}
-                  <span className="font-mono-tabular">{scheduleAlerts.delayedTasks.length}</span> đầu việc
-                  đang chậm tiến độ (Thực tế &lt; Kế hoạch)
-                </p>
-                <p className="mt-0.5">
-                  Đầu việc chậm lớn nhất:{' '}
-                  <strong>
-                    {scheduleAlerts.delayedTasks[0].task.wbs} —{' '}
-                    {scheduleAlerts.delayedTasks[0].task.name}
-                  </strong>{' '}
-                  (Chậm{' '}
-                  <span className="font-mono-tabular font-bold">
-                    {scheduleAlerts.delayedTasks[0].lagPercent}%
-                  </span>
-                  ).
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleGoToDelayedTask(scheduleAlerts.delayedTasks[0].task.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Đi tới xử lý</span>
-              <ArrowDownRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {scheduleAlerts.delayedTasks.length > 1 && (
-            <div className="pt-2 border-t border-red-200/80 flex flex-wrap items-center gap-2 text-[11px] text-red-900">
-              <span className="font-semibold">Các hạng mục chậm khác:</span>
-              {scheduleAlerts.delayedTasks.slice(0, 4).map(({ task, lagPercent }) => (
-                <button
-                  key={task.id}
-                  type="button"
-                  onClick={() => handleGoToDelayedTask(task.id)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-300 bg-white hover:bg-red-100 text-red-800 font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  <span className="font-mono-tabular">{task.wbs}</span>
-                  <span className="truncate max-w-[160px]">{task.name}</span>
-                  <span className="font-mono-tabular text-red-600">(-{lagPercent}%)</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <TabAlertBanner
+        alerts={tabAlerts}
+        onJumpToAlert={(alert) => {
+          setViewMode('gantt');
+          scrollToAndHighlightDomId(alert.targetDomId);
+        }}
+      />
 
       {/* Upload Bar & View Mode Switcher */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -445,7 +378,6 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
           projectStart={project.startDate}
           projectEnd={project.endDate}
           canEditDates={canUpdateProgress}
-          highlightedTaskId={highlightedTaskId}
           onUpdateTaskDates={(taskId, newStart, newEnd) =>
             onUpdateTaskDates(project.id, taskId, newStart, newEnd)
           }
@@ -513,19 +445,12 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                     project.scheduleTasks.map((task) => {
                       const diff = task.actualProgress - task.plannedProgress;
                       const isDelayed = diff < 0;
-                      const isHighlighted = highlightedTaskId === task.id;
 
                       return (
                         <tr
                           key={task.id}
-                          id={`sched-row-${task.id}`}
-                          className={`transition-all duration-300 ${
-                            isHighlighted
-                              ? 'bg-red-100/90 ring-2 ring-inset ring-red-500'
-                              : isDelayed
-                              ? 'bg-red-50/60'
-                              : 'hover:bg-slate-50'
-                          }`}
+                          id={`alert-target-gantt-${task.id}`}
+                          className={isDelayed ? 'bg-red-50/60' : 'hover:bg-slate-50'}
                         >
                           <td className="py-3 px-3 font-mono-tabular font-semibold text-slate-700">
                             {task.wbs}

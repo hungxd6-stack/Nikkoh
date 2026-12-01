@@ -9,6 +9,7 @@ import {
   ExpenseApprovalStatus,
   ExpenseCategory,
   ExpenseItem,
+  Kt02Entry,
   MaterialItem,
   MaterialRequisition,
   Payment70WorkflowState,
@@ -85,6 +86,7 @@ export const SUPABASE_TABLES = {
   nghiemThu: 'nghiem_thu',
   khoVatTu: 'kho_vat_tu',
   yeuCauXuatKho: 'yeu_cau_xuat_kho',
+  thongBao: 'thong_bao',
 } as const;
 
 // ============================================================================
@@ -167,8 +169,9 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
 type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _penaltyAdjustment?: PenaltyAdjustmentState;
   _payment70Workflow?: Payment70WorkflowState;
-  _contractors?: ProjectContractor[];
   _budgetMode?: ProjectBudgetMode;
+  _contractors?: ProjectContractor[];
+  _kt02Entries?: Kt02Entry[];
 };
 
 interface DuAnRow {
@@ -250,8 +253,9 @@ function toDuAnRow(p: Project): DuAnRow {
       ...p.sampleHeader,
       ...(p.penaltyAdjustment ? { _penaltyAdjustment: p.penaltyAdjustment } : {}),
       ...(p.payment70Workflow ? { _payment70Workflow: p.payment70Workflow } : {}),
-      ...(p.contractors ? { _contractors: p.contractors } : {}),
       ...(p.budgetMode ? { _budgetMode: p.budgetMode } : {}),
+      ...(p.contractors ? { _contractors: p.contractors } : {}),
+      ...(p.kt02Entries ? { _kt02Entries: p.kt02Entries } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -270,8 +274,9 @@ function fromDuAnRow(
   const {
     _penaltyAdjustment,
     _payment70Workflow,
-    _contractors,
     _budgetMode,
+    _contractors,
+    _kt02Entries,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -294,8 +299,6 @@ function fromDuAnRow(
     diplomaticCost: Number(r.chi_phi_ngoai_giao) || 0,
     expectedProfitMargin: Number(r.ty_le_loi_nhuan_du_kien) || 25,
     bonusPoolRate: Number(r.ty_le_quy_thuong) || 12,
-    budgetMode: _budgetMode,
-    contractors: Array.isArray(_contractors) ? _contractors : [],
     suppliers: Array.isArray(r.nha_cung_cap) ? r.nha_cung_cap : [],
     isDirectPM: Boolean(r.khong_can_gdda),
     isAutoSmallProject: Boolean(r.du_an_nho_tu_dong),
@@ -318,6 +321,9 @@ function fromDuAnRow(
     handoverAccepted: Boolean(r.da_nghiem_thu_ban_giao),
     penaltyAdjustment: _penaltyAdjustment,
     payment70Workflow: _payment70Workflow,
+    budgetMode: _budgetMode,
+    contractors: Array.isArray(_contractors) ? _contractors : undefined,
+    kt02Entries: Array.isArray(_kt02Entries) ? _kt02Entries : undefined,
     expenses,
     contractVariations,
   };
@@ -755,35 +761,26 @@ export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteR
   }
 }
 
-export async function deleteDuAnDirect(projectId: string): Promise<SupabaseWriteResult> {
+export async function deleteDuAnCascadeDirect(
+  projectId: string
+): Promise<SupabaseWriteResult> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: true };
   }
   try {
-    const [cpDel, ntDel, xkDel] = await Promise.all([
+    await Promise.all([
       supabase.from(SUPABASE_TABLES.chiPhi).delete().eq('du_an_id', projectId),
       supabase.from(SUPABASE_TABLES.nghiemThu).delete().eq('du_an_id', projectId),
       supabase.from(SUPABASE_TABLES.yeuCauXuatKho).delete().eq('du_an_id', projectId),
     ]);
-
-    if (cpDel.error || ntDel.error || xkDel.error) {
-      return {
-        ok: false,
-        error: `Không thể xóa dữ liệu liên quan của dự án trên Supabase: ${
-          cpDel.error?.message || ntDel.error?.message || xkDel.error?.message
-        }`,
-      };
-    }
-
     const { error } = await supabase
       .from(SUPABASE_TABLES.duAn)
       .delete()
       .eq('id', projectId);
-
     if (error) {
       return {
         ok: false,
-        error: `Không thể xóa dự án khỏi bảng du_an trên Supabase: ${error.message}`,
+        error: `Không thể xóa dự án trên Supabase (bảng du_an): ${error.message}`,
       };
     }
     return { ok: true };
@@ -791,8 +788,35 @@ export async function deleteDuAnDirect(projectId: string): Promise<SupabaseWrite
     const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
     return {
       ok: false,
-      error: `Không thể xóa dự án khỏi Supabase: ${msg}`,
+      error: `Không thể xóa dự án trên Supabase: ${msg}`,
     };
+  }
+}
+
+export async function insertThongBaoDirect(
+  notif: AppNotification
+): Promise<void> {
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    await supabase.from(SUPABASE_TABLES.thongBao).upsert(
+      {
+        id: notif.id,
+        tieu_de: notif.title,
+        noi_dung: notif.message,
+        loai: notif.type,
+        vai_tro_nhan: notif.targetRoles ?? [],
+        nguoi_nhan_ids: notif.targetUserIds ?? [],
+        du_an_id: notif.projectId ?? null,
+        da_doc: Boolean(notif.read),
+        trang_thai_email: notif.emailStatus ?? 'FALLBACK_LOGGED',
+        email_nguoi_nhan: notif.emailRecipients ?? [],
+        ngay_tao: notif.createdAt,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+  } catch {
+    // Graceful no-op if thong_bao table is not yet created on remote Supabase instance
   }
 }
 

@@ -15,7 +15,6 @@ interface InteractiveGanttChartProps {
   projectStart: string;
   projectEnd: string;
   canEditDates: boolean;
-  highlightedTaskId?: string | null;
   onUpdateTaskDates: (taskId: string, plannedStart: string, plannedEnd: string) => void;
 }
 
@@ -33,7 +32,6 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
   projectStart,
   projectEnd,
   canEditDates,
-  highlightedTaskId,
   onUpdateTaskDates,
 }) => {
   const [dayWidthPx, setDayWidthPx] = useState<number>(28); // 28px = daily detail, 16px = compact
@@ -236,26 +234,15 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
               const leftPx = startOffsetDays * dayWidthPx;
               const widthPx = Math.max(dayWidthPx, durationDays * dayWidthPx);
               const isDelayed = task.actualProgress < task.plannedProgress;
-              const isHighlighted = highlightedTaskId === task.id;
 
               return (
                 <div
                   key={task.id}
-                  id={`gantt-row-${task.id}`}
-                  className={`flex items-stretch transition-colors ${
-                    isHighlighted
-                      ? 'bg-red-100/75'
-                      : isDelayed
-                      ? 'bg-red-50/40 hover:bg-red-50/70'
-                      : 'hover:bg-slate-50/70'
-                  }`}
+                  id={`alert-target-gantt-${task.id}`}
+                  className="flex items-stretch hover:bg-slate-50/70"
                 >
                   {/* Sticky Left Column */}
-                  <div
-                    className={`w-[340px] shrink-0 sticky left-0 z-10 border-r border-slate-200 px-4 py-3 flex items-center justify-between gap-3 ${
-                      isHighlighted ? 'bg-red-50' : 'bg-white'
-                    }`}
-                  >
+                  <div className="w-[340px] shrink-0 sticky left-0 z-10 bg-white border-r border-slate-200 px-4 py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-slate-900 truncate" title={task.name}>
                         <span className="font-mono-tabular text-slate-500 mr-1.5">{task.wbs}</span>
@@ -311,7 +298,6 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
 
                     {/* Draggable & Resizable Task Bar */}
                     <div
-                      id={`gantt-bar-${task.id}`}
                       data-testid={`gantt-bar-${task.id}`}
                       onPointerDown={(e) => startDrag(e, task, 'move')}
                       role="group"
@@ -322,11 +308,9 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
                         left: `${leftPx}px`,
                         width: `${widthPx}px`,
                       }}
-                      className={`absolute h-7 rounded-md border flex items-center overflow-hidden transition-all z-10 ${
+                      className={`absolute h-7 rounded-md border flex items-center overflow-hidden transition-shadow z-10 ${
                         isDraggingThis
                           ? 'ring-2 ring-amber-500 shadow-md opacity-95'
-                          : isHighlighted
-                          ? 'ring-2 ring-red-600 shadow-md scale-[1.03]'
                           : 'shadow-xs'
                       } ${
                         isDelayed

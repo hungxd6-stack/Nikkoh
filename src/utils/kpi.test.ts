@@ -1,148 +1,134 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateStaffKpiSummary, getKpiRank } from './kpi';
+import test from 'node:test';
 import { AcceptanceRecord, Project, UserAccount } from '../types/nikkoh';
+import { calculateStaffKpiSummary, getKpiRank } from './kpi';
 
-const makeUser = (overrides: Partial<UserAccount>): UserAccount => ({
-  id: 'u-1',
-  name: 'Nhân sự Test',
-  email: 'test@nikkoh.vn',
-  passwordHash: 'nk1$a$b',
-  role: 'PM',
-  status: 'ACTIVE',
-  createdBy: 'u-sa',
-  createdAt: '2026-01-01',
-  phone: '0901',
+const makeStaff = (
+  id: string,
+  role: UserAccount['role'],
+  onTimeRate: number,
+  qaScore: number
+): UserAccount => ({
+  id,
+  name: `Staff ${id}`,
+  email: `${id}@nikkoh.vn`,
+  phone: '0911111111',
+  role,
+  position: role,
+  specialty: role,
   salary: 25_000_000,
-  onTimeRate: 92,
-  qaScore: 90,
-  completedCount: 3,
-  specialty: 'Thi công nội thất',
-  ...overrides,
+  personalTaxRate: 10,
+  status: 'ACTIVE',
+  onTimeRate,
+  qaScore,
+  completedCount: 1,
+  passwordHash: 'hash',
+  createdBy: 'u-admin',
+  createdAt: '2026-01-01',
 });
 
-const makeProject = (overrides: Partial<Project>): Project => ({
-  id: 'p-1',
-  code: 'NK-01',
-  name: 'Văn phòng Mẫu',
-  client: 'Khách hàng A',
-  location: 'TP.HCM',
+const completedProject: Project = {
+  id: 'p-done',
+  code: 'NK-DONE',
+  name: 'Văn phòng Bitexco',
+  client: 'Bitexco',
+  location: 'Q1',
   startDate: '2026-01-01',
-  endDate: '2026-02-01',
+  endDate: '2026-03-01',
+  completedDate: '2026-03-01',
   contractValue: 1_000_000_000,
-  estimatedSubcontractorCost: 400_000_000,
-  suppliers: [],
-  estimatedMaterialCost: 0,
-  managementCost: 0,
-  diplomaticCost: 0,
+  budgetMode: 'PROFIT_TARGET',
   expectedProfitMargin: 25,
   bonusPoolRate: 12,
-  budgetMode: 'PROFIT_TARGET',
+  estimatedMaterialCost: 0,
+  estimatedSubcontractorCost: 0,
+  managementCost: 0,
+  diplomaticCost: 0,
+  suppliers: [],
   isDirectPM: false,
   isAutoSmallProject: false,
   directPMNote: '',
-  createdById: 'u-sa',
+  createdById: 'u-admin',
   createdByRole: 'SUPER_ADMIN',
-  stage: 'IN_EXECUTION',
-  directorId: 'u-gd',
-  rejectedDirectorIds: [],
-  teamMemberIds: ['u-pm'],
+  directorId: 'u-gdda',
   leadPmId: 'u-pm',
+  teamMemberIds: ['u-pm', 'u-gs'],
+  stage: 'COMPLETED',
+  rejectedDirectorIds: [],
   questSlots: [],
-  expenses: [],
+  expenses: [
+    {
+      id: 'e-1',
+      date: '2026-02-01',
+      category: 'Vật tư hoàn thiện',
+      description: 'Gỗ hoàn thiện',
+      preTaxAmount: 650_000_000,
+      vatPercent: 0,
+      tncnPercent: 0,
+      approvalStatus: 'Đã duyệt',
+      enteredBy: 'KT',
+      enteredByRole: 'ACCOUNTANT',
+      attachmentName: 'hd.pdf',
+    },
+  ],
+  kt02Entries: [],
   contractVariations: [],
   materials: [],
   sampleHeader: {
-    docCode: 'D1',
-    revision: 'Rev.01',
+    docCode: 'SM-01',
+    revision: '01',
     issueDate: '2026-01-01',
-    designer: 'Nikkoh',
-    drawingBasis: 'ID-01',
-    contactPerson: 'A',
+    designer: '',
+    drawingBasis: '',
+    contactPerson: '',
   },
   samples: [],
   scheduleTasks: [],
-  handoverAccepted: false,
-  ...overrides,
-});
+  handoverAccepted: true,
+  settlementDueDays: 30,
+};
 
-test('getKpiRank classifies scores into Rank A (90-100), B (75-89), and C (<75)', () => {
+test('getKpiRank classifies Rank A (90-100), B (75-89), C (<75)', () => {
   assert.equal(getKpiRank(95).rank, 'A');
   assert.equal(getKpiRank(90).rank, 'A');
-  assert.equal(getKpiRank(89).rank, 'B');
+  assert.equal(getKpiRank(82).rank, 'B');
   assert.equal(getKpiRank(75).rank, 'B');
   assert.equal(getKpiRank(74).rank, 'C');
 });
 
-test('calculateStaffKpiSummary computes trustScore, rank, workload, budget discipline & project history', () => {
-  const pm = makeUser({ id: 'u-pm', role: 'PM', onTimeRate: 90, qaScore: 90, completedCount: 1 });
-  const qs = makeUser({ id: 'u-qs', role: 'QS', onTimeRate: 70, qaScore: 72, completedCount: 0 });
-
-  const completedOnBudget = makeProject({
-    id: 'p-done',
-    code: 'NK-DONE',
-    stage: 'COMPLETED',
-    handoverAccepted: true,
-    endDate: '2026-02-01',
-    completedDate: '2026-02-01',
-    teamMemberIds: ['u-pm', 'u-qs'],
-    leadPmId: 'u-pm',
-    expenses: [
-      {
-        id: 'e1',
-        category: 'Thầu phụ thi công',
-        description: 'Gói thi công',
-        preTaxAmount: 700_000_000, // <= 750M expected cost budget -> 100% budget discipline
-        vatPercent: 0,
-        tncnPercent: 0,
-        approvalStatus: 'Đã duyệt',
-        enteredBy: 'PM',
-        enteredByRole: 'PM',
-        attachmentName: 'a.pdf',
-        date: '2026-01-20',
-      },
-    ],
-  });
-
-  const activeProj = makeProject({
-    id: 'p-act',
-    code: 'NK-ACT',
-    stage: 'IN_EXECUTION',
-    teamMemberIds: ['u-pm'],
-    leadPmId: 'u-pm',
-  });
-
-  const acceptances: AcceptanceRecord[] = [
+test('calculateStaffKpiSummary computes Trust Score, budget discipline for PM/GĐDA, and project history', () => {
+  const pm = makeStaff('u-pm', 'PM', 92, 95);
+  const acceptance: AcceptanceRecord[] = [
     {
       id: 'acc-1',
       projectId: 'p-done',
       type: 'NGHIEM_THU_HANG_MUC',
-      category: 'Hoàn thiện',
-      title: 'NT bàn giao',
+      category: 'Sơn bả hoàn thiện',
+      title: 'Nghiệm thu sơn tường',
+      date: '2026-02-25',
       status: 'Đạt',
-      checklist: [],
+      checklist: [{ id: 'c1', label: 'Phẳng mịn', passed: true }],
       photoUrls: [],
-      createdById: 'u-pm',
-      createdByName: 'PM',
-      date: '2026-02-01',
       note: '',
+      createdById: 'u-gs',
+      createdByName: 'Giám sát',
     },
   ];
 
-  const pmSummary = calculateStaffKpiSummary(pm, [completedOnBudget, activeProj], acceptances);
-  assert.equal(pmSummary.showsBudgetDiscipline, true);
-  assert.equal(pmSummary.runningProjectsCount, 1);
-  assert.equal(pmSummary.completedProjectsCount, 1);
-  assert.equal(pmSummary.onTimeRate, 100);
-  assert.equal(pmSummary.qaScore, 100);
-  assert.equal(pmSummary.budgetDisciplineRate, 100);
-  assert.equal(pmSummary.trustScore, 100);
-  assert.equal(pmSummary.rank, 'A');
-  assert.equal(pmSummary.projectHistory.length, 2);
+  const summary = calculateStaffKpiSummary(pm, [completedProject], acceptance);
+  assert.equal(summary.showsBudgetDiscipline, true);
+  assert.equal(summary.completedProjectsCount, 1);
+  assert.equal(summary.onTimeRate, 100);
+  assert.equal(summary.qaScore, 100);
+  assert.equal(summary.budgetDisciplineRate, 100);
+  assert.equal(summary.trustScore, 100);
+  assert.equal(summary.rank, 'A');
+  assert.equal(summary.projectHistory.length, 1);
+  assert.equal(summary.projectHistory[0].statusLabel, 'Hoàn thành đúng hạn');
 
-  const qsSummary = calculateStaffKpiSummary(qs, [completedOnBudget, activeProj], acceptances);
-  assert.equal(qsSummary.showsBudgetDiscipline, false);
-  assert.equal(qsSummary.runningProjectsCount, 0);
-  assert.equal(qsSummary.completedProjectsCount, 1);
-  assert.equal(qsSummary.projectHistory.length, 1);
+  const gs = makeStaff('u-gs', 'SITE_SUPERVISOR', 80, 82);
+  const gsSummary = calculateStaffKpiSummary(gs, [], []);
+  assert.equal(gsSummary.showsBudgetDiscipline, false);
+  assert.equal(gsSummary.trustScore, 81);
+  assert.equal(gsSummary.rank, 'B');
 });

@@ -42,6 +42,13 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
     return project.directorId === user.id;
   }
 
+  if (
+    user.role === 'ACCOUNTANT' &&
+    (project.contractors ?? []).some((c) => c.status === 'Đã chuyển Kế toán')
+  ) {
+    return true;
+  }
+
   // Các vai trò còn lại
   if (tab === 'PENDING') {
     if (project.stage !== 'OPEN_QUEST_BOARD') {

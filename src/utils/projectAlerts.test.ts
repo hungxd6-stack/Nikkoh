@@ -1,0 +1,201 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { AcceptanceRecord, Project } from '../types/nikkoh';
+import {
+  evaluateExpensesTabAlerts,
+  evaluateHandoverTabAlerts,
+  evaluateMaterialsTabAlerts,
+  evaluateOverviewTabAlerts,
+  evaluateScheduleTabAlerts,
+} from './projectAlerts';
+
+const nowMs = new Date('2026-05-15T12:00:00Z').getTime();
+const overdueOpenedAt = new Date(nowMs - 26 * 3600 * 1000).toISOString();
+
+const alertProject: Project = {
+  id: 'p-alert',
+  code: 'NK-ALERT',
+  name: 'Dự án Cảnh báo',
+  client: 'Khách hàng Test',
+  location: 'HCM',
+  startDate: '2026-04-01',
+  endDate: '2026-05-01',
+  completedDate: '2026-05-01',
+  contractValue: 1_000_000_000,
+  budgetMode: 'PROFIT_TARGET',
+  expectedProfitMargin: 20, // projected cost = 800M
+  bonusPoolRate: 12,
+  estimatedMaterialCost: 0,
+  estimatedSubcontractorCost: 0,
+  managementCost: 0,
+  diplomaticCost: 0,
+  contractors: [
+    {
+      id: 'c-acct',
+      name: 'Thầu Thạch Cao X',
+      trade: 'Trần vách',
+      quotedAmount: 100_000_000,
+      note: '',
+      status: 'Đã chuyển Kế toán',
+    },
+  ],
+  suppliers: [],
+  isDirectPM: false,
+  isAutoSmallProject: false,
+  directPMNote: '',
+  createdById: 'u-admin',
+  createdByRole: 'SUPER_ADMIN',
+  directorId: 'u-gdda',
+  leadPmId: null,
+  teamMemberIds: [],
+  stage: 'IN_EXECUTION',
+  rejectedDirectorIds: [],
+  questSlots: [
+    {
+      role: 'QS',
+      requiredCount: 1,
+      claimedUserIds: [],
+      openedAt: overdueOpenedAt,
+    },
+  ],
+  expenses: [],
+  kt02Entries: [
+    {
+      id: 'kt-1',
+      category: 'Nhà thầu phụ',
+      vendorName: 'Thầu Thạch Cao X',
+      workScope: 'Trần vách',
+      preTaxAmount: 600_000_000, // 75% of 800M -> triggers >= 67% warning
+      vatPercent: 0,
+      tncnPercent: 0,
+      variationAmount: 0,
+      hasAdvance: false,
+      advancePercent: 0,
+      requestedAdvanceAmount: 0,
+      installments: [
+        {
+          id: 'inst-1',
+          label: 'Lần 1',
+          amount: 600_000_000,
+          date: '2026-05-05',
+          note: 'Đã duyệt chi đợt 1',
+          approved: true,
+        },
+      ],
+      isSettled: false,
+      settledAmount: 0,
+      hasWarrantyRetention: true,
+      warrantyPercent: 5,
+      status: 'Chờ duyệt chi',
+      hasEditWarning: true,
+      editHistory: [],
+      note: '',
+      createdById: 'u-kt',
+      createdByName: 'KT',
+      createdByRole: 'ACCOUNTANT',
+      createdAt: '2026-05-01T00:00:00Z',
+      updatedAt: '2026-05-01T00:00:00Z',
+    },
+  ],
+  contractVariations: [],
+  materials: [
+    {
+      id: 'm-late',
+      code: 'VL-01',
+      category: 'Sơn',
+      nameAndSpec: 'Sơn Jotun',
+      colorCode: 'J-01',
+      manufacturerAndDrawingCode: 'Jotun / J-01',
+      areaAndLocation: 'Phòng khách',
+      drawingRefAndNotes: 'A-01',
+      orderDate: '2026-05-10',
+      productionDays: 10,
+      requiredOnSiteDate: '2026-05-18',
+      status: 'Đang sản xuất',
+    },
+  ],
+  sampleHeader: {
+    docCode: 'SM-01',
+    revision: '01',
+    issueDate: '2026-04-01',
+    designer: '',
+    drawingBasis: '',
+    contactPerson: '',
+  },
+  samples: [
+    {
+      id: 's-late',
+      sampleCode: 'SM-01',
+      revision: '01',
+      materialAndSpec: 'Đá Marble',
+      locationAndDrawingRef: 'Sảnh',
+      submittedDate: '2026-05-01',
+      responseDueDate: '2026-05-10',
+      status: 'Đã trình - Chờ duyệt',
+      clientFeedback: '',
+      approverName: '',
+      approvedDate: '',
+    },
+  ],
+  scheduleTasks: [
+    {
+      id: 't-delay',
+      wbs: '1.1',
+      name: 'Thi công MEP',
+      plannedStart: '2026-04-05',
+      plannedEnd: '2026-04-20',
+      plannedProgress: 100,
+      actualProgress: 60,
+      assigneeRole: 'SITE_SUPERVISOR',
+    },
+  ],
+  handoverAccepted: true,
+  settlementDueDays: 30,
+};
+
+test('Per-tab alert evaluators generate targeted alerts with exact DOM IDs across all 5 tabs', () => {
+  const ovAlerts = evaluateOverviewTabAlerts(alertProject, nowMs, '2026-05-15');
+  assert.ok(ovAlerts.some((a) => a.targetDomId === 'alert-target-quest-QS'));
+  assert.ok(ovAlerts.some((a) => a.targetDomId === 'alert-target-payment70'));
+  assert.ok(ovAlerts.some((a) => a.targetDomId === 'alert-target-contractor-c-acct'));
+
+  const expAlerts = evaluateExpensesTabAlerts(alertProject);
+  assert.ok(expAlerts.some((a) => a.id === 'exp-warn-67'));
+  assert.ok(expAlerts.some((a) => a.targetDomId === 'alert-target-kt02-kt-1'));
+
+  const matAlerts = evaluateMaterialsTabAlerts(alertProject, '2026-05-15');
+  assert.ok(
+    matAlerts.some(
+      (a) => a.targetDomId === 'alert-target-material-m-late' && a.subTab === 'materials'
+    )
+  );
+  assert.ok(
+    matAlerts.some(
+      (a) => a.targetDomId === 'alert-target-sample-s-late' && a.subTab === 'samples'
+    )
+  );
+
+  const schAlerts = evaluateScheduleTabAlerts(alertProject);
+  assert.ok(schAlerts.some((a) => a.targetDomId === 'alert-target-gantt-t-delay'));
+
+  const accRecords: AcceptanceRecord[] = [
+    {
+      id: 'acc-fix',
+      projectId: 'p-alert',
+      type: 'NGHIEM_THU_HANG_MUC',
+      category: 'Hệ thống MEP & PCCC',
+      title: 'Nghiệm thu ống đồng',
+      date: '2026-05-10',
+      status: 'Yêu cầu sửa chữa',
+      fixDeadline: '2026-05-12',
+      checklist: [],
+      photoUrls: [],
+      note: 'Hở bảo ôn',
+      createdById: 'u-pm',
+      createdByName: 'PM',
+    },
+  ];
+  const hoAlerts = evaluateHandoverTabAlerts(alertProject, accRecords, '2026-06-05');
+  assert.ok(hoAlerts.some((a) => a.targetDomId === 'alert-target-acceptance-acc-fix'));
+  assert.ok(hoAlerts.some((a) => a.targetDomId === 'alert-target-settlement'));
+});

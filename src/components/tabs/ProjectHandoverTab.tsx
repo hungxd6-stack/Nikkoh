@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
-  ArrowDownRight,
   Award,
   Camera,
   CheckCircle2,
@@ -27,11 +26,11 @@ import {
   calculateBonusDistribution,
   getPersonalBonusForUser,
 } from '../../utils/calculations';
-import { evaluateHandoverTabAlerts } from '../../utils/tabAlerts';
-import { scrollToVisibleElement } from '../../utils/scrollAlertTarget';
 import { canViewSensitiveFinancials } from '../../utils/permissions';
+import { evaluateHandoverTabAlerts } from '../../utils/projectAlerts';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
+import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 
 export const SEVEN_CONSTRUCTION_CATEGORIES = [
   'Phá dỡ & Che chắn',
@@ -197,42 +196,6 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const [warPhotos, setWarPhotos] = useState<string[]>([]);
   const [uploadingWarPhoto, setUploadingWarPhoto] = useState(false);
 
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
-  const [pendingNtScroll, setPendingNtScroll] = useState<string | null>(null);
-
-  const handoverAlerts = evaluateHandoverTabAlerts(project, acceptanceRecords, users);
-
-  useEffect(() => {
-    if (!highlightedId) return;
-    const t = setTimeout(() => setHighlightedId(null), 2800);
-    return () => clearTimeout(t);
-  }, [highlightedId]);
-
-  useEffect(() => {
-    if (!pendingNtScroll) return;
-    const targetId = pendingNtScroll;
-    setHighlightedId(targetId);
-    const raf = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        scrollToVisibleElement([targetId]);
-        setPendingNtScroll(null);
-      });
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [pendingNtScroll, acceptFilter]);
-
-  const handleGoToFixRecord = (recId: string) => {
-    setAcceptFilter('ALL');
-    setPendingNtScroll(`nt-rec-${recId}`);
-  };
-
-  const handleGoToSettlement = () => {
-    setHighlightedId('settlement-section');
-    requestAnimationFrame(() => {
-      scrollToVisibleElement(['settlement-section']);
-    });
-  };
-
   const handleTypeChange = (nextType: AcceptanceType) => {
     setAcceptType(nextType);
     const nextCat =
@@ -344,86 +307,19 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   );
   const warrantyList = project.warrantyIncidents ?? [];
 
+  const tabAlerts = evaluateHandoverTabAlerts(project, acceptanceRecords);
+
   return (
     <div className="space-y-6">
-      {/* Top Handover & Acceptance Alerts */}
-      {handoverAlerts.hasAnyAlert && (
-        <div className="space-y-3">
-          {handoverAlerts.fixRequiredRecords.length > 0 && (
-            <div className="p-4 rounded-xl bg-red-50/85 border border-red-300 flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-3 flex-1 min-w-[240px]">
-                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                <div className="text-xs text-red-900">
-                  <p className="font-bold text-sm">
-                    Có{' '}
-                    <span className="font-mono-tabular">
-                      {handoverAlerts.fixRequiredRecords.length}
-                    </span>{' '}
-                    biên bản nghiệm thu yêu cầu sửa chữa khắc phục
-                  </p>
-                  <p className="mt-0.5">
-                    {handoverAlerts.fixRequiredRecords
-                      .slice(0, 2)
-                      .map(
-                        (r) =>
-                          `${r.title} (${
-                            r.fixDeadline ? `Hạn ${formatDateVN(r.fixDeadline)}` : 'Chưa ấn định hạn'
-                          })`
-                      )
-                      .join(' · ')}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleGoToFixRecord(handoverAlerts.fixRequiredRecords[0].id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>Đi tới xử lý</span>
-                <ArrowDownRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {handoverAlerts.settlementAlert && (
-            <div
-              className={`p-4 rounded-xl border flex flex-wrap items-start justify-between gap-3 ${
-                handoverAlerts.settlementAlert.level === 'danger'
-                  ? 'bg-red-50/85 border-red-300 text-red-900'
-                  : 'bg-amber-50/85 border-amber-300 text-amber-950'
-              }`}
-            >
-              <div className="flex items-start gap-3 flex-1 min-w-[240px]">
-                <AlertTriangle
-                  className={`w-5 h-5 shrink-0 mt-0.5 ${
-                    handoverAlerts.settlementAlert.level === 'danger'
-                      ? 'text-red-600'
-                      : 'text-amber-700'
-                  }`}
-                />
-                <div className="text-xs">
-                  <p className="font-bold text-sm">
-                    Cảnh báo tiến độ quyết toán hợp đồng ({project.settlementDueDays ?? 30} ngày)
-                  </p>
-                  <p className="mt-0.5">{handoverAlerts.settlementAlert.message}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleGoToSettlement}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  handoverAlerts.settlementAlert.level === 'danger'
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-amber-700 hover:bg-amber-800'
-                }`}
-              >
-                <span>Đi tới xử lý</span>
-                <ArrowDownRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+      <TabAlertBanner
+        alerts={tabAlerts}
+        onJumpToAlert={(alert) => {
+          if (alert.targetDomId.startsWith('alert-target-acceptance-')) {
+            setAcceptFilter('ALL');
+          }
+          scrollToAndHighlightDomId(alert.targetDomId);
+        }}
+      />
 
       {uploadError && (
         <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
@@ -753,17 +649,13 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           <div className="space-y-3">
             {filteredAcceptance.map((rec) => {
               const passedCount = rec.checklist.filter((c) => c.passed).length;
-              const isFixRequired = rec.status === 'Yêu cầu sửa chữa';
-              const isHighlighted = highlightedId === `nt-rec-${rec.id}`;
               return (
                 <div
                   key={rec.id}
-                  id={`nt-rec-${rec.id}`}
-                  className={`p-4 rounded-xl border space-y-3 text-xs transition-all duration-300 ${
-                    isHighlighted
-                      ? 'border-red-500 bg-red-50/90 ring-2 ring-red-500'
-                      : isFixRequired
-                      ? 'border-red-300 bg-red-50/45'
+                  id={`alert-target-acceptance-${rec.id}`}
+                  className={`p-4 rounded-xl border space-y-3 text-xs ${
+                    rec.status === 'Yêu cầu sửa chữa'
+                      ? 'border-red-300 bg-red-50/40'
                       : 'border-slate-200 bg-slate-50/50'
                   }`}
                 >
@@ -1116,12 +1008,8 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
 
       {/* SECTION 3: NGHIỆM THU BÀN GIAO & QUỸ THƯỞNG DỰ ÁN */}
       <div
-        id="settlement-section"
-        className={`bg-white border rounded-xl p-6 space-y-6 transition-all duration-300 ${
-          highlightedId === 'settlement-section'
-            ? 'border-amber-500 ring-2 ring-amber-500'
-            : 'border-slate-200'
-        }`}
+        id="alert-target-settlement"
+        className="bg-white border border-slate-200 rounded-xl p-6 space-y-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <div>

@@ -161,38 +161,18 @@ create table if not exists public.yeu_cau_xuat_kho (
   updated_at timestamptz not null default now()
 );
 
--- 7. Bảng THÔNG BÁO & LỊCH SỬ GỬI EMAIL (Đồng bộ Web Push & Email tự động)
-create table if not exists public.thong_bao (
-  id text primary key,
-  tieu_de text not null,
-  noi_dung text not null,
-  loai text not null default 'info',
-  vai_tro_nhan jsonb not null default '[]'::jsonb,
-  nhan_su_nhan jsonb not null default '[]'::jsonb,
-  du_an_id text,
-  da_doc boolean not null default false,
-  trang_thai_email text,
-  email_nguoi_nhan jsonb not null default '[]'::jsonb,
-  thoi_gian_gui_email text,
-  ghi_chu_email text,
-  ngay_tao text not null,
-  updated_at timestamptz not null default now()
-);
-
 -- Indexes tối ưu truy vấn
 create index if not exists idx_chi_phi_du_an on public.chi_phi (du_an_id);
 create index if not exists idx_nghiem_thu_du_an on public.nghiem_thu (du_an_id);
 create index if not exists idx_xuat_kho_du_an on public.yeu_cau_xuat_kho (du_an_id);
-create index if not exists idx_thong_bao_du_an on public.thong_bao (du_an_id);
 
--- Bật Row Level Security (RLS) cho toàn bộ 7 bảng
+-- Bật Row Level Security (RLS) cho toàn bộ 6 bảng
 alter table public.nhan_su enable row level security;
 alter table public.du_an enable row level security;
 alter table public.chi_phi enable row level security;
 alter table public.nghiem_thu enable row level security;
 alter table public.kho_vat_tu enable row level security;
 alter table public.yeu_cau_xuat_kho enable row level security;
-alter table public.thong_bao enable row level security;
 
 drop policy if exists "nhan_su_rw" on public.nhan_su;
 create policy "nhan_su_rw" on public.nhan_su for all using (true) with check (true);
@@ -212,6 +192,25 @@ create policy "kho_vat_tu_rw" on public.kho_vat_tu for all using (true) with che
 drop policy if exists "yeu_cau_xuat_kho_rw" on public.yeu_cau_xuat_kho;
 create policy "yeu_cau_xuat_kho_rw" on public.yeu_cau_xuat_kho for all using (true) with check (true);
 
+-- 7. Bảng THÔNG BÁO (Thông báo nội bộ, Web Push & Nhật ký gửi Email tự động)
+create table if not exists public.thong_bao (
+  id text primary key,
+  tieu_de text not null,
+  noi_dung text not null,
+  loai text not null default 'info',
+  vai_tro_nhan jsonb not null default '[]'::jsonb,
+  nguoi_nhan_ids jsonb not null default '[]'::jsonb,
+  du_an_id text,
+  da_doc boolean not null default false,
+  trang_thai_email text not null default 'FALLBACK_LOGGED',
+  email_nguoi_nhan jsonb not null default '[]'::jsonb,
+  ngay_tao text not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_thong_bao_du_an on public.thong_bao (du_an_id);
+
+alter table public.thong_bao enable row level security;
 drop policy if exists "thong_bao_rw" on public.thong_bao;
 create policy "thong_bao_rw" on public.thong_bao for all using (true) with check (true);
 
