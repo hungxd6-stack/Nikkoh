@@ -25,7 +25,13 @@ import {
 } from 'lucide-react';
 import { DailyProgressReport, Project, ScheduleTask, UserAccount } from '../../types/nikkoh';
 import { formatDateVN, getRoleShortLabel } from '../../utils/formatters';
-import { evaluateScheduleVariance, getTaskDurationDays } from '../../utils/calculations';
+import {
+  addDaysToDateStr,
+  evaluateScheduleTaskProgress,
+  evaluateScheduleVariance,
+  getLocalDateStr,
+  getTaskDurationDays,
+} from '../../utils/calculations';
 import { parseScheduleFile } from '../../utils/scheduleParser';
 import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
@@ -64,7 +70,8 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const [reportPhotos, setReportPhotos] = useState<string[]>([]);
   const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
 
-  const summary = evaluateScheduleVariance(project.scheduleTasks);
+  const todayStr = getLocalDateStr();
+  const summary = evaluateScheduleVariance(project.scheduleTasks, todayStr);
 
   const handleDailyPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -142,10 +149,10 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const handleDownloadSampleCsv = () => {
     const csvContent = [
       'WBS,Tên công việc,Bắt đầu,Kết thúc,Kế hoạch,Thực tế,Phụ trách',
-      '1.1,Phá dỡ & Che chắn mặt bằng,2026-11-01,2026-11-07,100,100,Giám sát công trình',
-      '1.2,Thi công MEP âm trần & PCCC,2026-11-08,2026-11-20,100,90,PM / Nhà thầu MEP',
-      '2.1,Đóng vách thạch cao & Bả matit,2026-11-18,2026-11-30,85,65,Giám sát công trình',
-      '2.2,Lắp đặt đồ gỗ nội thất & Đá,2026-11-28,2026-12-15,30,30,Purchasing / Giám sát',
+      `1.1,Phá dỡ & Che chắn mặt bằng,${addDaysToDateStr(todayStr, -12)},${addDaysToDateStr(todayStr, -5)},100,100,Giám sát công trình`,
+      `1.2,Thi công MEP âm trần & PCCC,${addDaysToDateStr(todayStr, -9)},${addDaysToDateStr(todayStr, -2)},100,75,PM / Nhà thầu MEP`,
+      `2.1,Đóng vách thạch cao & Bả matit,${addDaysToDateStr(todayStr, -4)},${addDaysToDateStr(todayStr, 4)},55,70,Giám sát công trình`,
+      `2.2,Lắp đặt đồ gỗ nội thất & Đá,${addDaysToDateStr(todayStr, 3)},${addDaysToDateStr(todayStr, 12)},0,0,Purchasing / Giám sát`,
     ].join('\n');
     const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -157,28 +164,35 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   };
 
   const handleExportUpdatedScheduleExcel = () => {
-    const rows = project.scheduleTasks.map((t) => ({
-      WBS: t.wbs,
-      'Tên công việc': t.name,
-      'Bắt đầu': formatDateVN(t.plannedStart),
-      'Kết thúc': formatDateVN(t.plannedEnd),
-      'Thời lượng (ngày)': getTaskDurationDays(t.plannedStart, t.plannedEnd),
-      '% Kế hoạch': t.plannedProgress,
-      '% Thực tế': t.actualProgress,
-      'Phụ trách': t.assigneeRole,
-    }));
+    const rows = project.scheduleTasks.map((t) => {
+      const evaluation = evaluateScheduleTaskProgress(t, todayStr);
+      return {
+        WBS: t.wbs,
+        'Tên công việc': t.name,
+        'Bắt đầu': formatDateVN(t.plannedStart),
+        'Kết thúc': formatDateVN(t.plannedEnd),
+        'Thời lượng (ngày)': getTaskDurationDays(t.plannedStart, t.plannedEnd),
+        '% Kế hoạch': evaluation.plannedProgressToday,
+        '% Thực tế': evaluation.actualProgress,
+        'Đối soát tự động': evaluation.statusLabel,
+        'Phụ trách': t.assigneeRole,
+      };
+    });
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'TienDo_Gantt');
     XLSX.writeFile(wb, `${project.code}_TienDo_CapNhat.xlsx`);
   };
 
-  const chartData = project.scheduleTasks.map((t) => ({
-    wbs: t.wbs,
-    name: t.name.length > 22 ? `${t.name.slice(0, 22)}...` : t.name,
-    planned: t.plannedProgress,
-    actual: t.actualProgress,
-  }));
+  const chartData = project.scheduleTasks.map((t) => {
+    const evaluation = evaluateScheduleTaskProgress(t, todayStr);
+    return {
+      wbs: t.wbs,
+      name: t.name.length > 22 ? `${t.name.slice(0, 22)}...` : t.name,
+      planned: evaluation.plannedProgressToday,
+      actual: evaluation.actualProgress,
+    };
+  });
 
   const canUpdateProgress =
     currentUser.role === 'SUPER_ADMIN' ||
@@ -186,7 +200,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
     currentUser.role === 'PM' ||
     currentUser.role === 'SITE_SUPERVISOR';
 
-  const tabAlerts = evaluateScheduleTabAlerts(project);
+  const tabAlerts = evaluateScheduleTabAlerts(project, todayStr);
 
   return (
     <div className="space-y-6">
@@ -377,6 +391,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
           tasks={project.scheduleTasks}
           projectStart={project.startDate}
           projectEnd={project.endDate}
+          todayStr={todayStr}
           canEditDates={canUpdateProgress}
           onUpdateTaskDates={(taskId, newStart, newEnd) =>
             onUpdateTaskDates(project.id, taskId, newStart, newEnd)
@@ -412,10 +427,15 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
           )}
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h4 className="text-sm font-bold text-slate-900">
-                Danh sách đầu việc &amp; Điều chỉnh ngày thực hiện
-              </h4>
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">
+                  Danh sách đầu việc &amp; Điều chỉnh ngày thực hiện
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
+                  % Kế hoạch &amp; Đối soát tự động tính theo ngày hiện tại: {formatDateVN(todayStr)}
+                </p>
+              </div>
               <span className="text-xs text-slate-500">
                 {canUpdateProgress ? 'Có thể chỉnh trực tiếp ngày BĐ/KT và % Thực tế' : 'Chế độ chỉ xem'}
               </span>
@@ -443,8 +463,8 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                     </tr>
                   ) : (
                     project.scheduleTasks.map((task) => {
-                      const diff = task.actualProgress - task.plannedProgress;
-                      const isDelayed = diff < 0;
+                      const evaluation = evaluateScheduleTaskProgress(task, todayStr);
+                      const isDelayed = evaluation.isDelayed;
 
                       return (
                         <tr
@@ -495,8 +515,12 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                               <span className="font-mono-tabular">{formatDateVN(task.plannedEnd)}</span>
                             )}
                           </td>
-                          <td className="py-3 px-3 text-right font-mono-tabular font-semibold text-slate-700">
-                            {task.plannedProgress}%
+                          <td
+                            className={`py-3 px-3 text-right font-mono-tabular font-semibold ${
+                              evaluation.isNotStarted ? 'text-slate-400' : 'text-slate-700'
+                            }`}
+                          >
+                            {evaluation.plannedProgressToday}%
                           </td>
                           <td className="py-3 px-3 text-right">
                             {canUpdateProgress ? (
@@ -520,20 +544,30 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                             )}
                           </td>
                           <td className="py-3 px-3 whitespace-nowrap">
-                            {task.actualProgress >= 100 ? (
+                            {evaluation.status === 'NOT_STARTED' ? (
+                              <span className="inline-flex items-center gap-1 text-slate-500 font-medium">
+                                <Clock className="w-3.5 h-3.5 text-slate-400" />
+                                <span>Chưa tới hạn thực hiện</span>
+                              </span>
+                            ) : evaluation.status === 'COMPLETED' ? (
                               <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                                 <span>Hoàn thành</span>
                               </span>
-                            ) : isDelayed ? (
+                            ) : evaluation.status === 'OVERDUE' ? (
+                              <span className="inline-flex items-center gap-1 text-red-700 font-bold font-mono-tabular">
+                                <AlertCircle className="w-3.5 h-3.5" />
+                                <span>Trễ hạn hoàn thành (-{evaluation.delayPercent}%)</span>
+                              </span>
+                            ) : evaluation.status === 'DELAYED' ? (
                               <span className="inline-flex items-center gap-1 text-red-700 font-semibold font-mono-tabular">
                                 <Clock className="w-3.5 h-3.5" />
-                                <span>Chậm {Math.abs(diff)}%</span>
+                                <span>Chậm {evaluation.delayPercent}%</span>
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                              <span className="inline-flex items-center gap-1 text-blue-700 font-semibold">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Đúng tiến độ</span>
+                                <span>Đạt tiến độ</span>
                               </span>
                             )}
                           </td>

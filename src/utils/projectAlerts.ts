@@ -6,6 +6,8 @@ import {
   evaluateMaterialTiming,
   evaluatePayment70Milestone,
   evaluateSampleAlert,
+  evaluateScheduleTaskProgress,
+  getLocalDateStr,
 } from './calculations';
 import { formatVND } from './formatters';
 import { isQuestSlot24hExpired } from './permissions';
@@ -186,16 +188,25 @@ export function evaluateMaterialsTabAlerts(
   return alerts;
 }
 
-export function evaluateScheduleTabAlerts(project: Project): TabAlertItem[] {
+export function evaluateScheduleTabAlerts(
+  project: Project,
+  todayStr = getLocalDateStr()
+): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
   for (const task of project.scheduleTasks) {
-    if (task.actualProgress < task.plannedProgress) {
-      const gap = task.plannedProgress - task.actualProgress;
+    const evaluation = evaluateScheduleTaskProgress(task, todayStr);
+    if (evaluation.isDelayed) {
+      const gap = evaluation.delayPercent;
+      const isOverdue = evaluation.status === 'OVERDUE' || evaluation.isPastDue;
       alerts.push({
         id: `sch-${task.id}`,
-        severity: gap >= 15 ? 'danger' : 'warning',
-        title: `Chậm tiến độ [${task.wbs}] ${task.name}`,
-        detail: `Thực tế ${task.actualProgress}% so với kế hoạch ${task.plannedProgress}% (chậm ${gap}%).`,
+        severity: isOverdue || gap >= 15 ? 'danger' : 'warning',
+        title: isOverdue
+          ? `Trễ hạn hoàn thành [${task.wbs}] ${task.name}`
+          : `Chậm tiến độ [${task.wbs}] ${task.name}`,
+        detail: isOverdue
+          ? `Đã quá ngày kết thúc (${task.plannedEnd}), thực tế mới đạt ${evaluation.actualProgress}% (còn thiếu ${gap}%).`
+          : `Thực tế ${evaluation.actualProgress}% so với kế hoạch hôm nay ${evaluation.plannedProgressToday}% (chậm ${gap}%).`,
         targetDomId: `alert-target-gantt-${task.id}`,
       });
     }

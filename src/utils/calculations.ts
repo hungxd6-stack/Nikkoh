@@ -807,6 +807,172 @@ export function shouldAutoShowBonusPopup(project: Project, user: UserAccount): b
   );
 }
 
+export function getLocalDateStr(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export type ScheduleTaskReconciliationStatus =
+  | 'NOT_STARTED'
+  | 'COMPLETED'
+  | 'ON_TRACK'
+  | 'DELAYED'
+  | 'OVERDUE';
+
+export interface ScheduleTaskEvaluation {
+  plannedProgressToday: number;
+  actualProgress: number;
+  delayPercent: number;
+  variancePercent: number;
+  isNotStarted: boolean;
+  isInProgress: boolean;
+  isPastDue: boolean;
+  isDelayed: boolean;
+  status: ScheduleTaskReconciliationStatus;
+  statusLabel: string;
+}
+
+/**
+ * Tính % Kế hoạch động và Đối soát Chậm tiến độ của một đầu việc theo Ngày hiện tại (today):
+ * - Case 1 (plannedStart > today, bên phải vạch vàng):
+ *     plannedProgressToday = 0%, trạng thái = "Chưa tới hạn thực hiện" (xám/trung tính, KHÔNG tô đỏ, KHÔNG tính chậm).
+ * - Case 2 (plannedStart <= today <= plannedEnd, cắt ngang vạch vàng):
+ *     expectedProgressToday = clamp(0..100, round(((today - plannedStart + 1) / totalDurationDays) * 100)).
+ *     actual < expectedProgressToday -> "Chậm X%" (đỏ);
+ *     actual >= expectedProgressToday -> "Đạt tiến độ" (xanh dương/xanh lá) hoặc "Hoàn thành" nếu 100%.
+ * - Case 3 (plannedEnd < today, bên trái vạch vàng):
+ *     plannedProgressToday = 100%.
+ *     actual < 100% -> "Trễ hạn hoàn thành (-X%)" (đỏ); actual === 100% -> "Hoàn thành" (xanh lá đậm).
+ */
+export function evaluateScheduleTaskProgress(
+  task: Pick<ScheduleTask, 'plannedStart' | 'plannedEnd' | 'actualProgress'>,
+  referenceDate = getLocalDateStr()
+): ScheduleTaskEvaluation {
+  const actualProgress = Math.max(
+    0,
+    Math.min(100, Math.round(Number(task.actualProgress) || 0))
+  );
+  const start = task.plannedStart;
+  const end = task.plannedEnd >= task.plannedStart ? task.plannedEnd : task.plannedStart;
+  const today = referenceDate || getLocalDateStr();
+
+  // Case 1: Công việc chưa tới ngày thực hiện (plannedStart > today, nằm bên phải vạch vàng)
+  if (!start || diffDays(start, today) > 0) {
+    if (actualProgress >= 100) {
+      return {
+        plannedProgressToday: 0,
+        actualProgress,
+        delayPercent: 0,
+        variancePercent: actualProgress,
+        isNotStarted: true,
+        isInProgress: false,
+        isPastDue: false,
+        isDelayed: false,
+        status: 'COMPLETED',
+        statusLabel: 'Hoàn thành',
+      };
+    }
+    return {
+      plannedProgressToday: 0,
+      actualProgress,
+      delayPercent: 0,
+      variancePercent: actualProgress,
+      isNotStarted: true,
+      isInProgress: false,
+      isPastDue: false,
+      isDelayed: false,
+      status: 'NOT_STARTED',
+      statusLabel: 'Chưa tới hạn thực hiện',
+    };
+  }
+
+  // Case 3: Công việc đã quá ngày kết thúc (plannedEnd < today, nằm hoàn toàn bên trái vạch vàng)
+  if (end && diffDays(today, end) > 0) {
+    const plannedProgressToday = 100;
+    if (actualProgress >= 100) {
+      return {
+        plannedProgressToday,
+        actualProgress,
+        delayPercent: 0,
+        variancePercent: 0,
+        isNotStarted: false,
+        isInProgress: false,
+        isPastDue: true,
+        isDelayed: false,
+        status: 'COMPLETED',
+        statusLabel: 'Hoàn thành',
+      };
+    }
+    const delayPercent = 100 - actualProgress;
+    return {
+      plannedProgressToday,
+      actualProgress,
+      delayPercent,
+      variancePercent: actualProgress - 100,
+      isNotStarted: false,
+      isInProgress: false,
+      isPastDue: true,
+      isDelayed: true,
+      status: 'OVERDUE',
+      statusLabel: `Trễ hạn hoàn thành (-${delayPercent}%)`,
+    };
+  }
+
+  // Case 2: Công việc đang trong giai đoạn thực hiện (plannedStart <= today <= plannedEnd)
+  const totalDurationDays = getTaskDurationDays(start, end);
+  const elapsedDays = diffDays(today, start) + 1;
+  const expectedProgressToday = Math.min(
+    100,
+    Math.max(0, Math.round((elapsedDays / totalDurationDays) * 100))
+  );
+
+  if (actualProgress >= 100) {
+    return {
+      plannedProgressToday: expectedProgressToday,
+      actualProgress,
+      delayPercent: 0,
+      variancePercent: actualProgress - expectedProgressToday,
+      isNotStarted: false,
+      isInProgress: true,
+      isPastDue: false,
+      isDelayed: false,
+      status: 'COMPLETED',
+      statusLabel: 'Hoàn thành',
+    };
+  }
+
+  if (actualProgress < expectedProgressToday) {
+    const delayPercent = expectedProgressToday - actualProgress;
+    return {
+      plannedProgressToday: expectedProgressToday,
+      actualProgress,
+      delayPercent,
+      variancePercent: actualProgress - expectedProgressToday,
+      isNotStarted: false,
+      isInProgress: true,
+      isPastDue: false,
+      isDelayed: true,
+      status: 'DELAYED',
+      statusLabel: `Chậm ${delayPercent}%`,
+    };
+  }
+
+  return {
+    plannedProgressToday: expectedProgressToday,
+    actualProgress,
+    delayPercent: 0,
+    variancePercent: actualProgress - expectedProgressToday,
+    isNotStarted: false,
+    isInProgress: true,
+    isPastDue: false,
+    isDelayed: false,
+    status: 'ON_TRACK',
+    statusLabel: 'Đạt tiến độ',
+  };
+}
+
 export interface ScheduleVarianceSummary {
   totalTasks: number;
   avgPlannedProgress: number;
@@ -816,7 +982,10 @@ export interface ScheduleVarianceSummary {
   completedTasksCount: number;
 }
 
-export function evaluateScheduleVariance(tasks: ScheduleTask[]): ScheduleVarianceSummary {
+export function evaluateScheduleVariance(
+  tasks: ScheduleTask[],
+  referenceDate = getLocalDateStr()
+): ScheduleVarianceSummary {
   if (tasks.length === 0) {
     return {
       totalTasks: 0,
@@ -827,10 +996,15 @@ export function evaluateScheduleVariance(tasks: ScheduleTask[]): ScheduleVarianc
       completedTasksCount: 0,
     };
   }
-  const avgPlanned = Math.round(tasks.reduce((s, t) => s + t.plannedProgress, 0) / tasks.length);
-  const avgActual = Math.round(tasks.reduce((s, t) => s + t.actualProgress, 0) / tasks.length);
-  const delayedTasksCount = tasks.filter((t) => t.actualProgress < t.plannedProgress).length;
-  const completedTasksCount = tasks.filter((t) => t.actualProgress >= 100).length;
+  const evaluations = tasks.map((t) => evaluateScheduleTaskProgress(t, referenceDate));
+  const avgPlanned = Math.round(
+    evaluations.reduce((s, e) => s + e.plannedProgressToday, 0) / evaluations.length
+  );
+  const avgActual = Math.round(
+    evaluations.reduce((s, e) => s + e.actualProgress, 0) / evaluations.length
+  );
+  const delayedTasksCount = evaluations.filter((e) => e.isDelayed).length;
+  const completedTasksCount = evaluations.filter((e) => e.actualProgress >= 100).length;
   return {
     totalTasks: tasks.length,
     avgPlannedProgress: avgPlanned,
@@ -903,6 +1077,118 @@ export function getGanttTimelineDates(
     timelineEnd: dates[dates.length - 1] || timelineEnd,
     dates,
   };
+}
+
+export type GanttProgressVertexKind = 'behind' | 'ahead' | 'on_track';
+
+export interface GanttProgressLineSegment {
+  taskId: string;
+  wbs: string;
+  taskName: string;
+  actualProgress: number;
+  xStart: number;
+  xEnd: number;
+  xActual: number;
+  xToday: number;
+  xPoint: number;
+  yTop: number;
+  yMid: number;
+  yBottom: number;
+  kind: GanttProgressVertexKind;
+  deltaDays: number;
+  tooltipText: string;
+}
+
+/**
+ * Tính tọa độ Đường Tiến độ Răng cưa Thông minh (Dynamic Jagged Progress Line) trên biểu đồ Gantt:
+ * - X_today = tọa độ pixel tại tâm cột ngày hiện tại.
+ * - X_actual = X_start + (X_end - X_start) * (actualProgress / 100).
+ * - Chậm tiến độ (quá hạn < 100% hoặc đang thi công có X_actual < X_today): gấp sang trái tới X_actual (đỏ).
+ * - Vượt tiến độ (tương lai đã làm > 0% hoặc đang thi công có X_actual > X_today): gấp sang phải tới X_actual (xanh lá).
+ * - Đúng tiến độ / Quá khứ đã xong 100% / Tương lai chưa làm 0%: chạy thẳng đứng tại X_today (vàng/cam).
+ */
+export function computeGanttProgressLinePoints(
+  tasks: Array<Pick<ScheduleTask, 'id' | 'wbs' | 'name' | 'plannedStart' | 'plannedEnd' | 'actualProgress'>>,
+  timelineStart: string,
+  todayStr: string,
+  dayWidthPx: number,
+  rowHeightPx: number
+): GanttProgressLineSegment[] {
+  const todayOffsetDays = diffDays(todayStr, timelineStart);
+  const xToday = todayOffsetDays * dayWidthPx + dayWidthPx / 2;
+  const epsilonPx = Math.max(2, dayWidthPx * 0.12);
+
+  return tasks.map((task, idx) => {
+    const startOffsetDays = diffDays(task.plannedStart, timelineStart);
+    const durationDays = getTaskDurationDays(task.plannedStart, task.plannedEnd);
+    const xStart = startOffsetDays * dayWidthPx;
+    const xEnd = xStart + durationDays * dayWidthPx;
+    const actualProgress = Math.max(
+      0,
+      Math.min(100, Math.round(Number(task.actualProgress) || 0))
+    );
+    const xActual = xStart + (xEnd - xStart) * (actualProgress / 100);
+
+    const yTop = idx * rowHeightPx;
+    const yMid = yTop + rowHeightPx / 2;
+    const yBottom = yTop + rowHeightPx;
+
+    const isFuture = diffDays(task.plannedStart, todayStr) > 0;
+    const isPast = diffDays(todayStr, task.plannedEnd) > 0;
+
+    let kind: GanttProgressVertexKind = 'on_track';
+    let xPoint = xToday;
+    let deltaDays = 0;
+    let tooltipText = `Đúng tiến độ (Đạt ${actualProgress}%)`;
+
+    if (isPast && actualProgress >= 100) {
+      // Past task 100% completed -> straight vertical at X_today
+      kind = 'on_track';
+      xPoint = xToday;
+      tooltipText = 'Hoàn thành 100%';
+    } else if (isFuture && actualProgress <= 0) {
+      // Future task not yet started -> straight vertical at X_today
+      kind = 'on_track';
+      xPoint = xToday;
+      tooltipText = 'Chưa tới hạn (0%)';
+    } else if (
+      (isPast && actualProgress < 100) ||
+      (!isFuture && !isPast && xActual < xToday - epsilonPx)
+    ) {
+      // Behind schedule -> jag LEFT to X_actual
+      kind = 'behind';
+      xPoint = xActual;
+      deltaDays = Math.max(1, Math.round((xToday - xActual) / dayWidthPx));
+      tooltipText = `Chậm ${deltaDays} ngày (Đạt ${actualProgress}%)`;
+    } else if (
+      (isFuture && actualProgress > 0) ||
+      (!isFuture && !isPast && xActual > xToday + epsilonPx)
+    ) {
+      // Ahead of schedule -> jag RIGHT to X_actual
+      kind = 'ahead';
+      xPoint = xActual;
+      deltaDays = Math.max(1, Math.round((xActual - xToday) / dayWidthPx));
+      tooltipText = `Vượt tiến độ +${deltaDays} ngày (Đạt ${actualProgress}%)`;
+    }
+
+    return {
+      taskId: task.id,
+      wbs: task.wbs,
+      taskName: task.name,
+      actualProgress,
+      xStart,
+      xEnd,
+      xActual,
+      xToday,
+      xPoint,
+      yTop,
+      yMid,
+      yBottom,
+      kind,
+      deltaDays,
+      tooltipText,
+    };
+  });
 }
 
 // ============================================================================
@@ -1162,7 +1448,7 @@ export function evaluatePayment70Milestone(
 ): Payment70MilestoneEvaluation {
   const effectiveContract = getEffectiveContractValue(project);
   const payment70ValueVnd = Math.round(effectiveContract * 0.7);
-  const sched = evaluateScheduleVariance(project.scheduleTasks);
+  const sched = evaluateScheduleVariance(project.scheduleTasks, referenceDate);
   const budget = evaluateBudgetAlerts(project);
 
   let contractTimeProgressPercent = 0;

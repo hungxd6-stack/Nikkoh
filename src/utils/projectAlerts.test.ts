@@ -148,6 +148,16 @@ const alertProject: Project = {
       actualProgress: 60,
       assigneeRole: 'SITE_SUPERVISOR',
     },
+    {
+      id: 't-future',
+      wbs: '1.2',
+      name: 'Lắp đặt nội thất (Chưa tới hạn)',
+      plannedStart: '2026-06-01',
+      plannedEnd: '2026-06-15',
+      plannedProgress: 10, // stale value must NOT cause false delay alert
+      actualProgress: 0,
+      assigneeRole: 'SITE_SUPERVISOR',
+    },
   ],
   handoverAccepted: true,
   settlementDueDays: 30,
@@ -175,8 +185,12 @@ test('Per-tab alert evaluators generate targeted alerts with exact DOM IDs acros
     )
   );
 
-  const schAlerts = evaluateScheduleTabAlerts(alertProject);
+  const schAlerts = evaluateScheduleTabAlerts(alertProject, '2026-05-15');
   assert.ok(schAlerts.some((a) => a.targetDomId === 'alert-target-gantt-t-delay'));
+  assert.equal(
+    schAlerts.some((a) => a.targetDomId === 'alert-target-gantt-t-future'),
+    false
+  );
 
   const accRecords: AcceptanceRecord[] = [
     {

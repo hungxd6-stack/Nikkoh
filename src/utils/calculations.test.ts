@@ -10,10 +10,13 @@ import {
   applyReviewPenaltyProposal,
   calculateBonusDistribution,
   calculateExpenseAfterTax,
+  computeGanttProgressLinePoints,
   evaluateBudgetAlerts,
   evaluateMaterialTiming,
   evaluatePayment70Milestone,
   evaluateSampleAlert,
+  evaluateScheduleTaskProgress,
+  evaluateScheduleVariance,
   getGanttTimelineDates,
   getInitialBudgetTotal,
   getPersonalBonusForUser,
@@ -642,4 +645,209 @@ test('70% Payment Milestone workflow: triggers at >=70% schedule/contract/budget
   assert.equal(evalClosed.isUrgentOpen, false);
 });
 
+test('evaluateScheduleTaskProgress implements exact 3 cases based on today (Chưa tới hạn, Đang thi công, Quá hạn)', () => {
+  const today = '2026-12-05';
+
+  // Case 1: Future task (plannedStart > today) -> 0%, Chưa tới hạn thực hiện, NEVER delayed
+  const futureEval = evaluateScheduleTaskProgress(
+    { plannedStart: '2026-12-10', plannedEnd: '2026-12-20', actualProgress: 0 },
+    today
+  );
+  assert.equal(futureEval.plannedProgressToday, 0);
+  assert.equal(futureEval.status, 'NOT_STARTED');
+  assert.equal(futureEval.statusLabel, 'Chưa tới hạn thực hiện');
+  assert.equal(futureEval.isDelayed, false);
+  assert.equal(futureEval.delayPercent, 0);
+
+  // Case 2: In-progress (plannedStart <= today <= plannedEnd)
+  // 2026-12-01..2026-12-10 = 10 days; on 2026-12-05 -> elapsed = 5 -> plannedProgressToday = 50%
+  const inProgDelayed = evaluateScheduleTaskProgress(
+    { plannedStart: '2026-12-01', plannedEnd: '2026-12-10', actualProgress: 30 },
+    today
+  );
+  assert.equal(inProgDelayed.plannedProgressToday, 50);
+  assert.equal(inProgDelayed.status, 'DELAYED');
+  assert.equal(inProgDelayed.statusLabel, 'Chậm 20%');
+  assert.equal(inProgDelayed.isDelayed, true);
+  assert.equal(inProgDelayed.delayPercent, 20);
+
+  const inProgOnTrack = evaluateScheduleTaskProgress(
+    { plannedStart: '2026-12-01', plannedEnd: '2026-12-10', actualProgress: 55 },
+    today
+  );
+  assert.equal(inProgOnTrack.plannedProgressToday, 50);
+  assert.equal(inProgOnTrack.status, 'ON_TRACK');
+  assert.equal(inProgOnTrack.statusLabel, 'Đạt tiến độ');
+  assert.equal(inProgOnTrack.isDelayed, false);
+
+  const inProgDone = evaluateScheduleTaskProgress(
+    { plannedStart: '2026-12-01', plannedEnd: '2026-12-10', actualProgress: 100 },
+    today
+  );
+  assert.equal(inProgDone.plannedProgressToday, 50);
+  assert.equal(inProgDone.status, 'COMPLETED');
+  assert.equal(inProgDone.statusLabel, 'Hoàn thành');
+
+  // Case 3: Past due (plannedEnd < today) -> 100%
+  const pastDelayed = evaluateScheduleTaskProgress(
+    { plannedStart: '2026-11-10', plannedEnd: '2026-11-25', actualProgress: 65 },
+    today
+  );
+  assert.equal(pastDelayed.plannedProgressToday, 100);
+  assert.equal(pastDelayed.status, 'OVERDUE');
+  assert.equal(pastDelayed.statusLabel, 'Trễ hạn hoàn thành (-35%)');
+  assert.equal(pastDelayed.isDelayed, true);
+  assert.equal(pastDelayed.delayPercent, 35);
+
+  const pastDone = evaluateScheduleTaskProgress(
+    { plannedStart: '2026-11-10', plannedEnd: '2026-11-25', actualProgress: 100 },
+    today
+  );
+  assert.equal(pastDone.plannedProgressToday, 100);
+  assert.equal(pastDone.status, 'COMPLETED');
+  assert.equal(pastDone.statusLabel, 'Hoàn thành');
+  assert.equal(pastDone.isDelayed, false);
+
+  // Aggregate variance excludes future Chưa tới hạn tasks from delayedTasksCount
+  const summary = evaluateScheduleVariance(
+    [
+      {
+        id: 't1',
+        wbs: '1.1',
+        name: 'Chưa tới hạn',
+        plannedStart: '2026-12-10',
+        plannedEnd: '2026-12-20',
+        plannedProgress: 4, // stale Excel value must be ignored
+        actualProgress: 0,
+        assigneeRole: 'GS',
+      },
+      {
+        id: 't2',
+        wbs: '1.2',
+        name: 'Đang làm chậm',
+        plannedStart: '2026-12-01',
+        plannedEnd: '2026-12-10',
+        plannedProgress: 10,
+        actualProgress: 30,
+        assigneeRole: 'GS',
+      },
+      {
+        id: 't3',
+        wbs: '1.3',
+        name: 'Đã xong',
+        plannedStart: '2026-11-01',
+        plannedEnd: '2026-11-15',
+        plannedProgress: 100,
+        actualProgress: 100,
+        assigneeRole: 'GS',
+      },
+    ],
+    today
+  );
+  assert.equal(summary.delayedTasksCount, 1);
+  assert.equal(summary.avgPlannedProgress, 50); // (0 + 50 + 100) / 3 = 50
+  assert.equal(summary.avgActualProgress, 43); // Math.round((0 + 30 + 100) / 3) = 43
+});
+
+test('computeGanttProgressLinePoints computes left-jag (behind), right-jag (ahead), and straight vertical (on_track) coordinates', () => {
+  const timelineStart = '2026-12-01';
+  const today = '2026-12-10'; // offset = 9 -> xToday = 9 * 28 + 14 = 266
+  const dayW = 28;
+  const rowH = 56;
+
+  const segments = computeGanttProgressLinePoints(
+    [
+      {
+        id: 'past-done',
+        wbs: '1.1',
+        name: 'Quá khứ đã xong 100%',
+        plannedStart: '2026-12-01',
+        plannedEnd: '2026-12-05',
+        actualProgress: 100,
+      },
+      {
+        id: 'past-delayed',
+        wbs: '1.2',
+        name: 'Quá hạn chưa xong',
+        plannedStart: '2026-12-01',
+        plannedEnd: '2026-12-06', // 6 days -> xEnd = 168; 50% -> xActual = 84
+        actualProgress: 50,
+      },
+      {
+        id: 'inprog-behind',
+        wbs: '2.1',
+        name: 'Đang thi công bị chậm',
+        plannedStart: '2026-12-06', // offset 5 -> xStart = 140
+        plannedEnd: '2026-12-15',   // 10 days -> xEnd = 420; 20% -> xActual = 196 < 266
+        actualProgress: 20,
+      },
+      {
+        id: 'inprog-ahead',
+        wbs: '2.2',
+        name: 'Đang thi công vượt tiến độ',
+        plannedStart: '2026-12-06', // xStart = 140
+        plannedEnd: '2026-12-15',   // xEnd = 420; 80% -> xActual = 364 > 266
+        actualProgress: 80,
+      },
+      {
+        id: 'future-untouched',
+        wbs: '3.1',
+        name: 'Tương lai chưa làm',
+        plannedStart: '2026-12-12',
+        plannedEnd: '2026-12-18',
+        actualProgress: 0,
+      },
+      {
+        id: 'future-early',
+        wbs: '3.2',
+        name: 'Tương lai làm trước 30%',
+        plannedStart: '2026-12-12', // offset 11 -> xStart = 308 > 266
+        plannedEnd: '2026-12-21',   // 10 days -> xEnd = 588; 30% -> xActual = 392 > 266
+        actualProgress: 30,
+      },
+    ],
+    timelineStart,
+    today,
+    dayW,
+    rowH
+  );
+
+  assert.equal(segments.length, 6);
+  const expectedXToday = 9 * dayW + dayW / 2; // 266
+
+  // Row 0: past completed -> straight vertical at xToday
+  assert.equal(segments[0].kind, 'on_track');
+  assert.equal(segments[0].xPoint, expectedXToday);
+  assert.equal(segments[0].yTop, 0);
+  assert.equal(segments[0].yMid, 28);
+  assert.equal(segments[0].yBottom, 56);
+
+  // Row 1: past delayed -> jags LEFT to xActual (84)
+  assert.equal(segments[1].kind, 'behind');
+  assert.equal(segments[1].xPoint, 84);
+  assert.ok(segments[1].xPoint < expectedXToday);
+  assert.match(segments[1].tooltipText, /Chậm \d+ ngày \(Đạt 50%\)/);
+
+  // Row 2: in-progress behind -> jags LEFT to xActual (196)
+  assert.equal(segments[2].kind, 'behind');
+  assert.equal(segments[2].xPoint, 196);
+  assert.ok(segments[2].xPoint < expectedXToday);
+  assert.match(segments[2].tooltipText, /Chậm \d+ ngày \(Đạt 20%\)/);
+
+  // Row 3: in-progress ahead -> jags RIGHT to xActual (364)
+  assert.equal(segments[3].kind, 'ahead');
+  assert.equal(segments[3].xPoint, 364);
+  assert.ok(segments[3].xPoint > expectedXToday);
+  assert.match(segments[3].tooltipText, /Vượt tiến độ \+\d+ ngày \(Đạt 80%\)/);
+
+  // Row 4: future untouched -> straight vertical at xToday
+  assert.equal(segments[4].kind, 'on_track');
+  assert.equal(segments[4].xPoint, expectedXToday);
+
+  // Row 5: future started early -> jags RIGHT to xActual (392)
+  assert.equal(segments[5].kind, 'ahead');
+  assert.equal(segments[5].xPoint, 392);
+  assert.ok(segments[5].xPoint > expectedXToday);
+  assert.match(segments[5].tooltipText, /Vượt tiến độ \+\d+ ngày \(Đạt 30%\)/);
+});
 

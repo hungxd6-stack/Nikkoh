@@ -146,3 +146,61 @@ test('parseScheduleFile reads a real .xlsx binary workbook and filters non-task 
   assert.equal(tasks[1].plannedStart, '2026-11-02');
   assert.equal(tasks[1].plannedEnd, '2026-11-15');
 });
+
+test('parseScheduleMatrix filters Vietnamese header rows, A/B/C/I/II group headings, 2-row merged headers, and dateless rows', () => {
+  const matrix: unknown[][] = [
+    ['BẢNG TIẾN ĐỘ TỔNG THỂ THI CÔNG NỘI THẤT', '', '', '', ''],
+    ['STT', 'Nội dung công việc', 'Thời gian thực hiện', '', 'Ghi chú'],
+    ['', '', 'Ngày bắt đầu', 'Ngày kết thúc', ''],
+    ['STT', 'Nội dung công việc', 'Ngày bắt đầu', 'Ngày kết thúc', 'Ghi chú'],
+    ['A', 'PHẦN CHUNG', '', '', ''],
+    ['A', 'PHẦN CHUNG', '01/11/2026', '15/11/2026', 'Tổng nhóm A'],
+    ['1.1', 'Khảo sát & Nhận bàn giao mặt bằng', '01.11.2026', '03.11.2026', ''],
+    ['B', 'TIẾN ĐỘ TRÌNH MẪU', '', '', ''],
+    ['2.1', 'Trình mẫu đá Marble & Gỗ An Cường', '05/11/2026', '12/11/2026', ''],
+    ['C', 'TIẾN ĐỘ THI CÔNG', '', '', ''],
+    ['I', 'PHẦN XÂY DỰNG CƠ BẢN', '', '', ''],
+    ['II', 'PHẦN HOÀN THIỆN', '15/11/2026', '', ''],
+    ['3.1', 'Hạng mục chưa chốt lịch', '', '', 'Không tự điền ngày mặc định'],
+    ['3.2', 'Thi công lắp đặt hệ tủ nội thất', '05/12/2026', '20/12/2026', ''],
+  ];
+
+  const tasks = parseScheduleMatrix(matrix, {
+    projectStartDate: '2026-11-01',
+    projectEndDate: '2026-12-31',
+  });
+
+  assert.equal(tasks.length, 3);
+  assert.deepEqual(
+    tasks.map((t) => [t.wbs, t.name, t.plannedStart, t.plannedEnd]),
+    [
+      ['1.1', 'Khảo sát & Nhận bàn giao mặt bằng', '2026-11-01', '2026-11-03'],
+      ['2.1', 'Trình mẫu đá Marble & Gỗ An Cường', '2026-11-05', '2026-11-12'],
+      ['3.2', 'Thi công lắp đặt hệ tủ nội thất', '2026-12-05', '2026-12-20'],
+    ]
+  );
+});
+
+test('parseScheduleMatrix strictly skips blank/symbol names and invalid non-empty date cells without assigning default dates', () => {
+  const matrix: unknown[][] = [
+    ['WBS', 'Tên công việc', 'Start', 'End', '% Thực tế'],
+    ['1', '', '2026-12-01', '2026-12-10', 0],
+    ['2', '---', '2026-12-01', '2026-12-10', 0],
+    ['3', 'Đầu việc lỗi ngày Start', 'TBD', '2026-12-15', 0],
+    ['4', 'Đầu việc lỗi ngày End', '2026-12-05', '#REF!', 0],
+    ['5', 'Đầu việc không có ngày', '', '', 0],
+    ['6', 'Thi công hợp lệ duy nhất', '2026-12-02', '2026-12-12', 40],
+  ];
+
+  const tasks = parseScheduleMatrix(matrix, {
+    projectStartDate: '2026-11-01',
+    projectEndDate: '2026-11-15',
+  });
+
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].name, 'Thi công hợp lệ duy nhất');
+  assert.equal(tasks[0].plannedStart, '2026-12-02');
+  assert.equal(tasks[0].plannedEnd, '2026-12-12');
+});
+
+

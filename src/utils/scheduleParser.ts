@@ -114,8 +114,8 @@ export function parseStrictScheduleDate(
     return formatted ? { date: formatted, hasExplicitYear: true } : null;
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY or DD/MM/YY
-  const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  // DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY or DD/MM/YY
+  const dmyMatch = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
   if (dmyMatch) {
     const rawYear = Number(dmyMatch[3]);
     const year = dmyMatch[3].length === 2 ? (rawYear < 70 ? 2000 + rawYear : 1900 + rawYear) : rawYear;
@@ -165,14 +165,35 @@ export function parseStrictScheduleDate(
   return null;
 }
 
+function isBlankDatePlaceholder(val: unknown): boolean {
+  if (val === null || val === undefined) return true;
+  if (typeof val === 'string') {
+    const s = val.trim();
+    return !s || s === '-' || s === '—';
+  }
+  return false;
+}
+
 function resolveStartAndEndDates(
   rawStart: unknown,
   rawEnd: unknown,
   projectYear: number
 ): { plannedStart: string; plannedEnd: string; hasBoth: boolean } | null {
+  const startBlank = isBlankDatePlaceholder(rawStart);
+  const endBlank = isBlankDatePlaceholder(rawEnd);
+
   const parsedStart = parseStrictScheduleDate(rawStart, projectYear);
   const parsedEnd = parseStrictScheduleDate(rawEnd, projectYear);
 
+  // Reject rows where a non-blank date cell contains invalid/unparseable garbage (e.g. "TBD", "#REF!", duration numbers)
+  if (!startBlank && !parsedStart) {
+    return null;
+  }
+  if (!endBlank && !parsedEnd) {
+    return null;
+  }
+
+  // Reject rows that have neither a valid Start nor a valid End date (NEVER assign fallback default dates)
   if (!parsedStart && !parsedEnd) {
     return null;
   }
@@ -213,24 +234,111 @@ function clampProgress(val: unknown): number {
 
 function isRomanNumeralCode(wbs: string): boolean {
   const cleaned = wbs.trim().replace(/[.)]+$/, '').toUpperCase();
-  return /^(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV)$/.test(cleaned);
+  return /^(I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)$/.test(
+    cleaned
+  );
 }
 
-function isExcludedNonTaskText(nameRaw: string): boolean {
+function isSingleLetterSectionCode(wbs: string): boolean {
+  const cleaned = wbs.trim().replace(/[.)]+$/, '');
+  return /^[A-Z]$/i.test(cleaned);
+}
+
+function isGroupHeadingCode(wbs: string): boolean {
+  return isRomanNumeralCode(wbs) || isSingleLetterSectionCode(wbs);
+}
+
+function isMajorSectionHeadingName(nameRaw: string): boolean {
   const name = nameRaw.trim();
   if (!name) return true;
-  const upper = name.toUpperCase();
+  return (
+    /^(PHẦN|PHAN)\s+/i.test(name) ||
+    /^TIẾN\s*ĐỘ\s+(TRÌNH\s*MẪU|THI\s*CÔNG|CHUNG|TỔNG\s*THỂ|CUNG\s*ỨNG|MUA\s*SẮM|HOÀN\s*THIỆN)/i.test(
+      name
+    ) ||
+    /^TIEN\s*DO\s+(TRINH\s*MAU|THI\s*CONG|CHUNG|TONG\s*THE)/i.test(name) ||
+    /^(CHƯƠNG|CHUONG|MỤC|MUC)\s+/i.test(name) ||
+    /^HẠNG\s*MỤC\s+(CHUNG|LỚN|CHÍNH)\b/i.test(name)
+  );
+}
 
-  // Repeated table headers
-  if (
-    upper === 'DESCRIPTION' ||
-    upper === 'HẠNG MỤC' ||
-    upper === 'TÊN CÔNG VIỆC' ||
-    upper === 'NỘI DUNG' ||
-    upper === 'TASK' ||
-    upper === 'START' ||
-    upper === 'END'
-  ) {
+function isHeaderWbsCell(wbsRaw: string): boolean {
+  const upper = wbsRaw.trim().replace(/\s+/g, ' ').toUpperCase();
+  return (
+    upper === 'STT' ||
+    upper === 'NO' ||
+    upper === 'NO.' ||
+    upper === 'WBS' ||
+    upper === 'ITEM' ||
+    upper === 'ITEM NO' ||
+    upper === 'ITEM NO.' ||
+    upper === 'MÃ' ||
+    upper === 'MÃ CV' ||
+    upper === 'CODE'
+  );
+}
+
+function isExcludedNonTaskText(nameRaw: string, wbsRaw = ''): boolean {
+  const name = nameRaw.trim();
+  if (!name) return true;
+  // Exclude punctuation/symbol-only cells (e.g. "---", "...", "/")
+  if (!/[\p{L}\p{N}]/u.test(name)) return true;
+  if (wbsRaw && isHeaderWbsCell(wbsRaw)) return true;
+
+  const upper = name.replace(/\s+/g, ' ').toUpperCase();
+
+  // Repeated column header rows
+  const HEADER_EXACT_MATCHES = new Set([
+    'STT',
+    'NO',
+    'NO.',
+    'WBS',
+    'DESCRIPTION',
+    'WORK DESCRIPTION',
+    'TASK',
+    'TASK NAME',
+    'NAME',
+    'ITEM',
+    'WORK ITEM',
+    'HẠNG MỤC',
+    'HANG MUC',
+    'HẠNG MỤC CÔNG VIỆC',
+    'HANG MUC CONG VIEC',
+    'TÊN CÔNG VIỆC',
+    'TEN CONG VIEC',
+    'TÊN HẠNG MỤC',
+    'TEN HANG MUC',
+    'NỘI DUNG',
+    'NOI DUNG',
+    'NỘI DUNG CÔNG VIỆC',
+    'NOI DUNG CONG VIEC',
+    'NỘI DUNG HẠNG MỤC',
+    'NOI DUNG HANG MUC',
+    'CÔNG VIỆC',
+    'CONG VIEC',
+    'START',
+    'START DATE',
+    'END',
+    'END DATE',
+    'FINISH',
+    'FINISH DATE',
+    'BẮT ĐẦU',
+    'BAT DAU',
+    'NGÀY BẮT ĐẦU',
+    'NGAY BAT DAU',
+    'KẾT THÚC',
+    'KET THUC',
+    'NGÀY KẾT THÚC',
+    'NGAY KET THUC',
+    'THỜI GIAN',
+    'THỜI GIAN THỰC HIỆN',
+    'GHI CHÚ',
+    'NOTE',
+    'NOTES',
+    'REMARK',
+    'REMARKS',
+  ]);
+  if (HEADER_EXACT_MATCHES.has(upper)) {
     return true;
   }
 
@@ -242,6 +350,7 @@ function isExcludedNonTaskText(nameRaw: string): boolean {
     /^PERSON\s+IN\s+CHARGE\s*:/i.test(name) ||
     /^NGƯỜI\s+PHỤ\s+TRÁCH\s*:/i.test(name) ||
     /MASTER\s+SCHEDULE/i.test(name) ||
+    /^BẢNG\s+TIẾN\s+ĐỘ\b/i.test(name) ||
     /^ID\s*WORKS?\b/i.test(name) ||
     /\bHOLIDAY\b/i.test(name) ||
     /^NGÀY\s+NGHỈ\b/i.test(name) ||
@@ -273,96 +382,122 @@ function normalizeHeaderCell(cell: unknown): string {
     .replace(/\s+/g, ' ');
 }
 
+function matchColumnsFromHeaderArray(
+  headers: string[],
+  headerRowIdx: number
+): DetectedColumns | null {
+  const findCol = (matcher: (h: string) => boolean): number =>
+    headers.findIndex((h) => h.length > 0 && matcher(h));
+
+  const nameIdx = findCol(
+    (h) =>
+      h.includes('description') ||
+      h.includes('hạng mục') ||
+      h.includes('hang muc') ||
+      h.includes('tên công việc') ||
+      h.includes('ten cong viec') ||
+      h.includes('công việc') ||
+      h.includes('cong viec') ||
+      h.includes('nội dung') ||
+      h.includes('noi dung') ||
+      h === 'task' ||
+      h === 'name' ||
+      h.includes('task name')
+  );
+
+  const startIdx = findCol(
+    (h) =>
+      h === 'start' ||
+      h.includes('start date') ||
+      h.includes('bắt đầu') ||
+      h.includes('bat dau') ||
+      h.includes('từ ngày') ||
+      h.includes('begin')
+  );
+
+  const endIdx = findCol(
+    (h) =>
+      h === 'end' ||
+      h === 'finish' ||
+      h.includes('end date') ||
+      h.includes('finish date') ||
+      h.includes('kết thúc') ||
+      h.includes('ket thuc') ||
+      h.includes('đến ngày')
+  );
+
+  if (nameIdx >= 0 && (startIdx >= 0 || endIdx >= 0)) {
+    const wbsIdx = findCol(
+      (h) =>
+        h === 'no' ||
+        h === 'no.' ||
+        h.includes('wbs') ||
+        h.includes('stt') ||
+        h === 'mã' ||
+        h.includes('item no')
+    );
+    const plannedIdx = findCol(
+      (h) => h.includes('kế hoạch') || h.includes('ke hoach') || h.includes('planned')
+    );
+    const actualIdx = findCol(
+      (h) =>
+        h.includes('thực tế') ||
+        h.includes('thuc te') ||
+        h.includes('actual') ||
+        h.includes('hoàn thành') ||
+        h.includes('hoan thanh') ||
+        h === '%'
+    );
+    const roleIdx = findCol(
+      (h) =>
+        h.includes('phụ trách') ||
+        h.includes('phu trach') ||
+        h.includes('assignee') ||
+        h === 'pic' ||
+        h === 'role'
+    );
+
+    return {
+      headerRowIdx,
+      wbsIdx,
+      nameIdx,
+      startIdx,
+      endIdx,
+      plannedIdx,
+      actualIdx,
+      roleIdx,
+    };
+  }
+
+  return null;
+}
+
 function detectHeaderColumns(rows: unknown[][]): DetectedColumns | null {
   const limit = Math.min(rows.length, 60);
 
+  // Pass 1: single-row header
   for (let r = 0; r < limit; r++) {
     const row = rows[r];
     if (!Array.isArray(row)) continue;
     const headers = row.map(normalizeHeaderCell);
+    const matched = matchColumnsFromHeaderArray(headers, r);
+    if (matched) return matched;
+  }
 
-    const findCol = (matcher: (h: string) => boolean): number =>
-      headers.findIndex((h) => h.length > 0 && matcher(h));
-
-    const nameIdx = findCol(
-      (h) =>
-        h.includes('description') ||
-        h.includes('hạng mục') ||
-        h.includes('hang muc') ||
-        h.includes('tên công việc') ||
-        h.includes('ten cong viec') ||
-        h.includes('công việc') ||
-        h.includes('cong viec') ||
-        h.includes('nội dung') ||
-        h.includes('noi dung') ||
-        h === 'task' ||
-        h === 'name' ||
-        h.includes('task name')
-    );
-
-    const startIdx = findCol(
-      (h) =>
-        h === 'start' ||
-        h.includes('start date') ||
-        h.includes('bắt đầu') ||
-        h.includes('bat dau') ||
-        h.includes('từ ngày') ||
-        h.includes('begin')
-    );
-
-    const endIdx = findCol(
-      (h) =>
-        h === 'end' ||
-        h === 'finish' ||
-        h.includes('end date') ||
-        h.includes('finish date') ||
-        h.includes('kết thúc') ||
-        h.includes('ket thuc') ||
-        h.includes('đến ngày')
-    );
-
-    if (nameIdx >= 0 && (startIdx >= 0 || endIdx >= 0)) {
-      const wbsIdx = findCol(
-        (h) =>
-          h === 'no' ||
-          h === 'no.' ||
-          h.includes('wbs') ||
-          h.includes('stt') ||
-          h === 'mã' ||
-          h.includes('item no')
-      );
-      const plannedIdx = findCol(
-        (h) => h.includes('kế hoạch') || h.includes('ke hoach') || h.includes('planned')
-      );
-      const actualIdx = findCol(
-        (h) =>
-          h.includes('thực tế') ||
-          h.includes('thuc te') ||
-          h.includes('actual') ||
-          h.includes('hoàn thành') ||
-          h.includes('hoan thanh') ||
-          h === '%'
-      );
-      const roleIdx = findCol(
-        (h) =>
-          h.includes('phụ trách') ||
-          h.includes('phu trach') ||
-          h.includes('assignee') ||
-          h === 'pic' ||
-          h === 'role'
-      );
-
-      return {
-        headerRowIdx: r,
-        wbsIdx,
-        nameIdx,
-        startIdx,
-        endIdx,
-        plannedIdx,
-        actualIdx,
-        roleIdx,
-      };
+  // Pass 2: 2-row merged header (e.g. Row r has "STT | Nội dung công việc", Row r+1 has "Bắt đầu | Kết thúc")
+  for (let r = 0; r < limit - 1; r++) {
+    const rowA = rows[r];
+    const rowB = rows[r + 1];
+    if (!Array.isArray(rowA) || !Array.isArray(rowB)) continue;
+    const maxLen = Math.max(rowA.length, rowB.length);
+    const combined: string[] = [];
+    for (let c = 0; c < maxLen; c++) {
+      const a = normalizeHeaderCell(rowA[c]);
+      const b = normalizeHeaderCell(rowB[c]);
+      combined.push([a, b].filter(Boolean).join(' ').trim());
     }
+    const matched = matchColumnsFromHeaderArray(combined, r + 1);
+    if (matched) return matched;
   }
 
   return null;
@@ -387,16 +522,22 @@ export function parseScheduleMatrix(
     const rawName = String(row[cols.nameIdx] ?? '').trim();
     const rawWbs = cols.wbsIdx >= 0 ? String(row[cols.wbsIdx] ?? '').trim() : '';
 
-    if (isExcludedNonTaskText(rawName)) continue;
+    // Exclude repeated column headers, empty names, holidays, and metadata
+    if (isExcludedNonTaskText(rawName, rawWbs)) continue;
 
     const rawStart = cols.startIdx >= 0 ? row[cols.startIdx] : undefined;
     const rawEnd = cols.endIdx >= 0 ? row[cols.endIdx] : undefined;
 
+    // Strict date parsing: rows with no valid dates are NEVER assigned default dates
     const resolvedDates = resolveStartAndEndDates(rawStart, rawEnd, projectYear);
     if (!resolvedDates) continue;
 
-    // Roman numeral group headers without both concrete Start & End dates are excluded
-    if (isRomanNumeralCode(rawWbs) && !resolvedDates.hasBoth) continue;
+    // Exclude major group headings (A, B, C, I, II...) that lack both concrete dates or are pure section banners
+    if (isGroupHeadingCode(rawWbs)) {
+      if (!resolvedDates.hasBoth || isMajorSectionHeadingName(rawName)) {
+        continue;
+      }
+    }
 
     const plannedProgress =
       cols.plannedIdx >= 0 ? clampProgress(row[cols.plannedIdx]) : 0;
@@ -438,14 +579,19 @@ export function parseMsProjectXml(
   taskMatches.forEach((match, idx) => {
     const block = match[1];
     const name = extractTag(block, 'Name');
-    if (extractTag(block, 'Summary') === '1' || isExcludedNonTaskText(name)) return;
+    if (extractTag(block, 'Summary') === '1' || isExcludedNonTaskText(name, extractTag(block, 'WBS'))) return;
 
     const wbs = extractTag(block, 'WBS') || String(tasks.length + 1);
     const startRaw = extractTag(block, 'Start');
     const finishRaw = extractTag(block, 'Finish');
     const resolvedDates = resolveStartAndEndDates(startRaw, finishRaw, projectYear);
     if (!resolvedDates) return;
-    if (isRomanNumeralCode(wbs) && !resolvedDates.hasBoth) return;
+    if (
+      isGroupHeadingCode(wbs) &&
+      (!resolvedDates.hasBoth || isMajorSectionHeadingName(name))
+    ) {
+      return;
+    }
 
     const pctComplete = clampProgress(extractTag(block, 'PercentComplete') || '0');
     const plannedPct = clampProgress(
@@ -501,14 +647,21 @@ export async function parseScheduleFile(
   }
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheet = workbook.SheetNames[0];
-  if (!firstSheet) return [];
+  if (workbook.SheetNames.length === 0) return [];
 
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheet], {
-    header: 1,
-    raw: true,
-    defval: '',
-  });
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: true,
+      defval: '',
+    });
+    const parsed = parseScheduleMatrix(rows, options, 'xlsx-task');
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  }
 
-  return parseScheduleMatrix(rows, options, 'xlsx-task');
+  return [];
 }
