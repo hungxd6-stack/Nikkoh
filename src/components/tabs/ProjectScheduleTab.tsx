@@ -19,6 +19,7 @@ import {
   Download,
   FileSpreadsheet,
   Plus,
+  Printer,
   Table2,
   Trash2,
   Upload,
@@ -36,11 +37,14 @@ import { parseScheduleFile } from '../../utils/scheduleParser';
 import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
+import { SchedulePdfPrintModal } from '../SchedulePdfPrintModal';
 import { InteractiveGanttChart } from './InteractiveGanttChart';
 
 interface ProjectScheduleTabProps {
   project: Project;
   currentUser: UserAccount;
+  users?: UserAccount[];
+  companyLogoUrl?: string;
   onReplaceScheduleTasks: (projectId: string, tasks: ScheduleTask[]) => void;
   onUpdateTaskActualProgress: (projectId: string, taskId: string, actualProgress: number) => void;
   onUpdateTaskDates: (
@@ -55,6 +59,8 @@ interface ProjectScheduleTabProps {
 export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   project,
   currentUser,
+  users = [],
+  companyLogoUrl,
   onReplaceScheduleTasks,
   onUpdateTaskActualProgress,
   onUpdateTaskDates,
@@ -64,6 +70,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const [uploadStatus, setUploadStatus] = useState<string>('');
   const [uploadError, setUploadError] = useState<string>('');
   const [confirmClearSchedule, setConfirmClearSchedule] = useState(false);
+  const [showPdfReport, setShowPdfReport] = useState(false);
 
   // Daily progress report + site photo upload
   const [reportSummary, setReportSummary] = useState('');
@@ -253,6 +260,18 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                 className="hidden"
               />
             </label>
+
+            <button
+              type="button"
+              data-testid="export-schedule-pdf-btn"
+              disabled={project.scheduleTasks.length === 0}
+              onClick={() => setShowPdfReport(true)}
+              title="Xuất Báo cáo Tiến độ Thi công kèm biểu đồ Gantt & Đường tiến độ răng cưa chuẩn A4 ngang"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Xuất báo cáo Tiến độ (PDF)</span>
+            </button>
 
             {canUpdateProgress && (
               <button
@@ -698,6 +717,15 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
           </div>
         )}
       </div>
+
+      {showPdfReport && (
+        <SchedulePdfPrintModal
+          project={project}
+          users={users}
+          companyLogoUrl={companyLogoUrl}
+          onClose={() => setShowPdfReport(false)}
+        />
+      )}
     </div>
   );
 };

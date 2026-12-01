@@ -48,6 +48,7 @@ import {
   applyProposePenaltyAdjustment,
   applyReviewPenaltyProposal,
   applySendContractorsToAccountant,
+  applyToggleAllowPmManageSubcontractors,
   applyUpdateProjectContractors,
 } from './utils/calculations';
 import {
@@ -635,6 +636,25 @@ export default function App() {
       });
     } else {
       dispatchQuestLaunchNotifications(syncedProj, 'Giám đốc công ty đã khởi tạo và kích hoạt ngay.');
+      if (syncedProj.allowPmManageSubcontractors) {
+        const pmSlot = syncedProj.questSlots.find((s) => s.role === 'PM');
+        const pmTargetIds = syncedProj.leadPmId
+          ? [syncedProj.leadPmId]
+          : pmSlot?.invitedUserIds && pmSlot.invitedUserIds.length > 0
+          ? pmSlot.invitedUserIds
+          : undefined;
+        dispatchAppNotification({
+          id: `n-pm-sub-create-${syncedProj.id}-${Date.now()}`,
+          title: `Được giao quyền cập nhật nhà thầu — ${syncedProj.code}`,
+          message: `${currentUser?.name ?? 'Ban Giám đốc'} đã bật quyền thêm, sửa, xóa danh sách nhà thầu dự kiến cho PM tại dự án "${syncedProj.name}".`,
+          type: 'info',
+          targetRoles: ['PM'],
+          targetUserIds: pmTargetIds,
+          projectId: syncedProj.id,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+      }
     }
 
     setSelectedProjectId(null);
@@ -672,6 +692,25 @@ export default function App() {
       approvedProj,
       'Giám đốc công ty đã phê duyệt dự án!'
     );
+    if (approvedProj.allowPmManageSubcontractors) {
+      const pmSlot = approvedProj.questSlots.find((s) => s.role === 'PM');
+      const pmTargetIds = approvedProj.leadPmId
+        ? [approvedProj.leadPmId]
+        : pmSlot?.invitedUserIds && pmSlot.invitedUserIds.length > 0
+        ? pmSlot.invitedUserIds
+        : undefined;
+      dispatchAppNotification({
+        id: `n-pm-sub-approve-${approvedProj.id}-${Date.now()}`,
+        title: `Được giao quyền cập nhật nhà thầu — ${approvedProj.code}`,
+        message: `Dự án "${approvedProj.name}" đã được duyệt kèm quyền thêm, sửa, xóa danh sách nhà thầu dự kiến cho PM phụ trách.`,
+        type: 'info',
+        targetRoles: ['PM'],
+        targetUserIds: pmTargetIds,
+        projectId: approvedProj.id,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
   };
 
   const handleDeleteProject = async (projectId: string) => {
@@ -1343,6 +1382,55 @@ export default function App() {
       createdAt: new Date().toISOString(),
       read: false,
     });
+  };
+
+  const handleToggleAllowPmSubcontractors = (projectId: string, allow: boolean) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return;
+
+    const res = applyToggleAllowPmManageSubcontractors(target, currentUser, allow);
+    if (!res.ok || !res.project) return;
+
+    const updatedProj = res.project;
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const pmSlot = updatedProj.questSlots.find((s) => s.role === 'PM');
+    const pmTargetIds = updatedProj.leadPmId
+      ? [updatedProj.leadPmId]
+      : pmSlot?.invitedUserIds && pmSlot.invitedUserIds.length > 0
+      ? pmSlot.invitedUserIds
+      : undefined;
+
+    if (allow) {
+      dispatchAppNotification({
+        id: `n-pm-sub-grant-${projectId}-${Date.now()}`,
+        title: `Được giao quyền cập nhật nhà thầu — ${updatedProj.code}`,
+        message: `${currentUser.name} đã giao quyền thêm, sửa, xóa danh sách nhà thầu dự kiến cho bạn tại dự án "${updatedProj.name}".`,
+        type: 'info',
+        targetRoles: ['PM'],
+        targetUserIds: pmTargetIds,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else {
+      dispatchAppNotification({
+        id: `n-pm-sub-revoke-${projectId}-${Date.now()}`,
+        title: `Thu hồi quyền cập nhật nhà thầu — ${updatedProj.code}`,
+        message: `${currentUser.name} đã thu hồi quyền cập nhật danh sách nhà thầu dự kiến của PM tại dự án "${updatedProj.name}".`,
+        type: 'warning',
+        targetRoles: ['PM'],
+        targetUserIds: pmTargetIds,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
   };
 
   // Form KT-02 Cost & Debt Handlers
@@ -2697,6 +2785,7 @@ export default function App() {
               onSaveContractors={handleSaveContractors}
               onSendContractorsToAccountant={handleSendContractorsToAccountant}
               onAccountantConfirmContractor={handleAccountantConfirmContractor}
+              onToggleAllowPmSubcontractors={handleToggleAllowPmSubcontractors}
               onKt02FieldRequest={handleKt02FieldRequest}
               onKt02AccountantUpsert={handleKt02AccountantUpsert}
               onKt02AccountantDelete={handleKt02AccountantDelete}

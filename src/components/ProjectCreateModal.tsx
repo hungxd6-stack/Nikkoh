@@ -92,6 +92,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
 
   // Contractor Table (auto-calculates estimatedSubcontractorCost)
   const [contractors, setContractors] = useState<ProjectContractor[]>([]);
+  const [allowPmManageSubcontractors, setAllowPmManageSubcontractors] =
+    useState<boolean>(false);
 
   // Super Admin routing controls
   const [manualDirectPM, setManualDirectPM] = useState<boolean>(false);
@@ -421,6 +423,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       bonusPoolRate,
       budgetMode: 'PROFIT_TARGET' as const,
       contractors: cleanedContractors,
+      allowPmManageSubcontractors,
       kt02Entries: initialKt02,
       createdById: currentUser.id,
       createdByRole: currentUser.role,
@@ -760,6 +763,13 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   mode="draft"
                   contractors={contractors}
                   canEdit={true}
+                  viewerRole={currentUser.role}
+                  allowPmManageSubcontractors={allowPmManageSubcontractors}
+                  canDelegateToPm={
+                    currentUser.role === 'SUPER_ADMIN' ||
+                    currentUser.role === 'PROJECT_DIRECTOR'
+                  }
+                  onToggleAllowPmSubcontractors={setAllowPmManageSubcontractors}
                   onChangeDraft={setContractors}
                   title="3. Bảng Gán Nhà thầu Dự kiến (Tự động đổ sang Tab Chi phí KT-02)"
                 />

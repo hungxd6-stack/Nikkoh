@@ -173,6 +173,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _payment70Workflow?: Payment70WorkflowState;
   _budgetMode?: ProjectBudgetMode;
   _contractors?: ProjectContractor[];
+  _allowPmManageSubcontractors?: boolean;
   _kt02Entries?: Kt02Entry[];
   _customBonusShares?: ProjectBonusShareItem[];
   _customBonusReservePercent?: number;
@@ -260,6 +261,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.payment70Workflow ? { _payment70Workflow: p.payment70Workflow } : {}),
       ...(p.budgetMode ? { _budgetMode: p.budgetMode } : {}),
       ...(p.contractors ? { _contractors: p.contractors } : {}),
+      _allowPmManageSubcontractors: Boolean(p.allowPmManageSubcontractors),
       ...(p.kt02Entries ? { _kt02Entries: p.kt02Entries } : {}),
       ...(p.customBonusShares ? { _customBonusShares: p.customBonusShares } : {}),
       ...(typeof p.customBonusReservePercent === 'number'
@@ -286,6 +288,7 @@ function fromDuAnRow(
     _payment70Workflow,
     _budgetMode,
     _contractors,
+    _allowPmManageSubcontractors,
     _kt02Entries,
     _customBonusShares,
     _customBonusReservePercent,
@@ -336,6 +339,7 @@ function fromDuAnRow(
     payment70Workflow: _payment70Workflow,
     budgetMode: _budgetMode,
     contractors: Array.isArray(_contractors) ? _contractors : undefined,
+    allowPmManageSubcontractors: Boolean(_allowPmManageSubcontractors),
     kt02Entries: Array.isArray(_kt02Entries) ? _kt02Entries : undefined,
     customBonusShares: Array.isArray(_customBonusShares) ? _customBonusShares : undefined,
     customBonusReservePercent:

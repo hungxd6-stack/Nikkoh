@@ -43,7 +43,10 @@ import {
   KT02_CATEGORIES,
   syncContractorsToKt02Entries,
 } from '../../utils/kt02';
-import { canManageProjectContractors } from '../../utils/permissions';
+import {
+  canDelegateSubcontractorsToPm,
+  canManageProjectContractors,
+} from '../../utils/permissions';
 import { evaluateExpensesTabAlerts } from '../../utils/projectAlerts';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ContractorTablePanel } from '../ContractorTablePanel';
@@ -89,6 +92,7 @@ interface ProjectExpensesTabProps {
     contractors: ProjectContractor[]
   ) => void;
   onAccountantConfirmContractor?: (projectId: string, contractorId: string) => void;
+  onToggleAllowPmSubcontractors?: (projectId: string, allow: boolean) => void;
   onKt02FieldRequest?: (
     projectId: string,
     payload: FieldPaymentRequestPayload
@@ -137,6 +141,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onSaveContractors,
   onSendContractorsToAccountant,
   onAccountantConfirmContractor,
+  onToggleAllowPmSubcontractors,
   onKt02FieldRequest,
   onKt02AccountantUpsert,
   onKt02AccountantDelete,
@@ -152,6 +157,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const isPurchasing = currentUser.role === 'PURCHASING';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const canEditContractors = canManageProjectContractors(currentUser, project);
+  const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
 
   const [categoryFilter, setCategoryFilter] = useState<Kt02Category | 'ALL'>('ALL');
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
@@ -798,6 +804,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           contractors={project.contractors ?? []}
           canEdit={canEditContractors}
           viewerRole={currentUser.role}
+          allowPmManageSubcontractors={Boolean(project.allowPmManageSubcontractors)}
+          canDelegateToPm={canDelegateContractorsToPm}
+          onToggleAllowPmSubcontractors={(allow) =>
+            onToggleAllowPmSubcontractors?.(project.id, allow)
+          }
           onSaveLive={(next) => onSaveContractors?.(project.id, next)}
           onSendToAccountant={(next) =>
             onSendContractorsToAccountant?.(project.id, next)

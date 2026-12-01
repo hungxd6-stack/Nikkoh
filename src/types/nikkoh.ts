@@ -401,6 +401,8 @@ export interface Project {
   bonusPoolRate: number;
   budgetMode?: ProjectBudgetMode;
   contractors?: ProjectContractor[];
+  /** Giám đốc / GĐDA chủ động giao quyền thêm/sửa/xóa nhà thầu cho PM chính (mặc định false) */
+  allowPmManageSubcontractors?: boolean;
 
   // Direct PM routing (khong_can_gdda)
   isDirectPM: boolean;

@@ -52,6 +52,7 @@ import {
   FieldPaymentRequestPayload,
 } from '../utils/kt02';
 import {
+  canDelegateSubcontractorsToPm,
   canDeleteProject,
   canDirectAssignQuestAfter24h,
   canEditProjectBonusShares,
@@ -94,6 +95,7 @@ interface ProjectDetailWorkspaceProps {
     contractors: ProjectContractor[]
   ) => void;
   onAccountantConfirmContractor?: (projectId: string, contractorId: string) => void;
+  onToggleAllowPmSubcontractors?: (projectId: string, allow: boolean) => void;
   onKt02FieldRequest?: (
     projectId: string,
     payload: FieldPaymentRequestPayload
@@ -254,6 +256,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onSaveContractors,
   onSendContractorsToAccountant,
   onAccountantConfirmContractor,
+  onToggleAllowPmSubcontractors,
   onKt02FieldRequest,
   onKt02AccountantUpsert,
   onKt02AccountantDelete,
@@ -324,6 +327,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canEditBonusShares = canEditProjectBonusShares(currentUser, project);
   const allowDelete = Boolean(onDeleteProject && canDeleteProject(currentUser, project));
   const canEditContractors = canManageProjectContractors(currentUser, project);
+  const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
   const initialBudgetTotal = getInitialBudgetTotal(project);
@@ -1022,6 +1026,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             contractors={project.contractors ?? []}
             canEdit={canEditContractors}
             viewerRole={currentUser.role}
+            allowPmManageSubcontractors={Boolean(project.allowPmManageSubcontractors)}
+            canDelegateToPm={canDelegateContractorsToPm}
+            onToggleAllowPmSubcontractors={(allow) =>
+              onToggleAllowPmSubcontractors?.(project.id, allow)
+            }
             onSaveLive={(next) => onSaveContractors?.(project.id, next)}
             onSendToAccountant={(next) =>
               onSendContractorsToAccountant?.(project.id, next)
@@ -1048,6 +1057,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onSaveContractors={onSaveContractors}
           onSendContractorsToAccountant={onSendContractorsToAccountant}
           onAccountantConfirmContractor={onAccountantConfirmContractor}
+          onToggleAllowPmSubcontractors={onToggleAllowPmSubcontractors}
           onKt02FieldRequest={onKt02FieldRequest}
           onKt02AccountantUpsert={onKt02AccountantUpsert}
           onKt02AccountantDelete={onKt02AccountantDelete}
@@ -1082,6 +1092,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <ProjectScheduleTab
           project={project}
           currentUser={currentUser}
+          users={users}
+          companyLogoUrl={companyLogoUrl}
           onReplaceScheduleTasks={onReplaceScheduleTasks}
           onUpdateTaskActualProgress={onUpdateTaskActualProgress}
           onUpdateTaskDates={onUpdateTaskDates}

@@ -30,6 +30,11 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
     return true;
   }
 
+  // Kế toán được mở quyền xem toàn bộ dự án để quản lý danh sách nhà thầu phụ, bảng KT-02 và quyết toán/thuế
+  if (user.role === 'ACCOUNTANT') {
+    return true;
+  }
+
   const tab = getProjectTabStatus(project);
 
   if (user.role === 'PROJECT_DIRECTOR') {
@@ -40,13 +45,6 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
       return project.directorId === user.id || project.createdById === user.id;
     }
     return project.directorId === user.id;
-  }
-
-  if (
-    user.role === 'ACCOUNTANT' &&
-    (project.contractors ?? []).some((c) => c.status === 'Đã chuyển Kế toán')
-  ) {
-    return true;
   }
 
   // Các vai trò còn lại
@@ -64,10 +62,6 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
       }
       return slot.role === user.role && slot.claimedUserIds.length < slot.requiredCount;
     });
-  }
-
-  if (tab === 'COMPLETED' && user.role === 'ACCOUNTANT') {
-    return true;
   }
 
   return project.leadPmId === user.id || project.teamMemberIds.includes(user.id);
@@ -149,9 +143,11 @@ export function canEditProjectBonusShares(user: UserAccount, project: Project): 
   return user.role === 'SUPER_ADMIN' || project.createdById === user.id;
 }
 
-export function canManageProjectContractors(user: UserAccount, project: Project): boolean {
+export function canDelegateSubcontractorsToPm(
+  user: UserAccount,
+  project: Project
+): boolean {
   if (user.role === 'SUPER_ADMIN') return true;
-  if (project.createdById === user.id) return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
     (project.directorId === user.id || project.createdById === user.id)
@@ -160,6 +156,34 @@ export function canManageProjectContractors(user: UserAccount, project: Project)
   }
   return false;
 }
+
+export function canManageProjectContractors(
+  user: UserAccount,
+  project: Project
+): boolean {
+  // Giám đốc công ty luôn có toàn quyền
+  if (user.role === 'SUPER_ADMIN') return true;
+  // Kế toán luôn có quyền thêm mới, cập nhật và chỉnh sửa nhà thầu phụ trên tất cả dự án
+  if (user.role === 'ACCOUNTANT') return true;
+  // GĐDA phụ trách dự án (hoặc người khởi tạo GĐDA) luôn có toàn quyền kể cả sau khi giao quyền PM
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  // PM phụ trách chính CHỈ có quyền khi Giám đốc hoặc GĐDA chủ động bật giao quyền (allowPmManageSubcontractors === true)
+  if (
+    user.role === 'PM' &&
+    project.allowPmManageSubcontractors === true &&
+    project.leadPmId === user.id
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export const canManageSubcontractors = canManageProjectContractors;
 
 export function isQuestSlot24hExpired(slot: QuestRoleSlot, nowMs: number = Date.now()): boolean {
   if (!slot.openedAt) return false;

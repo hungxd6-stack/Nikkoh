@@ -14,6 +14,7 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import {
+  canDelegateSubcontractorsToPm,
   canDirectAssignQuestAfter24h,
   canManageProjectContractors,
 } from './permissions';
@@ -1669,6 +1670,27 @@ export function applyDirectorClosePayment70(
 // CONTRACTOR HANDOVER & 24H QUEST DIRECT ASSIGNMENT HELPERS
 // ============================================================================
 
+export function applyToggleAllowPmManageSubcontractors(
+  project: Project,
+  actor: UserAccount,
+  allow: boolean
+): ProjectWorkflowUpdateResult {
+  if (!canDelegateSubcontractorsToPm(actor, project)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ Giám đốc công ty hoặc GĐDA phụ trách dự án mới được giao hoặc thu hồi quyền cập nhật nhà thầu cho PM.',
+    };
+  }
+  return {
+    ok: true,
+    project: {
+      ...project,
+      allowPmManageSubcontractors: Boolean(allow),
+    },
+  };
+}
+
 export function applyUpdateProjectContractors(
   project: Project,
   actor: UserAccount,
@@ -1677,7 +1699,8 @@ export function applyUpdateProjectContractors(
   if (!canManageProjectContractors(actor, project)) {
     return {
       ok: false,
-      error: 'Chỉ Người khởi tạo dự án, GĐDA hoặc Super Admin mới được chỉnh sửa bảng nhà thầu dự kiến.',
+      error:
+        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính đã được giao quyền mới được chỉnh sửa bảng nhà thầu dự kiến.',
     };
   }
   const normalized = contractors.map((c) => ({
@@ -1712,7 +1735,8 @@ export function applySendContractorsToAccountant(
   if (!canManageProjectContractors(actor, project)) {
     return {
       ok: false,
-      error: 'Chỉ Người khởi tạo dự án, GĐDA hoặc Super Admin mới được gửi nhà thầu sang Kế toán.',
+      error:
+        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính đã được giao quyền mới được gửi nhà thầu sang Kế toán.',
     };
   }
   const current = project.contractors ?? [];

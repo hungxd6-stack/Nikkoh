@@ -145,3 +145,166 @@ test('Project info & initial budget editing is restricted to Super Admin and ass
   assert.equal(canEditProjectInfoAndBudget(acc, proj), false);
   assert.equal(canEditProjectInfoAndBudget(qs, proj), false);
 });
+
+test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02 auto-sync', async () => {
+  const {
+    canDelegateSubcontractorsToPm,
+    canManageProjectContractors,
+    canManageSubcontractors,
+  } = await import('./permissions');
+  const {
+    applyToggleAllowPmManageSubcontractors,
+    applyUpdateProjectContractors,
+    applySendContractorsToAccountant,
+  } = await import('./calculations');
+  const { syncContractorsToKt02Entries } = await import('./kt02');
+
+  const sa = mkUser('u-sa', 'SUPER_ADMIN');
+  const gd1 = mkUser('u-gd1', 'PROJECT_DIRECTOR');
+  const gdOther = mkUser('u-gd2', 'PROJECT_DIRECTOR');
+  const pmLead = mkUser('u-pm1', 'PM');
+  const pmOther = mkUser('u-pm2', 'PM');
+  const acc = mkUser('u-acc', 'ACCOUNTANT');
+  const sup = mkUser('u-gs1', 'SITE_SUPERVISOR');
+
+  // 1) Dự án giao thẳng PM (< 1 tỷ) mặc định allowPmManageSubcontractors = false/undefined
+  const directPmProj = mkProject({
+    id: 'p-direct',
+    contractValue: 750_000_000,
+    isDirectPM: true,
+    isAutoSmallProject: true,
+    directorId: null,
+    leadPmId: 'u-pm1',
+    teamMemberIds: ['u-pm1', 'u-gs1'],
+  });
+
+  // 2) Dự án tiêu chuẩn có GĐDA phụ trách
+  const standardProj = mkProject({
+    id: 'p-std',
+    isDirectPM: false,
+    isAutoSmallProject: false,
+    directorId: 'u-gd1',
+    leadPmId: 'u-pm1',
+    teamMemberIds: ['u-pm1', 'u-gs1'],
+  });
+
+  // Accountant có thể xem & chỉnh sửa nhà thầu trên TẤT CẢ dự án
+  assert.equal(canViewProject(standardProj, acc), true);
+  assert.equal(canViewProject(directPmProj, acc), true);
+  assert.equal(canManageProjectContractors(acc, standardProj), true);
+  assert.equal(canManageProjectContractors(acc, directPmProj), true);
+
+  // Mặc định tắt quyền PM kể cả với dự án nhỏ (< 1 tỷ) hoặc giao thẳng PM
+  assert.equal(canManageProjectContractors(pmLead, directPmProj), false);
+  assert.equal(canManageSubcontractors(pmLead, directPmProj), false);
+  assert.equal(canManageProjectContractors(pmLead, standardProj), false);
+  assert.equal(canManageProjectContractors(pmOther, directPmProj), false);
+  assert.equal(
+    applyUpdateProjectContractors(directPmProj, pmLead, []).ok,
+    false
+  );
+
+  // Quyền giao/thu hồi chỉ dành cho SUPER_ADMIN và GĐDA phụ trách/khởi tạo dự án
+  assert.equal(canDelegateSubcontractorsToPm(sa, directPmProj), true);
+  assert.equal(canDelegateSubcontractorsToPm(sa, standardProj), true);
+  assert.equal(canDelegateSubcontractorsToPm(gd1, standardProj), true);
+  assert.equal(canDelegateSubcontractorsToPm(gdOther, standardProj), false);
+  assert.equal(canDelegateSubcontractorsToPm(pmLead, directPmProj), false);
+  assert.equal(canDelegateSubcontractorsToPm(acc, standardProj), false);
+  assert.equal(canDelegateSubcontractorsToPm(sup, directPmProj), false);
+
+  // Người không có thẩm quyền không thể bật giao quyền
+  assert.equal(
+    applyToggleAllowPmManageSubcontractors(directPmProj, pmLead, true).ok,
+    false
+  );
+  assert.equal(
+    applyToggleAllowPmManageSubcontractors(standardProj, acc, true).ok,
+    false
+  );
+
+  // Super Admin bấm giao quyền cập nhật nhà thầu cho PM ở dự án giao thẳng
+  const grantDirect = applyToggleAllowPmManageSubcontractors(directPmProj, sa, true);
+  assert.equal(grantDirect.ok, true);
+  assert.equal(grantDirect.project?.allowPmManageSubcontractors, true);
+
+  // Sau khi giao quyền: PM chính được mở quyền, PM khác vẫn bị chặn, Super Admin & Kế toán VẪN giữ nguyên toàn quyền
+  assert.equal(canManageProjectContractors(pmLead, grantDirect.project!), true);
+  assert.equal(canManageProjectContractors(pmOther, grantDirect.project!), false);
+  assert.equal(canManageProjectContractors(sa, grantDirect.project!), true);
+  assert.equal(canManageProjectContractors(acc, grantDirect.project!), true);
+  assert.equal(canManageProjectContractors(sup, grantDirect.project!), false);
+
+  // GĐDA bấm giao quyền cho PM ở dự án tiêu chuẩn: cả GĐDA, Super Admin, Kế toán và PM chính đều có quyền
+  const grantStd = applyToggleAllowPmManageSubcontractors(standardProj, gd1, true);
+  assert.equal(grantStd.ok, true);
+  assert.equal(canManageProjectContractors(pmLead, grantStd.project!), true);
+  assert.equal(canManageProjectContractors(gd1, grantStd.project!), true);
+  assert.equal(canManageProjectContractors(sa, grantStd.project!), true);
+  assert.equal(canManageProjectContractors(acc, grantStd.project!), true);
+
+  // PM được giao quyền thêm nhà thầu & gửi Kế toán + đồng bộ KT-02
+  const pmSave = applyUpdateProjectContractors(grantDirect.project!, pmLead, [
+    {
+      id: 'ctr-pm-1',
+      name: 'Công ty Gỗ An Cường',
+      trade: 'Nội thất đồ gỗ',
+      quotedAmount: 245123456,
+      note: 'Tạm ứng 30%',
+      status: 'Dự kiến',
+    },
+  ]);
+  assert.equal(pmSave.ok, true);
+  assert.ok(pmSave.project);
+
+  const pmSend = applySendContractorsToAccountant(pmSave.project!, pmLead);
+  assert.equal(pmSend.ok, true);
+  assert.equal(pmSend.sentContractors?.length, 1);
+  assert.equal(pmSend.project?.contractors?.[0].status, 'Đã chuyển Kế toán');
+
+  const syncedFromPm = syncContractorsToKt02Entries(
+    pmSend.project?.contractors,
+    pmSend.project?.kt02Entries,
+    pmLead
+  );
+  assert.equal(syncedFromPm.length, 1);
+  assert.equal(syncedFromPm[0].vendorName, 'Công ty Gỗ An Cường');
+  assert.equal(syncedFromPm[0].preTaxAmount, 245123456);
+
+  // Super Admin thu hồi quyền của PM -> PM bị chặn ngay lập tức, Super Admin & Kế toán vẫn giữ nguyên quyền
+  const revokedDirect = applyToggleAllowPmManageSubcontractors(
+    pmSend.project!,
+    sa,
+    false
+  );
+  assert.equal(revokedDirect.ok, true);
+  assert.equal(revokedDirect.project?.allowPmManageSubcontractors, false);
+  assert.equal(canManageProjectContractors(pmLead, revokedDirect.project!), false);
+  assert.equal(
+    applyUpdateProjectContractors(revokedDirect.project!, pmLead, []).ok,
+    false
+  );
+  assert.equal(canManageProjectContractors(sa, revokedDirect.project!), true);
+  assert.equal(canManageProjectContractors(acc, revokedDirect.project!), true);
+
+  // Kế toán trực tiếp thêm/cập nhật nhà thầu ở dự án tiêu chuẩn & đồng bộ KT-02
+  const accSave = applyUpdateProjectContractors(standardProj, acc, [
+    {
+      id: 'ctr-acc-1',
+      name: 'Công ty Cơ điện M&E Việt',
+      trade: 'Điện nhẹ & PCCC',
+      quotedAmount: 380000000,
+      note: 'HĐ số 18/2026',
+      status: 'Dự kiến',
+    },
+  ]);
+  assert.equal(accSave.ok, true);
+  const syncedFromAcc = syncContractorsToKt02Entries(
+    accSave.project?.contractors,
+    accSave.project?.kt02Entries,
+    acc
+  );
+  assert.equal(syncedFromAcc.length, 1);
+  assert.equal(syncedFromAcc[0].vendorName, 'Công ty Cơ điện M&E Việt');
+  assert.equal(syncedFromAcc[0].preTaxAmount, 380000000);
+});
