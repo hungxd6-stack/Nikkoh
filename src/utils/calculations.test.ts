@@ -1,12 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyAccountantConfirmContractorContract,
+  applyAccountantConfirmPayment70,
+  applyClaimQuestSlotUser,
+  applyDirectAssignQuestUser,
+  applyDirectPenaltyAdjustment,
+  applyDirectorClosePayment70,
   applyGanttDragDelta,
   applyProjectInfoBudgetUpdate,
+  applyProposePenaltyAdjustment,
+  applyReviewPenaltyProposal,
+  applySendContractorsToAccountant,
+  applyUpdateProjectContractors,
+  areAllQuestSlotsFilled,
+  buildContractorAccountantNotification,
+  buildQuestInvitationNotifications,
   calculateBonusDistribution,
+  calculateExpectedCostBudget,
   calculateExpenseAfterTax,
+  calculateTotalContractorQuotes,
   evaluateBudgetAlerts,
   evaluateMaterialTiming,
+  evaluatePayment70Milestone,
   evaluateSampleAlert,
   getGanttTimelineDates,
   getInitialBudgetTotal,
@@ -427,4 +443,407 @@ test('applyProjectInfoBudgetUpdate preserves exact 1-VND precision and recalcula
   assert.equal(bonus.bonusPoolRate, 15);
   assert.equal(bonus.netProfit, 1_234_567_891 - 900_000_000);
 });
+
+test('Penalty adjustment workflow: Super Admin direct adjust (including 0 VND waiver) and GĐDA proposal approve/reject', () => {
+  const superAdmin: UserAccount = {
+    id: 'u-sa',
+    name: 'Nguyễn Duy Hưng',
+    email: 'admin@nikkoh.vn',
+    passwordHash: 'nk1$a$b',
+    role: 'SUPER_ADMIN',
+    status: 'ACTIVE',
+    createdBy: 'SYSTEM',
+    createdAt: '2026-01-01',
+    phone: '0900',
+    salary: 0,
+    onTimeRate: 100,
+    qaScore: 100,
+    completedCount: 0,
+    specialty: 'Điều hành',
+  };
+  const gdda: UserAccount = {
+    ...superAdmin,
+    id: 'u-gd',
+    name: 'Trần Minh Khôi',
+    email: 'khoi@nikkoh.vn',
+    role: 'PROJECT_DIRECTOR',
+    personalTaxRate: 10,
+  };
+  const pm: UserAccount = {
+    ...superAdmin,
+    id: 'u-pm',
+    name: 'Lê Hoàng Nam',
+    email: 'nam@nikkoh.vn',
+    role: 'PM',
+    personalTaxRate: 10,
+  };
+
+  // Delayed project by 10 days -> auto schedule penalty = 10 * 0.001 * 2B = 20,000,000
+  const delayedProj: Project = {
+    ...baseProject,
+    stage: 'COMPLETED',
+    handoverAccepted: true,
+    endDate: '2026-12-20',
+    completedDate: '2026-12-30',
+    settlementCompletedDate: '2027-01-05',
+  };
+  const users = [superAdmin, gdda, pm];
+  const initialSummary = calculateBonusDistribution(delayedProj, users);
+  assert.equal(initialSummary.autoTotalPenalty, 20_000_000);
+  assert.equal(initialSummary.effectiveTotalPenalty, 20_000_000);
+
+  // PM cannot directly adjust or propose
+  assert.equal(
+    applyDirectPenaltyAdjustment(delayedProj, pm, users, 0, 'Tự sửa').ok,
+    false
+  );
+  assert.equal(
+    applyProposePenaltyAdjustment(delayedProj, pm, users, 0, 'Đề xuất').ok,
+    false
+  );
+
+  // GĐDA proposes 5,123,456 VND (1-VND precision) due to client delay
+  const propRes = applyProposePenaltyAdjustment(
+    delayedProj,
+    gdda,
+    users,
+    5_123_456,
+    'Chủ đầu tư bàn giao mặt bằng muộn 7 ngày'
+  );
+  assert.equal(propRes.ok, true);
+  assert.equal(propRes.project!.penaltyAdjustment?.pendingProposal?.status, 'PENDING');
+  // Before Super Admin approves, effective penalty stays at auto 20,000,000
+  assert.equal(
+    calculateBonusDistribution(propRes.project!, users).effectiveTotalPenalty,
+    20_000_000
+  );
+
+  // Super Admin rejects -> keeps initial auto penalty 20,000,000
+  const rejRes = applyReviewPenaltyProposal(propRes.project!, superAdmin, users, 'REJECTED', 'Không đủ chứng từ');
+  assert.equal(rejRes.ok, true);
+  assert.equal(rejRes.project!.penaltyAdjustment?.pendingProposal?.status, 'REJECTED');
+  assert.equal(
+    calculateBonusDistribution(rejRes.project!, users).effectiveTotalPenalty,
+    20_000_000
+  );
+
+  // GĐDA proposes again -> Super Admin approves -> bonus pool recalculates immediately
+  const prop2 = applyProposePenaltyAdjustment(
+    rejRes.project!,
+    gdda,
+    users,
+    4_000_001,
+    'Đã bổ sung biên bản xác nhận CĐT'
+  );
+  const appRes = applyReviewPenaltyProposal(prop2.project!, superAdmin, users, 'APPROVED');
+  assert.equal(appRes.ok, true);
+  const approvedSummary = calculateBonusDistribution(appRes.project!, users);
+  assert.equal(approvedSummary.isPenaltyOverridden, true);
+  assert.equal(approvedSummary.effectiveTotalPenalty, 4_000_001);
+
+  // Before waiver: 35% of 510M = 178.5M; GĐDA bears 50% of 20M penalty = 10M -> preTax = 168.5M -> net (90%) = 151,650,000
+  const initialGdRow = initialSummary.rows.find((r) => r.roleId === 'PROJECT_DIRECTOR')!;
+  assert.equal(initialGdRow.netBonus, 151_650_000);
+
+  // Super Admin directly waives penalty to 0 VND
+  const waiveRes = applyDirectPenaltyAdjustment(
+    appRes.project!,
+    superAdmin,
+    users,
+    0,
+    'Miễn giảm toàn bộ phạt tiến độ'
+  );
+  assert.equal(waiveRes.ok, true);
+  const waivedSummary = calculateBonusDistribution(waiveRes.project!, users);
+  assert.equal(waivedSummary.effectiveTotalPenalty, 0);
+  const gdRow = waivedSummary.rows.find((r) => r.roleId === 'PROJECT_DIRECTOR')!;
+  assert.equal(gdRow.schedulePenalty, 0);
+  // After waiver: 178.5M * 0.9 = 160,650,000
+  assert.equal(gdRow.netBonus, 160_650_000);
+});
+
+test('70% Payment Milestone workflow: triggers at >=70% schedule/contract/budget, Accountant confirms Step 1, Super Admin closes Step 2', () => {
+  const accountant: UserAccount = {
+    id: 'u-kt',
+    name: 'Lê Thị Kế Toán',
+    email: 'ketoan@nikkoh.vn',
+    passwordHash: 'nk1$a$b',
+    role: 'ACCOUNTANT',
+    status: 'ACTIVE',
+    createdBy: 'u-sa',
+    createdAt: '2026-01-01',
+    phone: '0904',
+    salary: 20_000_000,
+    onTimeRate: 100,
+    qaScore: 100,
+    completedCount: 0,
+    specialty: 'Kế toán',
+  };
+  const superAdmin: UserAccount = {
+    ...accountant,
+    id: 'u-sa',
+    name: 'Nguyễn Duy Hưng',
+    email: 'admin@nikkoh.vn',
+    role: 'SUPER_ADMIN',
+  };
+
+  // Project with schedule tasks averaging 75% actual progress -> triggers 70% payment alert
+  const projAt75: Project = {
+    ...baseProject,
+    scheduleTasks: [
+      {
+        id: 't1',
+        wbs: '1.1',
+        name: 'Thi công nội thất',
+        plannedStart: '2026-10-05',
+        plannedEnd: '2026-11-20',
+        plannedProgress: 80,
+        actualProgress: 75,
+        assigneeRole: 'PM',
+      },
+    ],
+  };
+
+  const evalOpen = evaluatePayment70Milestone(projAt75, '2026-10-15');
+  assert.equal(evalOpen.isMilestoneReached, true);
+  assert.equal(evalOpen.isUrgentOpen, true);
+  assert.equal(evalOpen.status, 'ALERT_OPEN');
+  assert.equal(evalOpen.payment70ValueVnd, 1_400_000_000);
+
+  // Super Admin cannot skip Step 1 before Accountant confirms
+  assert.equal(
+    applyDirectorClosePayment70(projAt75, superAdmin).ok,
+    false
+  );
+  // Non-accountant cannot perform Step 1
+  assert.equal(
+    applyAccountantConfirmPayment70(projAt75, superAdmin).ok,
+    false
+  );
+
+  // Step 1: Accountant confirms completion of 70% dossier
+  const step1 = applyAccountantConfirmPayment70(
+    projAt75,
+    accountant,
+    'Đã xuất hóa đơn & gửi hồ sơ TT70 ngày 30/11',
+    '2026-11-30T10:00:00.000Z'
+  );
+  assert.equal(step1.ok, true);
+  assert.equal(step1.project!.payment70Workflow?.status, 'ACCOUNTANT_CONFIRMED');
+  assert.equal(evaluatePayment70Milestone(step1.project!, '2026-10-15').isUrgentOpen, true);
+
+  // Non-Super Admin cannot close alert
+  assert.equal(
+    applyDirectorClosePayment70(step1.project!, accountant).ok,
+    false
+  );
+
+  // Step 2: Super Admin closes the alert -> disappears from urgent list
+  const step2 = applyDirectorClosePayment70(
+    step1.project!,
+    superAdmin,
+    'Đã duyệt chuyển CĐT',
+    '2026-11-30T11:00:00.000Z'
+  );
+  assert.equal(step2.ok, true);
+  assert.equal(step2.project!.payment70Workflow?.status, 'CLOSED');
+  const evalClosed = evaluatePayment70Milestone(step2.project!, '2026-10-15');
+  assert.equal(evalClosed.isMilestoneReached, true);
+  assert.equal(evalClosed.isUrgentOpen, false);
+});
+
+test('PROFIT_TARGET budget calculation & contractor quotes integration', () => {
+  assert.equal(calculateExpectedCostBudget(2_000_000_000, 25), 1_500_000_000);
+  assert.equal(calculateTotalContractorQuotes([]), 0);
+  assert.equal(
+    calculateTotalContractorQuotes([
+      { id: 'c1', name: 'Thầu A', trade: 'M&E', quotedAmount: 350_000_000, note: '', status: 'Dự kiến' },
+      { id: 'c2', name: 'Thầu B', trade: 'Mộc', quotedAmount: 450_000_000, note: '', status: 'Dự kiến' },
+    ]),
+    800_000_000
+  );
+
+  const profitTargetProj: Project = {
+    ...baseProject,
+    budgetMode: 'PROFIT_TARGET',
+    contractValue: 2_000_000_000,
+    expectedProfitMargin: 25,
+    estimatedSubcontractorCost: 800_000_000,
+    estimatedMaterialCost: 0,
+    managementCost: 0,
+    diplomaticCost: 0,
+    expenses: [
+      {
+        id: 'e-pt1',
+        category: 'Thầu phụ thi công',
+        description: 'Đợt 1',
+        preTaxAmount: 1_050_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'GĐDA',
+        enteredByRole: 'PROJECT_DIRECTOR',
+        attachmentName: 'hd.pdf',
+        date: '2026-11-20',
+      },
+    ],
+  };
+
+  assert.equal(getInitialBudgetTotal(profitTargetProj), 1_500_000_000);
+  const alerts = evaluateBudgetAlerts(profitTargetProj);
+  assert.equal(alerts.initialBudget, 1_500_000_000);
+  assert.equal(alerts.utilizationPercent, 70);
+  assert.equal(alerts.shouldTriggerAdvanceRequest, true);
+  assert.equal(alerts.isOverTotalBudget, false);
+});
+
+test('Contractor handover workflow: Creator/GĐDA updates & sends to Accountant, Accountant confirms', () => {
+  const gdda: UserAccount = {
+    id: 'u-gd',
+    name: 'Trần Minh Khôi',
+    email: 'khoi@nikkoh.vn',
+    passwordHash: 'nk1$a$b',
+    role: 'PROJECT_DIRECTOR',
+    status: 'ACTIVE',
+    createdBy: 'u-sa',
+    createdAt: '2026-01-01',
+    phone: '0901',
+    salary: 40_000_000,
+    onTimeRate: 95,
+    qaScore: 95,
+    completedCount: 5,
+    specialty: 'Nội thất',
+  };
+  const accountant: UserAccount = { ...gdda, id: 'u-kt', name: 'Kế toán A', role: 'ACCOUNTANT' };
+  const pm: UserAccount = { ...gdda, id: 'u-pm', name: 'PM A', role: 'PM' };
+
+  const contractors = [
+    {
+      id: 'ct-1',
+      name: 'Công ty M&E Sao Việt',
+      trade: 'Hệ thống MEP',
+      quotedAmount: 320_000_000,
+      note: 'Tạm ứng 30%',
+      status: 'Dự kiến' as const,
+    },
+  ];
+
+  // PM cannot edit contractor list
+  assert.equal(applyUpdateProjectContractors(baseProject, pm, contractors).ok, false);
+
+  const upd = applyUpdateProjectContractors(baseProject, gdda, contractors);
+  assert.equal(upd.ok, true);
+  assert.equal(upd.project!.estimatedSubcontractorCost, 320_000_000);
+
+  const sent = applySendContractorsToAccountant(upd.project!, gdda, undefined, '2026-11-30T10:00:00Z');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.project!.contractors![0].status, 'Đã chuyển Kế toán');
+  assert.equal(sent.sentContractors!.length, 1);
+
+  const notif = buildContractorAccountantNotification(sent.project!, gdda, sent.sentContractors!);
+  assert.deepEqual(notif.targetRoles, ['ACCOUNTANT']);
+  assert.equal(notif.message.includes('Công ty M&E Sao Việt'), true);
+
+  // Non-accountant cannot confirm contract prepared
+  assert.equal(applyAccountantConfirmContractorContract(sent.project!, gdda, 'ct-1').ok, false);
+
+  const confirmed = applyAccountantConfirmContractorContract(sent.project!, accountant, 'ct-1');
+  assert.equal(confirmed.ok, true);
+  assert.equal(confirmed.project!.contractors![0].status, 'Đã lập HĐ & Tạm ứng');
+});
+
+test('24h Quest Board: multi-user claiming, 24h direct assignment lock/unlock for GĐDA & PM, and notifications', () => {
+  const gdda: UserAccount = {
+    id: 'u-gd',
+    name: 'GĐDA Khôi',
+    email: 'khoi@nikkoh.vn',
+    passwordHash: 'nk1$a$b',
+    role: 'PROJECT_DIRECTOR',
+    status: 'ACTIVE',
+    createdBy: 'u-sa',
+    createdAt: '2026-01-01',
+    phone: '0901',
+    salary: 40_000_000,
+    onTimeRate: 95,
+    qaScore: 95,
+    completedCount: 5,
+    specialty: 'Fit-out',
+  };
+  const pm1: UserAccount = { ...gdda, id: 'u-pm1', name: 'PM 1', role: 'PM' };
+  const pm2: UserAccount = { ...gdda, id: 'u-pm2', name: 'PM 2', role: 'PM' };
+  const gs1: UserAccount = { ...gdda, id: 'u-gs1', name: 'GS 1', role: 'SITE_SUPERVISOR' };
+  const gs2: UserAccount = { ...gdda, id: 'u-gs2', name: 'GS 2', role: 'SITE_SUPERVISOR' };
+
+  const openedAt = '2026-11-29T10:00:00.000Z';
+  const before24hMs = new Date('2026-11-30T09:00:00.000Z').getTime(); // 23h elapsed
+  const after24hMs = new Date('2026-11-30T11:00:00.000Z').getTime();  // 25h elapsed
+
+  const questProj: Project = {
+    ...baseProject,
+    stage: 'OPEN_QUEST_BOARD',
+    directorId: 'u-gd',
+    leadPmId: null,
+    teamMemberIds: [],
+    questSlots: [
+      {
+        role: 'PM',
+        requiredCount: 2,
+        invitedUserIds: ['u-pm1', 'u-pm2'],
+        claimedUserIds: [],
+        openedAt,
+      },
+      {
+        role: 'SITE_SUPERVISOR',
+        requiredCount: 1,
+        invitedUserIds: ['u-gs1'],
+        claimedUserIds: [],
+        openedAt,
+      },
+    ],
+  };
+
+  const notifs = buildQuestInvitationNotifications(questProj);
+  assert.equal(notifs.length, 2);
+  assert.deepEqual(notifs[1].targetUserIds, ['u-pm1', 'u-pm2', 'u-gs1']);
+
+  // PM1 claims PM slot
+  const c1 = applyClaimQuestSlotUser(questProj, pm1, 'PM');
+  assert.equal(c1.ok, true);
+  assert.equal(c1.project!.leadPmId, 'u-pm1');
+  assert.equal(areAllQuestSlotsFilled(c1.project!), false);
+
+  // Before 24h: GĐDA and PM1 CANNOT directly assign GS1
+  assert.equal(
+    applyDirectAssignQuestUser(c1.project!, gdda, 'SITE_SUPERVISOR', 'u-gs1', before24hMs).ok,
+    false
+  );
+  assert.equal(
+    applyDirectAssignQuestUser(c1.project!, pm1, 'SITE_SUPERVISOR', 'u-gs1', before24hMs).ok,
+    false
+  );
+
+  // After 24h: GĐDA and PM1 CAN directly assign unconfirmed/replacement staff
+  const directByPm = applyDirectAssignQuestUser(
+    c1.project!,
+    pm1,
+    'SITE_SUPERVISOR',
+    'u-gs2',
+    after24hMs
+  );
+  assert.equal(directByPm.ok, true);
+  assert.equal(directByPm.project!.teamMemberIds.includes('u-gs2'), true);
+
+  const directByGdda = applyDirectAssignQuestUser(
+    directByPm.project!,
+    gdda,
+    'PM',
+    'u-pm2',
+    after24hMs
+  );
+  assert.equal(directByGdda.ok, true);
+  assert.equal(areAllQuestSlotsFilled(directByGdda.project!), true);
+  assert.equal(gs1.id, 'u-gs1');
+});
+
+
 

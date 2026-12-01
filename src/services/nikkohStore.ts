@@ -14,6 +14,8 @@ import {
   Payment70WorkflowState,
   PenaltyAdjustmentState,
   Project,
+  ProjectBudgetMode,
+  ProjectContractor,
   ProjectWorkflowStage,
   QuestRoleSlot,
   RequisitionStatus,
@@ -165,6 +167,8 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
 type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _penaltyAdjustment?: PenaltyAdjustmentState;
   _payment70Workflow?: Payment70WorkflowState;
+  _contractors?: ProjectContractor[];
+  _budgetMode?: ProjectBudgetMode;
 };
 
 interface DuAnRow {
@@ -246,6 +250,8 @@ function toDuAnRow(p: Project): DuAnRow {
       ...p.sampleHeader,
       ...(p.penaltyAdjustment ? { _penaltyAdjustment: p.penaltyAdjustment } : {}),
       ...(p.payment70Workflow ? { _payment70Workflow: p.payment70Workflow } : {}),
+      ...(p.contractors ? { _contractors: p.contractors } : {}),
+      ...(p.budgetMode ? { _budgetMode: p.budgetMode } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -261,7 +267,13 @@ function fromDuAnRow(
   contractVariations: ContractVariation[]
 ): Project {
   const rawHeader = (r.sample_header ?? {}) as DuAnSampleHeaderPayload;
-  const { _penaltyAdjustment, _payment70Workflow, ...cleanSampleHeader } = rawHeader;
+  const {
+    _penaltyAdjustment,
+    _payment70Workflow,
+    _contractors,
+    _budgetMode,
+    ...cleanSampleHeader
+  } = rawHeader;
 
   return {
     id: r.id,
@@ -282,6 +294,8 @@ function fromDuAnRow(
     diplomaticCost: Number(r.chi_phi_ngoai_giao) || 0,
     expectedProfitMargin: Number(r.ty_le_loi_nhuan_du_kien) || 25,
     bonusPoolRate: Number(r.ty_le_quy_thuong) || 12,
+    budgetMode: _budgetMode,
+    contractors: Array.isArray(_contractors) ? _contractors : [],
     suppliers: Array.isArray(r.nha_cung_cap) ? r.nha_cung_cap : [],
     isDirectPM: Boolean(r.khong_can_gdda),
     isAutoSmallProject: Boolean(r.du_an_nho_tu_dong),
@@ -737,6 +751,47 @@ export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteR
     return {
       ok: false,
       error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${msg}`,
+    };
+  }
+}
+
+export async function deleteDuAnDirect(projectId: string): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const [cpDel, ntDel, xkDel] = await Promise.all([
+      supabase.from(SUPABASE_TABLES.chiPhi).delete().eq('du_an_id', projectId),
+      supabase.from(SUPABASE_TABLES.nghiemThu).delete().eq('du_an_id', projectId),
+      supabase.from(SUPABASE_TABLES.yeuCauXuatKho).delete().eq('du_an_id', projectId),
+    ]);
+
+    if (cpDel.error || ntDel.error || xkDel.error) {
+      return {
+        ok: false,
+        error: `Không thể xóa dữ liệu liên quan của dự án trên Supabase: ${
+          cpDel.error?.message || ntDel.error?.message || xkDel.error?.message
+        }`,
+      };
+    }
+
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.duAn)
+      .delete()
+      .eq('id', projectId);
+
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể xóa dự án khỏi bảng du_an trên Supabase: ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể xóa dự án khỏi Supabase: ${msg}`,
     };
   }
 }

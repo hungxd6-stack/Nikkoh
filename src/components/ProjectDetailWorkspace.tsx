@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowDownRight,
   ArrowLeft,
   Lock,
   Pencil,
+  Trash2,
   Users,
   UserCheck,
   Wallet,
@@ -16,6 +19,7 @@ import {
   MaterialOrderStatus,
   MaterialRequisition,
   Project,
+  ProjectContractor,
   ProjectInfoBudgetUpdate,
   SampleApprovalStatus,
   SampleItem,
@@ -31,13 +35,20 @@ import {
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
 import {
+  canDeleteProject,
   canEditProjectInfoAndBudget,
+  canManageProjectContractors,
   canManageProjectTeam,
   canViewSensitiveFinancials,
   getProjectTabStatus,
+  isQuestSlot24hExpired,
 } from '../utils/permissions';
+import { evaluateOverviewTabAlerts } from '../utils/tabAlerts';
+import { scrollToVisibleElement } from '../utils/scrollAlertTarget';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { ProjectEditModal } from './ProjectEditModal';
+import { ProjectContractorsTable } from './ProjectContractorsTable';
+import { ProjectDeleteConfirmModal } from './ProjectDeleteConfirmModal';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectScheduleTab } from './tabs/ProjectScheduleTab';
@@ -111,6 +122,21 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     updates: ProjectInfoBudgetUpdate
   ) => { ok: boolean; error?: string } | void;
+  onDeleteProject: (
+    projectId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateContractors: (
+    projectId: string,
+    contractors: ProjectContractor[]
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onSendContractorsToAccountant: (
+    projectId: string,
+    contractorIds?: string[]
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onAccountantConfirmContractor: (
+    projectId: string,
+    contractorId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onDirectAdjustPenalty?: (
     projectId: string,
     amount: number,
@@ -172,6 +198,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onApproveRequisition,
   onRejectRequisition,
   onUpdateProjectInfo,
+  onDeleteProject,
+  onUpdateContractors,
+  onSendContractorsToAccountant,
+  onAccountantConfirmContractor,
   onRefreshProjectExpenses,
   onDirectAdjustPenalty,
   onProposePenaltyAdjustment,
@@ -181,9 +211,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     shouldAutoShowBonusPopup(project, currentUser)
   );
+  const [highlightedOverviewSection, setHighlightedOverviewSection] = useState<
+    'team' | 'contractors' | null
+  >(null);
+  const [expensesFocusTarget, setExpensesFocusTarget] = useState<string | null>(null);
 
   useEffect(() => {
     setShowBonusPopup(shouldAutoShowBonusPopup(project, currentUser));
@@ -195,16 +230,49 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     }
   }, [activeTab, project.id]);
 
+  useEffect(() => {
+    if (!highlightedOverviewSection) return;
+    const t = setTimeout(() => setHighlightedOverviewSection(null), 2800);
+    return () => clearTimeout(t);
+  }, [highlightedOverviewSection]);
+
+  const focusOverviewSection = (section: 'team' | 'contractors') => {
+    setHighlightedOverviewSection(section);
+    requestAnimationFrame(() => {
+      scrollToVisibleElement([
+        section === 'team' ? 'overview-team-section' : 'overview-contractors-section',
+      ]);
+    });
+  };
+
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageTeam = canManageProjectTeam(currentUser, project);
   const canEditProjectInfo = canEditProjectInfoAndBudget(currentUser, project);
+  const canDelete = canDeleteProject(currentUser, project);
+  const canManageContractors = canManageProjectContractors(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
   const initialBudgetTotal = getInitialBudgetTotal(project);
+  const overviewAlerts = evaluateOverviewTabAlerts(project);
 
   const directorUser = users.find((u) => u.id === project.directorId);
   const leadPmUser = users.find((u) => u.id === project.leadPmId);
   const teamUsers = users.filter((u) => project.teamMemberIds.includes(u.id));
+  const pendingQuestMembers = project.questSlots.flatMap((slot) => {
+    const isExpired = isQuestSlot24hExpired(slot);
+    const invitedIds = (slot.invitedUserIds ?? []).filter(
+      (uid) => !slot.claimedUserIds.includes(uid) && !project.teamMemberIds.includes(uid)
+    );
+    return invitedIds
+      .map((uid) => {
+        const user = users.find((u) => u.id === uid);
+        return user ? { user, slotRole: slot.role, isExpired } : null;
+      })
+      .filter(
+        (item): item is { user: UserAccount; slotRole: typeof slot.role; isExpired: boolean } =>
+          item !== null
+      );
+  });
 
   const activePMs = users.filter((u) => u.role === 'PM' && u.status === 'ACTIVE');
   const activeSupervisors = users.filter(
@@ -262,16 +330,28 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 Tiến độ HĐ: {formatDateVN(project.startDate)} – {formatDateVN(project.endDate)}
               </p>
             </div>
-            {(project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
-              <button
-                type="button"
-                onClick={() => setShowBonusPopup(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
-              >
-                <Wallet className="w-3.5 h-3.5 text-amber-700" />
-                <span>Dòng tiền thưởng dự kiến</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {(project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
+                <button
+                  type="button"
+                  onClick={() => setShowBonusPopup(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
+                >
+                  <Wallet className="w-3.5 h-3.5 text-amber-700" />
+                  <span>Dòng tiền thưởng dự kiến</span>
+                </button>
+              )}
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-semibold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa dự án</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -302,9 +382,109 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
       {/* TAB 1: OVERVIEW & TEAM */}
       {activeTab === 'overview' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left: Financial & Scope Overview */}
-          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+        <div className="space-y-6">
+          {overviewAlerts.hasAnyAlert && (
+            <div className="space-y-3">
+              {overviewAlerts.overdueQuestSlots.length > 0 && (
+                <div className="p-4 rounded-xl bg-red-50/85 border border-red-300 flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+                    <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                    <div className="text-xs text-red-900">
+                      <p className="font-bold text-sm">
+                        Quá hạn 24h chưa nhận nhiệm vụ (
+                        <span className="font-mono-tabular">
+                          {overviewAlerts.overdueQuestSlots.length}
+                        </span>{' '}
+                        vị trí)
+                      </p>
+                      <p className="mt-0.5">
+                        Các vị trí{' '}
+                        <strong>
+                          {overviewAlerts.overdueQuestSlots
+                            .map((s) => `${getRoleLabel(s.role)} (thiếu ${s.missingCount})`)
+                            .join(', ')}
+                        </strong>{' '}
+                        đã quá 24 giờ kể từ lúc phát nhiệm vụ. GĐDA / PM có thể chỉ định trực tiếp nhân sự thay thế.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => focusOverviewSection('team')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Đi tới xử lý</span>
+                    <ArrowDownRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {overviewAlerts.payment70.isUrgentOpen && (
+                <div className="p-4 rounded-xl bg-amber-50/85 border border-amber-300 flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+                    <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-950">
+                      <p className="font-bold text-sm">
+                        Hồ sơ thanh toán 70% đang chờ xử lý (
+                        <span className="font-mono-tabular">
+                          {formatVND(overviewAlerts.payment70.payment70ValueVnd)}
+                        </span>
+                        )
+                      </p>
+                      <p className="mt-0.5">
+                        {overviewAlerts.payment70.triggerReasons.join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpensesFocusTarget('payment70');
+                      setActiveTab('expenses');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Đi tới xử lý</span>
+                    <ArrowDownRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {overviewAlerts.contractorsAwaitingAccountant.length > 0 && (
+                <div className="p-4 rounded-xl bg-amber-50/85 border border-amber-300 flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+                    <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-950">
+                      <p className="font-bold text-sm">
+                        Có{' '}
+                        <span className="font-mono-tabular">
+                          {overviewAlerts.contractorsAwaitingAccountant.length}
+                        </span>{' '}
+                        nhà thầu mới chờ Kế toán lập Hợp đồng &amp; Tạm ứng
+                      </p>
+                      <p className="mt-0.5">
+                        {overviewAlerts.contractorsAwaitingAccountant
+                          .map((c) => `${c.name} (${formatVND(c.quotedAmount)})`)
+                          .join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => focusOverviewSection('contractors')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Đi tới xử lý</span>
+                    <ArrowDownRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Left: Financial & Scope Overview */}
+            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-slate-900">
                 Thông số hợp đồng &amp; Dự toán công trình
@@ -323,62 +503,76 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-slate-500">Giá trúng thầu ban đầu</p>
+                <p className="text-slate-500">Giá trúng thầu theo HĐ (Đã gồm VAT)</p>
                 <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                   {formatVND(project.contractValue)}
                 </p>
               </div>
               <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-slate-500">Giá thầu phụ dự kiến</p>
+                <p className="text-slate-500">Giá thầu phụ dự kiến (Tổng chào thầu)</p>
                 <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                   {formatVND(project.estimatedSubcontractorCost)}
                 </p>
               </div>
-              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-slate-500">Dự toán vật tư</p>
-                <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                  {formatVND(project.estimatedMaterialCost)}
-                </p>
-              </div>
-              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-slate-500">Chi phí quản lý dự án</p>
-                <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                  {formatVND(project.managementCost)}
-                </p>
-              </div>
 
-              {/* Sensitive Financial Fields */}
+              {project.budgetMode !== 'PROFIT_TARGET' && (
+                <>
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                    <p className="text-slate-500">Dự toán vật tư</p>
+                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                      {formatVND(project.estimatedMaterialCost)}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                    <p className="text-slate-500">Chi phí quản lý dự án</p>
+                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                      {formatVND(project.managementCost)}
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                    <div className="flex items-center gap-1 text-slate-500">
+                      <Lock className="w-3 h-3" />
+                      <span>Chi phí ngoại giao (Bảo mật)</span>
+                    </div>
+                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                      {canSeeSensitive ? formatVND(project.diplomaticCost) : 'Chỉ Giám đốc & GĐDA'}
+                    </p>
+                  </div>
+                </>
+              )}
+
               <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
                 <div className="flex items-center gap-1 text-slate-500">
                   <Lock className="w-3 h-3" />
-                  <span>Chi phí ngoại giao (Bảo mật)</span>
-                </div>
-                <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                  {canSeeSensitive ? formatVND(project.diplomaticCost) : 'Chỉ Giám đốc & GĐDA'}
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                <div className="flex items-center gap-1 text-slate-500">
-                  <Lock className="w-3 h-3" />
-                  <span>Tỷ lệ lợi nhuận ròng dự kiến</span>
+                  <span>Tỷ lệ lợi nhuận dự kiến</span>
                 </div>
                 <p className="text-base font-bold text-amber-700 font-mono-tabular mt-1">
                   {canSeeSensitive ? `${project.expectedProfitMargin}%` : 'Chỉ Giám đốc & GĐDA'}
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/50">
-                <p className="text-slate-600">Tổng dự toán chi phí ban đầu</p>
+              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
                 <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                  {formatVND(initialBudgetTotal)}
+                  {project.bonusPoolRate}%
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-slate-500">Tỷ lệ quỹ thưởng dự án</p>
-                <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                  {project.bonusPoolRate}%
+              <div className="sm:col-span-2 p-4 rounded-lg border border-amber-200 bg-amber-50/70 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-slate-800 font-bold">
+                    {project.budgetMode === 'PROFIT_TARGET'
+                      ? 'Tổng dự toán chi phí dự kiến phải chi (Mốc kiểm soát thu chi)'
+                      : 'Tổng dự toán chi phí ban đầu'}
+                  </p>
+                  {project.budgetMode === 'PROFIT_TARGET' && canSeeSensitive && (
+                    <p className="text-[11px] text-amber-800 font-mono-tabular mt-0.5">
+                      = {formatVND(project.contractValue)} × (1 − {project.expectedProfitMargin}% / 100)
+                    </p>
+                  )}
+                </div>
+                <p className="text-lg font-bold text-slate-900 font-mono-tabular">
+                  {formatVND(initialBudgetTotal)}
                 </p>
               </div>
             </div>
@@ -388,19 +582,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 <strong>Ghi chú phân luồng Giao thẳng PM:</strong> {project.directPMNote}
               </div>
             )}
-
-            <div>
-              <p className="text-xs font-semibold text-slate-700 mb-2">
-                Danh sách nhà cung cấp chỉ định
-              </p>
-              <p className="text-xs text-slate-600">
-                {project.suppliers.length > 0 ? project.suppliers.join(' · ') : 'Chưa cập nhật'}
-              </p>
-            </div>
           </div>
 
           {/* Right: Team & Replacement */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+          <div
+            id="overview-team-section"
+            className={`bg-white border rounded-xl p-6 space-y-5 transition-all duration-300 ${
+              highlightedOverviewSection === 'team'
+                ? 'border-red-500 ring-2 ring-red-500'
+                : 'border-slate-200'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-slate-600" />
@@ -505,22 +697,64 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               <p className="text-xs font-semibold text-slate-700 mb-2">
                 Thành viên tham gia (bấm tên để xem hồ sơ)
               </p>
-              <div className="divide-y divide-slate-100">
-                {teamUsers.map((member) => (
-                  <div key={member.id} className="py-2 flex items-center justify-between text-xs">
-                    <button
-                      type="button"
-                      onClick={() => onOpenStaffProfile(member)}
-                      className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
+              {teamUsers.length === 0 && pendingQuestMembers.length === 0 ? (
+                <p className="text-xs text-slate-400 py-2">
+                  Chưa có nhân sự xác nhận tham gia dự án.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {teamUsers.map((member) => (
+                    <div key={member.id} className="py-2 flex items-center justify-between text-xs gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenStaffProfile(member)}
+                        className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
+                      >
+                        {member.name}
+                      </button>
+                      <span className="text-slate-500 text-right">{getRoleLabel(member.role)}</span>
+                    </div>
+                  ))}
+                  {pendingQuestMembers.map(({ user, slotRole, isExpired }) => (
+                    <div
+                      key={`pending-${slotRole}-${user.id}`}
+                      className={`py-2 flex items-center justify-between text-xs gap-2 ${
+                        isExpired ? 'bg-red-50/70 px-2 rounded' : ''
+                      }`}
                     >
-                      {member.name}
-                    </button>
-                    <span className="text-slate-500">{getRoleLabel(member.role)}</span>
-                  </div>
-                ))}
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenStaffProfile(user)}
+                        className="font-medium text-slate-700 hover:text-amber-700 hover:underline text-left cursor-pointer"
+                      >
+                        {user.name}
+                      </button>
+                      <span
+                        className={`font-medium text-right whitespace-nowrap ${
+                          isExpired ? 'text-red-700 font-semibold' : 'text-amber-700'
+                        }`}
+                      >
+                        {getRoleLabel(slotRole)} · {isExpired ? 'Quá hạn 24h chưa nhận' : 'Chờ nhận (24h)'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
+          </div>
+
+          <ProjectContractorsTable
+            containerId="overview-contractors-section"
+            highlighted={highlightedOverviewSection === 'contractors'}
+            contractors={project.contractors ?? []}
+            currentUser={currentUser}
+            mode="live"
+            canEdit={canManageContractors}
+            onSaveContractorsLive={(next) => onUpdateContractors(project.id, next)}
+            onSendToAccountant={(ids) => onSendContractorsToAccountant(project.id, ids)}
+            onAccountantConfirm={(cid) => onAccountantConfirmContractor(project.id, cid)}
+          />
         </div>
       )}
 
@@ -529,6 +763,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <ProjectExpensesTab
           project={project}
           currentUser={currentUser}
+          focusTarget={expensesFocusTarget}
+          onConsumeFocusTarget={() => setExpensesFocusTarget(null)}
           onAddExpense={onAddExpense}
           onApproveExpense={onApproveExpense}
           onRejectExpense={onRejectExpense}
@@ -536,6 +772,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAddVariation={onAddVariation}
           onAccountantConfirmPayment70={onAccountantConfirmPayment70}
           onDirectorClosePayment70={onDirectorClosePayment70}
+          onUpdateContractors={onUpdateContractors}
+          onSendContractorsToAccountant={onSendContractorsToAccountant}
+          onAccountantConfirmContractor={onAccountantConfirmContractor}
         />
       )}
 
@@ -606,8 +845,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       {showEditModal && canEditProjectInfo && (
         <ProjectEditModal
           project={project}
+          currentUser={currentUser}
           onClose={() => setShowEditModal(false)}
           onSave={onUpdateProjectInfo}
+        />
+      )}
+
+      {showDeleteModal && canDelete && (
+        <ProjectDeleteConfirmModal
+          project={project}
+          onClose={() => setShowDeleteModal(false)}
+          onConfirmDelete={onDeleteProject}
         />
       )}
     </div>

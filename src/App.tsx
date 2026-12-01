@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BellRing,
+  CheckCircle2,
   ClipboardList,
   FolderKanban,
   KeyRound,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   AcceptanceRecord,
+  AppNotification,
   ContractVariation,
   DailyProgressReport,
   ExpenseItem,
@@ -19,6 +22,7 @@ import {
   MaterialOrderStatus,
   MaterialRequisition,
   Project,
+  ProjectContractor,
   ProjectInfoBudgetUpdate,
   ProjectTabStatus,
   RoleId,
@@ -36,12 +40,19 @@ import {
   COMPANY_TAX_ID,
 } from './utils/companyInfo';
 import {
+  applyAccountantConfirmContractorContract,
   applyAccountantConfirmPayment70,
+  applyClaimQuestSlotUser,
+  applyDirectAssignQuestUser,
   applyDirectPenaltyAdjustment,
   applyDirectorClosePayment70,
   applyProjectInfoBudgetUpdate,
   applyProposePenaltyAdjustment,
   applyReviewPenaltyProposal,
+  applySendContractorsToAccountant,
+  applyUpdateProjectContractors,
+  buildContractorAccountantNotification,
+  buildQuestInvitationNotifications,
 } from './utils/calculations';
 import {
   applyChiPhiRealtimeDelta,
@@ -54,6 +65,7 @@ import {
   restockWarehouseItems,
 } from './utils/warehouse';
 import {
+  canDeleteProject,
   canEditProjectInfoAndBudget,
   canViewProject,
   getProjectTabStatus,
@@ -76,6 +88,7 @@ import {
 import {
   authenticateWithNhanSu,
   createProductionSeedState,
+  deleteDuAnDirect,
   deleteNhanSuDirect,
   fetchLatestDuAnAndChiPhi,
   hydrateNikkohState,
@@ -92,6 +105,18 @@ import {
   upsertChiPhiVariationDirect,
   verifyNhanSuSessionUser,
 } from './services/nikkohStore';
+import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
+import { isNotificationForUser } from './utils/tabAlerts';
+import {
+  dispatchNewNotifications,
+  fetchNotificationsFromSupabase,
+  getWebPushPermission,
+  markNotificationReadInSupabase,
+  parseThongBaoRow,
+  requestWebPushPermission,
+  ThongBaoRow,
+  triggerDevicePushNotification,
+} from './services/notificationService';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
@@ -118,10 +143,49 @@ export default function App() {
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [webPushPermission, setWebPushPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => getWebPushPermission());
+  const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
+  const [pushStatusNotice, setPushStatusNotice] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
 
   const isRemoteSyncRef = useRef(false);
   const lastTouchMsRef = useRef(0);
   const lastProjectsRefreshMsRef = useRef(0);
+  const dispatchedNotifIdsRef = useRef<Set<string>>(
+    new Set(state.notifications.map((n) => n.id))
+  );
+  const currentUserRef = useRef<UserAccount | null>(null);
+
+  const scheduleDispatchForAddedNotifications = (
+    prevNotifs: AppNotification[],
+    nextNotifs: AppNotification[],
+    users: UserAccount[]
+  ) => {
+    const prevIds = new Set(prevNotifs.map((n) => n.id));
+    const newlyAdded = nextNotifs.filter(
+      (n) => !prevIds.has(n.id) && !dispatchedNotifIdsRef.current.has(n.id)
+    );
+    if (newlyAdded.length === 0) return;
+
+    newlyAdded.forEach((n) => dispatchedNotifIdsRef.current.add(n.id));
+    void Promise.resolve().then(async () => {
+      const enriched = await dispatchNewNotifications(
+        newlyAdded,
+        users,
+        currentUserRef.current
+      );
+      if (enriched.length === 0) return;
+      const byId = new Map(enriched.map((item) => [item.id, item]));
+      setState((curr) => ({
+        ...curr,
+        notifications: curr.notifications.map((n) => byId.get(n.id) ?? n),
+      }));
+    });
+  };
 
   const refreshLatestProjectsFromSupabase = async (force = false) => {
     const now = Date.now();
@@ -144,7 +208,10 @@ export default function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const hydrated = await hydrateNikkohState();
+      const [hydrated, dbNotifs] = await Promise.all([
+        hydrateNikkohState(),
+        fetchNotificationsFromSupabase(),
+      ]);
       if (!active) return;
 
       const stored = readStoredAuthSession();
@@ -181,8 +248,22 @@ export default function App() {
         }
       }
 
+      const mergedNotifsMap = new Map<string, AppNotification>();
+      for (const n of dbNotifs ?? []) {
+        mergedNotifsMap.set(n.id, n);
+      }
+      for (const n of hydrated.notifications) {
+        if (!mergedNotifsMap.has(n.id)) {
+          mergedNotifsMap.set(n.id, n);
+        }
+      }
+      const mergedNotifications = Array.from(mergedNotifsMap.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      );
+      mergedNotifications.forEach((n) => dispatchedNotifIdsRef.current.add(n.id));
+
       isRemoteSyncRef.current = true;
-      setState({ ...hydrated, users: nextUsers });
+      setState({ ...hydrated, users: nextUsers, notifications: mergedNotifications });
       if (restoredUser) {
         setCurrentUserId(restoredUser.id);
       }
@@ -221,6 +302,11 @@ export default function App() {
                 ),
                 ...prev.notifications,
               ];
+              scheduleDispatchForAddedNotifications(
+                prev.notifications,
+                nextNotifications,
+                prev.users
+              );
             }
           }
           return {
@@ -232,14 +318,49 @@ export default function App() {
       },
     });
 
+    const thongBaoChannel =
+      isSupabaseConfigured && supabase
+        ? supabase
+            .channel('nikkoh-thong-bao-realtime')
+            .on(
+              'postgres_changes',
+              { event: 'INSERT', schema: 'public', table: 'thong_bao' },
+              (payload) => {
+                if (!active || !payload.new) return;
+                const incoming = parseThongBaoRow(payload.new as ThongBaoRow);
+                if (!dispatchedNotifIdsRef.current.has(incoming.id)) {
+                  dispatchedNotifIdsRef.current.add(incoming.id);
+                  if (
+                    currentUserRef.current &&
+                    isNotificationForUser(incoming, currentUserRef.current)
+                  ) {
+                    triggerDevicePushNotification(incoming);
+                  }
+                }
+                setState((prev) => {
+                  if (prev.notifications.some((n) => n.id === incoming.id)) return prev;
+                  return {
+                    ...prev,
+                    notifications: [incoming, ...prev.notifications],
+                  };
+                });
+              }
+            )
+            .subscribe()
+        : null;
+
     return () => {
       active = false;
       unsubscribe();
+      if (thongBaoChannel && supabase) {
+        void supabase.removeChannel(thongBaoChannel);
+      }
     };
   }, []);
 
   const currentUser =
     state.users.find((u) => u.id === currentUserId && u.status === 'ACTIVE') ?? null;
+  currentUserRef.current = currentUser;
 
   const touchActivity = (user: UserAccount | null = currentUser) => {
     if (!user) return;
@@ -282,13 +403,20 @@ export default function App() {
     };
   }, [currentUser?.id, currentUser?.email]);
 
-  // Helper to update state & push changes to Supabase in real time
+  // Helper to update state & push changes to Supabase + dispatch email/push notifications
   const updateState = (updater: (prev: NikkohAppState) => NikkohAppState) => {
     touchActivity();
     setState((prev) => {
       const next = updater(prev);
       if (next !== prev) {
         void syncStateChangesToSupabase(prev, next);
+        if (next.notifications !== prev.notifications) {
+          scheduleDispatchForAddedNotifications(
+            prev.notifications,
+            next.notifications,
+            next.users
+          );
+        }
       }
       return next;
     });
@@ -498,19 +626,23 @@ export default function App() {
 
   // Project Lifecycle Handlers
   const handleCreateProject = (newProj: Project) => {
+    const nowIso = new Date().toISOString();
     updateState((prev) => {
       const nextNotifs = [...prev.notifications];
       if (newProj.stage === 'WAITING_DIRECTOR_APPROVAL') {
         nextNotifs.unshift({
           id: `n-${Date.now()}`,
           title: `Dự án "${newProj.name}" chờ Giám đốc phê duyệt`,
-          message: `GĐDA đã tạo dự án mới (${formatVND(newProj.contractValue)}) và đề xuất mở Bảng nhận nhiệm vụ.`,
+          message: `GĐDA đã tạo dự án mới (${formatVND(newProj.contractValue)}) và đề xuất đội ngũ thực hiện.`,
           type: 'info',
           targetRoles: ['SUPER_ADMIN'],
           projectId: newProj.id,
-          createdAt: new Date().toISOString(),
+          createdAt: nowIso,
           read: false,
         });
+      } else {
+        const activationNotifs = buildQuestInvitationNotifications(newProj, nowIso);
+        nextNotifs.unshift(...activationNotifs);
       }
       return {
         ...prev,
@@ -525,9 +657,9 @@ export default function App() {
 
   const handleApproveProjectByDirector = (projectId: string) => {
     const nowIso = new Date().toISOString();
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => {
+    updateState((prev) => {
+      let approvedProject: Project | null = null;
+      const nextProjects = prev.projects.map((p) => {
         if (p.id !== projectId) return p;
         const slots =
           p.questSlots.length > 0
@@ -540,13 +672,25 @@ export default function App() {
                   openedAt: nowIso,
                 })
               );
-        return {
+        approvedProject = {
           ...p,
           stage: 'OPEN_QUEST_BOARD',
           questSlots: slots,
         };
-      }),
-    }));
+        return approvedProject;
+      });
+
+      const nextNotifs = [...prev.notifications];
+      if (approvedProject) {
+        nextNotifs.unshift(...buildQuestInvitationNotifications(approvedProject, nowIso));
+      }
+
+      return {
+        ...prev,
+        projects: nextProjects,
+        notifications: nextNotifs,
+      };
+    });
   };
 
   const handleClaimProjectAsGdda = (projectId: string) => {
@@ -624,31 +768,46 @@ export default function App() {
     }));
   };
 
-  const assignUserToQuestSlot = (projectId: string, role: RoleId, userId: string) => {
-    if (!userId) return;
+  const handleClaimQuestSlot = (projectId: string, role: RoleId) => {
+    if (!currentUser) return;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => {
         if (p.id !== projectId) return p;
-        const updatedSlots = p.questSlots.map((slot) => {
-          if (slot.role !== role) return slot;
-          if (slot.claimedUserIds.includes(userId) || slot.claimedUserIds.length >= slot.requiredCount) {
-            return slot;
-          }
-          return {
-            ...slot,
-            claimedUserIds: [...slot.claimedUserIds, userId],
-          };
-        });
-        const updatedTeam = Array.from(new Set([...p.teamMemberIds, userId]));
-        const nextLeadPm = role === 'PM' && !p.leadPmId ? userId : p.leadPmId;
-        return {
-          ...p,
-          questSlots: updatedSlots,
-          teamMemberIds: updatedTeam,
-          leadPmId: nextLeadPm,
-        };
+        const res = applyClaimQuestSlotUser(p, currentUser, role);
+        return res.ok && res.project ? res.project : p;
       }),
+    }));
+  };
+
+  const handleDirectAssignQuestUser = (projectId: string, role: RoleId, userId: string) => {
+    if (!currentUser || !userId) return;
+    const nowMs = Date.now();
+    const targetProj = state.projects.find((p) => p.id === projectId);
+    if (!targetProj) return;
+    const res = applyDirectAssignQuestUser(targetProj, currentUser, role, userId, nowMs);
+    if (!res.ok || !res.project) return;
+    const updatedProj = res.project;
+    void updateDuAnDirect(updatedProj);
+
+    const assignedUser = state.users.find((u) => u.id === userId);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-assign-${Date.now()}`,
+          title: `Gán chỉ định trực tiếp vào dự án — ${updatedProj.code}`,
+          message: `${currentUser.name} đã chỉ định ${assignedUser?.name ?? 'nhân sự'} vào vị trí ${getRoleLabel(role)} của dự án "${updatedProj.name}".`,
+          type: 'info',
+          targetRoles: [role],
+          targetUserIds: [userId],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        ...prev.notifications,
+      ],
     }));
   };
 
@@ -741,6 +900,141 @@ export default function App() {
       ],
     }));
 
+    return { ok: true };
+  };
+
+  const handleDeleteProject = async (
+    projectId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án cần xóa.' };
+    if (!canDeleteProject(currentUser, target)) {
+      return {
+        ok: false,
+        error: 'Chỉ Người khởi tạo dự án hoặc Giám đốc công ty (Super Admin) mới có quyền xóa dự án.',
+      };
+    }
+
+    const dbRes = await deleteDuAnDirect(projectId);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    if (selectedProjectId === projectId) {
+      setSelectedProjectId(null);
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.filter((p) => p.id !== projectId),
+      acceptanceRecords: prev.acceptanceRecords.filter((r) => r.projectId !== projectId),
+      materialRequisitions: prev.materialRequisitions.filter((r) => r.projectId !== projectId),
+      notifications: prev.notifications.filter((n) => n.projectId !== projectId),
+    }));
+
+    return { ok: true };
+  };
+
+  const handleUpdateContractors = async (
+    projectId: string,
+    contractors: ProjectContractor[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyUpdateProjectContractors(target, currentUser, contractors);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj = res.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleSendContractorsToAccountant = async (
+    projectId: string,
+    contractorIds?: string[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const res = applySendContractorsToAccountant(target, currentUser, contractorIds, nowIso);
+    if (!res.ok || !res.project || !res.sentContractors) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj = res.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const notif = buildContractorAccountantNotification(
+      updatedProj,
+      currentUser,
+      res.sentContractors,
+      nowIso
+    );
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [notif, ...prev.notifications],
+    }));
+    return { ok: true };
+  };
+
+  const handleAccountantConfirmContractor = async (
+    projectId: string,
+    contractorId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const res = applyAccountantConfirmContractorContract(target, currentUser, contractorId, nowIso);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj = res.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return dbRes;
+    }
+
+    const confirmedItem = updatedProj.contractors?.find((c) => c.id === contractorId);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      notifications: [
+        {
+          id: `n-ctr-done-${Date.now()}`,
+          title: `Kế toán đã lập HĐ & Tạm ứng nhà thầu — ${updatedProj.code}`,
+          message: `Kế toán ${currentUser.name} đã xác nhận lập Hợp đồng & Tạm ứng cho nhà thầu ${confirmedItem?.name ?? ''} (${updatedProj.name}).`,
+          type: 'success',
+          targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM'],
+          projectId,
+          createdAt: nowIso,
+          read: false,
+        },
+        ...prev.notifications,
+      ],
+    }));
     return { ok: true };
   };
 
@@ -1358,10 +1652,41 @@ export default function App() {
   };
 
   const handleMarkNotificationRead = (id: string) => {
+    void markNotificationReadInSupabase(id);
     updateState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
     }));
+  };
+
+  const handleRequestWebPush = async () => {
+    const perm = await requestWebPushPermission();
+    setWebPushPermission(perm);
+    if (perm === 'granted') {
+      setPushBannerDismissed(true);
+      setPushStatusNotice({
+        type: 'success',
+        text: 'Đã bật thông báo đẩy trên thiết bị. Bạn sẽ nhận cảnh báo công việc & dự án ngay cả khi mở tab khác.',
+      });
+      if (currentUser) {
+        triggerDevicePushNotification({
+          id: `n-push-welcome-${Date.now()}`,
+          title: 'Kích hoạt thông báo đẩy thành công',
+          message: `${currentUser.name} sẽ nhận thông báo nhiệm vụ, dự án và cảnh báo tiến độ trên thiết bị này.`,
+          type: 'success',
+          targetRoles: [currentUser.role],
+          targetUserIds: [currentUser.id],
+          createdAt: new Date().toISOString(),
+          read: true,
+        });
+      }
+    } else if (perm === 'denied') {
+      setPushBannerDismissed(true);
+      setPushStatusNotice({
+        type: 'warning',
+        text: 'Trình duyệt đã chặn quyền thông báo đẩy. Bạn có thể mở lại quyền Thông báo trong cài đặt trình duyệt bất cứ lúc nào.',
+      });
+    }
   };
 
   // Company Warehouse (KCT) & Requisition Handlers
@@ -1834,6 +2159,8 @@ export default function App() {
           breadcrumb={breadcrumbText}
           notifications={state.notifications}
           companyLogoUrl={state.companyLogoUrl}
+          webPushPermission={webPushPermission}
+          onRequestWebPush={() => void handleRequestWebPush()}
           onSelectUserId={handleSelectUserId}
           onMarkNotificationRead={handleMarkNotificationRead}
           onSelectProjectFromNotification={(pid) => {
@@ -1852,6 +2179,56 @@ export default function App() {
             setSelectedProjectId(null);
           }}
         />
+
+        {webPushPermission === 'default' && !pushBannerDismissed && (
+          <div className="no-print border-b border-amber-200 bg-amber-50/90 px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0 flex-1 text-xs text-amber-950">
+              <BellRing className="w-4 h-4 text-amber-700 shrink-0" />
+              <span className="leading-snug">
+                <strong>Bật thông báo đẩy trên thiết bị</strong> để nhận cảnh báo giao việc 24h,
+                duyệt dự án và vật tư theo thời gian thực.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleRequestWebPush()}
+                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Bật thông báo đẩy trên thiết bị
+              </button>
+              <button
+                type="button"
+                onClick={() => setPushBannerDismissed(true)}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-amber-100/70 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Để sau
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pushStatusNotice && (
+          <div
+            className={`no-print border-b px-3 sm:px-6 py-2 flex items-center justify-between gap-2 text-xs ${
+              pushStatusNotice.type === 'success'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{pushStatusNotice.text}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPushStatusNotice(null)}
+              className="text-xs font-semibold underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Đóng
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 p-3.5 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto pb-20 md:pb-8">
           {selectedProject ? (
@@ -1893,6 +2270,10 @@ export default function App() {
               onApproveRequisition={handleApproveRequisition}
               onRejectRequisition={handleRejectRequisition}
               onUpdateProjectInfo={handleUpdateProjectInfo}
+              onDeleteProject={handleDeleteProject}
+              onUpdateContractors={handleUpdateContractors}
+              onSendContractorsToAccountant={handleSendContractorsToAccountant}
+              onAccountantConfirmContractor={handleAccountantConfirmContractor}
               onRefreshProjectExpenses={() => void refreshLatestProjectsFromSupabase(true)}
               onDirectAdjustPenalty={handleDirectAdjustPenalty}
               onProposePenaltyAdjustment={handleProposePenaltyAdjustment}
@@ -1958,12 +2339,14 @@ export default function App() {
               initialTab={navSection === 'quest' ? 'PENDING' : projectInitialTab}
               onOpenProject={(pid) => setSelectedProjectId(pid)}
               onOpenCreateModal={() => setShowCreateProjectModal(true)}
+              onUpdateProjectInfo={handleUpdateProjectInfo}
+              onDeleteProject={handleDeleteProject}
               onApproveProjectByDirector={handleApproveProjectByDirector}
               onClaimProjectAsGdda={handleClaimProjectAsGdda}
               onRejectProjectAsGdda={handleRejectProjectAsGdda}
               onAssignGddaOverride={handleAssignGddaOverride}
-              onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
-              onAssignQuestSlotUser={assignUserToQuestSlot}
+              onClaimQuestSlot={handleClaimQuestSlot}
+              onAssignQuestSlotUser={handleDirectAssignQuestUser}
               onStartExecution={handleStartExecution}
             />
           )}
@@ -2034,6 +2417,8 @@ export default function App() {
         <ProjectCreateModal
           currentUser={currentUser}
           users={state.users}
+          projects={state.projects}
+          acceptanceRecords={state.acceptanceRecords}
           onClose={() => setShowCreateProjectModal(false)}
           onCreateProject={handleCreateProject}
         />

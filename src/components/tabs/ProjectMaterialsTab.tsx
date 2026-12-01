@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  ArrowDownRight,
   ArrowUpFromLine,
   CheckCircle2,
   Download,
@@ -26,6 +27,8 @@ import {
 } from '../../types/nikkoh';
 import { formatDateVN, formatVND, getRoleShortLabel } from '../../utils/formatters';
 import { evaluateMaterialTiming, evaluateSampleAlert } from '../../utils/calculations';
+import { evaluateMaterialsTabAlerts } from '../../utils/tabAlerts';
+import { scrollToVisibleElement } from '../../utils/scrollAlertTarget';
 import {
   canApproveMaterialRequisition,
   getVisibleWarehouseItems,
@@ -137,11 +140,53 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
 
   const todayRef = new Date().toISOString().slice(0, 10);
 
-  const lateMaterials = project.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk);
+  const tabAlerts = evaluateMaterialsTabAlerts(project, todayRef);
+  const lateMaterials = tabAlerts.lateMaterials;
+  const alertSamples = tabAlerts.alertSamples;
   const filteredMaterials =
     selectedCategoryFilter === 'ALL'
       ? project.materials
       : project.materials.filter((m) => m.category === selectedCategoryFilter);
+
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    type: 'material' | 'sample';
+    id: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!highlightedId) return;
+    const t = setTimeout(() => setHighlightedId(null), 2800);
+    return () => clearTimeout(t);
+  }, [highlightedId]);
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return;
+    const { type, id } = pendingScrollTarget;
+    setHighlightedId(`${type}-${id}`);
+    const raf = requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (type === 'material') {
+          scrollToVisibleElement([`mat-row-${id}`, `mat-mobile-${id}`]);
+        } else {
+          scrollToVisibleElement([`smp-row-${id}`, `smp-mobile-${id}`]);
+        }
+        setPendingScrollTarget(null);
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [pendingScrollTarget, activeSubTab, selectedCategoryFilter]);
+
+  const handleGoToMaterial = (materialId: string) => {
+    setActiveSubTab('materials');
+    setSelectedCategoryFilter('ALL');
+    setPendingScrollTarget({ type: 'material', id: materialId });
+  };
+
+  const handleGoToSample = (sampleId: string) => {
+    setActiveSubTab('samples');
+    setPendingScrollTarget({ type: 'sample', id: sampleId });
+  };
 
   const handleImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -240,6 +285,84 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Unified Top Alerts for Late/At-Risk Materials & Overdue/Warning Samples */}
+      {tabAlerts.hasAnyAlert && (
+        <div className="space-y-3">
+          {lateMaterials.length > 0 && (
+            <div className="p-4 rounded-xl bg-red-50/85 border border-red-300 flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div className="text-xs text-red-900">
+                  <p className="font-bold text-sm">
+                    Cảnh báo cung ứng vật tư cận hạn / trễ ≤ 3 ngày (
+                    <span className="font-mono-tabular">{lateMaterials.length}</span> mã)
+                  </p>
+                  <p className="mt-0.5">
+                    Các mã vật tư{' '}
+                    <strong>{lateMaterials.map((item) => item.material.code).join(', ')}</strong> đang
+                    trễ hoặc sát Ngày cần có mặt tại công trường (≤ 3 ngày).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleGoToMaterial(lateMaterials[0].material.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Đi tới xử lý</span>
+                <ArrowDownRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {alertSamples.length > 0 && (() => {
+            const hasDanger = alertSamples.some((s) => s.evaluation.alertLevel === 'danger');
+            return (
+              <div
+                className={`p-4 rounded-xl border flex flex-wrap items-start justify-between gap-3 ${
+                  hasDanger
+                    ? 'bg-red-50/85 border-red-300 text-red-900'
+                    : 'bg-amber-50/85 border-amber-300 text-amber-950'
+                }`}
+              >
+                <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      hasDanger ? 'text-red-600' : 'text-amber-700'
+                    }`}
+                  />
+                  <div className="text-xs">
+                    <p className="font-bold text-sm">
+                      Cảnh báo Trình duyệt Mẫu sắp quá hạn / quá hạn phản hồi CĐT (
+                      <span className="font-mono-tabular">{alertSamples.length}</span> mẫu)
+                    </p>
+                    <p className="mt-0.5">
+                      {alertSamples
+                        .slice(0, 3)
+                        .map((s) => `${s.sample.sampleCode} (${s.evaluation.reason})`)
+                        .join(' · ')}
+                      {alertSamples.length > 3 ? ` · +${alertSamples.length - 3} mẫu khác` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleGoToSample(alertSamples[0].sample.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                    hasDanger
+                      ? 'bg-red-600 hover:bg-red-700'
+                      : 'bg-amber-700 hover:bg-amber-800'
+                  }`}
+                >
+                  <span>Đi tới xử lý</span>
+                  <ArrowDownRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
       {/* Sub-navigation between the 3 specialized modules */}
       <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1">
@@ -302,21 +425,6 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
       {/* SUBSYSTEM 1: FINISHING MATERIALS TABLE */}
       {activeSubTab === 'materials' && (
         <div className="space-y-4">
-          {lateMaterials.length > 0 && (
-            <div className="p-4 rounded-xl bg-red-50 border border-red-300 flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-              <div className="text-xs text-red-900">
-                <p className="font-bold text-sm">
-                  Cảnh báo chậm tiến độ cung ứng vật tư trước 3 ngày ({lateMaterials.length} mã)
-                </p>
-                <p className="mt-0.5">
-                  Hệ thống tự động đối chiếu <strong>Ngày đặt hàng + Thời gian SX</strong> với{' '}
-                  <strong>Ngày cần có mặt tại công trường</strong>. Các mã{' '}
-                  <strong>{lateMaterials.map((m) => m.code).join(', ')}</strong> đang trễ hoặc sát hạn ≤ 3 ngày. Đã gửi cảnh báo tới Giám sát, PM, Purchasing, Admin và GĐDA.
-                </p>
-              </div>
-            </div>
-          )}
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -520,10 +628,18 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
               ) : (
                 filteredMaterials.map((m) => {
                   const timing = evaluateMaterialTiming(m);
+                  const isHighlighted = highlightedId === `material-${m.id}`;
                   return (
                     <div
                       key={m.id}
-                      className={`p-4 space-y-2.5 ${timing.isLateOrAtRisk ? 'bg-red-50/85' : ''}`}
+                      id={`mat-mobile-${m.id}`}
+                      className={`p-4 space-y-2.5 transition-all duration-300 ${
+                        isHighlighted
+                          ? 'bg-red-100/90 ring-2 ring-inset ring-red-500'
+                          : timing.isLateOrAtRisk
+                          ? 'bg-red-50/85'
+                          : ''
+                      }`}
                     >
                       <div className="flex items-start gap-3">
                         {m.photoUrl ? (
@@ -605,14 +721,18 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                   ) : (
                     filteredMaterials.map((m, idx) => {
                       const timing = evaluateMaterialTiming(m);
+                      const isHighlighted = highlightedId === `material-${m.id}`;
                       return (
                         <tr
                           key={m.id}
-                          className={
-                            timing.isLateOrAtRisk
+                          id={`mat-row-${m.id}`}
+                          className={`transition-all duration-300 ${
+                            isHighlighted
+                              ? 'bg-red-100/90 ring-2 ring-inset ring-red-500'
+                              : timing.isLateOrAtRisk
                               ? 'bg-red-50/85 hover:bg-red-100/70'
                               : 'hover:bg-slate-50'
-                          }
+                          }`}
                         >
                           <td className="py-3 px-3 text-center font-mono-tabular font-semibold text-slate-600">
                             {idx + 1}
@@ -845,11 +965,17 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
             ) : (
               project.samples.map((s) => {
                 const alert = evaluateSampleAlert(s, todayRef);
+                const isHighlighted = highlightedId === `sample-${s.id}`;
                 return (
                   <div
                     key={s.id}
-                    className={`p-4 space-y-2.5 ${
-                      alert.alertLevel === 'danger'
+                    id={`smp-mobile-${s.id}`}
+                    className={`p-4 space-y-2.5 transition-all duration-300 ${
+                      isHighlighted
+                        ? alert.alertLevel === 'danger'
+                          ? 'bg-red-100/90 ring-2 ring-inset ring-red-500'
+                          : 'bg-amber-100/90 ring-2 ring-inset ring-amber-500'
+                        : alert.alertLevel === 'danger'
                         ? 'bg-red-50/85'
                         : alert.alertLevel === 'warning'
                         ? 'bg-amber-50/85'
@@ -928,15 +1054,19 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                 ) : (
                   project.samples.map((s, idx) => {
                     const alert = evaluateSampleAlert(s, todayRef);
-                    const rowClass =
-                      alert.alertLevel === 'danger'
-                        ? 'bg-red-50/85'
-                        : alert.alertLevel === 'warning'
-                        ? 'bg-amber-50/85'
-                        : 'hover:bg-slate-50';
+                    const isHighlighted = highlightedId === `sample-${s.id}`;
+                    const rowClass = isHighlighted
+                      ? alert.alertLevel === 'danger'
+                        ? 'bg-red-100/90 ring-2 ring-inset ring-red-500'
+                        : 'bg-amber-100/90 ring-2 ring-inset ring-amber-500'
+                      : alert.alertLevel === 'danger'
+                      ? 'bg-red-50/85'
+                      : alert.alertLevel === 'warning'
+                      ? 'bg-amber-50/85'
+                      : 'hover:bg-slate-50';
 
                     return (
-                      <tr key={s.id} className={rowClass}>
+                      <tr key={s.id} id={`smp-row-${s.id}`} className={`transition-all duration-300 ${rowClass}`}>
                         <td className="py-3 px-3 text-center font-mono-tabular font-semibold">
                           {idx + 1}
                         </td>

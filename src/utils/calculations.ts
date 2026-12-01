@@ -1,4 +1,5 @@
 import {
+  AppNotification,
   ExpenseCategory,
   ExpenseItem,
   MaterialItem,
@@ -6,11 +7,17 @@ import {
   PenaltyAdjustmentHistoryItem,
   PenaltyAdjustmentState,
   Project,
+  ProjectContractor,
   ProjectInfoBudgetUpdate,
+  RoleId,
   SampleItem,
   ScheduleTask,
   UserAccount,
 } from '../types/nikkoh';
+import {
+  canDirectAssignQuestAfter24h,
+  canManageProjectContractors,
+} from './permissions';
 
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
@@ -29,7 +36,32 @@ export function getEffectiveContractValue(project: Project): number {
   return project.contractValue + variationsTotal;
 }
 
+export function calculateExpectedCostBudget(
+  contractValue: number,
+  expectedProfitMargin: number
+): number {
+  const safeContract = normalizeNonNegativeVnd(contractValue);
+  const safeMargin = normalizePercentage(expectedProfitMargin, 0, 100);
+  return Math.round(safeContract * (1 - safeMargin / 100));
+}
+
+export function calculateTotalContractorQuotes(
+  contractors?: ProjectContractor[]
+): number {
+  if (!contractors || contractors.length === 0) return 0;
+  return contractors.reduce(
+    (sum, c) => sum + normalizeNonNegativeVnd(c.quotedAmount),
+    0
+  );
+}
+
 export function getInitialBudgetTotal(project: Project): number {
+  if (project.budgetMode === 'PROFIT_TARGET') {
+    return calculateExpectedCostBudget(
+      project.contractValue,
+      project.expectedProfitMargin
+    );
+  }
   return (
     project.estimatedSubcontractorCost +
     project.estimatedMaterialCost +
@@ -54,13 +86,29 @@ export function applyProjectInfoBudgetUpdate(
   updates: ProjectInfoBudgetUpdate
 ): Project {
   const contractValue = normalizeNonNegativeVnd(updates.contractValue);
-  const estimatedSubcontractorCost = normalizeNonNegativeVnd(updates.estimatedSubcontractorCost);
+  const contractors = updates.contractors
+    ? updates.contractors.map((c) => ({
+        ...c,
+        name: c.name.trim(),
+        trade: c.trade.trim(),
+        quotedAmount: normalizeNonNegativeVnd(c.quotedAmount),
+        note: c.note.trim(),
+      }))
+    : project.contractors;
+
+  const estimatedSubcontractorCost = updates.contractors
+    ? calculateTotalContractorQuotes(contractors)
+    : normalizeNonNegativeVnd(updates.estimatedSubcontractorCost);
+
   const estimatedMaterialCost = normalizeNonNegativeVnd(updates.estimatedMaterialCost);
   const managementCost = normalizeNonNegativeVnd(updates.managementCost);
   const diplomaticCost = normalizeNonNegativeVnd(updates.diplomaticCost);
   const expectedProfitMargin = normalizePercentage(updates.expectedProfitMargin, 0, 100);
   const bonusPoolRate = normalizePercentage(updates.bonusPoolRate, 0, 50);
-  const suppliers = updates.suppliers.map((s) => s.trim()).filter(Boolean);
+  const suppliers =
+    updates.suppliers.length > 0
+      ? updates.suppliers.map((s) => s.trim()).filter(Boolean)
+      : (contractors ?? []).map((c) => c.name).filter(Boolean);
 
   return {
     ...project,
@@ -77,6 +125,8 @@ export function applyProjectInfoBudgetUpdate(
     expectedProfitMargin,
     bonusPoolRate,
     suppliers,
+    budgetMode: updates.budgetMode ?? project.budgetMode,
+    contractors,
     isAutoSmallProject: isAutoSmallProject(contractValue),
   };
 }
@@ -1237,6 +1287,331 @@ export function applyDirectorClosePayment70(
         directorCloseNote: note.trim() || 'Đã hoàn tất hồ sơ thanh toán 70%',
       },
     },
+  };
+}
+
+// ============================================================================
+// CONTRACTOR HANDOVER & 24H QUEST DIRECT ASSIGNMENT HELPERS
+// ============================================================================
+
+export function applyUpdateProjectContractors(
+  project: Project,
+  actor: UserAccount,
+  contractors: ProjectContractor[]
+): ProjectWorkflowUpdateResult {
+  if (!canManageProjectContractors(actor, project)) {
+    return {
+      ok: false,
+      error: 'Chỉ Người khởi tạo dự án, GĐDA hoặc Super Admin mới được chỉnh sửa bảng nhà thầu dự kiến.',
+    };
+  }
+  const normalized = contractors.map((c) => ({
+    ...c,
+    name: c.name.trim(),
+    trade: c.trade.trim(),
+    quotedAmount: normalizeNonNegativeVnd(c.quotedAmount),
+    note: c.note.trim(),
+  }));
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      contractors: normalized,
+      estimatedSubcontractorCost: calculateTotalContractorQuotes(normalized),
+      suppliers: normalized.map((c) => c.name).filter(Boolean),
+    },
+  };
+}
+
+export interface SendContractorsResult extends ProjectWorkflowUpdateResult {
+  sentContractors?: ProjectContractor[];
+}
+
+export function applySendContractorsToAccountant(
+  project: Project,
+  actor: UserAccount,
+  contractorIds?: string[],
+  nowIso = new Date().toISOString()
+): SendContractorsResult {
+  if (!canManageProjectContractors(actor, project)) {
+    return {
+      ok: false,
+      error: 'Chỉ Người khởi tạo dự án, GĐDA hoặc Super Admin mới được gửi nhà thầu sang Kế toán.',
+    };
+  }
+  const current = project.contractors ?? [];
+  if (current.length === 0) {
+    return { ok: false, error: 'Chưa có nhà thầu nào trong bảng để gửi Kế toán.' };
+  }
+
+  const targetSet = contractorIds ? new Set(contractorIds) : null;
+  const sentContractors: ProjectContractor[] = [];
+
+  const updated = current.map((c) => {
+    const matchesTarget = targetSet ? targetSet.has(c.id) : c.status === 'Dự kiến';
+    if (!matchesTarget) return c;
+    if (!c.name.trim()) return c;
+    const nextContractor: ProjectContractor = {
+      ...c,
+      status: 'Đã chuyển Kế toán',
+      sentToAccountantAt: nowIso,
+      sentToAccountantBy: actor.name,
+    };
+    sentContractors.push(nextContractor);
+    return nextContractor;
+  });
+
+  if (sentContractors.length === 0) {
+    return {
+      ok: false,
+      error: 'Không có dòng nhà thầu hợp lệ ở trạng thái cần chuyển Kế toán.',
+    };
+  }
+
+  return {
+    ok: true,
+    sentContractors,
+    project: {
+      ...project,
+      contractors: updated,
+      estimatedSubcontractorCost: calculateTotalContractorQuotes(updated),
+      suppliers: updated.map((c) => c.name).filter(Boolean),
+    },
+  };
+}
+
+export function applyAccountantConfirmContractorContract(
+  project: Project,
+  actor: UserAccount,
+  contractorId: string,
+  nowIso = new Date().toISOString()
+): ProjectWorkflowUpdateResult {
+  if (actor.role !== 'ACCOUNTANT') {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán dự án (Accountant) mới được xác nhận Đã lập HĐ & Tạm ứng.',
+    };
+  }
+  const current = project.contractors ?? [];
+  const found = current.find((c) => c.id === contractorId);
+  if (!found) {
+    return { ok: false, error: 'Không tìm thấy nhà thầu cần xác nhận.' };
+  }
+  if (found.status !== 'Đã chuyển Kế toán') {
+    return { ok: false, error: 'Nhà thầu chưa ở trạng thái Đã chuyển Kế toán.' };
+  }
+
+  const updated = current.map((c) =>
+    c.id === contractorId
+      ? {
+          ...c,
+          status: 'Đã lập HĐ & Tạm ứng' as const,
+          contractPreparedAt: nowIso,
+          contractPreparedBy: actor.name,
+        }
+      : c
+  );
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      contractors: updated,
+    },
+  };
+}
+
+export function applyDirectAssignQuestUser(
+  project: Project,
+  actor: UserAccount,
+  role: RoleId,
+  targetUserId: string,
+  nowMs = Date.now()
+): ProjectWorkflowUpdateResult {
+  if (!targetUserId) {
+    return { ok: false, error: 'Vui lòng chọn nhân sự để chỉ định.' };
+  }
+  const slot = project.questSlots.find((s) => s.role === role);
+  if (!slot) {
+    return { ok: false, error: 'Không tìm thấy vị trí chuyên môn trên Bảng nhận nhiệm vụ.' };
+  }
+  if (!canDirectAssignQuestAfter24h(actor, project, slot, nowMs)) {
+    return {
+      ok: false,
+      error:
+        'Nút Gán chỉ định trực tiếp chỉ mở khóa cho GĐDA hoặc PM sau 24 giờ kể từ khi phát thông báo nhiệm vụ.',
+    };
+  }
+
+  const updatedSlots = project.questSlots.map((s) => {
+    if (s.role !== role) return s;
+    if (s.claimedUserIds.includes(targetUserId)) return s;
+    return {
+      ...s,
+      requiredCount: Math.max(s.requiredCount, s.claimedUserIds.length + 1),
+      claimedUserIds: [...s.claimedUserIds, targetUserId],
+    };
+  });
+
+  const nextTeam = Array.from(new Set([...project.teamMemberIds, targetUserId]));
+  const nextLeadPm = role === 'PM' && !project.leadPmId ? targetUserId : project.leadPmId;
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      questSlots: updatedSlots,
+      teamMemberIds: nextTeam,
+      leadPmId: nextLeadPm,
+    },
+  };
+}
+
+export function applyClaimQuestSlotUser(
+  project: Project,
+  user: UserAccount,
+  role: RoleId
+): ProjectWorkflowUpdateResult {
+  const slot = project.questSlots.find((s) => s.role === role);
+  if (!slot) {
+    return { ok: false, error: 'Không tìm thấy vị trí chuyên môn trên Bảng nhận nhiệm vụ.' };
+  }
+  if (user.role !== role) {
+    return { ok: false, error: 'Vai trò tài khoản không khớp với vị trí đang tuyển.' };
+  }
+  if (slot.claimedUserIds.includes(user.id)) {
+    return { ok: false, error: 'Bạn đã chấp nhận nhiệm vụ này trước đó.' };
+  }
+
+  const invited = slot.invitedUserIds ?? [];
+  if (invited.length > 0 && !invited.includes(user.id)) {
+    return {
+      ok: false,
+      error: 'Vị trí này chỉ dành cho nhân sự đã được chỉ định trong danh sách mời.',
+    };
+  }
+  if (invited.length === 0 && slot.claimedUserIds.length >= slot.requiredCount) {
+    return { ok: false, error: 'Vị trí chuyên môn này đã đủ nhân sự nhận việc.' };
+  }
+
+  const updatedSlots = project.questSlots.map((s) => {
+    if (s.role !== role) return s;
+    return {
+      ...s,
+      claimedUserIds: [...s.claimedUserIds, user.id],
+    };
+  });
+
+  const nextTeam = Array.from(new Set([...project.teamMemberIds, user.id]));
+  const nextLeadPm = role === 'PM' && !project.leadPmId ? user.id : project.leadPmId;
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      questSlots: updatedSlots,
+      teamMemberIds: nextTeam,
+      leadPmId: nextLeadPm,
+    },
+  };
+}
+
+export function areAllQuestSlotsFilled(project: Project): boolean {
+  if (project.questSlots.length === 0) return true;
+  return project.questSlots.every((slot) => {
+    const targetCount = Math.max(slot.requiredCount, (slot.invitedUserIds ?? []).length, 1);
+    return slot.claimedUserIds.length >= targetCount;
+  });
+}
+
+export function buildQuestInvitationNotifications(
+  project: Project,
+  nowIso = new Date().toISOString()
+): AppNotification[] {
+  const notifications: AppNotification[] = [];
+
+  if (project.directorId && !project.isDirectPM) {
+    notifications.push({
+      id: `n-gdda-${project.id}-${Date.now()}`,
+      title: `Nhiệm vụ Giám đốc dự án — ${project.code}`,
+      message: `Bạn được chỉ định phụ trách dự án "${project.name}" (${project.client}). Vui lòng điều phối team nhận việc trong vòng 24 giờ.`,
+      type: 'info',
+      targetRoles: ['PROJECT_DIRECTOR'],
+      targetUserIds: [project.directorId],
+      projectId: project.id,
+      createdAt: nowIso,
+      read: false,
+    });
+  }
+
+  const invitedUserIds = Array.from(
+    new Set(
+      project.questSlots.flatMap((slot) => slot.invitedUserIds ?? [])
+    )
+  );
+
+  if (invitedUserIds.length > 0) {
+    notifications.push({
+      id: `n-quest24-${project.id}-${Date.now()}-team`,
+      title: `Thông báo nhận nhiệm vụ dự án (Hạn 24h) — ${project.code}`,
+      message: `Bạn được đề xuất tham gia dự án "${project.name}". Vui lòng mở Bảng nhận nhiệm vụ và bấm Chấp nhận trong vòng 24 giờ.`,
+      type: 'warning',
+      targetRoles: [
+        'PM',
+        'SITE_SUPERVISOR',
+        'QS',
+        'PURCHASING',
+        'ACCOUNTANT',
+        'ADMIN',
+        'DESIGN_MARKETING',
+      ],
+      targetUserIds: invitedUserIds,
+      projectId: project.id,
+      createdAt: nowIso,
+      read: false,
+    });
+  } else if (project.stage === 'OPEN_QUEST_BOARD' && project.questSlots.length > 0) {
+    const targetRoles = Array.from(new Set(project.questSlots.map((s) => s.role)));
+    notifications.push({
+      id: `n-quest24-${project.id}-${Date.now()}-open`,
+      title: `Bảng nhận nhiệm vụ mới (24h) — ${project.code}`,
+      message: `Dự án "${project.name}" đã mở vị trí chuyên môn trên Bảng nhận nhiệm vụ trong 24 giờ.`,
+      type: 'info',
+      targetRoles,
+      projectId: project.id,
+      createdAt: nowIso,
+      read: false,
+    });
+  }
+
+  return notifications;
+}
+
+export function buildContractorAccountantNotification(
+  project: Project,
+  actor: UserAccount,
+  sentContractors: ProjectContractor[],
+  nowIso = new Date().toISOString()
+): AppNotification {
+  const details = sentContractors
+    .map(
+      (c) =>
+        `${c.name} (${c.trade || 'Thi công'} — ${new Intl.NumberFormat('vi-VN').format(
+          Math.round(c.quotedAmount)
+        )} ₫)`
+    )
+    .join('; ');
+
+  return {
+    id: `n-contractor-kt-${project.id}-${Date.now()}`,
+    title: `Chuyển Kế toán làm HĐ & Tạm ứng nhà thầu — ${project.code}`,
+    message: `${actor.name} chuyển ${sentContractors.length} nhà thầu dự án "${project.name}": ${details}.`,
+    type: 'warning',
+    targetRoles: ['ACCOUNTANT'],
+    projectId: project.id,
+    createdAt: nowIso,
+    read: false,
   };
 }
 

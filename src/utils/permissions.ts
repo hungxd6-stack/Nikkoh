@@ -1,4 +1,10 @@
-import { Project, ProjectTabStatus, RoleId, UserAccount } from '../types/nikkoh';
+import {
+  Project,
+  ProjectTabStatus,
+  QuestRoleSlot,
+  RoleId,
+  UserAccount,
+} from '../types/nikkoh';
 
 export function getProjectTabStatus(project: Project): ProjectTabStatus {
   if (project.stage === 'COMPLETED' || project.handoverAccepted) {
@@ -15,7 +21,7 @@ export function getProjectTabStatus(project: Project): ProjectTabStatus {
  * - Giám đốc công ty: Xem toàn bộ cả 3 tab.
  * - GĐDA: Tab 1 xem dự án chờ nhận (48h) hoặc dự án do mình tạo / phụ trách; Tab 2 & Tab 3 chỉ xem dự án mình phụ trách.
  * - Các vai trò còn lại:
- *   - Tab 1: Chỉ thấy dự án đang mở tuyển đúng vị trí chuyên môn của mình (OPEN_QUEST_BOARD có slot role của user).
+ *   - Tab 1: Thấy dự án đang mở tuyển có tên mình trong danh sách mời (`invitedUserIds`) hoặc đúng vị trí chuyên môn đang mở trống.
  *   - Tab 2: Chỉ thấy dự án có tên mình trong danh sách team (teamMemberIds hoặc leadPmId).
  *   - Tab 3: Chỉ thấy dự án có tên mình trong team (Riêng Kế toán được mở quyền xem toàn bộ Tab 3 để quyết toán/thuế).
  */
@@ -45,9 +51,12 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
       project.leadPmId === user.id || project.teamMemberIds.includes(user.id);
     if (isAlreadyInTeam) return true;
 
-    return project.questSlots.some(
-      (slot) => slot.role === user.role && slot.claimedUserIds.length < slot.requiredCount
-    );
+    return project.questSlots.some((slot) => {
+      if (slot.invitedUserIds && slot.invitedUserIds.length > 0) {
+        return slot.invitedUserIds.includes(user.id);
+      }
+      return slot.role === user.role && slot.claimedUserIds.length < slot.requiredCount;
+    });
   }
 
   if (tab === 'COMPLETED' && user.role === 'ACCOUNTANT') {
@@ -118,6 +127,20 @@ export function canManageProjectTeam(user: UserAccount, project: Project): boole
 
 export function canEditProjectInfoAndBudget(user: UserAccount, project: Project): boolean {
   if (user.role === 'SUPER_ADMIN') return true;
+  if (project.createdById === user.id) return true;
+  if (user.role === 'PROJECT_DIRECTOR' && project.directorId === user.id) {
+    return true;
+  }
+  return false;
+}
+
+export function canDeleteProject(user: UserAccount, project: Project): boolean {
+  return user.role === 'SUPER_ADMIN' || project.createdById === user.id;
+}
+
+export function canManageProjectContractors(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (project.createdById === user.id) return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
     (project.directorId === user.id || project.createdById === user.id)
@@ -126,3 +149,40 @@ export function canEditProjectInfoAndBudget(user: UserAccount, project: Project)
   }
   return false;
 }
+
+export function isQuestSlot24hExpired(slot: QuestRoleSlot, nowMs: number = Date.now()): boolean {
+  if (!slot.openedAt) return false;
+  const deadlineMs = new Date(slot.openedAt).getTime() + 24 * 3600 * 1000;
+  return Number.isFinite(deadlineMs) && nowMs >= deadlineMs;
+}
+
+export function canUserDirectAssignQuestSlot(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  if (
+    user.role === 'PM' &&
+    (project.leadPmId === user.id || project.teamMemberIds.includes(user.id))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function canDirectAssignQuestAfter24h(
+  user: UserAccount,
+  project: Project,
+  slot: QuestRoleSlot,
+  nowMs: number = Date.now()
+): boolean {
+  if (!canUserDirectAssignQuestSlot(user, project)) return false;
+  if (isQuestSlot24hExpired(slot, nowMs)) return true;
+  // Legacy open slots (no pre-invited users) still allow Super Admin quick override
+  const hasInvited = Boolean(slot.invitedUserIds && slot.invitedUserIds.length > 0);
+  return !hasInvited && user.role === 'SUPER_ADMIN';
+}
+

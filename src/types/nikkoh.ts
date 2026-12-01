@@ -213,8 +213,29 @@ export interface QuestRoleSlot {
   role: RoleId;
   requiredCount: number;
   claimedUserIds: string[];
+  invitedUserIds?: string[];
   openedAt: string;
 }
+
+export type ContractorHandoverStatus =
+  | 'Dự kiến'
+  | 'Đã chuyển Kế toán'
+  | 'Đã lập HĐ & Tạm ứng';
+
+export interface ProjectContractor {
+  id: string;
+  name: string;
+  trade: string;
+  quotedAmount: number;
+  note: string;
+  status: ContractorHandoverStatus;
+  sentToAccountantAt?: string;
+  sentToAccountantBy?: string;
+  contractPreparedAt?: string;
+  contractPreparedBy?: string;
+}
+
+export type ProjectBudgetMode = 'PROFIT_TARGET' | 'ITEMIZED';
 
 export interface PenaltyAdjustmentHistoryItem {
   id: string;
@@ -284,6 +305,8 @@ export interface Project {
   diplomaticCost: number;
   expectedProfitMargin: number;
   bonusPoolRate: number;
+  budgetMode?: ProjectBudgetMode;
+  contractors?: ProjectContractor[];
 
   // Direct PM routing (khong_can_gdda)
   isDirectPM: boolean;
@@ -331,6 +354,8 @@ export interface ProjectInfoBudgetUpdate {
   expectedProfitMargin: number;
   bonusPoolRate: number;
   suppliers: string[];
+  budgetMode?: ProjectBudgetMode;
+  contractors?: ProjectContractor[];
 }
 
 export interface AppNotification {
@@ -343,6 +368,10 @@ export interface AppNotification {
   projectId?: string;
   createdAt: string;
   read: boolean;
+  emailStatus?: 'SENT' | 'FALLBACK' | 'FAILED';
+  emailRecipients?: string[];
+  emailSentAt?: string;
+  emailNote?: string;
 }
 
 export type WarehouseCategory =

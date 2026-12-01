@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  ArrowDownRight,
   CheckCircle2,
   Download,
   FileText,
@@ -16,22 +17,26 @@ import {
   ExpenseCategory,
   ExpenseItem,
   Project,
+  ProjectContractor,
   UserAccount,
 } from '../../types/nikkoh';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   calculateExpenseAfterTax,
-  evaluateBudgetAlerts,
   getEffectiveContractValue,
-  isExpenseApproved,
 } from '../../utils/calculations';
 import {
   canEditContractVariations,
   canEditExpenseAmounts,
   canEditTaxRates,
+  canManageProjectContractors,
   canViewSensitiveFinancials,
 } from '../../utils/permissions';
+import { evaluateExpensesTabAlerts } from '../../utils/tabAlerts';
+import { scrollToVisibleElement } from '../../utils/scrollAlertTarget';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { Payment70AlertCard } from '../Payment70AlertCard';
+import { ProjectContractorsTable } from '../ProjectContractorsTable';
 
 interface ExpenseMutationResult {
   ok: boolean;
@@ -41,6 +46,8 @@ interface ExpenseMutationResult {
 interface ProjectExpensesTabProps {
   project: Project;
   currentUser: UserAccount;
+  focusTarget?: string | null;
+  onConsumeFocusTarget?: () => void;
   onAddExpense: (
     projectId: string,
     item: ExpenseItem
@@ -63,6 +70,26 @@ interface ProjectExpensesTabProps {
     projectId: string,
     variation: ContractVariation
   ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onAccountantConfirmPayment70?: (
+    projectId: string,
+    note?: string
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult;
+  onDirectorClosePayment70?: (
+    projectId: string,
+    note?: string
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult;
+  onUpdateContractors?: (
+    projectId: string,
+    contractors: ProjectContractor[]
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onSendContractorsToAccountant?: (
+    projectId: string,
+    contractorIds?: string[]
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
+  onAccountantConfirmContractor?: (
+    projectId: string,
+    contractorId: string
+  ) => Promise<ExpenseMutationResult> | ExpenseMutationResult | void;
 }
 
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -78,11 +105,18 @@ const EXPENSE_CATEGORIES: ExpenseCategory[] = [
 export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   project,
   currentUser,
+  focusTarget,
+  onConsumeFocusTarget,
   onAddExpense,
   onApproveExpense,
   onRejectExpense,
   onUpdateTaxRates,
   onAddVariation,
+  onAccountantConfirmPayment70,
+  onDirectorClosePayment70,
+  onUpdateContractors,
+  onSendContractorsToAccountant,
+  onAccountantConfirmContractor,
 }) => {
   const canDirectApproveExpense = canEditExpenseAmounts(currentUser, project);
   const canProposeExpense =
@@ -95,9 +129,54 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const canEditTax = canEditTaxRates(currentUser);
   const canEditVariations = canEditContractVariations(currentUser);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
+  const canManageContractors = canManageProjectContractors(currentUser, project);
 
-  const budgetAlerts = evaluateBudgetAlerts(project);
+  const expensesTabAlerts = evaluateExpensesTabAlerts(project);
+  const {
+    budgetAlerts,
+    pendingExpenses,
+    overBudgetExpenses,
+    firstPendingExpenseId,
+    firstOverBudgetExpenseId,
+  } = expensesTabAlerts;
+  const overBudgetExpenseIdSet = new Set(overBudgetExpenses.map((e) => e.id));
   const effectiveContract = getEffectiveContractValue(project);
+
+  const [highlightedExpenseId, setHighlightedExpenseId] = useState<string | null>(null);
+  const [highlightPayment70, setHighlightPayment70] = useState(false);
+
+  const focusExpenseRow = (expenseId: string | null) => {
+    if (!expenseId) {
+      scrollToVisibleElement(['expenses-table-section']);
+      return;
+    }
+    setHighlightedExpenseId(expenseId);
+    requestAnimationFrame(() => {
+      scrollToVisibleElement([`exp-row-${expenseId}`, `exp-mobile-${expenseId}`]);
+    });
+  };
+
+  useEffect(() => {
+    if (!highlightedExpenseId) return;
+    const t = setTimeout(() => setHighlightedExpenseId(null), 2800);
+    return () => clearTimeout(t);
+  }, [highlightedExpenseId]);
+
+  useEffect(() => {
+    if (!highlightPayment70) return;
+    const t = setTimeout(() => setHighlightPayment70(false), 2800);
+    return () => clearTimeout(t);
+  }, [highlightPayment70]);
+
+  useEffect(() => {
+    if (focusTarget === 'payment70') {
+      setHighlightPayment70(true);
+      requestAnimationFrame(() => {
+        scrollToVisibleElement(['payment70-alert-section']);
+      });
+      onConsumeFocusTarget?.();
+    }
+  }, [focusTarget, onConsumeFocusTarget]);
 
   // Add Expense form state
   const [showExpenseForm, setShowExpenseForm] = useState(false);
@@ -259,42 +338,110 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         </div>
       )}
 
+      {/* 70% Payment Milestone Alert & Two-Step Closure Workflow */}
+      <div
+        id="payment70-alert-section"
+        className={`rounded-xl transition-all duration-300 ${
+          highlightPayment70 ? 'ring-2 ring-amber-500' : ''
+        }`}
+      >
+        <Payment70AlertCard
+          project={project}
+          currentUser={currentUser}
+          showClosedHistory={true}
+          onAccountantConfirmPayment70={onAccountantConfirmPayment70}
+          onDirectorClosePayment70={onDirectorClosePayment70}
+        />
+      </div>
+
       {/* 67% - 70% Advance Warning Banner */}
       {budgetAlerts.shouldTriggerAdvanceRequest && (
-        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-          <div className="text-xs text-amber-950 space-y-1">
-            <p className="font-bold text-sm">
-              Cảnh báo chạm mốc {budgetAlerts.utilizationPercent}% dự toán ban đầu (Ngưỡng 67% – 70%)
-            </p>
-            <p>
-              Tổng chi phí thực tế sau thuế đã đạt{' '}
-              <span className="font-mono-tabular font-bold">{formatVND(budgetAlerts.actualTotal)}</span>{' '}
-              trên tổng dự toán{' '}
-              <span className="font-mono-tabular font-bold">{formatVND(budgetAlerts.initialBudget)}</span>.
-              Kế toán và {project.isDirectPM ? 'PM phụ trách' : 'GĐDA'} cần lập ngay{' '}
-              <strong>Hồ sơ đề nghị tạm ứng lần 2 với Chủ đầu tư</strong>.
-            </p>
+        <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-300 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-950 space-y-1">
+              <p className="font-bold text-sm">
+                Cảnh báo chạm mốc{' '}
+                <span className="font-mono-tabular">{budgetAlerts.utilizationPercent}%</span> dự toán dự kiến (Ngưỡng ≥ 67%)
+              </p>
+              <p>
+                Tổng chi phí thực tế sau thuế đã đạt{' '}
+                <span className="font-mono-tabular font-bold">{formatVND(budgetAlerts.actualTotal)}</span>{' '}
+                trên tổng dự toán{' '}
+                <span className="font-mono-tabular font-bold">{formatVND(budgetAlerts.initialBudget)}</span>.
+                Kế toán và {project.isDirectPM ? 'PM phụ trách' : 'GĐDA'} cần lập ngay{' '}
+                <strong>Hồ sơ đề nghị tạm ứng lần 2 với Chủ đầu tư</strong>.
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => focusExpenseRow(firstOverBudgetExpenseId ?? project.expenses[0]?.id ?? null)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Đi tới xử lý</span>
+            <ArrowDownRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
-      {/* Over Budget Alert */}
+      {/* Over Budget Alert (>= 100%) */}
       {(budgetAlerts.isOverTotalBudget || budgetAlerts.overBudgetCategories.length > 0) && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-300 flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-          <div className="text-xs text-red-900">
-            <p className="font-bold text-sm">Báo động vượt dự toán ban đầu</p>
-            <p className="mt-0.5">
-              Các hạng mục đang vượt mức dự toán:{' '}
-              <strong>
-                {budgetAlerts.overBudgetCategories.length > 0
-                  ? budgetAlerts.overBudgetCategories.join(', ')
-                  : 'Tổng chi phí vượt ngân sách'}
-              </strong>
-              . Các dòng liên quan đã được tô đỏ để kiểm soát.
-            </p>
+        <div className="p-4 rounded-xl bg-red-50/85 border border-red-300 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <div className="text-xs text-red-900">
+              <p className="font-bold text-sm">
+                Báo động vượt 100% dự toán ({budgetAlerts.utilizationPercent}%)
+              </p>
+              <p className="mt-0.5">
+                Các hạng mục đang vượt mức dự toán:{' '}
+                <strong>
+                  {budgetAlerts.overBudgetCategories.length > 0
+                    ? budgetAlerts.overBudgetCategories.join(', ')
+                    : 'Tổng chi phí vượt ngân sách'}
+                </strong>
+                . Các dòng liên quan đã được tô đỏ để kiểm soát.
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => focusExpenseRow(firstOverBudgetExpenseId)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Đi tới xử lý</span>
+            <ArrowDownRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Pending Expense Approval Alert */}
+      {pendingExpenses.length > 0 && (
+        <div className="p-4 rounded-xl bg-amber-50/75 border border-amber-300 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs text-amber-950">
+              <p className="font-bold text-sm">
+                Có <span className="font-mono-tabular">{pendingExpenses.length}</span> khoản chi phí đang &quot;Chờ duyệt&quot;
+              </p>
+              <p className="mt-0.5">
+                Tổng giá trị đề xuất:{' '}
+                <strong className="font-mono-tabular">
+                  {formatVND(pendingExpenses.reduce((s, e) => s + calculateExpenseAfterTax(e), 0))}
+                </strong>
+                . Các dòng chờ duyệt đã được tô vàng trong bảng kê bên dưới.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => focusExpenseRow(firstPendingExpenseId)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Đi tới xử lý</span>
+            <ArrowDownRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -311,12 +458,20 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Tổng dự toán chi phí ban đầu</p>
+          <p className="text-xs text-slate-500">
+            {project.budgetMode === 'PROFIT_TARGET'
+              ? 'Dự toán chi phí dự kiến phải chi'
+              : 'Tổng dự toán chi phí ban đầu'}
+          </p>
           <p className="text-lg font-bold text-slate-900 font-mono-tabular mt-1">
             {formatVND(budgetAlerts.initialBudget)}
           </p>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            {canSeeSensitive
+            {project.budgetMode === 'PROFIT_TARGET'
+              ? canSeeSensitive
+                ? `HĐ × (1 − ${project.expectedProfitMargin}% LN) · Thầu phụ: ${formatVND(project.estimatedSubcontractorCost)}`
+                : `Mốc kiểm soát giải ngân · Thầu phụ: ${formatVND(project.estimatedSubcontractorCost)}`
+              : canSeeSensitive
               ? `Gồm ngoại giao: ${formatVND(project.diplomaticCost)}`
               : 'Chi phí ngoại giao đã ẩn bảo mật'}
           </p>
@@ -350,6 +505,17 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Expected Contractors Table & Accountant Handover */}
+      <ProjectContractorsTable
+        contractors={project.contractors ?? []}
+        currentUser={currentUser}
+        mode="live"
+        canEdit={canManageContractors}
+        onSaveContractorsLive={(next) => onUpdateContractors?.(project.id, next)}
+        onSendToAccountant={(ids) => onSendContractorsToAccountant?.(project.id, ids)}
+        onAccountantConfirm={(cid) => onAccountantConfirmContractor?.(project.id, cid)}
+      />
 
       {/* Contract Variations Section (Super Admin creates, Accountant receives notice) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -395,7 +561,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               </label>
               <input
                 type="number"
-                step={1000000}
+                step={1}
                 value={varAmount}
                 onChange={(e) => setVarAmount(Number(e.target.value))}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg font-mono-tabular"
@@ -440,7 +606,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       </div>
 
       {/* Main Expenses & Tax Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div id="expenses-table-section" className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
@@ -608,15 +774,27 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             project.expenses.map((item) => {
               const isDiplomaticMasked =
                 item.category === 'Chi phí ngoại giao' && !canSeeSensitive;
-              const isOverBudgetCat =
-                isExpenseApproved(item) && budgetAlerts.overBudgetCategories.includes(item.category);
+              const isOverBudgetCat = overBudgetExpenseIdSet.has(item.id);
               const afterTax = calculateExpenseAfterTax(item);
               const statusLabel = item.approvalStatus ?? 'Đã duyệt';
+              const isPending = statusLabel === 'Chờ duyệt';
+              const isHighlighted = highlightedExpenseId === item.id;
 
               return (
                 <div
                   key={item.id}
-                  className={`p-4 space-y-2.5 ${isOverBudgetCat ? 'bg-red-50/80' : ''}`}
+                  id={`exp-mobile-${item.id}`}
+                  className={`p-4 space-y-2.5 transition-all duration-300 ${
+                    isHighlighted
+                      ? isOverBudgetCat
+                        ? 'bg-red-100/80 ring-2 ring-inset ring-red-500'
+                        : 'bg-amber-100/80 ring-2 ring-inset ring-amber-500'
+                      : isOverBudgetCat
+                      ? 'bg-red-50/80'
+                      : isPending
+                      ? 'bg-amber-50/75 ring-1 ring-inset ring-amber-300'
+                      : ''
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -767,16 +945,26 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 project.expenses.map((item) => {
                   const isDiplomaticMasked =
                     item.category === 'Chi phí ngoại giao' && !canSeeSensitive;
-                  const isOverBudgetCat =
-                    isExpenseApproved(item) && budgetAlerts.overBudgetCategories.includes(item.category);
+                  const isOverBudgetCat = overBudgetExpenseIdSet.has(item.id);
                   const afterTax = calculateExpenseAfterTax(item);
                   const statusLabel = item.approvalStatus ?? 'Đã duyệt';
+                  const isPending = statusLabel === 'Chờ duyệt';
+                  const isHighlighted = highlightedExpenseId === item.id;
 
                   return (
                     <tr
                       key={item.id}
-                      className={`transition-colors ${
-                        isOverBudgetCat ? 'bg-red-50/80 hover:bg-red-100/70' : 'hover:bg-slate-50'
+                      id={`exp-row-${item.id}`}
+                      className={`transition-all duration-300 ${
+                        isHighlighted
+                          ? isOverBudgetCat
+                            ? 'bg-red-100/85 ring-2 ring-inset ring-red-500'
+                            : 'bg-amber-100/85 ring-2 ring-inset ring-amber-500'
+                          : isOverBudgetCat
+                          ? 'bg-red-50/80 hover:bg-red-100/70'
+                          : isPending
+                          ? 'bg-amber-50/75 hover:bg-amber-100/70'
+                          : 'hover:bg-slate-50'
                       }`}
                     >
                       <td className="py-3 px-4">

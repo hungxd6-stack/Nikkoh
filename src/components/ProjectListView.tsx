@@ -3,11 +3,20 @@ import {
   CheckCircle2,
   Clock,
   FolderPlus,
+  Lock,
+  Pencil,
   Search,
+  Trash2,
   UserCheck,
   XCircle,
 } from 'lucide-react';
-import { Project, ProjectTabStatus, RoleId, UserAccount } from '../types/nikkoh';
+import {
+  Project,
+  ProjectInfoBudgetUpdate,
+  ProjectTabStatus,
+  RoleId,
+  UserAccount,
+} from '../types/nikkoh';
 import {
   formatCountdown,
   formatDateVN,
@@ -16,12 +25,18 @@ import {
 } from '../utils/formatters';
 import {
   canCreateProject,
+  canDeleteProject,
+  canDirectAssignQuestAfter24h,
+  canEditProjectInfoAndBudget,
   canManageProjectTeam,
+  canUserDirectAssignQuestSlot,
   canViewProject,
   canViewSensitiveFinancials,
   getProjectTabStatus,
 } from '../utils/permissions';
-import { evaluateScheduleVariance } from '../utils/calculations';
+import { evaluateScheduleVariance, getInitialBudgetTotal } from '../utils/calculations';
+import { ProjectEditModal } from './ProjectEditModal';
+import { ProjectDeleteConfirmModal } from './ProjectDeleteConfirmModal';
 
 interface ProjectListViewProps {
   currentUser: UserAccount;
@@ -30,6 +45,13 @@ interface ProjectListViewProps {
   initialTab?: ProjectTabStatus;
   onOpenProject: (projectId: string) => void;
   onOpenCreateModal: () => void;
+  onUpdateProjectInfo: (
+    projectId: string,
+    updates: ProjectInfoBudgetUpdate
+  ) => { ok: boolean; error?: string } | void;
+  onDeleteProject: (
+    projectId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onApproveProjectByDirector: (projectId: string) => void;
   onClaimProjectAsGdda: (projectId: string) => void;
   onRejectProjectAsGdda: (projectId: string) => void;
@@ -49,6 +71,8 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   initialTab = 'ACTIVE',
   onOpenProject,
   onOpenCreateModal,
+  onUpdateProjectInfo,
+  onDeleteProject,
   onApproveProjectByDirector,
   onClaimProjectAsGdda,
   onRejectProjectAsGdda,
@@ -64,6 +88,8 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [gddaSelectMap, setGddaSelectMap] = useState<Record<string, string>>({});
   const [slotSelectMap, setSlotSelectMap] = useState<Record<string, string>>({});
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -110,6 +136,39 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
         });
 
   const activeGddas = users.filter((u) => u.role === 'PROJECT_DIRECTOR' && u.status === 'ACTIVE');
+
+  const renderProjectOwnerActions = (p: Project) => {
+    const canEdit = canEditProjectInfoAndBudget(currentUser, p);
+    const canDelete = canDeleteProject(currentUser, p);
+    if (!canEdit && !canDelete) return null;
+
+    return (
+      <div className="flex items-center gap-1.5">
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => setEditingProject(p)}
+            aria-label={`Chỉnh sửa dự án ${p.name}`}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Pencil className="w-3.5 h-3.5 text-amber-600" />
+            <span>Sửa</span>
+          </button>
+        )}
+        {canDelete && (
+          <button
+            type="button"
+            onClick={() => setDeletingProject(p)}
+            aria-label={`Xóa vĩnh viễn dự án ${p.name}`}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Xóa</span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -202,6 +261,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               const countdown48 = formatCountdown(p.directorClaimDeadline, nowMs);
               const canSeeSensitive = canViewSensitiveFinancials(currentUser, p);
               const canManage = canManageProjectTeam(currentUser, p);
+              const canDirectAssignRole = canUserDirectAssignQuestSlot(currentUser, p);
+              const gddaUser = users.find((u) => u.id === p.directorId);
+              const expectedBudget = getInitialBudgetTotal(p);
 
               return (
                 <div
@@ -216,27 +278,38 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         <span>{p.client}</span>
                         <span>·</span>
                         <span>{p.location}</span>
-                        {p.isDirectPM && (
+                        {p.isDirectPM ? (
                           <>
                             <span>·</span>
                             <span className="font-semibold text-amber-700">
                               Giao thẳng PM (Không GĐDA)
                             </span>
                           </>
-                        )}
+                        ) : gddaUser ? (
+                          <>
+                            <span>·</span>
+                            <span className="font-semibold text-slate-700">
+                              GĐDA: {gddaUser.name}
+                            </span>
+                          </>
+                        ) : null}
                       </div>
                       <h3 className="text-lg font-bold text-slate-900 mt-1">{p.name}</h3>
                     </div>
 
-                    <div className="text-right">
-                      <p className="text-base font-bold font-mono-tabular text-slate-900">
-                        {formatVND(p.contractValue)}
-                      </p>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {canSeeSensitive
-                          ? `Lợi nhuận dự kiến: ${p.expectedProfitMargin}% · Quỹ thưởng: ${p.bonusPoolRate}%`
-                          : `Quỹ thưởng team: ${p.bonusPoolRate}%`}
-                      </p>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <div className="text-right">
+                        <p className="text-base font-bold font-mono-tabular text-slate-900">
+                          {formatVND(p.contractValue)}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
+                          Dự toán CP: {formatVND(expectedBudget)} ·{' '}
+                          {canSeeSensitive
+                            ? `LN: ${p.expectedProfitMargin}% · Quỹ thưởng: ${p.bonusPoolRate}%`
+                            : `Quỹ thưởng: ${p.bonusPoolRate}%`}
+                        </p>
+                      </div>
+                      {renderProjectOwnerActions(p)}
                     </div>
                   </div>
 
@@ -244,9 +317,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                   {p.stage === 'WAITING_DIRECTOR_APPROVAL' && (
                     <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
                       <div className="text-xs text-amber-900">
-                        <p className="font-bold">Trạng thái: Chờ Giám đốc phê duyệt</p>
+                        <p className="font-bold">Trạng thái: Chờ Giám đốc công ty phê duyệt</p>
                         <p className="mt-0.5">
-                          Dự án do GĐDA khởi tạo. Sau khi Giám đốc duyệt, các vị trí nhân sự sẽ được mở lên Bảng nhận nhiệm vụ (24h).
+                          Dự án do GĐDA khởi tạo. Sau khi Giám đốc công ty bấm Phê duyệt, thông báo nhiệm vụ (hạn 24h) mới được đẩy tới đội ngũ đã chọn.
                         </p>
                       </div>
                       {currentUser.role === 'SUPER_ADMIN' && (
@@ -256,7 +329,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>Duyệt dự án &amp; Mở Quest Board</span>
+                          <span>Phê duyệt &amp; Phát thông báo 24h</span>
                         </button>
                       )}
                     </div>
@@ -339,40 +412,84 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     <div className="space-y-3 pt-2 border-t border-slate-100">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-slate-900">
-                          Bảng nhận nhiệm vụ (Giới hạn 24 giờ · Ai nhận trước được trước)
+                          Bảng nhận nhiệm vụ (Thời hạn chấp nhận 24 giờ · Quá 24h GĐDA/PM được Gán chỉ định trực tiếp)
                         </p>
-                        {canManage && (
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => onStartExecution(p.id)}
-                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            onClick={() => onOpenProject(p.id)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                           >
-                            Chốt Team &amp; Chuyển sang Đang thực hiện
+                            Mở hồ sơ &amp; Nhà thầu
                           </button>
-                        )}
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => onStartExecution(p.id)}
+                              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Chốt Team &amp; Chuyển sang Đang thực hiện
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                         {p.questSlots.map((slot) => {
-                          const cd24 = formatCountdown(slot.openedAt ? new Date(new Date(slot.openedAt).getTime() + 24 * 3600 * 1000).toISOString() : undefined, nowMs);
-                          const filled = slot.claimedUserIds.length >= slot.requiredCount;
+                          const cd24 = formatCountdown(
+                            slot.openedAt
+                              ? new Date(
+                                  new Date(slot.openedAt).getTime() + 24 * 3600 * 1000
+                                ).toISOString()
+                              : undefined,
+                            nowMs
+                          );
+                          const invitedIds = slot.invitedUserIds ?? [];
+                          const targetCount = Math.max(
+                            slot.requiredCount,
+                            invitedIds.length,
+                            1
+                          );
+                          const filled = slot.claimedUserIds.length >= targetCount;
                           const claimedNames = slot.claimedUserIds
                             .map((uid) => users.find((u) => u.id === uid)?.name)
                             .filter(Boolean)
                             .join(', ');
+                          const pendingInvitedNames = invitedIds
+                            .filter((uid) => !slot.claimedUserIds.includes(uid))
+                            .map((uid) => users.find((u) => u.id === uid)?.name)
+                            .filter(Boolean)
+                            .join(', ');
+
                           const isMyRoleSlot = currentUser.role === slot.role;
+                          const isInvitedMe =
+                            invitedIds.length === 0 || invitedIds.includes(currentUser.id);
                           const alreadyClaimedByMe = slot.claimedUserIds.includes(currentUser.id);
+
                           const candidatesForRole = users.filter(
-                            (u) => u.role === slot.role && u.status === 'ACTIVE'
+                            (u) =>
+                              u.role === slot.role &&
+                              u.status === 'ACTIVE' &&
+                              !slot.claimedUserIds.includes(u.id)
                           );
                           const slotKey = `${p.id}-${slot.role}`;
+                          const unlockedDirectAssign = canDirectAssignQuestAfter24h(
+                            currentUser,
+                            p,
+                            slot,
+                            nowMs
+                          );
+                          const defaultDirectCandidate =
+                            invitedIds.find((uid) => !slot.claimedUserIds.includes(uid)) ??
+                            candidatesForRole[0]?.id ??
+                            '';
 
                           return (
                             <div
                               key={slot.role}
                               className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 flex flex-col justify-between gap-2.5 text-xs"
                             >
-                              <div>
+                              <div className="space-y-1">
                                 <div className="flex items-center justify-between gap-2">
                                   <span className="font-bold text-slate-900">
                                     {getRoleLabel(slot.role)}
@@ -386,61 +503,87 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                         : 'text-amber-700'
                                     }`}
                                   >
-                                    {filled ? 'Đã đủ' : cd24.label}
+                                    {filled
+                                      ? `Đã đủ (${slot.claimedUserIds.length}/${targetCount})`
+                                      : cd24.label}
                                   </span>
                                 </div>
-                                <p className="text-slate-500 mt-1">
-                                  {filled
-                                    ? `Đã nhận: ${claimedNames}`
-                                    : 'Đang mở vị trí chuyên môn'}
-                                </p>
+
+                                {claimedNames && (
+                                  <p className="text-emerald-700 font-medium">
+                                    Đã chấp nhận: {claimedNames}
+                                  </p>
+                                )}
+                                {!filled && pendingInvitedNames && (
+                                  <p className="text-slate-600">
+                                    Chờ xác nhận (24h): {pendingInvitedNames}
+                                  </p>
+                                )}
+                                {!filled && !pendingInvitedNames && !claimedNames && (
+                                  <p className="text-slate-500">Đang mở vị trí chuyên môn</p>
+                                )}
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2">
-                                {!filled && isMyRoleSlot && !alreadyClaimedByMe && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onClaimQuestSlot(p.id, slot.role)}
-                                    className="w-full py-1.5 px-3 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
-                                  >
-                                    Nhận nhiệm vụ
-                                  </button>
-                                )}
-
-                                {!filled && canManage && (cd24.isExpired || currentUser.role === 'SUPER_ADMIN') && (
-                                  <div className="w-full flex items-center gap-1.5">
-                                    <select
-                                      aria-label={`Chỉ định ${getRoleLabel(slot.role)} cho ${p.name}`}
-                                      value={slotSelectMap[slotKey] ?? candidatesForRole[0]?.id ?? ''}
-                                      onChange={(e) =>
-                                        setSlotSelectMap((prev) => ({
-                                          ...prev,
-                                          [slotKey]: e.target.value,
-                                        }))
-                                      }
-                                      className="flex-1 px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
-                                    >
-                                      {candidatesForRole.map((c) => (
-                                        <option key={c.id} value={c.id}>
-                                          {c.name}
-                                        </option>
-                                      ))}
-                                    </select>
+                                {!filled &&
+                                  isMyRoleSlot &&
+                                  isInvitedMe &&
+                                  !alreadyClaimedByMe && (
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        onAssignQuestSlotUser(
-                                          p.id,
-                                          slot.role,
-                                          slotSelectMap[slotKey] ?? candidatesForRole[0]?.id ?? ''
-                                        )
-                                      }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                      onClick={() => onClaimQuestSlot(p.id, slot.role)}
+                                      className="w-full py-1.5 px-3 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
                                     >
-                                      <UserCheck className="w-3 h-3" />
-                                      <span>Chỉ định Team</span>
+                                      Chấp nhận nhiệm vụ
                                     </button>
-                                  </div>
+                                  )}
+
+                                {!filled && canDirectAssignRole && (
+                                  unlockedDirectAssign ? (
+                                    <div className="w-full flex items-center gap-1.5">
+                                      <select
+                                        aria-label={`Chỉ định ${getRoleLabel(slot.role)} cho ${p.name}`}
+                                        value={slotSelectMap[slotKey] ?? defaultDirectCandidate}
+                                        onChange={(e) =>
+                                          setSlotSelectMap((prev) => ({
+                                            ...prev,
+                                            [slotKey]: e.target.value,
+                                          }))
+                                        }
+                                        className="flex-1 min-w-0 px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                                      >
+                                        {candidatesForRole.map((c) => (
+                                          <option key={c.id} value={c.id}>
+                                            {c.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <button
+                                        type="button"
+                                        disabled={!defaultDirectCandidate && !slotSelectMap[slotKey]}
+                                        onClick={() =>
+                                          onAssignQuestSlotUser(
+                                            p.id,
+                                            slot.role,
+                                            slotSelectMap[slotKey] ?? defaultDirectCandidate
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                      >
+                                        <UserCheck className="w-3 h-3" />
+                                        <span>Gán chỉ định trực tiếp</span>
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled
+                                      className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded border border-slate-200 bg-slate-100 text-slate-500 text-[11px] font-medium cursor-not-allowed"
+                                    >
+                                      <Lock className="w-3 h-3" />
+                                      <span>Gán chỉ định trực tiếp (Mở sau 24h)</span>
+                                    </button>
+                                  )
                                 )}
                               </div>
                             </div>
@@ -507,17 +650,20 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-mono-tabular text-slate-500">
                       {formatDateVN(p.startDate)} → {formatDateVN(p.endDate)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject(p.id)}
-                      className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Mở chi tiết công trình
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {renderProjectOwnerActions(p)}
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(p.id)}
+                        className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Mở chi tiết công trình
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -625,13 +771,16 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onOpenProject(p.id)}
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
-                    >
-                      Xem hồ sơ &amp; Quyết toán
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {renderProjectOwnerActions(p)}
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(p.id)}
+                        className="flex-1 min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
+                      >
+                        Xem hồ sơ &amp; Quyết toán
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -665,13 +814,16 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                           {formatVND(p.contractValue)}
                         </td>
                         <td className="py-3.5 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onOpenProject(p.id)}
-                            className="px-3.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
-                          >
-                            Xem hồ sơ &amp; Quyết toán
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {renderProjectOwnerActions(p)}
+                            <button
+                              type="button"
+                              onClick={() => onOpenProject(p.id)}
+                              className="px-3.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              Xem hồ sơ &amp; Quyết toán
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -681,6 +833,23 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {editingProject && (
+        <ProjectEditModal
+          project={editingProject}
+          currentUser={currentUser}
+          onClose={() => setEditingProject(null)}
+          onSave={onUpdateProjectInfo}
+        />
+      )}
+
+      {deletingProject && (
+        <ProjectDeleteConfirmModal
+          project={deletingProject}
+          onClose={() => setDeletingProject(null)}
+          onConfirmDelete={onDeleteProject}
+        />
       )}
     </div>
   );

@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canCreateAccountForRole,
+  canDeleteProject,
+  canDirectAssignQuestAfter24h,
   canEditExpenseAmounts,
   canEditProjectInfoAndBudget,
   canEditTaxRates,
+  canManageProjectContractors,
   canViewProject,
   canViewSensitiveFinancials,
+  isQuestSlot24hExpired,
 } from './permissions';
 import { Project, UserAccount } from '../types/nikkoh';
 
@@ -145,3 +149,48 @@ test('Project info & initial budget editing is restricted to Super Admin and ass
   assert.equal(canEditProjectInfoAndBudget(acc, proj), false);
   assert.equal(canEditProjectInfoAndBudget(qs, proj), false);
 });
+
+test('Project deletion & contractor management permissions and 24h direct assignment lock', () => {
+  const sa = mkUser('u-sa', 'SUPER_ADMIN');
+  const gdCreator = mkUser('u-gd2', 'PROJECT_DIRECTOR');
+  const gdOther = mkUser('u-gd3', 'PROJECT_DIRECTOR');
+  const pmAssigned = mkUser('u-pm1', 'PM');
+  const acc = mkUser('u-acc', 'ACCOUNTANT');
+
+  const proj = mkProject({
+    createdById: 'u-gd2',
+    directorId: 'u-gd1',
+    teamMemberIds: ['u-pm1'],
+    leadPmId: 'u-pm1',
+    questSlots: [
+      {
+        role: 'QS',
+        requiredCount: 1,
+        invitedUserIds: ['u-qs1'],
+        claimedUserIds: [],
+        openedAt: '2026-11-29T10:00:00.000Z',
+      },
+    ],
+  });
+
+  // Delete restricted to Super Admin & Creator
+  assert.equal(canDeleteProject(sa, proj), true);
+  assert.equal(canDeleteProject(gdCreator, proj), true);
+  assert.equal(canDeleteProject(gdOther, proj), false);
+  assert.equal(canDeleteProject(pmAssigned, proj), false);
+
+  // Contractor management restricted to Super Admin, Creator, Assigned GĐDA
+  assert.equal(canManageProjectContractors(sa, proj), true);
+  assert.equal(canManageProjectContractors(gdCreator, proj), true);
+  assert.equal(canManageProjectContractors(acc, proj), false);
+
+  // 24h direct assignment lock check
+  const before24h = new Date('2026-11-30T09:59:00.000Z').getTime();
+  const after24h = new Date('2026-11-30T10:01:00.000Z').getTime();
+  const slot = proj.questSlots[0];
+  assert.equal(isQuestSlot24hExpired(slot, before24h), false);
+  assert.equal(isQuestSlot24hExpired(slot, after24h), true);
+  assert.equal(canDirectAssignQuestAfter24h(pmAssigned, proj, slot, before24h), false);
+  assert.equal(canDirectAssignQuestAfter24h(pmAssigned, proj, slot, after24h), true);
+});
+
