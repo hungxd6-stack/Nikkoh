@@ -1,0 +1,964 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  FileSignature,
+  FileText,
+  Filter,
+  HardHat,
+  Package,
+  Pencil,
+  Plus,
+  Printer,
+  Trash2,
+} from 'lucide-react';
+import {
+  HdgktgContractData,
+  HdtcContractData,
+  PoPartnerType,
+  Project,
+  ProjectContractor,
+  PurchaseOrder,
+  UserAccount,
+} from '../../types/nikkoh';
+import { formatDateVN, formatVND } from '../../utils/formatters';
+import {
+  canManagePurchaseOrders,
+  canMarkPoInstallmentPaid,
+} from '../../utils/permissions';
+import { evaluatePurchaseOrdersTabAlerts } from '../../utils/projectAlerts';
+import {
+  computePoFinancials,
+  formatPoDisplayNumber,
+  getContractTemplateType,
+  getPartnerTypeLabel,
+  PO_CONTRACT_THRESHOLD_VND,
+  UpsertPurchaseOrderPayload,
+} from '../../utils/purchaseOrders';
+import { LinkedContractModal } from '../LinkedContractModal';
+import { PurchaseOrderFormModal } from '../PurchaseOrderFormModal';
+import { PurchaseOrderPdfModal } from '../PurchaseOrderPdfModal';
+import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
+
+interface ProjectPurchaseOrdersTabProps {
+  project: Project;
+  currentUser: UserAccount;
+  companyLogoUrl?: string;
+  initialPrefillContractor?: ProjectContractor | null;
+  initialFocusPoId?: string | null;
+  onClearExternalTriggers?: () => void;
+  onUpsertPurchaseOrder?: (
+    projectId: string,
+    payload: UpsertPurchaseOrderPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onCompletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDeletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkPoInstallmentPaid?: (
+    projectId: string,
+    poId: string,
+    installmentId: string,
+    paidDate: string,
+    voucherNumber?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateLinkedContract?: (
+    projectId: string,
+    poId: string,
+    updates: {
+      contractNumber?: string;
+      hdtcData?: HdtcContractData;
+      hdgktgData?: HdgktgContractData;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompleteLinkedContract?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onJumpToExpensesTab?: () => void;
+}
+
+export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> = ({
+  project,
+  currentUser,
+  companyLogoUrl,
+  initialPrefillContractor,
+  initialFocusPoId,
+  onClearExternalTriggers,
+  onUpsertPurchaseOrder,
+  onCompletePurchaseOrder,
+  onDeletePurchaseOrder,
+  onMarkPoInstallmentPaid,
+  onUpdateLinkedContract,
+  onCompleteLinkedContract,
+  onJumpToExpensesTab,
+}) => {
+  const canManage = canManagePurchaseOrders(currentUser, project);
+  const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
+
+  const [partnerFilter, setPartnerFilter] = useState<PoPartnerType | 'ALL'>('ALL');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingPoId, setEditingPoId] = useState<string | null>(null);
+  const [prefillContractor, setPrefillContractor] =
+    useState<ProjectContractor | null>(null);
+  const [printPoId, setPrintPoId] = useState<string | null>(null);
+  const [contractPoId, setContractPoId] = useState<string | null>(null);
+  const [confirmDeletePoId, setConfirmDeletePoId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const pos = project.purchaseOrders ?? [];
+
+  // Respond to external deep-links (Overview contractor "Lập PO" or KT-02 "[PO: ...]")
+  useEffect(() => {
+    if (initialPrefillContractor) {
+      const existingLinked = pos.find(
+        (p) => p.linkedContractorId === initialPrefillContractor.id
+      );
+      if (existingLinked) {
+        setEditingPoId(existingLinked.id);
+        setPrefillContractor(null);
+      } else {
+        setEditingPoId(null);
+        setPrefillContractor(initialPrefillContractor);
+      }
+      setFormOpen(true);
+      onClearExternalTriggers?.();
+    }
+  }, [initialPrefillContractor, onClearExternalTriggers, pos]);
+
+  useEffect(() => {
+    if (initialFocusPoId) {
+      const target = pos.find((p) => p.id === initialFocusPoId);
+      if (target) {
+        setPartnerFilter('ALL');
+        setTimeout(() => {
+          scrollToAndHighlightDomId(`alert-target-po-${target.id}`);
+        }, 120);
+      }
+      onClearExternalTriggers?.();
+    }
+  }, [initialFocusPoId, onClearExternalTriggers, pos]);
+
+  const tabAlerts = useMemo(
+    () => evaluatePurchaseOrdersTabAlerts(project),
+    [project]
+  );
+
+  const filteredPos = useMemo(() => {
+    if (partnerFilter === 'ALL') return pos;
+    return pos.filter((p) => p.partnerType === partnerFilter);
+  }, [pos, partnerFilter]);
+
+  const unlinkedContractors = useMemo(() => {
+    const linkedIds = new Set(
+      pos.map((p) => p.linkedContractorId).filter(Boolean)
+    );
+    return (project.contractors ?? []).filter(
+      (c) => c.name.trim() && !linkedIds.has(c.id)
+    );
+  }, [pos, project.contractors]);
+
+  const summary = useMemo(() => {
+    let totalPoValue = 0;
+    let totalPaid = 0;
+    let totalRemaining = 0;
+    let contractRequiredCount = 0;
+    let completedContractsCount = 0;
+
+    for (const po of pos) {
+      const fin = computePoFinancials(po);
+      totalPoValue += fin.totalAmount;
+      totalPaid += fin.paidTotal;
+      totalRemaining += fin.finalSettlementRemainingPayable;
+      if (fin.needsContract) {
+        contractRequiredCount += 1;
+        if (po.contractStatus === 'COMPLETED') {
+          completedContractsCount += 1;
+        }
+      }
+    }
+
+    return {
+      count: pos.length,
+      totalPoValue,
+      totalPaid,
+      totalRemaining,
+      contractRequiredCount,
+      completedContractsCount,
+    };
+  }, [pos]);
+
+  const editingPo = useMemo(
+    () => (editingPoId ? pos.find((p) => p.id === editingPoId) ?? null : null),
+    [editingPoId, pos]
+  );
+  const printPo = useMemo(
+    () => (printPoId ? pos.find((p) => p.id === printPoId) ?? null : null),
+    [printPoId, pos]
+  );
+  const contractPo = useMemo(
+    () => (contractPoId ? pos.find((p) => p.id === contractPoId) ?? null : null),
+    [contractPoId, pos]
+  );
+
+  const openCreateNew = (contractor?: ProjectContractor) => {
+    setFeedback(null);
+    setEditingPoId(null);
+    setPrefillContractor(contractor ?? null);
+    setFormOpen(true);
+  };
+
+  const openEditPo = (po: PurchaseOrder) => {
+    setFeedback(null);
+    setPrefillContractor(null);
+    setEditingPoId(po.id);
+    setFormOpen(true);
+  };
+
+  const handleDeletePo = async (poId: string) => {
+    if (!onDeletePurchaseOrder) return;
+    const res = await onDeletePurchaseOrder(project.id, poId);
+    setConfirmDeletePoId(null);
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể xóa Đơn đặt hàng (PO).',
+      });
+      return;
+    }
+    setFeedback({
+      type: 'ok',
+      text: 'Đã xóa Đơn đặt hàng (PO) và đồng bộ lại bảng KT-02.',
+    });
+  };
+
+  const handleQuickCompletePo = async (po: PurchaseOrder) => {
+    if (!onCompletePurchaseOrder) return;
+    const res = await onCompletePurchaseOrder(project.id, po.id);
+    if (!res.ok) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể xác nhận hoàn thành PO.',
+      });
+      return;
+    }
+    setFeedback({
+      type: 'ok',
+      text: `Đã chốt hoàn thành PO ${formatPoDisplayNumber(po.poNumber, po.revision)}.`,
+    });
+  };
+
+  const renderPartnerIcon = (type: PoPartnerType) => {
+    if (type === 'LABOR') return <HardHat className="w-3.5 h-3.5 text-amber-700 shrink-0" />;
+    if (type === 'SUPPLIER') return <Package className="w-3.5 h-3.5 text-blue-700 shrink-0" />;
+    return <Building2 className="w-3.5 h-3.5 text-slate-700 shrink-0" />;
+  };
+
+  const hasContractDetailsStarted = (po: PurchaseOrder): boolean => {
+    if (po.contractStatus === 'COMPLETED') return true;
+    const type = getContractTemplateType(po.partnerType);
+    if (type === 'HDTC') {
+      return Boolean(
+        po.hdtcData &&
+          ((po.hdtcData.boqItems?.length ?? 0) > 0 || po.hdtcData.contractDate)
+      );
+    }
+    return Boolean(
+      po.hdgktgData &&
+        ((po.hdgktgData.boqItems?.length ?? 0) > 0 || po.hdgktgData.contractDate)
+    );
+  };
+
+  return (
+    <div className="space-y-5" data-testid="project-purchase-orders-tab">
+      <TabAlertBanner
+        alerts={tabAlerts}
+        onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
+      />
+
+      {/* Header & KPI Bar */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Đơn Đặt Hàng (PO) &amp; Hợp đồng Liên kết (HĐTC / HĐGKTG)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Số PO giữ nguyên khi cập nhật các đợt thanh toán · Chỉ tăng hậu tố{' '}
+              <span className="font-mono-tabular font-semibold text-slate-700">Rev</span> khi sửa thông tin đối tác · Tự động đồng bộ sang Form KT-02
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onJumpToExpensesTab && (
+              <button
+                type="button"
+                onClick={onJumpToExpensesTab}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Mở Chi phí &amp; Công nợ (KT-02)</span>
+              </button>
+            )}
+            {canManage && (
+              <button
+                type="button"
+                data-testid="create-po-btn"
+                onClick={() => openCreateNew()}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Lập Đơn đặt hàng (PO) mới</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 4 Clean KPI Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
+            <span className="text-slate-500 block">Tổng số PO &amp; Giá trị (sau VAT)</span>
+            <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
+              {formatVND(summary.totalPoValue)}
+            </span>
+            <span className="text-[11px] text-slate-500">
+              {summary.count} đơn đặt hàng
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
+            <span className="text-slate-500 block">Tổng đã chi thực tế (PO)</span>
+            <span className="font-mono-tabular font-bold text-sm text-emerald-700 mt-1 block">
+              {formatVND(summary.totalPaid)}
+            </span>
+            <span className="text-[11px] text-slate-500">
+              {canConfirmPaid
+                ? 'Kế toán xác nhận chi từng đợt'
+                : 'Đồng bộ từ chứng từ Kế toán'}
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
+            <span className="text-slate-500 block">Còn lại phải trả (sau BH)</span>
+            <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
+              {formatVND(summary.totalRemaining)}
+            </span>
+            <span className="text-[11px] text-slate-500">
+              Theo tiến độ tạm ứng &amp; quyết toán
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
+            <span className="text-amber-900 block">
+              Hợp đồng liên kết (&gt; {formatVND(PO_CONTRACT_THRESHOLD_VND)})
+            </span>
+            <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
+              {summary.completedContractsCount} / {summary.contractRequiredCount} hoàn tất
+            </span>
+            <span className="text-[11px] text-amber-800">
+              ≤ 5tr xuất thẳng PO PDF không cần HĐ
+            </span>
+          </div>
+        </div>
+
+        {/* Partner Type Filter */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-1">
+              <Filter className="w-3.5 h-3.5" />
+              Lọc đối tác:
+            </span>
+            {(
+              [
+                { id: 'ALL', label: `Tất cả (${pos.length})` },
+                {
+                  id: 'SUBCONTRACTOR',
+                  label: `Nhà thầu phụ (${pos.filter((p) => p.partnerType === 'SUBCONTRACTOR').length})`,
+                },
+                {
+                  id: 'SUPPLIER',
+                  label: `Nhà cung cấp (${pos.filter((p) => p.partnerType === 'SUPPLIER').length})`,
+                },
+                {
+                  id: 'LABOR',
+                  label: `Nhân công (${pos.filter((p) => p.partnerType === 'LABOR').length})`,
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPartnerFilter(opt.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  partnerFilter === opt.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {feedback && (
+          <div
+            className={`rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+              feedback.type === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+      </div>
+
+      {/* Quick Launch from Contractors in Overview who don't have a PO yet */}
+      {canManage && unlinkedContractors.length > 0 && (
+        <div className="bg-white border border-amber-200 rounded-xl p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-amber-900">
+              Nhà thầu dự kiến từ Tổng quan chưa có Đơn đặt hàng (PO) ({unlinkedContractors.length})
+            </p>
+            <span className="text-[11px] text-amber-800">
+              Bấm “Lập PO ngay” để tự điền tên đối tác, phạm vi &amp; giá chào thầu
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {unlinkedContractors.map((ctr) => (
+              <div
+                key={ctr.id}
+                className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-bold text-slate-900">{ctr.name}</span>
+                  <span className="text-slate-500 ml-1.5">
+                    · {ctr.trade || 'Hạng mục dự kiến'} ·{' '}
+                    <span className="font-mono-tabular font-semibold text-slate-800">
+                      {formatVND(ctr.quotedAmount)}
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCreateNew(ctr)}
+                  className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Lập PO ngay
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Main PO Table / Mobile Cards */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {filteredPos.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500 space-y-2">
+            <p>Chưa có Đơn đặt hàng (PO) nào trong bộ lọc hiện tại.</p>
+            {canManage && (
+              <p className="text-xs text-slate-400">
+                Bấm “+ Lập Đơn đặt hàng (PO) mới” để tạo PO chuẩn biểu mẫu Nikkoh và tự động liên kết hợp đồng (HĐTC / HĐGKTG) khi giá trị trên 5.000.000 VNĐ.
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Desktop Table */}
+            <div className="hidden lg:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="py-3 px-3 min-w-[180px]">Số PO &amp; Ngày lập</th>
+                    <th className="py-3 px-3 min-w-[200px]">Đối tác &amp; Phân loại</th>
+                    <th className="py-3 px-3 min-w-[200px]">Phạm vi &amp; Thời gian</th>
+                    <th className="py-3 px-3 text-right min-w-[155px]">
+                      Giá trị (sau VAT) &amp; Đợt TT
+                    </th>
+                    <th className="py-3 px-3 min-w-[155px]">Trạng thái &amp; Hợp đồng</th>
+                    <th className="py-3 px-3 text-right min-w-[240px]">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredPos.map((po) => {
+                    const fin = computePoFinancials(po);
+                    const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
+                    const templateType = getContractTemplateType(po.partnerType);
+                    const contractLabel =
+                      templateType === 'HDGKTG' ? 'HĐGKTG' : 'HĐTC';
+                    const paidCount = po.installments.filter((i) => i.isPaid).length;
+                    const hasEdited = po.postCompletionEditedFields.length > 0;
+                    const hasContractEdited =
+                      po.contractPostCompletionEditedFields.length > 0;
+                    const canDeleteRow =
+                      canManage &&
+                      (!po.installments.some((i) => i.isPaid) ||
+                        currentUser.role === 'SUPER_ADMIN');
+                    const contractButtonLabel = hasContractDetailsStarted(po)
+                      ? `Mở ${contractLabel}`
+                      : 'Tạo hợp đồng';
+
+                    return (
+                      <tr
+                        key={po.id}
+                        id={`alert-target-po-${po.id}`}
+                        className={`align-top transition-colors ${
+                          hasEdited || hasContractEdited
+                            ? 'bg-amber-50/40'
+                            : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-3 px-3">
+                          <div className="font-mono-tabular font-bold text-slate-900">
+                            {poDisplay}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
+                            Ngày PO: {formatDateVN(po.poDate)}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1">
+                            {po.revision > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-700 font-mono-tabular text-[10px] font-bold">
+                                Rev.{String(po.revision).padStart(2, '0')}
+                              </span>
+                            )}
+                            {hasEdited && (
+                              <button
+                                type="button"
+                                onClick={() => setPrintPoId(po.id)}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold cursor-pointer"
+                              >
+                                <AlertTriangle className="w-3 h-3 text-amber-700" />
+                                Sửa sau HT ({po.postCompletionEditedFields.length})
+                              </button>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <div className="flex items-start gap-1.5">
+                            {renderPartnerIcon(po.partnerType)}
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900">
+                                {po.partnerName}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {getPartnerTypeLabel(po.partnerType)}
+                                {po.partnerCode ? ` · Mã: ${po.partnerCode}` : ''}
+                              </div>
+                              {po.partnerType === 'LABOR' ? (
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  CCCD: {po.partnerIdCard || 'Chưa nhập'}
+                                  {po.partnerIdCardFrontUrl && po.partnerIdCardBackUrl
+                                    ? ' (Đủ 2 mặt)'
+                                    : ' (Thiếu ảnh CCCD)'}
+                                </div>
+                              ) : (
+                                po.partnerTaxCode && (
+                                  <div className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
+                                    MST: {po.partnerTaxCode}
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <div className="text-slate-800 font-medium line-clamp-2">
+                            {po.workScope}
+                          </div>
+                          {(po.startDate || po.endDate) && (
+                            <div className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+                              {formatDateVN(po.startDate)} → {formatDateVN(po.endDate)}
+                            </div>
+                          )}
+                          {po.refText && (
+                            <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[220px]">
+                              Ref: {po.refText}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 text-right font-mono-tabular">
+                          <div className="font-bold text-slate-900">
+                            {formatVND(fin.totalAmount)}
+                          </div>
+                          <div className="text-[11px] text-emerald-700 font-semibold mt-0.5">
+                            Đã chi: {formatVND(fin.paidTotal)} ({paidCount}/
+                            {po.installments.length} đợt)
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Còn lại: {formatVND(fin.finalSettlementRemainingPayable)}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 space-y-1">
+                          <div>
+                            {po.status === 'COMPLETED' ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                PO Đã hoàn thành
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700">
+                                PO Bản nháp
+                              </span>
+                            )}
+                          </div>
+
+                          {fin.needsContract ? (
+                            <div className="text-[11px] space-y-0.5">
+                              <div className="font-semibold text-slate-700">
+                                Bắt buộc {contractLabel} (HĐ: {po.contractNumber || '—'})
+                              </div>
+                              <div
+                                className={
+                                  po.contractStatus === 'COMPLETED'
+                                    ? 'text-emerald-700 font-semibold'
+                                    : 'text-amber-700'
+                                }
+                              >
+                                {po.contractStatus === 'COMPLETED'
+                                  ? `${contractLabel} Đã hoàn thành`
+                                  : `${contractLabel} Bản nháp`}
+                              </div>
+                              {hasContractEdited && (
+                                <div className="text-amber-800 font-semibold">
+                                  ⚠️ HĐ sửa sau hoàn thành
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-500">
+                              ≤ 5.000.000đ · Không cần lập HĐ
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 text-right">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {fin.needsContract ? (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`po-open-contract-${po.id}`}
+                                  onClick={() => setContractPoId(po.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <FileSignature className="w-3.5 h-3.5" />
+                                  <span>{contractButtonLabel}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`po-open-pdf-${po.id}`}
+                                  onClick={() => setPrintPoId(po.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>In PO PDF</span>
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`po-export-pdf-direct-${po.id}`}
+                                onClick={() => setPrintPoId(po.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>Xuất PO ra file PDF</span>
+                              </button>
+                            )}
+
+                            {canManage && (
+                              <button
+                                type="button"
+                                data-testid={`po-edit-btn-${po.id}`}
+                                onClick={() => openEditPo(po)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Sửa</span>
+                              </button>
+                            )}
+
+                            {canManage &&
+                              po.status === 'DRAFT' &&
+                              onCompletePurchaseOrder && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleQuickCompletePo(po)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Hoàn thành</span>
+                                </button>
+                              )}
+
+                            {canDeleteRow &&
+                              (confirmDeletePoId === po.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeletePo(po.id)}
+                                    className="px-2 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Xác nhận xóa
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePoId(null)}
+                                    className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 text-[11px] cursor-pointer"
+                                  >
+                                    Hủy
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePoId(po.id)}
+                                  title="Xóa PO"
+                                  aria-label={`Xóa PO ${poDisplay}`}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              ))}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Cards */}
+            <div className="lg:hidden divide-y divide-slate-200">
+              {filteredPos.map((po) => {
+                const fin = computePoFinancials(po);
+                const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
+                const contractLabel =
+                  getContractTemplateType(po.partnerType) === 'HDGKTG'
+                    ? 'HĐGKTG'
+                    : 'HĐTC';
+                const paidCount = po.installments.filter((i) => i.isPaid).length;
+                const contractButtonLabel = hasContractDetailsStarted(po)
+                  ? `Mở ${contractLabel}`
+                  : 'Tạo hợp đồng';
+
+                return (
+                  <div
+                    key={po.id}
+                    id={`alert-target-po-mobile-${po.id}`}
+                    className="p-4 space-y-3 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-mono-tabular font-bold text-slate-900">
+                          {poDisplay}
+                        </div>
+                        <div className="font-bold text-sm text-slate-900 mt-0.5">
+                          {po.partnerName}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {getPartnerTypeLabel(po.partnerType)} · {formatDateVN(po.poDate)}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold shrink-0 ${
+                          po.status === 'COMPLETED'
+                            ? 'text-emerald-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {po.status === 'COMPLETED' ? 'Hoàn thành' : 'Bản nháp'}
+                      </span>
+                    </div>
+
+                    <p className="text-slate-700">{po.workScope}</p>
+
+                    <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono-tabular">
+                      <div>
+                        <span className="text-[10px] font-sans text-slate-500 block">
+                          Tổng sau VAT
+                        </span>
+                        <span className="font-bold text-slate-900">
+                          {formatVND(fin.totalAmount)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] font-sans text-slate-500 block">
+                          Đã chi ({paidCount}/{po.installments.length} đợt)
+                        </span>
+                        <span className="font-bold text-emerald-700">
+                          {formatVND(fin.paidTotal)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {fin.needsContract ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setContractPoId(po.id)}
+                            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 text-white font-semibold"
+                          >
+                            <FileSignature className="w-4 h-4" />
+                            <span>{contractButtonLabel}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPrintPoId(po.id)}
+                            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold"
+                          >
+                            <FileText className="w-4 h-4" />
+                            <span>In PO</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPrintPoId(po.id)}
+                          className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-white font-semibold"
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>Xuất PO ra file PDF</span>
+                        </button>
+                      )}
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => openEditPo(po)}
+                          className="min-h-[44px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold"
+                        >
+                          Sửa
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Modals */}
+      {formOpen && (
+        <PurchaseOrderFormModal
+          project={project}
+          currentUser={currentUser}
+          editingPo={editingPo}
+          prefillContractor={prefillContractor}
+          onClose={() => {
+            setFormOpen(false);
+            setEditingPoId(null);
+            setPrefillContractor(null);
+          }}
+          onSave={async (payload) => {
+            if (!onUpsertPurchaseOrder) {
+              return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
+            }
+            const res = await onUpsertPurchaseOrder(project.id, payload);
+            if (res.ok && res.purchaseOrder) {
+              setEditingPoId(res.purchaseOrder.id);
+              setPrefillContractor(null);
+            }
+            return res;
+          }}
+          onCompletePo={
+            onCompletePurchaseOrder
+              ? (poId) => onCompletePurchaseOrder(project.id, poId)
+              : undefined
+          }
+          onMarkInstallmentPaid={
+            onMarkPoInstallmentPaid
+              ? (poId, instId, paidDate, voucherNo) =>
+                  onMarkPoInstallmentPaid(
+                    project.id,
+                    poId,
+                    instId,
+                    paidDate,
+                    voucherNo
+                  )
+              : undefined
+          }
+          onOpenPrintPreview={(po) => {
+            setFormOpen(false);
+            setPrintPoId(po.id);
+          }}
+          onOpenLinkedContract={(po) => {
+            setFormOpen(false);
+            setContractPoId(po.id);
+          }}
+        />
+      )}
+
+      {printPo && (
+        <PurchaseOrderPdfModal
+          project={project}
+          po={printPo}
+          companyLogoUrl={companyLogoUrl}
+          canManage={canManage}
+          onClose={() => setPrintPoId(null)}
+          onEdit={
+            canManage
+              ? () => {
+                  const targetId = printPo.id;
+                  setPrintPoId(null);
+                  setEditingPoId(targetId);
+                  setFormOpen(true);
+                }
+              : undefined
+          }
+          onCompletePo={
+            canManage && onCompletePurchaseOrder
+              ? async () => {
+                  await onCompletePurchaseOrder(project.id, printPo.id);
+                }
+              : undefined
+          }
+          onOpenContract={() => {
+            const targetId = printPo.id;
+            setPrintPoId(null);
+            setContractPoId(targetId);
+          }}
+        />
+      )}
+
+      {contractPo && (
+        <LinkedContractModal
+          project={project}
+          po={contractPo}
+          canManage={canManage}
+          onClose={() => setContractPoId(null)}
+          onSaveContract={async (updates) => {
+            if (!onUpdateLinkedContract) {
+              return { ok: false, error: 'Chưa kết nối thao tác lưu hợp đồng.' };
+            }
+            return onUpdateLinkedContract(project.id, contractPo.id, updates);
+          }}
+          onCompleteContract={async () => {
+            if (!onCompleteLinkedContract) {
+              return { ok: false, error: 'Chưa kết nối thao tác hoàn thành hợp đồng.' };
+            }
+            return onCompleteLinkedContract(project.id, contractPo.id);
+          }}
+        />
+      )}
+    </div>
+  );
+};

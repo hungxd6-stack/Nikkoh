@@ -23,6 +23,7 @@ import {
   ProjectContractor,
   ProjectMemberHandoverRecord,
   ProjectWorkflowStage,
+  PurchaseOrder,
   QuestRoleSlot,
   RequisitionStatus,
   RoleId,
@@ -190,6 +191,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _memberHandovers?: ProjectMemberHandoverRecord[];
   _clientPaymentTerms?: ClientPaymentTerms;
   _clientPaymentTracking?: ClientPaymentTracking;
+  _purchaseOrders?: PurchaseOrder[];
 };
 
 interface DuAnRow {
@@ -294,6 +296,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.memberHandovers ? { _memberHandovers: p.memberHandovers } : {}),
       ...(p.clientPaymentTerms ? { _clientPaymentTerms: p.clientPaymentTerms } : {}),
       ...(p.clientPaymentTracking ? { _clientPaymentTracking: p.clientPaymentTracking } : {}),
+      ...(p.purchaseOrders ? { _purchaseOrders: p.purchaseOrders } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -327,6 +330,7 @@ function fromDuAnRow(
     _memberHandovers,
     _clientPaymentTerms,
     _clientPaymentTracking,
+    _purchaseOrders,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -389,6 +393,7 @@ function fromDuAnRow(
     memberHandovers: Array.isArray(_memberHandovers) ? _memberHandovers : undefined,
     clientPaymentTerms: _clientPaymentTerms,
     clientPaymentTracking: _clientPaymentTracking,
+    purchaseOrders: Array.isArray(_purchaseOrders) ? _purchaseOrders : undefined,
     expenses,
     contractVariations,
   };

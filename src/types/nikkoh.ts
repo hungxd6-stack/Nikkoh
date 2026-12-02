@@ -303,6 +303,8 @@ export interface Kt02EditHistoryItem {
 export interface Kt02Entry {
   id: string;
   contractorId?: string;
+  purchaseOrderId?: string;
+  poNumberDisplay?: string;
   warrantyIncidentId?: string;
   category: Kt02Category;
   vendorName: string;
@@ -580,6 +582,177 @@ export interface Project {
   bonusShareHistory?: BonusShareHistoryItem[];
   /** Lịch sử loại bỏ / thay thế nhân sự & chốt quyền lợi thưởng bàn giao */
   memberHandovers?: ProjectMemberHandoverRecord[];
+  /** Danh sách Đơn đặt hàng (PO) & Hợp đồng liên kết (HĐTC / HĐGKTG) */
+  purchaseOrders?: PurchaseOrder[];
+}
+
+export type PoPartnerType = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';
+
+export type PoWarrantyMode = 'NONE' | 'BANK_GUARANTEE' | 'RETENTION';
+
+export type PoDocumentStatus = 'DRAFT' | 'COMPLETED';
+
+export type PoContractType = 'HDTC' | 'HDGKTG';
+
+export interface PoPaymentInstallment {
+  id: string;
+  label: string;
+  percent: number;
+  amount: number;
+  dueCondition: string;
+  paymentDays?: number;
+  isPaid: boolean;
+  paidDate?: string;
+  voucherNumber?: string;
+  paidByName?: string;
+}
+
+export interface PoEditAuditLog {
+  id: string;
+  target: 'PO' | 'CONTRACT';
+  fieldKey: string;
+  fieldLabel: string;
+  oldValue: string;
+  newValue: string;
+  editedBy: string;
+  editedAt: string;
+  revisionNo: number;
+}
+
+export interface ContractBoqItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  amount: number;
+  acceptanceCriteria?: string;
+  deadline?: string;
+  inspectionResult?: string;
+  conclusion?: 'ĐẠT' | 'KHÔNG ĐẠT';
+}
+
+export interface HdtcContractData {
+  contractDate?: string;
+  projectLocationOverride?: string;
+  partyBPhoneSecondary?: string;
+  partyBUsdAccount?: string;
+  partyBSwiftCode?: string;
+  partyBRepName?: string;
+  partyBRepTitle?: string;
+  delayPenaltyNote?: string;
+  advanceGuaranteeNote?: string;
+  performanceGuaranteeNote?: string;
+  warrantyGuaranteeNote?: string;
+  publicLiabilityInsuranceNote?: string;
+  boqItems: ContractBoqItem[];
+}
+
+export interface HdgktgProgressMilestone {
+  id: string;
+  milestone: string;
+  criteria: string;
+  deadline: string;
+}
+
+export interface HdgktgContractData {
+  contractDate?: string;
+  powerOfAttorney?: string;
+  partyBDob?: string;
+  partyBNationality?: string;
+  isResident?: boolean;
+  isNonBusinessIndividual?: boolean;
+  isGrossDefault?: boolean;
+  expenseReimbursedByReceipt?: boolean;
+  portfolioClauseOption?: 'A' | 'B';
+  workLocation?: string;
+  progressMilestones: HdgktgProgressMilestone[];
+  appendixNo?: string;
+  appendixInputDocs?: string;
+  appendixReimbursableExpense?: string;
+  appendixAssetsProvided?: string;
+  appendixReturnDeadline?: string;
+  acceptanceNo?: string;
+  acceptanceDate?: string;
+  acceptanceLocation?: string;
+  acceptancePartyARep?: string;
+  acceptancePartyARepTitle?: string;
+  acceptanceDeliveredDocs?: string;
+  acceptanceConclusionType?: 'FULL' | 'CONDITIONAL' | 'NOT_ACCEPTED';
+  acceptanceProposedGross?: number;
+  acceptanceApprovedGross?: number;
+  acceptanceFixRequired?: string;
+  acceptanceFixDeadline?: string;
+  acceptancePaymentRecommendation?: string;
+  liquidationNo?: string;
+  liquidationDate?: string;
+  liquidationLocation?: string;
+  liquidationCompletionDate?: string;
+  liquidationDeductionAmount?: number;
+  liquidationDeductionNote?: string;
+  liquidationTncnRate?: number;
+  liquidationPaymentDeadline?: string;
+  liquidationOutstandingIssues?: string;
+  boqItems: ContractBoqItem[];
+}
+
+export interface PurchaseOrder {
+  id: string;
+  poNumber: string;
+  revision: number;
+  poDate: string;
+  partnerType: PoPartnerType;
+  partnerCode: string;
+  partnerName: string;
+  partnerAttention: string;
+  partnerAddress: string;
+  partnerEmail: string;
+  partnerMobile: string;
+  partnerTaxCode: string;
+  partnerRepName?: string;
+  partnerRepTitle?: string;
+  partnerIdCard?: string;
+  partnerIdCardDate?: string;
+  partnerIdCardPlace?: string;
+  partnerIdCardFrontUrl?: string;
+  partnerIdCardBackUrl?: string;
+  refText: string;
+  refAttachmentUrl?: string;
+  refAttachmentName?: string;
+  workScope: string;
+  preTaxAmount: number;
+  vatPercent: number;
+  contractNumber: string;
+  installments: PoPaymentInstallment[];
+  finalSettlementAmount?: number;
+  bankAccountNumber: string;
+  bankName: string;
+  bankAccountHolder: string;
+  startDate: string;
+  endDate: string;
+  warrantyMode: PoWarrantyMode;
+  warrantyRetentionPercent: number;
+  warrantyMonths: number;
+  termsNote?: string;
+  status: PoDocumentStatus;
+  completedAt?: string;
+  completedById?: string;
+  completedByName?: string;
+  postCompletionEditedFields: string[];
+  contractStatus: PoDocumentStatus;
+  contractCompletedAt?: string;
+  contractCompletedByName?: string;
+  contractPostCompletionEditedFields: string[];
+  hdtcData?: HdtcContractData;
+  hdgktgData?: HdgktgContractData;
+  editHistory: PoEditAuditLog[];
+  linkedKt02EntryId?: string;
+  linkedContractorId?: string;
+  createdById: string;
+  createdByName: string;
+  createdByRole: RoleId;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ProjectInfoBudgetUpdate {

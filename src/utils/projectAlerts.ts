@@ -14,8 +14,15 @@ import { isQuestSlot24hExpired } from './permissions';
 import { calculateClientPaymentSchedule } from './clientPayments';
 import { evaluateProjectWarranty } from './warranty';
 
+import {
+  computePoFinancials,
+  formatPoDisplayNumber,
+  getContractTemplateType,
+} from './purchaseOrders';
+
 export type WorkspaceTabKey =
   | 'overview'
+  | 'purchaseOrders'
   | 'expenses'
   | 'materials'
   | 'schedule'
@@ -83,6 +90,57 @@ export function evaluateOverviewTabAlerts(
       detail: pendingContractors.map((c) => c.name).join(', '),
       targetDomId: `alert-target-contractor-${pendingContractors[0].id}`,
     });
+  }
+
+  return alerts;
+}
+
+export function evaluatePurchaseOrdersTabAlerts(project: Project): TabAlertItem[] {
+  const alerts: TabAlertItem[] = [];
+  const pos = project.purchaseOrders ?? [];
+
+  for (const po of pos) {
+    const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
+    const fin = computePoFinancials(po);
+    const contractCode = getContractTemplateType(po.partnerType) === 'HDGKTG' ? 'HĐGKTG' : 'HĐTC';
+
+    if (po.postCompletionEditedFields.length > 0) {
+      alerts.push({
+        id: `po-edited-${po.id}`,
+        severity: 'warning',
+        title: `PO ${poDisplay} đã chỉnh sửa sau Hoàn thành (${po.postCompletionEditedFields.length} mục)`,
+        detail: `${po.partnerName} · Các trường thay đổi đang được tô vàng để đối chiếu.`,
+        targetDomId: `alert-target-po-${po.id}`,
+      });
+    } else if (po.status === 'DRAFT') {
+      alerts.push({
+        id: `po-draft-${po.id}`,
+        severity: 'warning',
+        title: `PO ${poDisplay} đang ở trạng thái Nháp`,
+        detail: `${po.partnerName} (${formatVND(fin.totalAmount)}) · Bấm Hoàn thành sau khi rà soát.`,
+        targetDomId: `alert-target-po-${po.id}`,
+      });
+    }
+
+    if (fin.needsContract && po.contractStatus === 'DRAFT') {
+      alerts.push({
+        id: `po-ctr-draft-${po.id}`,
+        severity: 'warning',
+        title: `PO ${poDisplay} (> 5 triệu) chưa Hoàn thành ${contractCode}`,
+        detail: `${po.partnerName} · Cần hoàn thiện & xác nhận Hoàn thành hợp đồng ${po.contractNumber || contractCode}.`,
+        targetDomId: `alert-target-po-${po.id}`,
+      });
+    }
+
+    if (fin.needsContract && po.contractPostCompletionEditedFields.length > 0) {
+      alerts.push({
+        id: `po-ctr-edited-${po.id}`,
+        severity: 'danger',
+        title: `Hợp đồng ${po.contractNumber || contractCode} của PO ${poDisplay} có chỉnh sửa sau Hoàn thành`,
+        detail: `${po.partnerName} · Kiểm tra các trường tô vàng trong bản hợp đồng.`,
+        targetDomId: `alert-target-po-${po.id}`,
+      });
+    }
   }
 
   return alerts;

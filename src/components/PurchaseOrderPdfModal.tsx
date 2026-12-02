@@ -1,0 +1,558 @@
+import React, { useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  CheckCircle2,
+  FileText,
+  Pencil,
+  Printer,
+  X,
+} from 'lucide-react';
+import { Project, PurchaseOrder } from '../types/nikkoh';
+import { formatDateVN } from '../utils/formatters';
+import {
+  computePoFinancials,
+  formatPoDisplayNumber,
+  getWarrantyModeLabel,
+} from '../utils/purchaseOrders';
+import { NikkohLogo } from './NikkohLogo';
+
+interface PurchaseOrderPdfModalProps {
+  project: Project;
+  po: PurchaseOrder;
+  companyLogoUrl?: string;
+  canManage: boolean;
+  onClose: () => void;
+  onEdit?: () => void;
+  onCompletePo?: () => Promise<void> | void;
+  onOpenContract?: () => void;
+}
+
+function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
+  const clean = (iso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const [yyyy = '2026', mm = '01', dd = '01'] = clean.split('-');
+  return { dd, mm, yyyy };
+}
+
+export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
+  project,
+  po,
+  companyLogoUrl,
+  canManage,
+  onClose,
+  onEdit,
+  onCompletePo,
+  onOpenContract,
+}) => {
+  const fin = useMemo(() => computePoFinancials(po), [po]);
+  const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
+  const dateParts = splitIsoDate(po.poDate);
+
+  useEffect(() => {
+    document.body.classList.add('nikkoh-print-modal-open');
+    return () => {
+      document.body.classList.remove('nikkoh-print-modal-open');
+    };
+  }, []);
+
+  const isEdited = (fieldKey: string) =>
+    po.postCompletionEditedFields.includes(fieldKey);
+
+  const highlightClass = (fieldKey: string, extraDraftKeys = false): string => {
+    if (isEdited(fieldKey)) {
+      return 'bg-amber-200 px-1 rounded-xs border border-amber-400';
+    }
+    if (po.status === 'DRAFT' && extraDraftKeys) {
+      return 'bg-amber-50 px-1 rounded-xs';
+    }
+    return '';
+  };
+
+  const modalContent = (
+    <div
+      data-testid="po-pdf-print-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Bản in Đơn đặt hàng ${poDisplay}`}
+      className="fixed inset-0 z-[85] bg-slate-900/65 flex items-center justify-center p-3 sm:p-5 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+    >
+      <style media="print">{`@page { size: A4 portrait; margin: 10mm 12mm; }`}</style>
+
+      <div className="bg-white rounded-xl w-full max-w-[820px] max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+        {/* Top Action Bar */}
+        <div className="no-print px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold">Đơn đặt hàng (PO) — {poDisplay}</span>
+              <span
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                  po.postCompletionEditedFields.length > 0
+                    ? 'bg-amber-500 text-slate-950'
+                    : po.status === 'COMPLETED'
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-slate-700 text-amber-200'
+                }`}
+              >
+                {po.postCompletionEditedFields.length > 0
+                  ? `Đã sửa sau Hoàn thành (${po.postCompletionEditedFields.length})`
+                  : po.status === 'COMPLETED'
+                  ? 'Đã hoàn thành'
+                  : 'Nháp'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 mt-0.5">
+              Khổ giấy chuẩn A4 Đứng (Portrait) · Các mục tô vàng là nội dung đã sửa sau Hoàn thành
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canManage && onEdit && (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Chỉnh sửa</span>
+              </button>
+            )}
+            {canManage &&
+              onCompletePo &&
+              (po.status === 'DRAFT' || po.postCompletionEditedFields.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => void onCompletePo()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Hoàn thành</span>
+                </button>
+              )}
+            {fin.needsContract && onOpenContract && (
+              <button
+                type="button"
+                onClick={onOpenContract}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>
+                  {po.partnerType === 'LABOR' ? 'Mở HĐGKTG' : 'Mở HĐTC'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="po-pdf-print-btn"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Xuất sang file PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Đóng</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Printable A4 Portrait PO Sheet */}
+        <div
+          data-testid="po-pdf-sheet"
+          className="p-6 sm:p-8 overflow-y-auto bg-white text-slate-950 text-[12px] leading-relaxed print:p-0 print:overflow-visible"
+        >
+          {/* Header Row */}
+          <div className="flex items-start justify-between gap-4 border-b border-slate-300 pb-3">
+            <div className="flex items-start gap-3">
+              <NikkohLogo variant="dark" size="sm" customLogoUrl={companyLogoUrl} />
+              <div className="text-[10.5px] leading-snug">
+                <p className="font-extrabold text-slate-900 uppercase">
+                  NIKKOH CONSTRUCTION AND TRADING SC
+                </p>
+                <p className="text-slate-700">
+                  1st Floor, 125 Hoang Van Thai Street, Phuong Liet Ward, Ha noi
+                </p>
+                <p className="text-slate-700">
+                  Mobile: <span className="font-mono-tabular">0936 056 339</span>{' '}
+                  &nbsp;&nbsp; Email: nikkohvn@gmail.com / bod@nikkoh.vn
+                </p>
+              </div>
+            </div>
+            <div className="text-right shrink-0">
+              <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900">
+                ĐƠN ĐẶT HÀNG/ PURCHASE ORDER
+              </h1>
+            </div>
+          </div>
+
+          {/* Project Line */}
+          <div className="py-2 text-[11.5px] border-b border-slate-300">
+            <span className="font-bold uppercase">PROJECT:</span>{' '}
+            <span className="font-bold text-slate-900">
+              {project.code} - {project.name} - {project.location}
+            </span>
+          </div>
+
+          {/* Vendor + Metadata Table */}
+          <div className="grid grid-cols-12 gap-3 py-3">
+            <div className="col-span-7 border border-slate-400">
+              <div className="bg-slate-100 border-b border-slate-400 px-2.5 py-1 font-bold text-[11px]">
+                Vendor name and Address
+              </div>
+              <div className="p-2.5 space-y-1 text-[11.5px]">
+                <p className={`font-extrabold uppercase ${highlightClass('partnerName')}`}>
+                  {po.partnerName}
+                </p>
+                {po.partnerAddress && (
+                  <p className={`text-slate-800 ${highlightClass('partnerAddress')}`}>
+                    {po.partnerAddress}
+                  </p>
+                )}
+                <div className="pt-1 space-y-0.5 text-[11px]">
+                  <p>
+                    <span className="font-semibold">Attention:</span>{' '}
+                    <span className={highlightClass('partnerAttention')}>
+                      {po.partnerAttention || '—'}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">Email:</span>{' '}
+                    <span className={highlightClass('partnerEmail')}>
+                      {po.partnerEmail || '—'}
+                    </span>
+                  </p>
+                  <p>
+                    <span className="font-semibold">Mobile:</span>{' '}
+                    <span className={`font-mono-tabular ${highlightClass('partnerMobile')}`}>
+                      {po.partnerMobile || '—'}
+                    </span>
+                  </p>
+                  {po.partnerType === 'LABOR' ? (
+                    <p>
+                      <span className="font-semibold">CCCD:</span>{' '}
+                      <span className={`font-mono-tabular ${highlightClass('partnerIdCard')}`}>
+                        {po.partnerIdCard || '—'}
+                        {po.partnerIdCardDate ? ` (Cấp ${po.partnerIdCardDate}` : ''}
+                        {po.partnerIdCardPlace ? ` tại ${po.partnerIdCardPlace})` : po.partnerIdCardDate ? ')' : ''}
+                      </span>
+                    </p>
+                  ) : (
+                    po.partnerTaxCode && (
+                      <p>
+                        <span className="font-semibold">MST / ĐKDN:</span>{' '}
+                        <span className={`font-mono-tabular ${highlightClass('partnerTaxCode')}`}>
+                          {po.partnerTaxCode}
+                        </span>
+                      </p>
+                    )
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="col-span-5">
+              <table className="w-full border-collapse border border-slate-400 text-[11px]">
+                <tbody>
+                  <tr>
+                    <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold w-[38%]">
+                      DATE/ NGÀY:
+                    </td>
+                    <td
+                      className={`border border-slate-400 px-2 py-1.5 font-mono-tabular font-semibold ${highlightClass('poDate')}`}
+                    >
+                      {formatDateVN(po.poDate)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold">
+                      PO NO.:
+                    </td>
+                    <td className="border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold">
+                      {poDisplay}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold">
+                      Ref:
+                    </td>
+                    <td className="border border-slate-400 px-2 py-1.5">
+                      <span>{po.refText || '—'}</span>
+                      {po.refAttachmentUrl && (
+                        <a
+                          href={po.refAttachmentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="no-print block text-[10px] text-sky-700 hover:underline mt-0.5"
+                        >
+                          ({po.refAttachmentName || 'Báo giá đính kèm'})
+                        </a>
+                      )}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* DESCRIPTION / MÔ TẢ */}
+          <div className="border border-slate-400 mt-1">
+            <div className="bg-[#D9E1F2] border-b border-slate-400 py-1.5 text-center font-extrabold uppercase tracking-wide text-[11.5px]">
+              DESCRIPTION/ MÔ TẢ
+            </div>
+            <div className="p-3 space-y-1.5 text-[11.5px]">
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5 font-bold uppercase">PHẠM VI CÔNG VIỆC:</span>
+                <span
+                  className={`col-span-7 font-extrabold uppercase ${highlightClass('workScope')}`}
+                >
+                  {po.workScope}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2 items-baseline">
+                <span className="col-span-5 font-bold uppercase">
+                  GIÁ TRỊ HỢP ĐỒNG (TRƯỚC THUẾ):
+                </span>
+                <span className="col-span-2 text-slate-600">VND</span>
+                <span
+                  className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('preTaxAmount')}`}
+                >
+                  {fin.preTaxAmount.toLocaleString('en-US')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2 items-baseline">
+                <span className="col-span-5 font-bold uppercase">
+                  VAT ({fin.vatPercent}%):
+                </span>
+                <span className="col-span-2 text-slate-600">VND</span>
+                <span
+                  className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('vatPercent')}`}
+                >
+                  {fin.vatAmount.toLocaleString('en-US')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2 items-baseline border-t border-slate-200 pt-1">
+                <span className="col-span-5 font-extrabold uppercase">
+                  TỔNG GIÁ TRỊ HỢP ĐỒNG:
+                </span>
+                <span className="col-span-2 font-bold">VND</span>
+                <span
+                  className={`col-span-5 text-right font-mono-tabular font-extrabold text-[13px] ${
+                    isEdited('preTaxAmount') || isEdited('vatPercent')
+                      ? 'bg-amber-200 px-1 rounded-xs border border-amber-400'
+                      : ''
+                  }`}
+                >
+                  {fin.totalAmount.toLocaleString('en-US')}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5" />
+                <span className="col-span-7 italic text-slate-800">{fin.totalInWords}</span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2 pt-1.5">
+                <span className="col-span-5 font-bold uppercase">SỐ HỢP ĐỒNG:</span>
+                <span
+                  className={`col-span-7 font-bold font-mono-tabular ${highlightClass('contractNumber')}`}
+                >
+                  {fin.needsContract
+                    ? po.contractNumber || 'Chờ cấp số hợp đồng'
+                    : 'Không áp dụng (Giá trị ≤ 5.000.000 VNĐ)'}
+                </span>
+              </div>
+
+              {fin.installments.map((inst) => (
+                <div key={inst.id} className="grid grid-cols-12 gap-2">
+                  <span className="col-span-5 font-bold uppercase">
+                    GIÁ TRỊ THANH TOÁN {inst.label.toUpperCase()}:
+                  </span>
+                  <span
+                    className={`col-span-7 ${highlightClass('installments')}`}
+                  >
+                    <strong className="font-mono-tabular">
+                      {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                    </strong>{' '}
+                    <span className="italic">
+                      ( Bằng chữ: {inst.amountInWords} )
+                    </span>
+                    {inst.isPaid && (
+                      <span className="ml-1.5 text-[10px] font-bold text-emerald-700">
+                        [Đã chi {formatDateVN(inst.paidDate || '')}]
+                      </span>
+                    )}
+                  </span>
+                </div>
+              ))}
+
+              {fin.hasFinalSettlement && (
+                <>
+                  <div className="grid grid-cols-12 gap-2 border-t border-slate-200 pt-1">
+                    <span className="col-span-5 font-bold uppercase">
+                      GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:
+                    </span>
+                    <span
+                      className={`col-span-7 font-mono-tabular font-bold ${highlightClass('finalSettlementAmount')}`}
+                    >
+                      {fin.finalSettlementAmount!.toLocaleString('vi-VN')} VNĐ
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-12 gap-2">
+                    <span className="col-span-5 font-bold uppercase">
+                      CÒN LẠI PHẢI THANH TOÁN:
+                    </span>
+                    <span className="col-span-7">
+                      <strong className="font-mono-tabular">
+                        {fin.finalSettlementRemainingPayable.toLocaleString('vi-VN')} VNĐ
+                      </strong>{' '}
+                      <span className="italic">
+                        (Bằng chữ: {fin.finalSettlementRemainingInWords})
+                      </span>
+                    </span>
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-12 gap-2 pt-1">
+                <span className="col-span-5 font-bold uppercase">SỐ TK:</span>
+                <span
+                  className={`col-span-7 font-bold ${
+                    isEdited('bankAccountNumber') || isEdited('bankName')
+                      ? 'bg-amber-200 px-1 rounded-xs border border-amber-400'
+                      : ''
+                  }`}
+                >
+                  {po.bankAccountNumber || '—'}{' '}
+                  {po.bankName ? `TẠI NH ${po.bankName}` : ''}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5 font-bold uppercase">TÊN TK:</span>
+                <span
+                  className={`col-span-7 font-bold uppercase ${highlightClass('bankAccountHolder')}`}
+                >
+                  {po.bankAccountHolder || '—'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5 font-bold uppercase">NGÀY BẮT ĐẦU:</span>
+                <span
+                  className={`col-span-7 font-mono-tabular font-semibold ${highlightClass('startDate')}`}
+                >
+                  {formatDateVN(po.startDate)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5 font-bold uppercase">NGÀY KẾT THÚC:</span>
+                <span
+                  className={`col-span-7 font-mono-tabular font-semibold ${highlightClass('endDate')}`}
+                >
+                  {formatDateVN(po.endDate)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5 font-bold uppercase">GIỮ LẠI BẢO HÀNH:</span>
+                <span
+                  className={`col-span-7 font-semibold ${highlightClass('warrantyMode')}`}
+                >
+                  {getWarrantyModeLabel(po.warrantyMode, po.warrantyRetentionPercent)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-12 gap-2">
+                <span className="col-span-5 font-bold uppercase">BẢO HÀNH:</span>
+                <span
+                  className={`col-span-7 font-semibold ${highlightClass('warrantyMonths')}`}
+                >
+                  {po.warrantyMonths} tháng kể từ ngày nghiệm thu bàn giao
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* TERMS OF PAYMENT / ĐIỀU KIỆN THANH TOÁN */}
+          <div className="border border-slate-400 mt-3">
+            <div className="bg-[#D9E1F2] border-b border-slate-400 py-1.5 text-center font-extrabold uppercase tracking-wide text-[11.5px]">
+              TERMS OF PAYMENT/ ĐIỀU KIỆN THANH TOÁN
+            </div>
+            <div className="p-3 space-y-1 text-[11.5px]">
+              {fin.installments.map((inst) => (
+                <p key={inst.id} className={highlightClass('installments')}>
+                  - <strong>{inst.label}</strong> ({inst.percent}% —{' '}
+                  <span className="font-mono-tabular font-semibold">
+                    {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                  </span>
+                  ): {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
+                </p>
+              ))}
+              {po.termsNote && <p>- Ghi chú thêm: {po.termsNote}</p>}
+            </div>
+          </div>
+
+          {/* Blue Note */}
+          <div className="mt-2.5 text-[10.5px] italic text-sky-700 font-semibold leading-snug">
+            <p>
+              ****Chú ý: Vui lòng gửi kèm báo giá có xác nhận của Giám đốc hoặc trưởng bộ phận
+            </p>
+            <p>
+              ****Note: Kindly attached quotation with Director or Manager Section&apos;s approval
+            </p>
+          </div>
+
+          {/* Date & Signatures */}
+          <div className="print-avoid-break mt-4">
+            <div className="text-right pr-6 text-[11.5px]">
+              <p className="font-semibold">
+                Ngày <span className="px-2">{dateParts.dd}</span> tháng{' '}
+                <span className="px-2">{dateParts.mm}</span> năm{' '}
+                <span className="px-2">{dateParts.yyyy}</span>
+              </p>
+              <p className="text-[9.5px] italic text-slate-500">
+                Date &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; month &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; year
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-4 mt-3 text-center text-[11.5px]">
+              <div>
+                <p className="font-bold">Người đề nghị/ Requester</p>
+                <p className="text-[10px] italic text-slate-600">
+                  (Ký, họ tên/ Sign, full name)
+                </p>
+                <div className="h-16" />
+                <p className="font-semibold">{po.createdByName}</p>
+              </div>
+              <div>
+                <p className="font-bold">Giám đốc dự án/ Project manager</p>
+                <p className="text-[10px] italic text-slate-600">
+                  (Ký, họ tên/ Sign, full name)
+                </p>
+                <div className="h-16" />
+                <p className="font-semibold">&nbsp;</p>
+              </div>
+              <div>
+                <p className="font-bold">Giám đốc/ Director</p>
+                <p className="text-[10px] italic text-slate-600">
+                  (Ký, họ tên, đóng dấu / Sign, full name, seal)
+                </p>
+                <div className="h-16" />
+                <p className="font-bold">Nguyễn Duy Hưng</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return createPortal(modalContent, document.body);
+};

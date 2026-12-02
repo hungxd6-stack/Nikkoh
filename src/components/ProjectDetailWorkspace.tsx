@@ -19,6 +19,8 @@ import {
   DailyProgressReport,
   DepartedBonusDecision,
   ExpenseItem,
+  HdgktgContractData,
+  HdtcContractData,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
@@ -26,6 +28,7 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
+  PurchaseOrder,
   RoleId,
   SampleApprovalStatus,
   SampleItem,
@@ -60,9 +63,11 @@ import {
   canEditProjectInfoAndBudget,
   canManageProjectContractors,
   canManageProjectTeam,
+  canManagePurchaseOrders,
   canViewSensitiveFinancials,
   getProjectTabStatus,
 } from '../utils/permissions';
+import { UpsertPurchaseOrderPayload } from '../utils/purchaseOrders';
 import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
 import {
   CompleteWarrantyIncidentPayload,
@@ -89,6 +94,7 @@ import { ProjectEditModal } from './ProjectEditModal';
 import { scrollToAndHighlightDomId, TabAlertBanner } from './TabAlertBanner';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
+import { ProjectPurchaseOrdersTab } from './tabs/ProjectPurchaseOrdersTab';
 import { ProjectScheduleTab } from './tabs/ProjectScheduleTab';
 import { ProjectHandoverTab } from './tabs/ProjectHandoverTab';
 import { ProjectWarrantyTab } from './tabs/ProjectWarrantyTab';
@@ -295,10 +301,45 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     payload: RevokeClientPaymentStagePayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onUpsertPurchaseOrder?: (
+    projectId: string,
+    payload: UpsertPurchaseOrderPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onCompletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDeletePurchaseOrder?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkPoInstallmentPaid?: (
+    projectId: string,
+    poId: string,
+    installmentId: string,
+    paidDate: string,
+    voucherNumber?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateLinkedContract?: (
+    projectId: string,
+    poId: string,
+    updates: {
+      contractNumber?: string;
+      hdtcData?: HdtcContractData;
+      hdgktgData?: HdgktgContractData;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompleteLinkedContract?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export type DetailTab =
   | 'overview'
+  | 'purchaseOrders'
   | 'expenses'
   | 'materials'
   | 'schedule'
@@ -373,6 +414,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateClientPaymentTerms,
   onConfirmClientPaymentStage,
   onRevokeClientPaymentStage,
+  onUpsertPurchaseOrder,
+  onCompletePurchaseOrder,
+  onDeletePurchaseOrder,
+  onMarkPoInstallmentPaid,
+  onUpdateLinkedContract,
+  onCompleteLinkedContract,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
@@ -382,6 +429,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [selectedAddMemberId, setSelectedAddMemberId] = useState<string>('');
   const [rebalanceNotice, setRebalanceNotice] = useState<string>('');
   const [slotSelectMap, setSlotSelectMap] = useState<Record<string, string>>({});
+  const [pendingContractorForPo, setPendingContractorForPo] =
+    useState<ProjectContractor | null>(null);
+  const [focusPoId, setFocusPoId] = useState<string | null>(null);
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     initialTab === 'warranty' ? false : shouldAutoShowBonusPopup(project, currentUser)
   );
@@ -392,6 +442,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     );
     setRebalanceNotice('');
     setHandoverTargetMember(null);
+    setPendingContractorForPo(null);
+    setFocusPoId(null);
   }, [project.id, currentUser.id, initialTab]);
 
   useEffect(() => {
@@ -414,6 +466,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const allowDelete = Boolean(onDeleteProject && canDeleteProject(currentUser, project));
   const canEditContractors = canManageProjectContractors(currentUser, project);
   const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
+  const canManagePos = canManagePurchaseOrders(currentUser, project);
+  const poCount = (project.purchaseOrders ?? []).length;
+  const hasPoPostEdit = (project.purchaseOrders ?? []).some(
+    (p) =>
+      p.postCompletionEditedFields.length > 0 ||
+      p.contractPostCompletionEditedFields.length > 0
+  );
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
   const initialBudgetTotal = getInitialBudgetTotal(project);
@@ -559,6 +618,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
           {[
             { id: 'overview', label: 'Tổng quan & Đội ngũ' },
+            {
+              id: 'purchaseOrders',
+              label: hasPoPostEdit
+                ? `Đặt hàng (PO) & Hợp đồng (${poCount} !)`
+                : poCount > 0
+                ? `Đặt hàng (PO) & Hợp đồng (${poCount})`
+                : 'Đặt hàng (PO) & Hợp đồng',
+            },
             { id: 'expenses', label: 'Chi phí & Công nợ (KT-02)' },
             { id: 'materials', label: 'Vật tư & Trình duyệt Mẫu' },
             { id: 'schedule', label: 'Tiến độ thi công' },
@@ -586,6 +653,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     (warrantyEval.shouldShowExpiryAlert ||
                       clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert)
                   ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+                  : t.id === 'purchaseOrders' && hasPoPostEdit
+                  ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
@@ -1316,11 +1385,41 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onAccountantConfirm={(cid) =>
               onAccountantConfirmContractor?.(project.id, cid)
             }
+            onCreatePoForContractor={
+              canManagePos
+                ? (contractor) => {
+                    setPendingContractorForPo(contractor);
+                    setActiveTab('purchaseOrders');
+                  }
+                : undefined
+            }
           />
         </div>
       )}
 
-      {/* TAB 2: EXPENSES & FORM KT-02 */}
+      {/* TAB 2: PURCHASE ORDERS & LINKED CONTRACTS */}
+      {activeTab === 'purchaseOrders' && (
+        <ProjectPurchaseOrdersTab
+          project={project}
+          currentUser={currentUser}
+          companyLogoUrl={companyLogoUrl}
+          initialPrefillContractor={pendingContractorForPo}
+          initialFocusPoId={focusPoId}
+          onClearExternalTriggers={() => {
+            setPendingContractorForPo(null);
+            setFocusPoId(null);
+          }}
+          onUpsertPurchaseOrder={onUpsertPurchaseOrder}
+          onCompletePurchaseOrder={onCompletePurchaseOrder}
+          onDeletePurchaseOrder={onDeletePurchaseOrder}
+          onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
+          onUpdateLinkedContract={onUpdateLinkedContract}
+          onCompleteLinkedContract={onCompleteLinkedContract}
+          onJumpToExpensesTab={() => setActiveTab('expenses')}
+        />
+      )}
+
+      {/* TAB 3: EXPENSES & FORM KT-02 */}
       {activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
@@ -1349,6 +1448,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onConfirmClientPaymentStage={onConfirmClientPaymentStage}
           onRevokeClientPaymentStage={onRevokeClientPaymentStage}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
+          onJumpToPurchaseOrdersTab={(poId) => {
+            if (poId) setFocusPoId(poId);
+            setActiveTab('purchaseOrders');
+          }}
         />
       )}
 

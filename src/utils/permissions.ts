@@ -228,3 +228,45 @@ export function canDirectAssignQuestAfter24h(
   return !hasInvited && user.role === 'SUPER_ADMIN';
 }
 
+export function canManagePurchaseOrders(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  const isTeamMember =
+    project.leadPmId === user.id || project.teamMemberIds.includes(user.id);
+  if (!isTeamMember) return false;
+  return (
+    user.role === 'PM' ||
+    user.role === 'PURCHASING' ||
+    user.role === 'QS' ||
+    user.role === 'ADMIN'
+  );
+}
+
+export function canMarkPoInstallmentPaid(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function canCreateOtherExpense(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  return project.leadPmId === user.id || project.teamMemberIds.includes(user.id);
+}
+
+

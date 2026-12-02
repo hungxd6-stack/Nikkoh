@@ -6,18 +6,22 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  ExternalLink,
   FileCheck2,
+  FileText,
   History,
   Pencil,
   Plus,
   Send,
   ShoppingCart,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
 import {
   ContractVariation,
+  ExpenseCategory,
   ExpenseItem,
   Kt02Category,
   Kt02Entry,
@@ -44,9 +48,10 @@ import {
   syncContractorsToKt02Entries,
 } from '../../utils/kt02';
 import {
-  canDelegateSubcontractorsToPm,
-  canManageProjectContractors,
+  canCreateOtherExpense,
+  canViewSensitiveFinancials,
 } from '../../utils/permissions';
+import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { evaluateExpensesTabAlerts } from '../../utils/projectAlerts';
 import {
   ConfirmWarrantyRecoveryPayload,
@@ -59,7 +64,6 @@ import {
 } from '../../utils/clientPayments';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
-import { ContractorTablePanel } from '../ContractorTablePanel';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
 
@@ -156,20 +160,19 @@ interface ProjectExpensesTabProps {
     payload: RevokeClientPaymentStagePayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onJumpToWarrantyTab?: () => void;
+  onJumpToPurchaseOrdersTab?: (poId?: string) => void;
 }
 
 export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   project,
   currentUser,
+  onAddExpense,
   onApproveExpense,
   onRejectExpense,
+  onUpdateTaxRates,
   onAddVariation,
   onAccountantConfirmPayment70,
   onDirectorClosePayment70,
-  onSaveContractors,
-  onSendContractorsToAccountant,
-  onAccountantConfirmContractor,
-  onToggleAllowPmSubcontractors,
   onKt02FieldRequest,
   onKt02AccountantUpsert,
   onKt02AccountantDelete,
@@ -183,21 +186,21 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onConfirmClientPaymentStage,
   onRevokeClientPaymentStage,
   onJumpToWarrantyTab,
+  onJumpToPurchaseOrdersTab,
 }) => {
   const isAccountant = canAccountantEditKt02(currentUser);
   const isLeaderApprover = canLeaderApproveKt02(currentUser, project);
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
   const isPurchasing = currentUser.role === 'PURCHASING';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
-  const canEditContractors = canManageProjectContractors(currentUser, project);
-  const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
+  const canAddOtherExp = canCreateOtherExpense(currentUser, project);
+  const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
 
   const [categoryFilter, setCategoryFilter] = useState<Kt02Category | 'ALL'>('ALL');
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
-  const [showContractorsPanel, setShowContractorsPanel] = useState(false);
 
   // Accountant Add/Edit Modal State
   const [accountantModalOpen, setAccountantModalOpen] = useState(false);
@@ -242,6 +245,25 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const [varTitle, setVarTitle] = useState('');
   const [varAmount, setVarAmount] = useState<number>(0);
   const [varNote, setVarNote] = useState('');
+
+  // Other Expenses ("Chi phí khác / Chi trực tiếp không qua PO") State
+  const [showOtherExpenseForm, setShowOtherExpenseForm] = useState(false);
+  const [otherExpCategory, setOtherExpCategory] =
+    useState<ExpenseCategory>('Chi phí khác');
+  const [otherExpDesc, setOtherExpDesc] = useState('');
+  const [otherExpDate, setOtherExpDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [otherExpPreTax, setOtherExpPreTax] = useState<number>(0);
+  const [otherExpVat, setOtherExpVat] = useState<number>(0);
+  const [otherExpTncn, setOtherExpTncn] = useState<number>(0);
+  const [otherExpAttachmentName, setOtherExpAttachmentName] = useState('');
+  const [otherExpAttachmentUrl, setOtherExpAttachmentUrl] = useState('');
+  const [uploadingOtherExpReceipt, setUploadingOtherExpReceipt] = useState(false);
+  const [savingOtherExp, setSavingOtherExp] = useState(false);
+  const [editingTaxExpId, setEditingTaxExpId] = useState<string | null>(null);
+  const [editTaxVat, setEditTaxVat] = useState<number>(0);
+  const [editTaxTncn, setEditTaxTncn] = useState<number>(0);
 
   const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
 
@@ -431,6 +453,88 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     setVarNote('');
     setShowVariationForm(false);
     setFeedback({ type: 'ok', text: 'Đã bổ sung phụ lục phát sinh hợp đồng CĐT.' });
+  };
+
+  const handleOtherExpenseReceiptUpload = async (file?: File | null) => {
+    if (!file) return;
+    setUploadingOtherExpReceipt(true);
+    const res = await uploadFileToNikkohStorage(file, 'expenses', project.id);
+    setUploadingOtherExpReceipt(false);
+    if (!res.ok || !res.publicUrl) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể tải lên chứng từ chi phí.',
+      });
+      return;
+    }
+    setOtherExpAttachmentUrl(res.publicUrl);
+    setOtherExpAttachmentName(res.fileName || file.name);
+  };
+
+  const handleAddOtherExpenseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otherExpDesc.trim() || otherExpPreTax <= 0) {
+      setFeedback({
+        type: 'err',
+        text: 'Vui lòng nhập nội dung chi phí và số tiền trước thuế > 0.',
+      });
+      return;
+    }
+    setSavingOtherExp(true);
+    const newItem: ExpenseItem = {
+      id: `exp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      category: otherExpCategory,
+      description: otherExpDesc.trim(),
+      preTaxAmount: Math.round(otherExpPreTax),
+      vatPercent: Math.max(0, Number(otherExpVat) || 0),
+      tncnPercent: Math.max(0, Number(otherExpTncn) || 0),
+      approvalStatus: isSuperAdmin ? 'Đã duyệt' : 'Chờ duyệt',
+      enteredBy: currentUser.name,
+      enteredByRole: currentUser.role,
+      attachmentName: otherExpAttachmentName || 'Không đính kèm chứng từ',
+      attachmentUrl: otherExpAttachmentUrl || undefined,
+      date: otherExpDate || new Date().toISOString().slice(0, 10),
+    };
+    const res = await onAddExpense(project.id, newItem);
+    setSavingOtherExp(false);
+    if (res && res.ok === false) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể lưu khoản chi phí khác.',
+      });
+      return;
+    }
+    setOtherExpDesc('');
+    setOtherExpPreTax(0);
+    setOtherExpVat(0);
+    setOtherExpTncn(0);
+    setOtherExpAttachmentName('');
+    setOtherExpAttachmentUrl('');
+    setShowOtherExpenseForm(false);
+    setFeedback({
+      type: 'ok',
+      text: isSuperAdmin
+        ? 'Đã ghi nhận & duyệt khoản chi phí khác.'
+        : 'Đã ghi nhận khoản chi phí khác và gửi Lãnh đạo phê duyệt.',
+    });
+  };
+
+  const handleSaveExpenseTax = async (expenseId: string) => {
+    const res = await onUpdateTaxRates(
+      project.id,
+      expenseId,
+      Math.max(0, Number(editTaxVat) || 0),
+      Math.max(0, Number(editTaxTncn) || 0)
+    );
+    if (res && res.ok === false) {
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể cập nhật thuế suất.',
+      });
+      return;
+    }
+    setEditingTaxExpId(null);
+    setFeedback({ type: 'ok', text: 'Đã cập nhật VAT / TNCN cho khoản chi.' });
   };
 
   const handleExportKt02Excel = () => {
@@ -827,15 +931,18 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowContractorsPanel((v) => !v)}
-            className="text-xs font-semibold text-amber-800 hover:underline cursor-pointer"
-          >
-            {showContractorsPanel
-              ? 'Ẩn Bảng Nhà thầu Dự kiến'
-              : `Xem Bảng Nhà thầu Dự kiến (${(project.contractors ?? []).length})`}
-          </button>
+          {onJumpToPurchaseOrdersTab && (
+            <button
+              type="button"
+              onClick={() => onJumpToPurchaseOrdersTab()}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>
+                Đơn đặt hàng (PO) &amp; Hợp đồng ({(project.purchaseOrders ?? []).length}) →
+              </span>
+            </button>
+          )}
         </div>
 
         {feedback && (
@@ -850,29 +957,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </div>
         )}
       </div>
-
-      {/* Collapsible Contractor Handover Table inside Tab Chi phí */}
-      {showContractorsPanel && (
-        <ContractorTablePanel
-          mode="live"
-          contractors={project.contractors ?? []}
-          canEdit={canEditContractors}
-          viewerRole={currentUser.role}
-          allowPmManageSubcontractors={Boolean(project.allowPmManageSubcontractors)}
-          canDelegateToPm={canDelegateContractorsToPm}
-          onToggleAllowPmSubcontractors={(allow) =>
-            onToggleAllowPmSubcontractors?.(project.id, allow)
-          }
-          onSaveLive={(next) => onSaveContractors?.(project.id, next)}
-          onSendToAccountant={(next) =>
-            onSendContractorsToAccountant?.(project.id, next)
-          }
-          onAccountantConfirm={(cid) =>
-            onAccountantConfirmContractor?.(project.id, cid)
-          }
-          title="Bảng Gán Nhà thầu Dự kiến (Đồng bộ trực tiếp với Form KT-02)"
-        />
-      )}
 
       {/* 3. FORM KT-02 DATA VIEW (Responsive: Desktop 8-col Table + Mobile Card View) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -976,6 +1060,20 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             <div className="text-slate-600 mt-0.5 leading-snug">
                               {entry.workScope}
                             </div>
+                            {entry.purchaseOrderId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onJumpToPurchaseOrdersTab?.(entry.purchaseOrderId)
+                                }
+                                className="mt-1 inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                              >
+                                <FileText className="w-3 h-3 shrink-0" />
+                                <span>
+                                  PO: {entry.poNumberDisplay || entry.purchaseOrderId}
+                                </span>
+                              </button>
+                            )}
                             {entry.hasAdvance && entry.installments.length === 0 && (
                               <div className="text-[11px] text-amber-800 font-medium mt-1 leading-snug">
                                 Đề nghị tạm ứng {entry.advancePercent}%:{' '}
@@ -1438,6 +1536,18 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           {entry.vendorName}
                         </h4>
                         <p className="text-slate-600 mt-0.5">{entry.workScope}</p>
+                        {entry.purchaseOrderId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onJumpToPurchaseOrdersTab?.(entry.purchaseOrderId)
+                            }
+                            className="mt-1 inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-amber-900"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>PO: {entry.poNumberDisplay || entry.purchaseOrderId}</span>
+                          </button>
+                        )}
                       </div>
                       <div className="text-right shrink-0">
                         {renderStatusText(entry)}
@@ -1609,58 +1719,363 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         )}
       </div>
 
-      {/* Legacy Expenses Section (only if project has legacy chi_phi rows from prior flows or warehouse requisitions) */}
-      {project.expenses.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            Khoản chi phát sinh / Xuất kho vật tư đã ghi nhận ({project.expenses.length})
-          </h4>
-          <div className="divide-y divide-slate-100 text-xs">
-            {project.expenses.map((exp) => (
-              <div
-                key={exp.id}
-                id={`alert-target-legacy-expense-${exp.id}`}
-                className={`py-2.5 flex flex-wrap items-center justify-between gap-2 ${
-                  exp.approvalStatus === 'Chờ duyệt' ? 'bg-amber-50/60 px-2 rounded-lg' : ''
-                }`}
-              >
-                <div>
-                  <span className="font-semibold text-slate-900">{exp.description}</span>
-                  <span className="text-slate-500 ml-2">
-                    {exp.category} · {exp.enteredBy} · {formatDateVN(exp.date)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="font-mono-tabular font-bold text-slate-900">
-                    {formatVND(calculateExpenseAfterTax(exp))}
-                  </span>
-                  <span className="text-[11px] font-semibold text-slate-600">
-                    {exp.approvalStatus ?? 'Đã duyệt'}
-                  </span>
-                  {exp.approvalStatus === 'Chờ duyệt' && isLeaderApprover && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void onApproveExpense(project.id, exp.id)}
-                        className="px-2.5 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
-                      >
-                        Duyệt
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void onRejectExpense(project.id, exp.id)}
-                        className="px-2.5 py-1 rounded border border-rose-300 text-rose-700 font-semibold cursor-pointer"
-                      >
-                        Từ chối
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
+      {/* Other Expenses / Direct Non-PO Expenses Section (always accessible) */}
+      <div
+        id="other-expenses-section"
+        data-testid="other-expenses-section"
+        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-bold text-slate-900">
+              Chi phí khác / Chi trực tiếp không qua PO &amp; Xuất kho ({project.expenses.length})
+            </h4>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Dành cho các khoản chi lẻ, chi phí quản lý, chi ngoại giao hoặc xuất kho KCT · Tổng đã duyệt:{' '}
+              <span className="font-mono-tabular font-bold text-slate-900">
+                {formatVND(
+                  project.expenses
+                    .filter((e) => (e.approvalStatus ?? 'Đã duyệt') === 'Đã duyệt')
+                    .reduce((s, e) => s + calculateExpenseAfterTax(e), 0)
+                )}
+              </span>
+            </p>
           </div>
+
+          {canAddOtherExp && (
+            <button
+              type="button"
+              data-testid="toggle-add-other-expense-btn"
+              onClick={() => setShowOtherExpenseForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{showOtherExpenseForm ? 'Đóng biểu mẫu' : 'Thêm Chi phí khác'}</span>
+            </button>
+          )}
         </div>
-      )}
+
+        {showOtherExpenseForm && canAddOtherExp && (
+          <form
+            onSubmit={handleAddOtherExpenseSubmit}
+            className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Phân loại chi phí *
+                </label>
+                <select
+                  value={otherExpCategory}
+                  onChange={(e) =>
+                    setOtherExpCategory(e.target.value as ExpenseCategory)
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                >
+                  <option value="Chi phí khác">Chi phí khác</option>
+                  <option value="Chi phí quản lý">Chi phí quản lý</option>
+                  {canSeeSensitive && (
+                    <option value="Chi phí ngoại giao">
+                      Chi phí ngoại giao (Bảo mật)
+                    </option>
+                  )}
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nội dung khoản chi *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={otherExpDesc}
+                  onChange={(e) => setOtherExpDesc(e.target.value)}
+                  placeholder="VD: Bốc xếp vật tư công trường, gửi xe, điện nước tạm..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Ngày chi
+                </label>
+                <input
+                  type="date"
+                  value={otherExpDate}
+                  onChange={(e) => setOtherExpDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Số tiền trước thuế (VNĐ) *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  required
+                  value={otherExpPreTax}
+                  onChange={(e) =>
+                    setOtherExpPreTax(
+                      Math.max(0, Math.round(Number(e.target.value) || 0))
+                    )
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  VAT (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={otherExpVat}
+                  onChange={(e) =>
+                    setOtherExpVat(Math.max(0, Number(e.target.value) || 0))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  TNCN (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  value={otherExpTncn}
+                  onChange={(e) =>
+                    setOtherExpTncn(Math.max(0, Number(e.target.value) || 0))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                />
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                <span className="text-[11px] text-amber-900 block">
+                  Tổng chi sau thuế
+                </span>
+                <span className="font-mono-tabular font-bold text-slate-900">
+                  {formatVND(
+                    calculateExpenseAfterTax({
+                      preTaxAmount: otherExpPreTax,
+                      vatPercent: otherExpVat,
+                      tncnPercent: otherExpTncn,
+                    })
+                  )}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>
+                    {uploadingOtherExpReceipt
+                      ? 'Đang tải chứng từ...'
+                      : otherExpAttachmentName || 'Đính kèm hóa đơn / phiếu chi'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*,.pdf"
+                    onChange={(e) =>
+                      void handleOtherExpenseReceiptUpload(e.target.files?.[0])
+                    }
+                    className="hidden"
+                  />
+                </label>
+                {otherExpAttachmentUrl && (
+                  <a
+                    href={otherExpAttachmentUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    Xem tệp
+                  </a>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOtherExpenseForm(false)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingOtherExp || uploadingOtherExpReceipt}
+                  className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {savingOtherExp ? 'Đang lưu...' : 'Ghi nhận chi phí'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {project.expenses.length === 0 ? (
+          <p className="text-xs text-slate-500 py-2">
+            Chưa có khoản chi trực tiếp / chi phí khác nào được ghi nhận ngoài các hợp đồng KT-02 và PO.
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100 text-xs">
+            {project.expenses.map((exp) => {
+              const isDiplomatic = exp.category === 'Chi phí ngoại giao';
+              const hideSensitiveAmount = isDiplomatic && !canSeeSensitive;
+              const isEditingTax = editingTaxExpId === exp.id;
+              return (
+                <div
+                  key={exp.id}
+                  id={`alert-target-legacy-expense-${exp.id}`}
+                  className={`py-3 flex flex-wrap items-center justify-between gap-3 ${
+                    exp.approvalStatus === 'Chờ duyệt'
+                      ? 'bg-amber-50/60 px-2.5 rounded-lg'
+                      : ''
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-900">
+                        {hideSensitiveAmount
+                          ? 'Chi phí ngoại giao (Bảo mật)'
+                          : exp.description}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
+                        {exp.category}
+                      </span>
+                      {exp.attachmentUrl && !hideSensitiveAmount && (
+                        <a
+                          href={exp.attachmentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[11px] text-blue-700 hover:underline font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Chứng từ
+                        </a>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Người nhập: {exp.enteredBy} · {formatDateVN(exp.date)} · VAT{' '}
+                      {exp.vatPercent}% · TNCN {exp.tncnPercent}%
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {isEditingTax && (isAccountant || isSuperAdmin) ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.1}
+                          value={editTaxVat}
+                          onChange={(e) =>
+                            setEditTaxVat(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          aria-label="VAT (%)"
+                          className="w-16 px-2 py-1 rounded border border-slate-300 font-mono-tabular text-right"
+                        />
+                        <span>% VAT</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.1}
+                          value={editTaxTncn}
+                          onChange={(e) =>
+                            setEditTaxTncn(Math.max(0, Number(e.target.value) || 0))
+                          }
+                          aria-label="TNCN (%)"
+                          className="w-16 px-2 py-1 rounded border border-slate-300 font-mono-tabular text-right"
+                        />
+                        <span>% TNCN</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveExpenseTax(exp.id)}
+                          className="px-2 py-1 rounded bg-slate-900 text-white font-semibold cursor-pointer"
+                        >
+                          Lưu
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingTaxExpId(null)}
+                          className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className="font-mono-tabular font-bold text-slate-900">
+                          {hideSensitiveAmount
+                            ? 'Bảo mật'
+                            : formatVND(calculateExpenseAfterTax(exp))}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            exp.approvalStatus === 'Chờ duyệt'
+                              ? 'text-amber-700'
+                              : exp.approvalStatus === 'Từ chối'
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {exp.approvalStatus ?? 'Đã duyệt'}
+                        </span>
+                        {(isAccountant || isSuperAdmin) && !hideSensitiveAmount && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTaxExpId(exp.id);
+                              setEditTaxVat(exp.vatPercent);
+                              setEditTaxTncn(exp.tncnPercent);
+                            }}
+                            className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                          >
+                            Sửa thuế
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {exp.approvalStatus === 'Chờ duyệt' && isLeaderApprover && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void onApproveExpense(project.id, exp.id)}
+                          className="px-2.5 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
+                        >
+                          Duyệt
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onRejectExpense(project.id, exp.id)}
+                          className="px-2.5 py-1 rounded border border-rose-300 text-rose-700 font-semibold cursor-pointer"
+                        >
+                          Từ chối
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* MODAL 1: Accountant Add / Edit KT-02 Entry */}
       {accountantModalOpen && isAccountant && (

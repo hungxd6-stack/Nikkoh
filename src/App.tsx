@@ -17,6 +17,8 @@ import {
   DailyProgressReport,
   DepartedBonusDecision,
   ExpenseItem,
+  HdgktgContractData,
+  HdtcContractData,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
@@ -25,6 +27,7 @@ import {
   ProjectContractor,
   ProjectInfoBudgetUpdate,
   ProjectTabStatus,
+  PurchaseOrder,
   RoleId,
   SampleApprovalStatus,
   SampleItem,
@@ -105,9 +108,21 @@ import {
   canDeleteProject,
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
+  canManagePurchaseOrders,
+  canMarkPoInstallmentPaid,
   canViewProject,
   getProjectTabStatus,
 } from './utils/permissions';
+import {
+  UpsertPurchaseOrderPayload,
+  completeLinkedContract,
+  completePurchaseOrder,
+  formatPoDisplayNumber,
+  markPoInstallmentPaid,
+  syncPurchaseOrderToKt02,
+  updateLinkedContract,
+  upsertPurchaseOrder,
+} from './utils/purchaseOrders';
 import {
   CompleteWarrantyIncidentPayload,
   ConfirmWarrantyRecoveryPayload,
@@ -1927,6 +1942,353 @@ export default function App() {
     return { ok: true };
   };
 
+  // Purchase Order & Linked Contract Handlers (PO / HĐTC / HĐGKTG)
+  const handleUpsertPurchaseOrder = async (
+    projectId: string,
+    payload: UpsertPurchaseOrderPayload
+  ): Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Bạn không có quyền lập hoặc chỉnh sửa Đơn đặt hàng (PO) trong dự án này.',
+      };
+    }
+
+    const res = upsertPurchaseOrder(project.purchaseOrders ?? [], currentUser, payload);
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const kt02Sync = syncPurchaseOrderToKt02(
+      res.purchaseOrder,
+      project.kt02Entries ?? [],
+      currentUser
+    );
+    const syncedPo: PurchaseOrder = {
+      ...res.purchaseOrder,
+      linkedKt02EntryId: kt02Sync.entryId,
+    };
+    const nextPos = res.purchaseOrders.map((po) =>
+      po.id === syncedPo.id ? syncedPo : po
+    );
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: nextPos,
+      kt02Entries: kt02Sync.entries,
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const poDisplay = formatPoDisplayNumber(syncedPo.poNumber, syncedPo.revision);
+    if ((res.changedFields?.length ?? 0) > 0) {
+      const diffSummary = res
+        .changedFields!.slice(0, 4)
+        .map((c) => `${c.fieldLabel}: "${c.oldValue}" → "${c.newValue}"`)
+        .join('; ');
+      dispatchAppNotification({
+        id: `n-po-edit-${syncedPo.id}-${Date.now()}`,
+        title: res.bumpedRevision
+          ? `Điều chỉnh thông tin Đối tác PO (${poDisplay}) — ${project.code}`
+          : `Chỉnh sửa PO sau Hoàn thành (${poDisplay}) — ${project.code}`,
+        message: `${currentUser.name} đã cập nhật PO "${syncedPo.partnerName}": ${diffSummary}${(res.changedFields?.length ?? 0) > 4 ? ` (+${res.changedFields!.length - 4} mục khác)` : ''}.`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
+        targetUserIds: [project.createdById].filter(Boolean),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else if (!payload.id) {
+      dispatchAppNotification({
+        id: `n-po-new-${syncedPo.id}`,
+        title: `Đơn đặt hàng (PO) mới ${poDisplay} — ${project.code}`,
+        message: `${currentUser.name} vừa lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope}) · Đã đồng bộ sang KT-02.`,
+        type: 'info',
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
+        targetUserIds: [project.createdById].filter(Boolean),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+
+    return { ok: true, purchaseOrder: syncedPo };
+  };
+
+  const handleCompletePurchaseOrder = async (
+    projectId: string,
+    poId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền xác nhận Hoàn thành PO.' };
+    }
+
+    const res = completePurchaseOrder(project.purchaseOrders ?? [], currentUser, poId);
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const kt02Sync = syncPurchaseOrderToKt02(
+      res.purchaseOrder,
+      project.kt02Entries ?? [],
+      currentUser
+    );
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+      kt02Entries: kt02Sync.entries,
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const poDisplay = formatPoDisplayNumber(
+      res.purchaseOrder.poNumber,
+      res.purchaseOrder.revision
+    );
+    dispatchAppNotification({
+      id: `n-po-done-${poId}-${Date.now()}`,
+      title: `Hoàn thành Đơn đặt hàng ${poDisplay} — ${project.code}`,
+      message: `${currentUser.name} đã chốt hoàn thành PO cho "${res.purchaseOrder.partnerName}".`,
+      type: 'success',
+      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
+      targetUserIds: [project.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleDeletePurchaseOrder = async (
+    projectId: string,
+    poId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền xóa Đơn đặt hàng (PO).' };
+    }
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!targetPo) return { ok: false, error: 'Không tìm thấy PO.' };
+    if (
+      targetPo.installments.some((i) => i.isPaid) &&
+      currentUser.role !== 'SUPER_ADMIN'
+    ) {
+      return {
+        ok: false,
+        error: 'PO đã có đợt thanh toán thực tế nên không thể xóa.',
+      };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: (project.purchaseOrders ?? []).filter((p) => p.id !== poId),
+      kt02Entries: (project.kt02Entries ?? []).filter(
+        (e) => e.purchaseOrderId !== poId
+      ),
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleMarkPoInstallmentPaid = async (
+    projectId: string,
+    poId: string,
+    installmentId: string,
+    paidDate: string,
+    voucherNumber?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canMarkPoInstallmentPaid(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Ban Giám đốc mới được xác nhận đã thanh toán đợt chi PO.',
+      };
+    }
+
+    const res = markPoInstallmentPaid(
+      project.purchaseOrders ?? [],
+      currentUser,
+      poId,
+      installmentId,
+      paidDate,
+      voucherNumber
+    );
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const kt02Sync = syncPurchaseOrderToKt02(
+      res.purchaseOrder,
+      project.kt02Entries ?? [],
+      currentUser
+    );
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+      kt02Entries: kt02Sync.entries,
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleUpdateLinkedContract = async (
+    projectId: string,
+    poId: string,
+    updates: {
+      contractNumber?: string;
+      hdtcData?: HdtcContractData;
+      hdgktgData?: HdgktgContractData;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền chỉnh sửa hợp đồng liên kết PO.' };
+    }
+
+    const res = updateLinkedContract(
+      project.purchaseOrders ?? [],
+      currentUser,
+      poId,
+      updates
+    );
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    if ((res.changedFields?.length ?? 0) > 0) {
+      const po = res.purchaseOrder;
+      const diffText = res
+        .changedFields!.slice(0, 4)
+        .map((c) => `${c.fieldLabel}: "${c.oldValue}" → "${c.newValue}"`)
+        .join('; ');
+      dispatchAppNotification({
+        id: `n-ctr-edit-${poId}-${Date.now()}`,
+        title: `Chỉnh sửa Hợp đồng sau Hoàn thành (${po.contractNumber || po.poNumber}) — ${project.code}`,
+        message: `${currentUser.name} đã sửa thông tin hợp đồng với "${po.partnerName}": ${diffText}.`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
+        targetUserIds: [project.createdById].filter(Boolean),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    return { ok: true };
+  };
+
+  const handleCompleteLinkedContract = async (
+    projectId: string,
+    poId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền xác nhận Hoàn thành hợp đồng.' };
+    }
+
+    const res = completeLinkedContract(project.purchaseOrders ?? [], currentUser, poId);
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const kt02Sync = syncPurchaseOrderToKt02(
+      res.purchaseOrder,
+      project.kt02Entries ?? [],
+      currentUser
+    );
+    const updatedContractors = res.purchaseOrder.linkedContractorId
+      ? (project.contractors ?? []).map((c) =>
+          c.id === res.purchaseOrder!.linkedContractorId
+            ? {
+                ...c,
+                status: 'Đã lập HĐ & Tạm ứng' as const,
+                contractPreparedAt: new Date().toISOString(),
+                contractPreparedBy: currentUser.name,
+              }
+            : c
+        )
+      : project.contractors;
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+      kt02Entries: kt02Sync.entries,
+      contractors: updatedContractors,
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-ctr-done-${poId}-${Date.now()}`,
+      title: `Hoàn thành Hợp đồng ${res.purchaseOrder.contractNumber || res.purchaseOrder.poNumber} — ${project.code}`,
+      message: `${currentUser.name} đã xác nhận hoàn thiện hợp đồng với "${res.purchaseOrder.partnerName}" và sẵn sàng in PDF / ký kết.`,
+      type: 'success',
+      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
+      targetUserIds: [project.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
   const handleDirectAdjustPenalty = async (
     projectId: string,
     amount: number,
@@ -3421,6 +3783,12 @@ export default function App() {
               onUpdateClientPaymentTerms={handleUpdateClientPaymentTerms}
               onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
               onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
+              onUpsertPurchaseOrder={handleUpsertPurchaseOrder}
+              onCompletePurchaseOrder={handleCompletePurchaseOrder}
+              onDeletePurchaseOrder={handleDeletePurchaseOrder}
+              onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
+              onUpdateLinkedContract={handleUpdateLinkedContract}
+              onCompleteLinkedContract={handleCompleteLinkedContract}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard

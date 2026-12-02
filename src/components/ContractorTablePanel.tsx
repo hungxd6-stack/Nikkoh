@@ -6,6 +6,7 @@ import {
   Send,
   Trash2,
   Building2,
+  FileText,
   UserCheck,
 } from 'lucide-react';
 import { ProjectContractor, RoleId } from '../types/nikkoh';
@@ -31,6 +32,8 @@ interface ContractorTablePanelProps {
   canDelegateToPm?: boolean;
   /** Callback to grant (true) or revoke (false) PM subcontractor management permission */
   onToggleAllowPmSubcontractors?: (allow: boolean) => void;
+  /** Optional quick-launch from Overview contractor row to create/open PO */
+  onCreatePoForContractor?: (contractor: ProjectContractor) => void;
   title?: string;
 }
 
@@ -57,6 +60,7 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
   allowPmManageSubcontractors = false,
   canDelegateToPm = false,
   onToggleAllowPmSubcontractors,
+  onCreatePoForContractor,
   title = 'Bảng Gán Nhà thầu Dự kiến',
 }) => {
   const [rows, setRows] = useState<ProjectContractor[]>(contractors);
@@ -357,13 +361,25 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
                         </div>
                         <div className="flex items-center gap-1.5">
                           {mode === 'live' &&
+                            onCreatePoForContractor &&
+                            row.name.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => onCreatePoForContractor(row)}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <FileText className="h-3.5 w-3.5 text-amber-700" />
+                                Lập PO
+                              </button>
+                            )}
+                          {mode === 'live' &&
                             isAccountant &&
                             row.status === 'Đã chuyển Kế toán' &&
                             onAccountantConfirm && (
                               <button
                                 type="button"
                                 onClick={() => onAccountantConfirm(row.id)}
-                                className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                                className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 <CheckCircle2 className="h-3.5 w-3.5" />
                                 Đã lập HĐ & Tạm ứng
@@ -373,7 +389,7 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
                             <button
                               type="button"
                               onClick={() => handleRemoveRow(row.id)}
-                              className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
                               title="Xóa nhà thầu"
                               aria-label={`Xóa nhà thầu ${row.name || 'mới'}`}
                             >
