@@ -10,6 +10,11 @@ import {
   calculateTotalContractorQuotes,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
+import {
+  DEFAULT_WARRANTY_DURATION_MONTHS,
+  DEFAULT_WARRANTY_RETENTION_PERCENT,
+  calculateWarrantyRetentionAmount,
+} from '../utils/warranty';
 import { ContractorTablePanel } from './ContractorTablePanel';
 
 interface ProjectEditModalProps {
@@ -55,6 +60,12 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   const [bonusPoolRate, setBonusPoolRate] = useState<string>(
     String(project.bonusPoolRate)
   );
+  const [warrantyDurationMonths, setWarrantyDurationMonths] = useState<string>(
+    String(project.warrantyDurationMonths ?? DEFAULT_WARRANTY_DURATION_MONTHS)
+  );
+  const [warrantyRetentionPercent, setWarrantyRetentionPercent] = useState<string>(
+    String(project.warrantyRetentionPercent ?? DEFAULT_WARRANTY_RETENTION_PERCENT)
+  );
   const [suppliersRaw, setSuppliersRaw] = useState<string>(
     project.suppliers.join(', ')
   );
@@ -94,6 +105,14 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   ]);
 
   const previewGrossProfit = parsedContract - previewInitialBudget;
+  const parsedWarrantyMonths = Math.max(0, Math.round(Number(warrantyDurationMonths) || 0));
+  const parsedWarrantyPercent = Math.round(
+    Math.min(50, Math.max(0, Number(warrantyRetentionPercent) || 0)) * 10
+  ) / 10;
+  const previewWarrantyFund = calculateWarrantyRetentionAmount(
+    parsedContract,
+    parsedWarrantyPercent
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +161,18 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       return;
     }
 
+    const warMonthsVal = Number(warrantyDurationMonths);
+    if (warrantyDurationMonths.trim() === '' || !Number.isFinite(warMonthsVal) || warMonthsVal < 0 || warMonthsVal > 120) {
+      setError('Thời hạn bảo hành phải nằm trong khoảng 0 - 120 tháng.');
+      return;
+    }
+
+    const warPctVal = Number(warrantyRetentionPercent);
+    if (warrantyRetentionPercent.trim() === '' || !Number.isFinite(warPctVal) || warPctVal < 0 || warPctVal > 50) {
+      setError('Tỷ lệ giữ lại bảo hành phải nằm trong khoảng 0% - 50%.');
+      return;
+    }
+
     const cleanedContractors = contractors
       .filter((c) => c.name.trim())
       .map((c) => ({
@@ -173,6 +204,8 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       suppliers,
       budgetMode: project.budgetMode,
       contractors: cleanedContractors,
+      warrantyDurationMonths: Math.round(warMonthsVal),
+      warrantyRetentionPercent: Math.round(warPctVal * 10) / 10,
     });
 
     if (res && res.ok === false) {
@@ -411,6 +444,72 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                     <strong className={previewGrossProfit < 0 ? 'text-rose-700' : 'text-emerald-700'}>
                       {formatVND(previewGrossProfit)}
                     </strong>
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 2b: Thông số Bảo hành hợp đồng */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                  Thông số Bảo hành &amp; Giữ lại Tiền Bảo hành
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  Mốc bảo hành tự động tính từ Ngày nghiệm thu bàn giao
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label htmlFor="edit-prj-warranty-months" className="block font-semibold text-slate-700 mb-1">
+                    Thời hạn bảo hành (tháng)
+                  </label>
+                  <input
+                    id="edit-prj-warranty-months"
+                    type="number"
+                    min={0}
+                    max={120}
+                    step={1}
+                    value={warrantyDurationMonths}
+                    onChange={(e) => setWarrantyDurationMonths(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:outline-none focus:border-slate-900"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {parsedWarrantyMonths} tháng sau bàn giao
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="edit-prj-warranty-percent" className="block font-semibold text-slate-700 mb-1">
+                    Tỷ lệ giữ lại bảo hành (%)
+                  </label>
+                  <input
+                    id="edit-prj-warranty-percent"
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.1}
+                    value={warrantyRetentionPercent}
+                    onChange={(e) => setWarrantyRetentionPercent(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:outline-none focus:border-slate-900"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Nhập số thập phân theo bước 0,1% (VD: 5%, 7.5%, 10%)
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-center">
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    Giá trị Quỹ Bảo hành (VNĐ)
+                  </p>
+                  <p
+                    data-testid="edit-warranty-fund-preview"
+                    className="text-base font-bold text-slate-900 font-mono-tabular mt-0.5"
+                  >
+                    {formatVND(previewWarrantyFund)}
+                  </p>
+                  <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+                    {parsedWarrantyPercent}% giá trị hợp đồng
                   </p>
                 </div>
               </div>

@@ -28,6 +28,7 @@ import {
   getPersonalBonusForUser,
 } from '../../utils/calculations';
 import { canViewSensitiveFinancials } from '../../utils/permissions';
+import { canManageProjectWarranty } from '../../utils/warranty';
 import { evaluateHandoverTabAlerts } from '../../utils/projectAlerts';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
@@ -143,6 +144,7 @@ interface ProjectHandoverTabProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   canEditBonusShares?: boolean;
   onOpenBonusShareEditor?: () => void;
+  onOpenWarrantyTab?: () => void;
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -164,6 +166,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onReviewPenaltyProposal,
   canEditBonusShares = false,
   onOpenBonusShareEditor,
+  onOpenWarrantyTab,
 }) => {
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const bonusSummary = calculateBonusDistribution(project, users);
@@ -827,17 +830,31 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowWarrantyForm((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
-          >
-            <Wrench className="w-3.5 h-3.5 text-red-600" />
-            <span>{showWarrantyForm ? 'Đóng' : 'Ghi nhận Sự cố / Bảo hành'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenWarrantyTab && (
+              <button
+                type="button"
+                onClick={onOpenWarrantyTab}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                <span>Mở Phân hệ Bảo hành chuyên biệt</span>
+              </button>
+            )}
+            {canManageProjectWarranty(currentUser, project) && (
+              <button
+                type="button"
+                onClick={() => setShowWarrantyForm((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5 text-red-600" />
+                <span>{showWarrantyForm ? 'Đóng' : 'Ghi nhận nhanh'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {showWarrantyForm && (
+        {showWarrantyForm && canManageProjectWarranty(currentUser, project) && (
           <form
             onSubmit={handleCreateWarranty}
             className="p-4 rounded-xl border border-red-200 bg-red-50/40 space-y-3 text-xs"

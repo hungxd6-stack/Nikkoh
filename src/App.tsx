@@ -92,6 +92,16 @@ import {
   getProjectTabStatus,
 } from './utils/permissions';
 import {
+  CompleteWarrantyIncidentPayload,
+  ConfirmWarrantyRecoveryPayload,
+  CreateWarrantyIncidentPayload,
+  applyCompleteWarrantyIncident,
+  applyConfirmWarrantyRecovery,
+  applyCreateWarrantyIncident,
+  applyToggleAllowPmManageWarranty,
+  evaluateProjectWarranty,
+} from './utils/warranty';
+import {
   adminResetUserPasswordInList,
   adminUpdateUserInfoInList,
   archiveUserInList,
@@ -132,7 +142,10 @@ import { LoginScreen } from './components/LoginScreen';
 import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { ProjectListView } from './components/ProjectListView';
-import { ProjectDetailWorkspace } from './components/ProjectDetailWorkspace';
+import {
+  DetailTab,
+  ProjectDetailWorkspace,
+} from './components/ProjectDetailWorkspace';
 import { AccountManagementView } from './components/AccountManagementView';
 import { CompanyWarehouseView } from './components/CompanyWarehouseView';
 import { ProjectCreateModal } from './components/ProjectCreateModal';
@@ -150,6 +163,9 @@ export default function App() {
   const [navSection, setNavSection] = useState<NavSection>('overview');
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [workspaceInitialTab, setWorkspaceInitialTab] = useState<DetailTab | undefined>(
+    undefined
+  );
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
@@ -159,6 +175,7 @@ export default function App() {
   const isRemoteSyncRef = useRef(false);
   const lastTouchMsRef = useRef(0);
   const lastProjectsRefreshMsRef = useRef(0);
+  const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
 
   const refreshLatestProjectsFromSupabase = async (force = false) => {
     const now = Date.now();
@@ -362,6 +379,46 @@ export default function App() {
       );
     }
   }, [currentUserId, currentUser]);
+
+  // Automatic 15-day pre-expiry warranty alert -> fires ONCE per project (bell + Web Push + Email) to ACCOUNTANT
+  useEffect(() => {
+    if (isHydrating || !currentUser) return;
+    const dueProjects = state.projects.filter((p) => {
+      if (autoWarrantyAlertedIdsRef.current.has(p.id)) return false;
+      return evaluateProjectWarranty(p).shouldDispatchAutoExpiryNotification;
+    });
+    if (dueProjects.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    dueProjects.forEach((p) => {
+      autoWarrantyAlertedIdsRef.current.add(p.id);
+      const evalRes = evaluateProjectWarranty(p);
+      const updatedProj: Project = {
+        ...p,
+        warrantyExpiryAlertSentAt: nowIso,
+      };
+      void updateDuAnDirect(updatedProj);
+      setState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((item) =>
+          item.id === p.id ? updatedProj : item
+        ),
+      }));
+      dispatchAppNotification(
+        {
+          id: `n-war-exp-${p.id}`,
+          title: `Cảnh báo sắp hết hạn bảo hành — ${p.code}`,
+          message: evalRes.expiryAlertMessage,
+          type: 'danger',
+          targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+          projectId: p.id,
+          createdAt: nowIso,
+          read: false,
+        },
+        state.users
+      );
+    });
+  }, [isHydrating, currentUser?.id, state.projects]);
 
   const selectedProject =
     state.projects.find((p) => p.id === selectedProjectId) ?? null;
@@ -2244,14 +2301,209 @@ export default function App() {
                 inc.id === incidentId
                   ? {
                       ...inc,
-                      status: inc.status === 'Đã khắc phục' ? 'Đang xử lý' : 'Đã khắc phục',
-                      resolvedAt: inc.status === 'Đã khắc phục' ? undefined : todayStr,
+                      status:
+                        inc.status === 'Đã khắc phục' || inc.status === 'Đã hoàn thành'
+                          ? 'Đang xử lý'
+                          : 'Đã hoàn thành',
+                      resolvedAt:
+                        inc.status === 'Đã khắc phục' || inc.status === 'Đã hoàn thành'
+                          ? undefined
+                          : todayStr,
                     }
                   : inc
               ),
             }
           : p
       ),
+    }));
+  };
+
+  const handleToggleAllowPmWarranty = (projectId: string, allow: boolean) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return;
+    const result = applyToggleAllowPmManageWarranty(target, currentUser, allow);
+    if (!result.ok || !result.project) return;
+    const updatedProj = result.project;
+
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    if (updatedProj.leadPmId) {
+      dispatchAppNotification(
+        {
+          id: `n-war-deleg-${projectId}-${Date.now()}`,
+          title: allow
+            ? `Đã giao quyền quản lý bảo hành — ${updatedProj.code}`
+            : `Đã thu hồi quyền quản lý bảo hành — ${updatedProj.code}`,
+          message: allow
+            ? `${currentUser.name} đã giao quyền tạo phiếu bảo hành và phân công Giám sát cho bạn tại dự án ${updatedProj.name}.`
+            : `${currentUser.name} đã thu hồi quyền quản lý bảo hành của PM tại dự án ${updatedProj.name}.`,
+          type: allow ? 'info' : 'warning',
+          targetRoles: ['PM'],
+          targetUserIds: [updatedProj.leadPmId],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        },
+        state.users
+      );
+    }
+  };
+
+  const handleCreateWarrantyIncident = (
+    projectId: string,
+    payload: CreateWarrantyIncidentPayload
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const result = applyCreateWarrantyIncident(target, currentUser, payload, nowIso);
+    if (!result.ok || !result.project || !result.incident) {
+      return { ok: false, error: result.error };
+    }
+
+    const updatedProj = result.project;
+    const incident = result.incident;
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-war-create-${incident.id}`,
+        title: `Phân công xử lý bảo hành (${incident.severity}) — ${updatedProj.code}`,
+        message: `${currentUser.name} giao phiếu bảo hành "${incident.title}" cho Giám sát ${incident.assignedSupervisorName}. Cam kết xong trước ${incident.committedEndDate}.`,
+        type: 'danger',
+        targetRoles: ['SITE_SUPERVISOR'],
+        targetUserIds: incident.assignedSupervisorId ? [incident.assignedSupervisorId] : undefined,
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleCompleteWarrantyIncident = (
+    projectId: string,
+    incidentId: string,
+    payload: CompleteWarrantyIncidentPayload
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const result = applyCompleteWarrantyIncident(
+      target,
+      currentUser,
+      incidentId,
+      payload,
+      nowIso
+    );
+    if (!result.ok || !result.project || !result.incident) {
+      return { ok: false, error: result.error };
+    }
+
+    const updatedProj = result.project;
+    const incident = result.incident;
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const targetUserIds = Array.from(
+      new Set(
+        [
+          updatedProj.createdById,
+          updatedProj.directorId,
+          updatedProj.leadPmId,
+        ].filter((id): id is string => Boolean(id))
+      )
+    );
+
+    dispatchAppNotification(
+      {
+        id: `n-war-done-${incident.id}-${Date.now()}`,
+        title: `Hoàn thành bảo hành — ${updatedProj.code}`,
+        message: `Giám sát ${currentUser.name} đã báo cáo hoàn thành "${incident.title}" kèm ảnh nghiệm thu. Chi phí phát sinh: ${formatVND(incident.repairCost ?? 0)}.`,
+        type: 'success',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT'],
+        targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleConfirmWarrantyRecovery = (
+    projectId: string,
+    payload: ConfirmWarrantyRecoveryPayload
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const result = applyConfirmWarrantyRecovery(target, currentUser, payload, nowIso);
+    if (!result.ok || !result.project) {
+      return { ok: false, error: result.error };
+    }
+
+    const updatedProj = result.project;
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-war-rec-${projectId}-${Date.now()}`,
+        title: `Đã thu hồi tiền bảo hành — ${updatedProj.code}`,
+        message: `Kế toán ${currentUser.name} xác nhận nghiệm thu hết hạn & thu hồi ${formatVND(payload.recoveredAmount)} tiền bảo hành dự án ${updatedProj.name} (Ngày ${payload.recoveredDate}).`,
+        type: 'success',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'ACCOUNTANT'],
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleUpdateHandoverDate = (projectId: string, handoverDate: string) => {
+    if (!handoverDate) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return;
+    // Reset auto-alert sentinel when handover date changes so newly qualifying <= 15-day projects re-evaluate cleanly
+    autoWarrantyAlertedIdsRef.current.delete(projectId);
+    const updatedProj: Project = {
+      ...target,
+      completedDate: handoverDate,
+      warrantyExpiryAlertSentAt: undefined,
+    };
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
   };
 
@@ -2829,6 +3081,12 @@ export default function App() {
               onUpdateBonusShares={handleUpdateProjectBonusShares}
               onAddTeamMember={handleAddTeamMember}
               onRemoveTeamMember={handleRemoveTeamMember}
+              initialTab={workspaceInitialTab}
+              onToggleAllowPmWarranty={handleToggleAllowPmWarranty}
+              onCreateWarrantyIncident={handleCreateWarrantyIncident}
+              onCompleteWarrantyIncident={handleCompleteWarrantyIncident}
+              onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
+              onUpdateHandoverDate={handleUpdateHandoverDate}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
@@ -2836,6 +3094,12 @@ export default function App() {
               users={state.users}
               projects={state.projects}
               onOpenProject={(pid) => {
+                setWorkspaceInitialTab('overview');
+                setSelectedProjectId(pid);
+                setNavSection('projects');
+              }}
+              onOpenProjectWarranty={(pid) => {
+                setWorkspaceInitialTab('warranty');
                 setSelectedProjectId(pid);
                 setNavSection('projects');
               }}
@@ -2846,6 +3110,7 @@ export default function App() {
               }}
               onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
               onDirectorClosePayment70={handleDirectorClosePayment70}
+              onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView
@@ -2886,7 +3151,10 @@ export default function App() {
               users={state.users}
               projects={state.projects}
               initialTab={navSection === 'quest' ? 'PENDING' : projectInitialTab}
-              onOpenProject={(pid) => setSelectedProjectId(pid)}
+              onOpenProject={(pid) => {
+                setWorkspaceInitialTab('overview');
+                setSelectedProjectId(pid);
+              }}
               onOpenCreateModal={() => setShowCreateProjectModal(true)}
               onEditProject={(pid) => setEditingProjectId(pid)}
               onDeleteProject={(pid) => void handleDeleteProject(pid)}

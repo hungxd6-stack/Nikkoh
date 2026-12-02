@@ -64,7 +64,14 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
     });
   }
 
-  return project.leadPmId === user.id || project.teamMemberIds.includes(user.id);
+  const isAssignedToWarranty = (project.warrantyIncidents ?? []).some(
+    (inc) => inc.assignedSupervisorId === user.id
+  );
+  return (
+    project.leadPmId === user.id ||
+    project.teamMemberIds.includes(user.id) ||
+    isAssignedToWarranty
+  );
 }
 
 /**

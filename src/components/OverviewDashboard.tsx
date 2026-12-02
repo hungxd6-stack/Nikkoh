@@ -32,13 +32,16 @@ import {
   canViewSensitiveFinancials,
   getProjectTabStatus,
 } from '../utils/permissions';
+import { evaluateProjectWarranty, ConfirmWarrantyRecoveryPayload } from '../utils/warranty';
 import { Payment70AlertCard } from './Payment70AlertCard';
+import { WarrantyExpiryAlertBanner } from './WarrantyExpiryAlertBanner';
 
 interface OverviewDashboardProps {
   currentUser: UserAccount;
   users: UserAccount[];
   projects: Project[];
   onOpenProject: (projectId: string) => void;
+  onOpenProjectWarranty?: (projectId: string) => void;
   onNavigateTab: (menu: 'projects' | 'accounts' | 'quest') => void;
   onAccountantConfirmPayment70?: (
     projectId: string,
@@ -48,6 +51,10 @@ interface OverviewDashboardProps {
     projectId: string,
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmWarrantyRecovery?: (
+    projectId: string,
+    payload: ConfirmWarrantyRecoveryPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
@@ -55,9 +62,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   users,
   projects,
   onOpenProject,
+  onOpenProjectWarranty,
   onNavigateTab,
   onAccountantConfirmPayment70,
   onDirectorClosePayment70,
+  onConfirmWarrantyRecovery,
 }) => {
   const visibleProjects = projects.filter((p) => canViewProject(p, currentUser));
   const pendingProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'PENDING');
@@ -78,6 +87,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const openPayment70Projects = visibleProjects.filter(
     (p) => evaluatePayment70Milestone(p).isUrgentOpen
+  );
+  const expiringWarrantyProjects = visibleProjects.filter(
+    (p) => evaluateProjectWarranty(p).shouldShowExpiryAlert
   );
 
   const chartData = visibleProjects
@@ -220,6 +232,41 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   onOpenProject={onOpenProject}
                   onAccountantConfirmPayment70={onAccountantConfirmPayment70}
                   onDirectorClosePayment70={onDirectorClosePayment70}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+      {/* Urgent Warranty Expiry <= 15 Days Alerts for Accountant & Super Admin */}
+      {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        expiringWarrantyProjects.length > 0 && (
+          <div
+            data-testid="dashboard-warranty-expiry-section"
+            className="bg-white border border-rose-200 rounded-xl p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Cảnh báo Hết hạn Bảo hành &amp; Thu hồi Tiền Bảo hành ({expiringWarrantyProjects.length})
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500">
+                Tự động nhắc trước 15 ngày hết hạn để Kế toán lập hồ sơ nghiệm thu &amp; thu hồi quỹ bảo hành
+              </span>
+            </div>
+            <div className="space-y-3">
+              {expiringWarrantyProjects.map((p) => (
+                <WarrantyExpiryAlertBanner
+                  key={p.id}
+                  project={p}
+                  currentUser={currentUser}
+                  compactProjectHeader={true}
+                  onOpenWarrantyTab={(pid) =>
+                    onOpenProjectWarranty ? onOpenProjectWarranty(pid) : onOpenProject(pid)
+                  }
+                  onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
                 />
               ))}
             </div>

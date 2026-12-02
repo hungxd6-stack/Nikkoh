@@ -63,6 +63,12 @@ import {
   getProjectTabStatus,
 } from '../utils/permissions';
 import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
+import {
+  CompleteWarrantyIncidentPayload,
+  ConfirmWarrantyRecoveryPayload,
+  CreateWarrantyIncidentPayload,
+  evaluateProjectWarranty,
+} from '../utils/warranty';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ContractorTablePanel } from './ContractorTablePanel';
@@ -72,6 +78,7 @@ import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectScheduleTab } from './tabs/ProjectScheduleTab';
 import { ProjectHandoverTab } from './tabs/ProjectHandoverTab';
+import { ProjectWarrantyTab } from './tabs/ProjectWarrantyTab';
 
 interface ProjectDetailWorkspaceProps {
   project: Project;
@@ -237,9 +244,31 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     userId: string
   ) => { ok: boolean; summary?: string } | void;
+  initialTab?: DetailTab;
+  onToggleAllowPmWarranty?: (projectId: string, allow: boolean) => void;
+  onCreateWarrantyIncident?: (
+    projectId: string,
+    payload: CreateWarrantyIncidentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onCompleteWarrantyIncident?: (
+    projectId: string,
+    incidentId: string,
+    payload: CompleteWarrantyIncidentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onConfirmWarrantyRecovery?: (
+    projectId: string,
+    payload: ConfirmWarrantyRecoveryPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onUpdateHandoverDate?: (projectId: string, handoverDate: string) => void;
 }
 
-type DetailTab = 'overview' | 'expenses' | 'materials' | 'schedule' | 'handover';
+export type DetailTab =
+  | 'overview'
+  | 'expenses'
+  | 'materials'
+  | 'schedule'
+  | 'handover'
+  | 'warranty';
 
 export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   project,
@@ -298,8 +327,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateBonusShares,
   onAddTeamMember,
   onRemoveTeamMember,
+  initialTab,
+  onToggleAllowPmWarranty,
+  onCreateWarrantyIncident,
+  onCompleteWarrantyIncident,
+  onConfirmWarrantyRecovery,
+  onUpdateHandoverDate,
 }) => {
-  const [activeTab, setActiveTab] = useState<DetailTab>('overview');
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showBonusShareModal, setShowBonusShareModal] = useState(false);
@@ -307,13 +342,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [rebalanceNotice, setRebalanceNotice] = useState<string>('');
   const [slotSelectMap, setSlotSelectMap] = useState<Record<string, string>>({});
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
-    shouldAutoShowBonusPopup(project, currentUser)
+    initialTab === 'warranty' ? false : shouldAutoShowBonusPopup(project, currentUser)
   );
 
   useEffect(() => {
-    setShowBonusPopup(shouldAutoShowBonusPopup(project, currentUser));
+    setShowBonusPopup(
+      initialTab === 'warranty' ? false : shouldAutoShowBonusPopup(project, currentUser)
+    );
     setRebalanceNotice('');
-  }, [project.id, currentUser.id]);
+  }, [project.id, currentUser.id, initialTab]);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, project.id]);
 
   useEffect(() => {
     if (activeTab === 'expenses') {
@@ -350,6 +393,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     [project]
   );
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
+  const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
 
   const directorUser = users.find((u) => u.id === project.directorId);
   const leadPmUser = users.find((u) => u.id === project.leadPmId);
@@ -472,14 +516,26 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             { id: 'materials', label: 'Vật tư & Trình duyệt Mẫu' },
             { id: 'schedule', label: 'Tiến độ thi công' },
             { id: 'handover', label: 'Nghiệm thu & Chia thưởng' },
+            {
+              id: 'warranty',
+              label:
+                warrantyEval.shouldShowExpiryAlert
+                  ? 'Bảo hành (!)'
+                  : warrantyEval.openIncidentsCount > 0
+                  ? `Bảo hành (${warrantyEval.openIncidentsCount})`
+                  : 'Bảo hành',
+            },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
+              data-testid={`workspace-tab-${t.id}`}
               onClick={() => setActiveTab(t.id as DetailTab)}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === t.id
                   ? 'bg-slate-900 text-white'
+                  : t.id === 'warranty' && warrantyEval.shouldShowExpiryAlert
+                  ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
@@ -575,6 +631,34 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                       {formatVND(project.estimatedSubcontractorCost)}
                     </p>
+                  </div>
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-slate-500">
+                        Bảo hành hợp đồng ({warrantyEval.durationMonths} tháng · Giữ lại {warrantyEval.retentionPercent}%)
+                      </p>
+                      <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                        Quỹ bảo hành: {formatVND(warrantyEval.retentionAmount)} ·{' '}
+                        <span
+                          className={
+                            warrantyEval.shouldShowExpiryAlert
+                              ? 'text-rose-700'
+                              : warrantyEval.recovered
+                              ? 'text-emerald-700'
+                              : 'text-slate-600'
+                          }
+                        >
+                          {warrantyEval.statusLabel}
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('warranty')}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+                    >
+                      Mở Tab Bảo hành
+                    </button>
                   </div>
 
                   {project.budgetMode !== 'PROFIT_TARGET' && (
@@ -1066,6 +1150,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onKt02SubmitForApproval={onKt02SubmitForApproval}
           onKt02SettleEntry={onKt02SettleEntry}
           onKt02LeaderApprove={onKt02LeaderApprove}
+          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+          onJumpToWarrantyTab={() => setActiveTab('warranty')}
         />
       )}
 
@@ -1101,7 +1187,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
-      {/* TAB 5: HANDOVER, ACCEPTANCE, WARRANTY & BONUS DISTRIBUTION */}
+      {/* TAB 5: HANDOVER, ACCEPTANCE & BONUS DISTRIBUTION */}
       {activeTab === 'handover' && (
         <ProjectHandoverTab
           project={project}
@@ -1122,6 +1208,29 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onReviewPenaltyProposal={onReviewPenaltyProposal}
           canEditBonusShares={canEditBonusShares}
           onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
+          onOpenWarrantyTab={() => setActiveTab('warranty')}
+        />
+      )}
+
+      {/* TAB 6: PROJECT WARRANTY & RETENTION RECOVERY */}
+      {activeTab === 'warranty' && (
+        <ProjectWarrantyTab
+          project={project}
+          currentUser={currentUser}
+          users={users}
+          onToggleAllowPmWarranty={onToggleAllowPmWarranty}
+          onCreateWarrantyIncident={(pid, payload) =>
+            onCreateWarrantyIncident
+              ? onCreateWarrantyIncident(pid, payload)
+              : { ok: false, error: 'Chức năng tạo phiếu bảo hành chưa sẵn sàng.' }
+          }
+          onCompleteWarrantyIncident={(pid, incidentId, payload) =>
+            onCompleteWarrantyIncident
+              ? onCompleteWarrantyIncident(pid, incidentId, payload)
+              : { ok: false, error: 'Chức năng hoàn tất bảo hành chưa sẵn sàng.' }
+          }
+          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+          onUpdateHandoverDate={onUpdateHandoverDate}
         />
       )}
 

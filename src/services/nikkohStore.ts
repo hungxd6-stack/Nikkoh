@@ -31,6 +31,7 @@ import {
   WarehouseCategory,
   WarehouseItem,
   WarrantyIncident,
+  WarrantyRecoveryState,
 } from '../types/nikkoh';
 import {
   createSeedNotifications,
@@ -178,6 +179,11 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _customBonusShares?: ProjectBonusShareItem[];
   _customBonusReservePercent?: number;
   _bonusShareHistory?: BonusShareHistoryItem[];
+  _warrantyDurationMonths?: number;
+  _warrantyRetentionPercent?: number;
+  _allowPmManageWarranty?: boolean;
+  _warrantyExpiryAlertSentAt?: string;
+  _warrantyRecovery?: WarrantyRecoveryState;
 };
 
 interface DuAnRow {
@@ -268,6 +274,17 @@ function toDuAnRow(p: Project): DuAnRow {
         ? { _customBonusReservePercent: p.customBonusReservePercent }
         : {}),
       ...(p.bonusShareHistory ? { _bonusShareHistory: p.bonusShareHistory } : {}),
+      ...(typeof p.warrantyDurationMonths === 'number'
+        ? { _warrantyDurationMonths: p.warrantyDurationMonths }
+        : {}),
+      ...(typeof p.warrantyRetentionPercent === 'number'
+        ? { _warrantyRetentionPercent: p.warrantyRetentionPercent }
+        : {}),
+      _allowPmManageWarranty: Boolean(p.allowPmManageWarranty),
+      ...(p.warrantyExpiryAlertSentAt
+        ? { _warrantyExpiryAlertSentAt: p.warrantyExpiryAlertSentAt }
+        : {}),
+      ...(p.warrantyRecovery ? { _warrantyRecovery: p.warrantyRecovery } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -293,6 +310,11 @@ function fromDuAnRow(
     _customBonusShares,
     _customBonusReservePercent,
     _bonusShareHistory,
+    _warrantyDurationMonths,
+    _warrantyRetentionPercent,
+    _allowPmManageWarranty,
+    _warrantyExpiryAlertSentAt,
+    _warrantyRecovery,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -345,6 +367,13 @@ function fromDuAnRow(
     customBonusReservePercent:
       typeof _customBonusReservePercent === 'number' ? _customBonusReservePercent : undefined,
     bonusShareHistory: Array.isArray(_bonusShareHistory) ? _bonusShareHistory : undefined,
+    warrantyDurationMonths:
+      typeof _warrantyDurationMonths === 'number' ? _warrantyDurationMonths : 12,
+    warrantyRetentionPercent:
+      typeof _warrantyRetentionPercent === 'number' ? _warrantyRetentionPercent : 5,
+    allowPmManageWarranty: Boolean(_allowPmManageWarranty),
+    warrantyExpiryAlertSentAt: _warrantyExpiryAlertSentAt,
+    warrantyRecovery: _warrantyRecovery,
     expenses,
     contractVariations,
   };

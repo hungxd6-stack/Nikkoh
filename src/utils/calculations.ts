@@ -111,6 +111,15 @@ export function applyProjectInfoBudgetUpdate(
       ? updates.suppliers.map((s) => s.trim()).filter(Boolean)
       : (contractors ?? []).map((c) => c.name).filter(Boolean);
 
+  const warrantyDurationMonths =
+    typeof updates.warrantyDurationMonths === 'number' && Number.isFinite(updates.warrantyDurationMonths)
+      ? Math.max(0, Math.min(120, Math.round(updates.warrantyDurationMonths)))
+      : project.warrantyDurationMonths ?? 12;
+  const warrantyRetentionPercent =
+    typeof updates.warrantyRetentionPercent === 'number' && Number.isFinite(updates.warrantyRetentionPercent)
+      ? Math.round(Math.min(50, Math.max(0, updates.warrantyRetentionPercent)) * 10) / 10
+      : project.warrantyRetentionPercent ?? 5;
+
   return {
     ...project,
     name: updates.name.trim(),
@@ -128,6 +137,8 @@ export function applyProjectInfoBudgetUpdate(
     suppliers,
     budgetMode: updates.budgetMode ?? project.budgetMode,
     contractors,
+    warrantyDurationMonths,
+    warrantyRetentionPercent,
     isAutoSmallProject: isAutoSmallProject(contractValue),
   };
 }

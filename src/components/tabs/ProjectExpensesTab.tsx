@@ -48,9 +48,14 @@ import {
   canManageProjectContractors,
 } from '../../utils/permissions';
 import { evaluateExpensesTabAlerts } from '../../utils/projectAlerts';
+import {
+  ConfirmWarrantyRecoveryPayload,
+  evaluateProjectWarranty,
+} from '../../utils/warranty';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ContractorTablePanel } from '../ContractorTablePanel';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
+import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
 
 interface ProjectExpensesTabProps {
   project: Project;
@@ -128,6 +133,11 @@ interface ProjectExpensesTabProps {
     projectId: string,
     entryId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onConfirmWarrantyRecovery?: (
+    projectId: string,
+    payload: ConfirmWarrantyRecoveryPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onJumpToWarrantyTab?: () => void;
 }
 
 export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
@@ -150,6 +160,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onKt02SubmitForApproval,
   onKt02SettleEntry,
   onKt02LeaderApprove,
+  onConfirmWarrantyRecovery,
+  onJumpToWarrantyTab,
 }) => {
   const isAccountant = canAccountantEditKt02(currentUser);
   const isLeaderApprover = canLeaderApproveKt02(currentUser, project);
@@ -209,6 +221,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const [varTitle, setVarTitle] = useState('');
   const [varAmount, setVarAmount] = useState<number>(0);
   const [varNote, setVarNote] = useState('');
+
+  const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
 
   // Ensure expected contractors from project creation are always reflected in KT-02 view
   const kt02Entries = useMemo(() => {
@@ -575,6 +589,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         </div>
       )}
 
+      {/* 1b. Urgent 15-Day Warranty Pre-Expiry Alert Banner inside KT-02 Tab */}
+      <WarrantyExpiryAlertBanner
+        project={project}
+        currentUser={currentUser}
+        domId="alert-target-warranty-expiry-kt02"
+        onOpenWarrantyTab={onJumpToWarrantyTab ? () => onJumpToWarrantyTab() : undefined}
+        onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+      />
+
       {/* 2. Form KT-02 Summary & Budget Control Bar */}
       <div
         id="alert-target-kt02-summary"
@@ -852,8 +875,21 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     <th className="py-2.5 px-2 text-right w-[10%]">
                       6. Quyết toán
                     </th>
-                    <th className="py-2.5 px-2 text-right w-[12%]">
-                      7. Còn lại &amp; BH 5%
+                    <th
+                      className={`py-2.5 px-2 text-right w-[12%] ${
+                        warrantyEval.shouldShowExpiryAlert
+                          ? 'bg-rose-100/80 text-rose-900'
+                          : ''
+                      }`}
+                    >
+                      7. Còn lại &amp; BH {warrantyEval.retentionPercent}%
+                      {warrantyEval.shouldShowExpiryAlert && (
+                        <span className="block text-[9px] font-bold text-rose-700 normal-case">
+                          {warrantyEval.daysRemaining !== null && warrantyEval.daysRemaining < 0
+                            ? `Quá hạn BH ${Math.abs(warrantyEval.daysRemaining)} ngày`
+                            : `Sắp hết hạn BH (${Math.max(0, warrantyEval.daysRemaining ?? 0)} ngày)`}
+                        </span>
+                      )}
                     </th>
                     <th className="py-2.5 px-2 w-[15%]">
                       8. Trạng thái &amp; Thao tác
@@ -1015,13 +1051,25 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             )}
                           </td>
 
-                          {/* Col 7: Remaining & 5% Warranty */}
-                          <td className="py-2.5 px-2 text-right font-mono-tabular break-words">
+                          {/* Col 7: Remaining & Warranty */}
+                          <td
+                            className={`py-2.5 px-2 text-right font-mono-tabular break-words ${
+                              warrantyEval.shouldShowExpiryAlert
+                                ? 'bg-rose-50/60'
+                                : ''
+                            }`}
+                          >
                             <div className="font-bold text-slate-900">
                               {formatVND(m.remainingTotal)}
                             </div>
                             {entry.hasWarrantyRetention ? (
-                              <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">
+                              <div
+                                className={`text-[10px] mt-0.5 leading-snug ${
+                                  warrantyEval.shouldShowExpiryAlert
+                                    ? 'text-rose-700 font-semibold'
+                                    : 'text-slate-500'
+                                }`}
+                              >
                                 BH {entry.warrantyPercent}%:{' '}
                                 {formatVND(m.warrantyRetentionAmount)}
                               </div>

@@ -168,7 +168,7 @@ export interface DailyProgressReport {
   photoUrls: string[];
 }
 
-export type WarrantyStatus = 'Đang xử lý' | 'Đã khắc phục';
+export type WarrantyStatus = 'Đang xử lý' | 'Đã hoàn thành' | 'Đã khắc phục';
 
 export interface WarrantyIncident {
   id: string;
@@ -176,10 +176,37 @@ export interface WarrantyIncident {
   description: string;
   severity: 'Nhẹ' | 'Trung bình' | 'Nghiêm trọng';
   status: WarrantyStatus;
+  reportedById?: string;
   reportedByName: string;
   reportedAt: string;
-  resolvedAt?: string;
+  /** Thời gian bắt đầu xử lý (YYYY-MM-DD) */
+  startDate?: string;
+  /** Thời gian cam kết kết thúc (YYYY-MM-DD) */
+  committedEndDate?: string;
+  /** Giám sát công trình được phân công xử lý */
+  assignedSupervisorId?: string;
+  assignedSupervisorName?: string;
+  /** Ảnh hiện trạng lỗi tải lên nikkoh_files */
   photoUrls: string[];
+  /** Ảnh báo cáo kết quả sau khi sửa chữa (bắt buộc khi hoàn thành) */
+  completionPhotoUrls?: string[];
+  /** Chi phí phát sinh sửa chữa bảo hành (VNĐ) */
+  repairCost?: number;
+  /** Ghi chú vật tư/nhân công xử lý của Giám sát */
+  completionNote?: string;
+  resolvedAt?: string;
+  completedById?: string;
+  completedByName?: string;
+}
+
+export interface WarrantyRecoveryState {
+  recovered: boolean;
+  recoveredDate?: string;
+  recoveredAmount?: number;
+  confirmedById?: string;
+  confirmedByName?: string;
+  confirmedAt?: string;
+  note?: string;
 }
 
 export type AcceptanceType = 'NGHIEM_THU_VAT_TU' | 'NGHIEM_THU_HANG_MUC';
@@ -274,6 +301,7 @@ export interface Kt02EditHistoryItem {
 export interface Kt02Entry {
   id: string;
   contractorId?: string;
+  warrantyIncidentId?: string;
   category: Kt02Category;
   vendorName: string;
   workScope: string;
@@ -432,6 +460,16 @@ export interface Project {
   scheduleTasks: ScheduleTask[];
   dailyReports?: DailyProgressReport[];
   warrantyIncidents?: WarrantyIncident[];
+  /** Thời hạn bảo hành theo hợp đồng (tháng, mặc định 12) */
+  warrantyDurationMonths?: number;
+  /** Tỷ lệ giữ lại bảo hành (% giá trị hợp đồng, mặc định 5%) */
+  warrantyRetentionPercent?: number;
+  /** Giám đốc / GĐDA / Người khởi tạo chủ động giao quyền quản lý bảo hành cho PM chính (mặc định false) */
+  allowPmManageWarranty?: boolean;
+  /** Thời điểm hệ thống đã bắn thông báo tự động trước hạn 15 ngày (chống gửi lặp) */
+  warrantyExpiryAlertSentAt?: string;
+  /** Trạng thái Kế toán xác nhận nghiệm thu hết hạn & thu hồi tiền bảo hành */
+  warrantyRecovery?: WarrantyRecoveryState;
   handoverAccepted: boolean;
   penaltyAdjustment?: PenaltyAdjustmentState;
   payment70Workflow?: Payment70WorkflowState;
@@ -456,6 +494,8 @@ export interface ProjectInfoBudgetUpdate {
   suppliers: string[];
   budgetMode?: ProjectBudgetMode;
   contractors?: ProjectContractor[];
+  warrantyDurationMonths?: number;
+  warrantyRetentionPercent?: number;
 }
 
 export interface AppNotification {

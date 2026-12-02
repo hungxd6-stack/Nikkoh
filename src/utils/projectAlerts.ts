@@ -11,13 +11,15 @@ import {
 } from './calculations';
 import { formatVND } from './formatters';
 import { isQuestSlot24hExpired } from './permissions';
+import { evaluateProjectWarranty } from './warranty';
 
 export type WorkspaceTabKey =
   | 'overview'
   | 'expenses'
   | 'materials'
   | 'schedule'
-  | 'handover';
+  | 'handover'
+  | 'warranty';
 
 export interface TabAlertItem {
   id: string;
@@ -146,6 +148,54 @@ export function evaluateExpensesTabAlerts(project: Project): TabAlertItem[] {
         targetDomId: `alert-target-legacy-expense-${exp.id}`,
       });
     }
+  }
+
+  const warrantyEval = evaluateProjectWarranty(project);
+  if (warrantyEval.shouldShowExpiryAlert) {
+    alerts.push({
+      id: `exp-warranty-expiry-${project.id}`,
+      severity: 'danger',
+      title: `Cảnh báo hết hạn bảo hành & thu hồi tiền BH (${
+        warrantyEval.daysRemaining !== null && warrantyEval.daysRemaining < 0
+          ? `Quá hạn ${Math.abs(warrantyEval.daysRemaining)} ngày`
+          : `Còn ${Math.max(0, warrantyEval.daysRemaining ?? 0)} ngày`
+      })`,
+      detail: warrantyEval.expiryAlertMessage,
+      targetDomId: 'alert-target-warranty-expiry-kt02',
+    });
+  }
+
+  return alerts;
+}
+
+export function evaluateWarrantyTabAlerts(
+  project: Project,
+  todayStr?: string
+): TabAlertItem[] {
+  const alerts: TabAlertItem[] = [];
+  const warrantyEval = evaluateProjectWarranty(project, todayStr);
+
+  if (warrantyEval.shouldShowExpiryAlert) {
+    alerts.push({
+      id: `war-expiry-${project.id}`,
+      severity: 'danger',
+      title: 'Cảnh báo sắp hết hạn bảo hành (≤ 15 ngày)',
+      detail: warrantyEval.expiryAlertMessage,
+      targetDomId: 'alert-target-warranty-recovery',
+    });
+  }
+
+  if (warrantyEval.openIncidentsCount > 0) {
+    const firstOpen = (project.warrantyIncidents ?? []).find(
+      (i) => i.status === 'Đang xử lý'
+    );
+    alerts.push({
+      id: `war-open-${project.id}`,
+      severity: 'warning',
+      title: `${warrantyEval.openIncidentsCount} phiếu bảo hành đang xử lý ngoài công trình`,
+      detail: 'Cần Giám sát công trình xử lý, tải ảnh kết quả và báo cáo hoàn thành.',
+      targetDomId: firstOpen ? `warranty-incident-${firstOpen.id}` : 'warranty-incidents-list',
+    });
   }
 
   return alerts;
