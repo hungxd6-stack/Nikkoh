@@ -39,6 +39,12 @@ import { canMarkPoInstallmentPaid } from '../utils/permissions';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { getDisbursedOpenAdvancesForUser } from '../utils/siteSupervisorWorkflow';
+import {
+  buildInstallmentsFromContractor,
+  computeContractorPriceDelta,
+  formatContractorPaymentRequirement,
+} from '../utils/subcontractors';
+import { CurrencyInput } from './CurrencyInput';
 
 interface PurchaseOrderFormModalProps {
   project: Project;
@@ -106,14 +112,17 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [partnerCodeTouched, setPartnerCodeTouched] = useState<boolean>(Boolean(editingPo));
   const [partnerName, setPartnerName] = useState<string>(initialPartnerName);
   const [partnerAttention, setPartnerAttention] = useState<string>(
-    editingPo?.partnerAttention ?? ''
+    editingPo?.partnerAttention ?? prefillContractor?.contactPerson ?? ''
   );
   const [partnerAddress, setPartnerAddress] = useState<string>(
     editingPo?.partnerAddress ?? ''
   );
   const [partnerEmail, setPartnerEmail] = useState<string>(editingPo?.partnerEmail ?? '');
   const [partnerMobile, setPartnerMobile] = useState<string>(
-    editingPo?.partnerMobile ?? prefillFieldProposal?.phone ?? ''
+    editingPo?.partnerMobile ??
+      prefillFieldProposal?.phone ??
+      prefillContractor?.contactPhone ??
+      ''
   );
   const [partnerTaxCode, setPartnerTaxCode] = useState<string>(
     editingPo?.partnerTaxCode ?? ''
@@ -183,30 +192,46 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     Boolean(editingPo?.contractNumber)
   );
 
-  const [installments, setInstallments] = useState<PoPaymentInstallment[]>(
-    editingPo?.installments && editingPo.installments.length > 0
-      ? editingPo.installments
-      : [
-          {
-            id: `po-inst-${Date.now()}-1`,
-            label: 'Đợt 1 - Tạm ứng',
-            percent: 30,
-            amount: 0,
-            dueCondition: 'Ngay sau khi ký PO/Hợp đồng và nhận hồ sơ đề nghị tạm ứng',
-            paymentDays: 7,
-            isPaid: false,
-          },
-          {
-            id: `po-inst-${Date.now()}-2`,
-            label: 'Đợt 2 - Quyết toán',
-            percent: 70,
-            amount: 0,
-            dueCondition: 'Sau khi nghiệm thu hoàn thành và đầy đủ hồ sơ quyết toán',
-            paymentDays: 15,
-            isPaid: false,
-          },
-        ]
-  );
+  const initialVatPercent =
+    editingPo?.vatPercent ??
+    (prefillFieldProposal ? (prefillFieldProposal.hasInvoice ? 8 : 0) : 8);
+  const initialPreTaxAmount =
+    editingPo?.preTaxAmount ??
+    prefillFieldProposal?.amount ??
+    prefillContractor?.quotedAmount ??
+    0;
+
+  const [installments, setInstallments] = useState<PoPaymentInstallment[]>(() => {
+    if (editingPo?.installments && editingPo.installments.length > 0) {
+      return editingPo.installments;
+    }
+    if (prefillContractor) {
+      const initialTotalWithVat = Math.round(
+        initialPreTaxAmount * (1 + initialVatPercent / 100)
+      );
+      return buildInstallmentsFromContractor(prefillContractor, initialTotalWithVat);
+    }
+    return [
+      {
+        id: `po-inst-${Date.now()}-1`,
+        label: 'Đợt 1 - Tạm ứng',
+        percent: 30,
+        amount: 0,
+        dueCondition: 'Ngay sau khi ký PO/Hợp đồng và nhận hồ sơ đề nghị tạm ứng',
+        paymentDays: 7,
+        isPaid: false,
+      },
+      {
+        id: `po-inst-${Date.now()}-2`,
+        label: 'Đợt 2 - Quyết toán',
+        percent: 70,
+        amount: 0,
+        dueCondition: 'Sau khi nghiệm thu hoàn thành và đầy đủ hồ sơ quyết toán',
+        paymentDays: 15,
+        isPaid: false,
+      },
+    ];
+  });
 
   const [hasFinalSettlement, setHasFinalSettlement] = useState<boolean>(
     typeof editingPo?.finalSettlementAmount === 'number'
@@ -565,6 +590,40 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-800 font-semibold flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {!editingPo && prefillContractor && (
+            <div
+              data-testid="po-prefill-contractor-banner"
+              className="rounded-lg border border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-amber-950 space-y-1"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-xs">
+                  Chỉ định nhà thầu từ Dự án: {prefillContractor.name}
+                </span>
+                <span className="px-2 py-0.5 rounded border border-amber-300 bg-white text-[11px] font-bold text-amber-900">
+                  {formatContractorPaymentRequirement(prefillContractor)}
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-900">
+                Người liên hệ:{' '}
+                <strong>{prefillContractor.contactPerson || 'Chưa có'}</strong> · SĐT:{' '}
+                <strong className="font-mono-tabular">
+                  {prefillContractor.contactPhone || 'Chưa có'}
+                </strong>{' '}
+                · Giá chốt giao thầu:{' '}
+                <strong className="font-mono-tabular">
+                  {formatVND(prefillContractor.quotedAmount)}
+                </strong>
+                {(() => {
+                  const delta = computeContractorPriceDelta(prefillContractor);
+                  if (delta.kind === 'SAVED') {
+                    return ` (Tiết kiệm ${formatVND(delta.absDiffAmount)} / -${delta.diffPercent}% so với chào ban đầu)`;
+                  }
+                  return '';
+                })()}
+              </p>
             </div>
           )}
 
@@ -1042,15 +1101,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">
                   Giá trị trước thuế (VNĐ) *
                 </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1}
+                <CurrencyInput
                   required
                   value={preTaxAmount}
-                  onChange={(e) =>
-                    setPreTaxAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))
-                  }
+                  onChangeValue={setPreTaxAmount}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular font-bold"
                 />
               </div>
@@ -1248,16 +1302,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                         Số tiền thanh toán (VNĐ)
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
+                      <CurrencyInput
                         disabled={inst.isPaid}
                         value={inst.computedAmount}
-                        onChange={(e) =>
-                          handleInstallmentChange(inst.id, {
-                            amount: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                          })
+                        onChangeValue={(val) =>
+                          handleInstallmentChange(inst.id, { amount: val })
                         }
                         className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold disabled:bg-slate-100"
                       />
@@ -1422,16 +1471,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                       Giá trị quyết toán (VNĐ)
                     </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
+                    <CurrencyInput
                       value={finalSettlementAmount}
-                      onChange={(e) =>
-                        setFinalSettlementAmount(
-                          Math.max(0, Math.round(Number(e.target.value) || 0))
-                        )
-                      }
+                      onChangeValue={setFinalSettlementAmount}
                       className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
                     />
                   </div>

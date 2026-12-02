@@ -204,12 +204,13 @@ export function canManageProjectContractors(
   ) {
     return true;
   }
-  // PM phụ trách chính CHỈ có quyền khi Giám đốc hoặc GĐDA chủ động bật giao quyền (allowPmManageSubcontractors === true)
-  if (
+  // PM phụ trách chính được phép quản lý trực tiếp nhà thầu phụ theo mặc định trên dự án đang chạy,
+  // trừ khi Giám đốc hoặc GĐDA chủ động thu hồi quyền (pmSubcontractorAccessLocked === true)
+  const isAssignedPm =
     user.role === 'PM' &&
-    project.allowPmManageSubcontractors === true &&
-    project.leadPmId === user.id
-  ) {
+    (project.leadPmId === user.id ||
+      (project.isDirectPM && (project.teamMemberIds ?? []).includes(user.id)));
+  if (isAssignedPm && project.pmSubcontractorAccessLocked !== true) {
     return true;
   }
   return false;

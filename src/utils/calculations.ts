@@ -1,4 +1,5 @@
 import {
+  ContractorEditLog,
   DepartedBonusDecision,
   ExpenseCategory,
   ExpenseItem,
@@ -20,6 +21,10 @@ import {
   canManageProjectContractors,
 } from './permissions';
 import { getKt02EffectiveCostTotal } from './kt02';
+import {
+  diffContractorEdits,
+  validateContractorForHandover,
+} from './subcontractors';
 
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
@@ -83,19 +88,39 @@ function normalizePercentage(value: number, min: number, max: number): number {
   return Math.round(clamped * 100) / 100;
 }
 
+export function sanitizeProjectContractor(c: ProjectContractor): ProjectContractor {
+  const initialQuoted =
+    typeof c.initialQuotedAmount === 'number' && Number.isFinite(c.initialQuotedAmount)
+      ? normalizeNonNegativeVnd(c.initialQuotedAmount)
+      : undefined;
+  const advPct =
+    c.paymentMethod === 'INSTALLMENT_ADVANCE' &&
+    typeof c.advancePercent === 'number' &&
+    Number.isFinite(c.advancePercent)
+      ? Math.round(Math.min(100, Math.max(0, c.advancePercent)) * 10) / 10
+      : undefined;
+
+  return {
+    ...c,
+    name: c.name.trim(),
+    trade: c.trade.trim(),
+    contactPerson: c.contactPerson?.trim() || undefined,
+    contactPhone: c.contactPhone?.trim() || undefined,
+    initialQuotedAmount: initialQuoted && initialQuoted > 0 ? initialQuoted : undefined,
+    quotedAmount: normalizeNonNegativeVnd(c.quotedAmount),
+    paymentMethod: c.paymentMethod,
+    advancePercent: advPct,
+    note: c.note.trim(),
+  };
+}
+
 export function applyProjectInfoBudgetUpdate(
   project: Project,
   updates: ProjectInfoBudgetUpdate
 ): Project {
   const contractValue = normalizeNonNegativeVnd(updates.contractValue);
   const contractors = updates.contractors
-    ? updates.contractors.map((c) => ({
-        ...c,
-        name: c.name.trim(),
-        trade: c.trade.trim(),
-        quotedAmount: normalizeNonNegativeVnd(c.quotedAmount),
-        note: c.note.trim(),
-      }))
+    ? updates.contractors.map(sanitizeProjectContractor)
     : project.contractors;
 
   const estimatedSubcontractorCost = updates.contractors
@@ -1825,37 +1850,53 @@ export function applyToggleAllowPmManageSubcontractors(
     project: {
       ...project,
       allowPmManageSubcontractors: Boolean(allow),
+      pmSubcontractorAccessLocked: !allow,
     },
   };
+}
+
+export interface UpdateContractorsResult extends ProjectWorkflowUpdateResult {
+  newAuditLogs?: ContractorEditLog[];
+  deletedArchiveLogs?: ContractorEditLog[];
 }
 
 export function applyUpdateProjectContractors(
   project: Project,
   actor: UserAccount,
-  contractors: ProjectContractor[]
-): ProjectWorkflowUpdateResult {
+  contractors: ProjectContractor[],
+  nowIso = new Date().toISOString()
+): UpdateContractorsResult {
   if (!canManageProjectContractors(actor, project)) {
     return {
       ok: false,
       error:
-        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính đã được giao quyền mới được chỉnh sửa bảng nhà thầu dự kiến.',
+        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính được phép chỉnh sửa bảng nhà thầu dự kiến.',
     };
   }
-  const normalized = contractors.map((c) => ({
-    ...c,
-    name: c.name.trim(),
-    trade: c.trade.trim(),
-    quotedAmount: normalizeNonNegativeVnd(c.quotedAmount),
-    note: c.note.trim(),
-  }));
+  const normalized = contractors.map(sanitizeProjectContractor);
+  const diffRes = diffContractorEdits(
+    project.contractors ?? [],
+    normalized,
+    actor,
+    nowIso
+  );
 
   return {
     ok: true,
+    newAuditLogs: diffRes.newAuditLogs,
+    deletedArchiveLogs: diffRes.deletedArchiveLogs,
     project: {
       ...project,
-      contractors: normalized,
-      estimatedSubcontractorCost: calculateTotalContractorQuotes(normalized),
-      suppliers: normalized.map((c) => c.name).filter(Boolean),
+      contractors: diffRes.contractors,
+      contractorArchiveHistory:
+        diffRes.deletedArchiveLogs.length > 0
+          ? [
+              ...diffRes.deletedArchiveLogs,
+              ...(project.contractorArchiveHistory ?? []),
+            ]
+          : project.contractorArchiveHistory,
+      estimatedSubcontractorCost: calculateTotalContractorQuotes(diffRes.contractors),
+      suppliers: diffRes.contractors.map((c) => c.name).filter(Boolean),
     },
   };
 }
@@ -1874,7 +1915,7 @@ export function applySendContractorsToAccountant(
     return {
       ok: false,
       error:
-        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính đã được giao quyền mới được gửi nhà thầu sang Kế toán.',
+        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính được phép gửi nhà thầu sang Kế toán.',
     };
   }
   const current = project.contractors ?? [];
@@ -1905,6 +1946,75 @@ export function applySendContractorsToAccountant(
       error: 'Không có dòng nhà thầu hợp lệ ở trạng thái cần chuyển Kế toán.',
     };
   }
+
+  return {
+    ok: true,
+    sentContractors,
+    project: {
+      ...project,
+      contractors: updated,
+      estimatedSubcontractorCost: calculateTotalContractorQuotes(updated),
+      suppliers: updated.map((c) => c.name).filter(Boolean),
+    },
+  };
+}
+
+export function applySendContractorsToPurchasing(
+  project: Project,
+  actor: UserAccount,
+  contractorIds?: string[],
+  nowIso = new Date().toISOString()
+): SendContractorsResult {
+  if (!canManageProjectContractors(actor, project)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ Giám đốc công ty, GĐDA phụ trách, Kế toán hoặc PM phụ trách chính mới được gửi nhà thầu cho Purchasing.',
+    };
+  }
+  const current = project.contractors ?? [];
+  if (current.length === 0) {
+    return { ok: false, error: 'Chưa có nhà thầu nào trong bảng để gửi Purchasing.' };
+  }
+
+  const targetSet = contractorIds ? new Set(contractorIds) : null;
+  const candidates = current.filter((c) =>
+    targetSet ? targetSet.has(c.id) : c.status === 'Dự kiến' && Boolean(c.name.trim())
+  );
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      error: 'Không có nhà thầu mới ở trạng thái Dự kiến để gửi Purchasing.',
+    };
+  }
+
+  for (const cand of candidates) {
+    const check = validateContractorForHandover(cand);
+    if (!check.valid) {
+      return {
+        ok: false,
+        error: `Nhà thầu "${cand.name || 'chưa đặt tên'}": ${check.errors.join(', ')}.`,
+      };
+    }
+  }
+
+  const candidateIds = new Set(candidates.map((c) => c.id));
+  const sentContractors: ProjectContractor[] = [];
+
+  const updated = current.map((c) => {
+    if (!candidateIds.has(c.id)) return c;
+    const nextContractor: ProjectContractor = {
+      ...c,
+      status: 'Chờ Purchasing xử lý',
+      sentToPurchasingAt: nowIso,
+      sentToPurchasingBy: actor.name,
+      sentToAccountantAt: c.sentToAccountantAt ?? nowIso,
+      sentToAccountantBy: c.sentToAccountantBy ?? actor.name,
+    };
+    sentContractors.push(nextContractor);
+    return nextContractor;
+  });
 
   return {
     ok: true,

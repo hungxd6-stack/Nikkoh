@@ -232,9 +232,19 @@ export function syncContractorsToKt02Entries(
 
   for (const c of contractors) {
     if (!c.name.trim()) continue;
+    const hasAdv = c.paymentMethod === 'INSTALLMENT_ADVANCE';
+    const advPct = hasAdv
+      ? Math.round(Math.min(100, Math.max(0, Number(c.advancePercent) || 0)) * 10) / 10
+      : 0;
+    const reqAdvAmt = hasAdv
+      ? Math.round((normalizeVnd(c.quotedAmount) * advPct) / 100)
+      : 0;
+    const isSentStatus =
+      c.status === 'Chờ Purchasing xử lý' || c.status === 'Đã chuyển Kế toán';
+
     const existingIdx = existingByContractorId.get(c.id);
     if (existingIdx !== undefined) {
-      // Only sync basic name/scope/quote if Accountant hasn't manually edited or settled yet
+      // Only sync basic name/scope/quote/advance if Accountant hasn't manually edited or settled yet
       const target = current[existingIdx];
       if (
         target.editHistory.length === 0 &&
@@ -246,6 +256,13 @@ export function syncContractorsToKt02Entries(
           vendorName: c.name.trim(),
           workScope: c.trade.trim() || target.workScope,
           preTaxAmount: normalizeVnd(c.quotedAmount),
+          hasAdvance: hasAdv,
+          advancePercent: advPct,
+          requestedAdvanceAmount: reqAdvAmt,
+          status:
+            target.status === 'Nháp Kế toán' && isSentStatus
+              ? 'Chờ Kế toán xử lý'
+              : target.status,
           note: c.note.trim() || target.note,
         };
       }
@@ -262,18 +279,15 @@ export function syncContractorsToKt02Entries(
       vatPercent: 0,
       tncnPercent: 0,
       variationAmount: 0,
-      hasAdvance: false,
-      advancePercent: 0,
-      requestedAdvanceAmount: 0,
+      hasAdvance: hasAdv,
+      advancePercent: advPct,
+      requestedAdvanceAmount: reqAdvAmt,
       installments: [],
       isSettled: false,
       settledAmount: 0,
       hasWarrantyRetention: true,
       warrantyPercent: 5,
-      status:
-        c.status === 'Đã chuyển Kế toán'
-          ? 'Chờ Kế toán xử lý'
-          : 'Nháp Kế toán',
+      status: isSentStatus ? 'Chờ Kế toán xử lý' : 'Nháp Kế toán',
       hasEditWarning: false,
       editHistory: [],
       note: c.note.trim(),

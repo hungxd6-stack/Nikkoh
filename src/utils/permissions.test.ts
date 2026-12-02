@@ -194,15 +194,12 @@ test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02
   assert.equal(canManageProjectContractors(acc, standardProj), true);
   assert.equal(canManageProjectContractors(acc, directPmProj), true);
 
-  // Mặc định tắt quyền PM kể cả với dự án nhỏ (< 1 tỷ) hoặc giao thẳng PM
-  assert.equal(canManageProjectContractors(pmLead, directPmProj), false);
-  assert.equal(canManageSubcontractors(pmLead, directPmProj), false);
-  assert.equal(canManageProjectContractors(pmLead, standardProj), false);
+  // Mặc định PM phụ trách chính ĐƯỢC phép quản lý trực tiếp nhà thầu phụ trên dự án đang chạy; PM khác vẫn bị chặn
+  assert.equal(canManageProjectContractors(pmLead, directPmProj), true);
+  assert.equal(canManageSubcontractors(pmLead, directPmProj), true);
+  assert.equal(canManageProjectContractors(pmLead, standardProj), true);
   assert.equal(canManageProjectContractors(pmOther, directPmProj), false);
-  assert.equal(
-    applyUpdateProjectContractors(directPmProj, pmLead, []).ok,
-    false
-  );
+  assert.equal(canManageProjectContractors(pmOther, standardProj), false);
 
   // Quyền giao/thu hồi chỉ dành cho SUPER_ADMIN và GĐDA phụ trách/khởi tạo dự án
   assert.equal(canDelegateSubcontractorsToPm(sa, directPmProj), true);
@@ -213,7 +210,7 @@ test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02
   assert.equal(canDelegateSubcontractorsToPm(acc, standardProj), false);
   assert.equal(canDelegateSubcontractorsToPm(sup, directPmProj), false);
 
-  // Người không có thẩm quyền không thể bật giao quyền
+  // Người không có thẩm quyền không thể bật/tắt giao quyền
   assert.equal(
     applyToggleAllowPmManageSubcontractors(directPmProj, pmLead, true).ok,
     false
@@ -223,12 +220,13 @@ test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02
     false
   );
 
-  // Super Admin bấm giao quyền cập nhật nhà thầu cho PM ở dự án giao thẳng
+  // Super Admin giữ/bật giao quyền cập nhật nhà thầu cho PM ở dự án giao thẳng
   const grantDirect = applyToggleAllowPmManageSubcontractors(directPmProj, sa, true);
   assert.equal(grantDirect.ok, true);
   assert.equal(grantDirect.project?.allowPmManageSubcontractors, true);
+  assert.equal(grantDirect.project?.pmSubcontractorAccessLocked, false);
 
-  // Sau khi giao quyền: PM chính được mở quyền, PM khác vẫn bị chặn, Super Admin & Kế toán VẪN giữ nguyên toàn quyền
+  // PM chính được quyền, PM khác vẫn bị chặn, Super Admin & Kế toán VẪN giữ nguyên toàn quyền
   assert.equal(canManageProjectContractors(pmLead, grantDirect.project!), true);
   assert.equal(canManageProjectContractors(pmOther, grantDirect.project!), false);
   assert.equal(canManageProjectContractors(sa, grantDirect.project!), true);
@@ -243,7 +241,7 @@ test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02
   assert.equal(canManageProjectContractors(sa, grantStd.project!), true);
   assert.equal(canManageProjectContractors(acc, grantStd.project!), true);
 
-  // PM được giao quyền thêm nhà thầu & gửi Kế toán + đồng bộ KT-02
+  // PM thêm nhà thầu & gửi Kế toán + đồng bộ KT-02
   const pmSave = applyUpdateProjectContractors(grantDirect.project!, pmLead, [
     {
       id: 'ctr-pm-1',
@@ -279,6 +277,7 @@ test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02
   );
   assert.equal(revokedDirect.ok, true);
   assert.equal(revokedDirect.project?.allowPmManageSubcontractors, false);
+  assert.equal(revokedDirect.project?.pmSubcontractorAccessLocked, true);
   assert.equal(canManageProjectContractors(pmLead, revokedDirect.project!), false);
   assert.equal(
     applyUpdateProjectContractors(revokedDirect.project!, pmLead, []).ok,

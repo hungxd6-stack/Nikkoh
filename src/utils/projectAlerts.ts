@@ -149,15 +149,15 @@ export function evaluateOverviewTabAlerts(
     });
   }
 
-  // 3. Contractors waiting Accountant contract / advance
+  // 3. Contractors waiting Purchasing PO or Accountant contract / advance
   const pendingContractors = (project.contractors ?? []).filter(
-    (c) => c.status === 'Đã chuyển Kế toán'
+    (c) => c.status === 'Chờ Purchasing xử lý' || c.status === 'Đã chuyển Kế toán'
   );
   if (pendingContractors.length > 0) {
     alerts.push({
       id: 'ov-contractors-acct',
       severity: 'warning',
-      title: `${pendingContractors.length} nhà thầu dự kiến đang chờ Kế toán lập HĐ / Tạm ứng`,
+      title: `${pendingContractors.length} nhà thầu đang chờ Purchasing / Kế toán lập PO & Hợp đồng`,
       detail: pendingContractors.map((c) => c.name).join(', '),
       targetDomId: `alert-target-contractor-${pendingContractors[0].id}`,
     });
@@ -188,6 +188,31 @@ export function evaluatePurchaseOrdersTabAlerts(
       }
     }
     return alerts;
+  }
+
+  // Cảnh báo nhà thầu được gán trực tiếp đang chờ Purchasing lập PO
+  const linkedContractorIds = new Set(
+    (project.purchaseOrders ?? [])
+      .map((po) => po.linkedContractorId)
+      .filter((id): id is string => Boolean(id))
+  );
+  const pendingSubcontractorsForPo = (project.contractors ?? []).filter(
+    (c) =>
+      c.status === 'Chờ Purchasing xử lý' &&
+      c.name.trim() &&
+      !linkedContractorIds.has(c.id)
+  );
+  if (pendingSubcontractorsForPo.length > 0) {
+    alerts.push({
+      id: `po-contractors-pending-${project.id}`,
+      severity: 'warning',
+      title: `${pendingSubcontractorsForPo.length} nhà thầu phụ được chỉ định đang chờ Purchasing lập PO`,
+      detail: pendingSubcontractorsForPo
+        .slice(0, 2)
+        .map((c) => `${c.name} (${formatVND(c.quotedAmount)})`)
+        .join(' · '),
+      targetDomId: `alert-target-unlinked-ctr-${pendingSubcontractorsForPo[0].id}`,
+    });
   }
 
   // Cảnh báo đề xuất từ Giám sát đang chờ Purchasing lập PO

@@ -7,6 +7,7 @@ import {
   BonusShareHistoryItem,
   ClientPaymentTerms,
   ClientPaymentTracking,
+  ContractorEditLog,
   ContractVariation,
   DailyProgressReport,
   ExpenseApprovalStatus,
@@ -183,6 +184,8 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _budgetMode?: ProjectBudgetMode;
   _contractors?: ProjectContractor[];
   _allowPmManageSubcontractors?: boolean;
+  _pmSubcontractorAccessLocked?: boolean;
+  _contractorArchiveHistory?: ContractorEditLog[];
   _kt02Entries?: Kt02Entry[];
   _customBonusShares?: ProjectBonusShareItem[];
   _customBonusReservePercent?: number;
@@ -283,6 +286,12 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.budgetMode ? { _budgetMode: p.budgetMode } : {}),
       ...(p.contractors ? { _contractors: p.contractors } : {}),
       _allowPmManageSubcontractors: Boolean(p.allowPmManageSubcontractors),
+      ...(typeof p.pmSubcontractorAccessLocked === 'boolean'
+        ? { _pmSubcontractorAccessLocked: p.pmSubcontractorAccessLocked }
+        : {}),
+      ...(p.contractorArchiveHistory
+        ? { _contractorArchiveHistory: p.contractorArchiveHistory }
+        : {}),
       ...(p.kt02Entries ? { _kt02Entries: p.kt02Entries } : {}),
       ...(p.customBonusShares ? { _customBonusShares: p.customBonusShares } : {}),
       ...(typeof p.customBonusReservePercent === 'number'
@@ -328,6 +337,8 @@ function fromDuAnRow(
     _budgetMode,
     _contractors,
     _allowPmManageSubcontractors,
+    _pmSubcontractorAccessLocked,
+    _contractorArchiveHistory,
     _kt02Entries,
     _customBonusShares,
     _customBonusReservePercent,
@@ -390,7 +401,14 @@ function fromDuAnRow(
     payment70Workflow: _payment70Workflow,
     budgetMode: _budgetMode,
     contractors: Array.isArray(_contractors) ? _contractors : undefined,
-    allowPmManageSubcontractors: Boolean(_allowPmManageSubcontractors),
+    allowPmManageSubcontractors:
+      typeof _pmSubcontractorAccessLocked === 'boolean'
+        ? !_pmSubcontractorAccessLocked
+        : true,
+    pmSubcontractorAccessLocked: Boolean(_pmSubcontractorAccessLocked),
+    contractorArchiveHistory: Array.isArray(_contractorArchiveHistory)
+      ? _contractorArchiveHistory
+      : undefined,
     kt02Entries: Array.isArray(_kt02Entries) ? _kt02Entries : undefined,
     customBonusShares: Array.isArray(_customBonusShares) ? _customBonusShares : undefined,
     customBonusReservePercent:

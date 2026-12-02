@@ -132,11 +132,20 @@ interface ProjectDetailWorkspaceProps {
   onCompleteProjectHandover: (projectId: string) => void;
   onDeleteProject?: (projectId: string) => void;
   onAssignQuestSlotUser?: (projectId: string, role: RoleId, userId: string) => void;
-  onSaveContractors?: (projectId: string, contractors: ProjectContractor[]) => void;
+  onSaveContractors?: (
+    projectId: string,
+    contractors: ProjectContractor[]
+  ) =>
+    | Promise<{ ok?: boolean; error?: string } | void>
+    | { ok?: boolean; error?: string }
+    | void;
   onSendContractorsToAccountant?: (
     projectId: string,
     contractors: ProjectContractor[]
-  ) => void;
+  ) =>
+    | Promise<{ ok?: boolean; error?: string } | void>
+    | { ok?: boolean; error?: string }
+    | void;
   onAccountantConfirmContractor?: (projectId: string, contractorId: string) => void;
   onToggleAllowPmSubcontractors?: (projectId: string, allow: boolean) => void;
   onKt02FieldRequest?: (
@@ -1619,19 +1628,24 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Full-width Live Contractor Table & Accountant Handover (hidden for SITE_SUPERVISOR) */}
+          {/* Full-width Live Contractor Table & Purchasing Handover (hidden for SITE_SUPERVISOR) */}
           {!isSupervisor && (
             <ContractorTablePanel
               mode="live"
+              projectId={project.id}
+              project={project}
               contractors={project.contractors ?? []}
               canEdit={canEditContractors}
               viewerRole={currentUser.role}
-              allowPmManageSubcontractors={Boolean(project.allowPmManageSubcontractors)}
+              allowPmManageSubcontractors={project.pmSubcontractorAccessLocked !== true}
               canDelegateToPm={canDelegateContractorsToPm}
               onToggleAllowPmSubcontractors={(allow) =>
                 onToggleAllowPmSubcontractors?.(project.id, allow)
               }
               onSaveLive={(next) => onSaveContractors?.(project.id, next)}
+              onSendToPurchasing={(next) =>
+                onSendContractorsToAccountant?.(project.id, next)
+              }
               onSendToAccountant={(next) =>
                 onSendContractorsToAccountant?.(project.id, next)
               }

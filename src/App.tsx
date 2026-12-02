@@ -52,10 +52,14 @@ import {
   applyProjectInfoBudgetUpdate,
   applyProposePenaltyAdjustment,
   applyReviewPenaltyProposal,
-  applySendContractorsToAccountant,
+  applySendContractorsToPurchasing,
   applyToggleAllowPmManageSubcontractors,
   applyUpdateProjectContractors,
 } from './utils/calculations';
+import {
+  formatContractorPaymentRequirement,
+  reconcileProjectContractorMilestones,
+} from './utils/subcontractors';
 import {
   createBonusShareHistoryEntry,
   rebalanceBonusSharesOnMemberAdd,
@@ -811,6 +815,27 @@ export default function App() {
       });
     } else {
       dispatchQuestLaunchNotifications(syncedProj, 'Giám đốc công ty đã khởi tạo và kích hoạt ngay.');
+      const waitingPurchContractors = (syncedProj.contractors ?? []).filter(
+        (c) => c.status === 'Chờ Purchasing xử lý'
+      );
+      if (waitingPurchContractors.length > 0) {
+        const summaryNames = waitingPurchContractors
+          .map(
+            (c) =>
+              `${c.name} (${c.trade || 'Thầu phụ'}: ${formatVND(c.quotedAmount)} · ${formatContractorPaymentRequirement(c)})`
+          )
+          .join('; ');
+        dispatchAppNotification({
+          id: `n-ctr-purch-init-${syncedProj.id}-${Date.now()}`,
+          title: `Có ${waitingPurchContractors.length} nhà thầu cần Purchasing lập PO / HĐ — ${syncedProj.code}`,
+          message: `${currentUser?.name ?? 'Ban Giám đốc'} đã chỉ định nhà thầu dự án "${syncedProj.name}": ${summaryNames}.`,
+          type: 'warning',
+          targetRoles: ['PURCHASING', 'ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+          projectId: syncedProj.id,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+      }
       if (syncedProj.allowPmManageSubcontractors) {
         const pmSlot = syncedProj.questSlots.find((s) => s.role === 'PM');
         const pmTargetIds = syncedProj.leadPmId
@@ -867,7 +892,28 @@ export default function App() {
       approvedProj,
       'Giám đốc công ty đã phê duyệt dự án!'
     );
-    if (approvedProj.allowPmManageSubcontractors) {
+    const waitingPurchOnApprove = (approvedProj.contractors ?? []).filter(
+      (c) => c.status === 'Chờ Purchasing xử lý'
+    );
+    if (waitingPurchOnApprove.length > 0) {
+      const summaryNames = waitingPurchOnApprove
+        .map(
+          (c) =>
+            `${c.name} (${c.trade || 'Thầu phụ'}: ${formatVND(c.quotedAmount)} · ${formatContractorPaymentRequirement(c)})`
+        )
+        .join('; ');
+      dispatchAppNotification({
+        id: `n-ctr-purch-approve-${approvedProj.id}-${Date.now()}`,
+        title: `Có ${waitingPurchOnApprove.length} nhà thầu cần Purchasing lập PO / HĐ — ${approvedProj.code}`,
+        message: `Dự án "${approvedProj.name}" đã được phê duyệt với nhà thầu chỉ định sẵn: ${summaryNames}.`,
+        type: 'warning',
+        targetRoles: ['PURCHASING', 'ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+        projectId: approvedProj.id,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    if (approvedProj.pmSubcontractorAccessLocked !== true) {
       const pmSlot = approvedProj.questSlots.find((s) => s.role === 'PM');
       const pmTargetIds = approvedProj.leadPmId
         ? [approvedProj.leadPmId]
@@ -1655,13 +1701,51 @@ export default function App() {
     return { ok: true };
   };
 
-  // Contractor Table & Accountant Handover Handlers
-  const handleSaveContractors = (projectId: string, contractors: ProjectContractor[]) => {
-    if (!currentUser) return;
+  // Helper: Reconcile 4 subcontractor milestones & emit live notifications to PM / GĐDA / Super Admin
+  const reconcileAndNotifyContractorMilestones = (
+    prevProject: Project,
+    nextProject: Project
+  ): Project => {
+    const res = reconcileProjectContractorMilestones(prevProject, nextProject);
+    if (res.newlyCompletedEvents.length > 0) {
+      const targetUserIds = Array.from(
+        new Set(
+          [
+            nextProject.leadPmId,
+            nextProject.createdById,
+            nextProject.directorId,
+          ].filter((id): id is string => Boolean(id))
+        )
+      );
+      for (const ev of res.newlyCompletedEvents) {
+        dispatchAppNotification({
+          id: `n-ctr-ms-${ev.contractor.id}-${ev.milestoneKey}-${Date.now()}`,
+          title: `Cập nhật nhà thầu (${ev.milestoneLabel}) — ${nextProject.code}`,
+          message: `Nhà thầu "${ev.contractor.name}" (${ev.contractor.trade || 'Thầu phụ'}) đã hoàn thành mốc: ${ev.milestoneLabel}.`,
+          type: 'success',
+          targetRoles: ['PM', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+          targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+          projectId: nextProject.id,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+      }
+    }
+    return res.project;
+  };
+
+  // Contractor Table & Purchasing Handover Handlers
+  const handleSaveContractors = (
+    projectId: string,
+    contractors: ProjectContractor[]
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const target = state.projects.find((p) => p.id === projectId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
     const res = applyUpdateProjectContractors(target, currentUser, contractors);
-    if (!res.ok || !res.project) return;
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error || 'Không thể lưu danh sách nhà thầu.' };
+    }
 
     const syncedProj: Project = {
       ...res.project,
@@ -1676,25 +1760,55 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? syncedProj : p)),
     }));
+
+    const auditLogs = [
+      ...(res.newAuditLogs ?? []),
+      ...(res.deletedArchiveLogs ?? []),
+    ];
+    if (auditLogs.length > 0) {
+      const summary = auditLogs
+        .slice(0, 3)
+        .map((l) => `${l.contractorName}: ${l.changesSummary}`)
+        .join(' | ');
+      dispatchAppNotification({
+        id: `n-ctr-audit-${projectId}-${Date.now()}`,
+        title: `Điều chỉnh danh sách nhà thầu đã chuyển Purchasing — ${syncedProj.code}`,
+        message: `${currentUser.name} đã cập nhật/thay đổi thông tin nhà thầu: ${summary}.`,
+        type: 'warning',
+        targetRoles: ['PURCHASING', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    return { ok: true };
   };
 
   const handleSendContractorsToAccountant = (
     projectId: string,
     contractors: ProjectContractor[]
-  ) => {
-    if (!currentUser) return;
+  ): { ok: boolean; error?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const target = state.projects.find((p) => p.id === projectId);
-    if (!target) return;
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const saveRes = applyUpdateProjectContractors(target, currentUser, contractors);
-    if (!saveRes.ok || !saveRes.project) return;
-    const sendRes = applySendContractorsToAccountant(saveRes.project, currentUser);
-    const finalBase = sendRes.ok && sendRes.project ? sendRes.project : saveRes.project;
+    if (!saveRes.ok || !saveRes.project) {
+      return { ok: false, error: saveRes.error || 'Không thể lưu danh sách nhà thầu.' };
+    }
+    const sendRes = applySendContractorsToPurchasing(saveRes.project, currentUser);
+    if (!sendRes.ok || !sendRes.project) {
+      return {
+        ok: false,
+        error: sendRes.error || 'Vui lòng điền đủ thông tin nhà thầu trước khi gửi.',
+      };
+    }
+
     const syncedProj: Project = {
-      ...finalBase,
+      ...sendRes.project,
       kt02Entries: syncContractorsToKt02Entries(
-        finalBase.contractors,
-        finalBase.kt02Entries,
+        sendRes.project.contractors,
+        sendRes.project.kt02Entries,
         currentUser
       ),
     };
@@ -1707,19 +1821,23 @@ export default function App() {
     const sentList = sendRes.sentContractors ?? [];
     if (sentList.length > 0) {
       const summaryNames = sentList
-        .map((c) => `${c.name} (${c.trade || 'Thầu phụ'}: ${formatVND(c.quotedAmount)})`)
+        .map(
+          (c) =>
+            `${c.name} (${c.trade || 'Thầu phụ'}: ${formatVND(c.quotedAmount)} · LH: ${c.contactPerson || '—'} ${c.contactPhone || ''} · ${formatContractorPaymentRequirement(c)})`
+        )
         .join('; ');
       dispatchAppNotification({
-        id: `n-ctr-acct-${projectId}-${Date.now()}`,
-        title: `Chuyển ${sentList.length} nhà thầu sang Kế toán làm HĐ/Tạm ứng — ${syncedProj.code}`,
-        message: `${currentUser.name} yêu cầu lập HĐ & tạm ứng dự án "${syncedProj.name}": ${summaryNames}.`,
+        id: `n-ctr-purch-${projectId}-${Date.now()}`,
+        title: `Chuyển ${sentList.length} nhà thầu sang Purchasing lập PO / HĐ — ${syncedProj.code}`,
+        message: `${currentUser.name} gửi yêu cầu xử lý nhà thầu dự án "${syncedProj.name}": ${summaryNames}.`,
         type: 'warning',
-        targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+        targetRoles: ['PURCHASING', 'ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
         projectId,
         createdAt: new Date().toISOString(),
         read: false,
       });
     }
+    return { ok: true };
   };
 
   const handleAccountantConfirmContractor = (projectId: string, contractorId: string) => {
@@ -1801,10 +1919,11 @@ export default function App() {
     project: Project,
     nextEntries: NonNullable<Project['kt02Entries']>
   ): Promise<{ ok: boolean; error?: string; updatedProject?: Project }> => {
-    const updatedProject: Project = {
+    const baseNext: Project = {
       ...project,
       kt02Entries: nextEntries,
     };
+    const updatedProject = reconcileAndNotifyContractorMilestones(project, baseNext);
     const dbRes = await updateDuAnDirect(updatedProject);
     if (!dbRes.ok) {
       return { ok: false, error: dbRes.error };
@@ -2077,13 +2196,14 @@ export default function App() {
       );
     }
 
-    const updatedProj: Project = {
+    const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: syncedDntt.purchaseOrders,
       paymentRequests: syncedDntt.paymentRequests,
       kt02Entries: kt02Sync.entries,
       fieldPoProposals: nextFieldProposals,
     };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
 
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
@@ -2157,11 +2277,12 @@ export default function App() {
       project.kt02Entries ?? [],
       currentUser
     );
-    const updatedProj: Project = {
+    const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: res.purchaseOrders,
       kt02Entries: kt02Sync.entries,
     };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
 
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
@@ -2269,12 +2390,13 @@ export default function App() {
       },
       currentUser
     );
-    const updatedProj: Project = {
+    const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: syncedDntt.purchaseOrders,
       paymentRequests: syncedDntt.paymentRequests,
       kt02Entries: kt02Sync.entries,
     };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
 
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
@@ -2372,11 +2494,12 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
-    const updatedProj: Project = {
+    const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: synced.purchaseOrders,
       paymentRequests: res.paymentRequests,
     };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
@@ -2418,12 +2541,13 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
-    const dbRes = await updateDuAnDirect(res.project);
+    const reconciledProj = reconcileAndNotifyContractorMilestones(project, res.project);
+    const dbRes = await updateDuAnDirect(reconciledProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+      projects: prev.projects.map((p) => (p.id === projectId ? reconciledProj : p)),
     }));
 
     const paidReq = res.paidRequest;
@@ -2931,12 +3055,13 @@ export default function App() {
         )
       : project.contractors;
 
-    const updatedProj: Project = {
+    const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: res.purchaseOrders,
       kt02Entries: kt02Sync.entries,
       contractors: updatedContractors,
     };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
 
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };

@@ -248,20 +248,62 @@ export interface QuestRoleSlot {
 
 export type ContractorHandoverStatus =
   | 'Dự kiến'
+  | 'Chờ Purchasing xử lý'
   | 'Đã chuyển Kế toán'
   | 'Đã lập HĐ & Tạm ứng';
+
+export type SubcontractorPaymentMethod = 'FULL_100' | 'INSTALLMENT_ADVANCE';
+
+export type ContractorMilestoneKey = 'PO' | 'CONTRACT' | 'DNTT' | 'PAID';
+
+export interface ContractorMilestonesState {
+  poCompleted?: boolean;
+  poCompletedAt?: string;
+  contractCompleted?: boolean;
+  contractCompletedAt?: string;
+  dnttCompleted?: boolean;
+  dnttCompletedAt?: string;
+  paidCompleted?: boolean;
+  paidCompletedAt?: string;
+}
+
+export interface ContractorEditLog {
+  id: string;
+  contractorId: string;
+  contractorName: string;
+  action: 'EDITED' | 'REPLACED' | 'DELETED';
+  changesSummary: string;
+  editedById?: string;
+  editedBy: string;
+  editedAt: string;
+}
 
 export interface ProjectContractor {
   id: string;
   name: string;
   trade: string;
+  /** Người liên hệ của nhà thầu */
+  contactPerson?: string;
+  /** Số điện thoại liên hệ nhà thầu */
+  contactPhone?: string;
+  /** Giá chào thầu ban đầu (VNĐ - dùng để so sánh với Giá chốt giao thầu) */
+  initialQuotedAmount?: number;
+  /** Giá chốt giao thầu / Giá hợp đồng (VNĐ) */
   quotedAmount: number;
+  /** Hình thức thanh toán đề nghị khi chuyển Purchasing */
+  paymentMethod?: SubcontractorPaymentMethod;
+  /** Tỷ lệ (%) tạm ứng nếu chọn Tạm ứng theo đợt */
+  advancePercent?: number;
   note: string;
   status: ContractorHandoverStatus;
+  sentToPurchasingAt?: string;
+  sentToPurchasingBy?: string;
   sentToAccountantAt?: string;
   sentToAccountantBy?: string;
   contractPreparedAt?: string;
   contractPreparedBy?: string;
+  milestones?: ContractorMilestonesState;
+  editHistory?: ContractorEditLog[];
 }
 
 export type ProjectBudgetMode = 'PROFIT_TARGET' | 'ITEMIZED';
@@ -529,8 +571,12 @@ export interface Project {
   bonusPoolRate: number;
   budgetMode?: ProjectBudgetMode;
   contractors?: ProjectContractor[];
-  /** Giám đốc / GĐDA chủ động giao quyền thêm/sửa/xóa nhà thầu cho PM chính (mặc định false) */
+  /** Giám đốc / GĐDA chủ động giao/giữ quyền thêm/sửa/xóa nhà thầu cho PM chính */
   allowPmManageSubcontractors?: boolean;
+  /** True khi Giám đốc hoặc GĐDA chủ động thu hồi quyền quản lý nhà thầu của PM */
+  pmSubcontractorAccessLocked?: boolean;
+  /** Lịch sử xóa nhà thầu đã chuyển Purchasing / Kế toán */
+  contractorArchiveHistory?: ContractorEditLog[];
 
   // Direct PM routing (khong_can_gdda)
   isDirectPM: boolean;

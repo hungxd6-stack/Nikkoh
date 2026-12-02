@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { AlertCircle, Lock, Save, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Clock, Lock, RotateCcw, Save, X } from 'lucide-react';
 import {
   ClientPaymentTerms,
   Project,
@@ -9,6 +9,7 @@ import {
 import {
   calculateExpectedCostBudget,
   calculateTotalContractorQuotes,
+  sanitizeProjectContractor,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
 import {
@@ -21,6 +22,7 @@ import {
 } from '../utils/clientPayments';
 import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
 import { ContractorTablePanel } from './ContractorTablePanel';
+import { CurrencyInput } from './CurrencyInput';
 
 interface ProjectEditModalProps {
   project: Project;
@@ -82,6 +84,185 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   );
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const editDraftKey = `nikkoh_draft_edit_project_${project.id}`;
+  const draftHydratedRef = useRef(false);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(editDraftKey);
+      if (raw) {
+        const d = JSON.parse(raw) as {
+          name?: string;
+          client?: string;
+          location?: string;
+          startDate?: string;
+          endDate?: string;
+          contractValue?: string;
+          estimatedSubcontractorCost?: string;
+          estimatedMaterialCost?: string;
+          managementCost?: string;
+          diplomaticCost?: string;
+          expectedProfitMargin?: string;
+          bonusPoolRate?: string;
+          warrantyDurationMonths?: string;
+          warrantyRetentionPercent?: string;
+          clientPaymentTerms?: ClientPaymentTerms;
+          suppliersRaw?: string;
+          contractors?: ProjectContractor[];
+          savedAt?: string;
+        };
+        if (d) {
+          if (typeof d.name === 'string') setName(d.name);
+          if (typeof d.client === 'string') setClient(d.client);
+          if (typeof d.location === 'string') setLocation(d.location);
+          if (typeof d.startDate === 'string') setStartDate(d.startDate);
+          if (typeof d.endDate === 'string') setEndDate(d.endDate);
+          if (typeof d.contractValue === 'string') setContractValue(d.contractValue);
+          if (typeof d.estimatedSubcontractorCost === 'string')
+            setEstimatedSubcontractorCost(d.estimatedSubcontractorCost);
+          if (typeof d.estimatedMaterialCost === 'string')
+            setEstimatedMaterialCost(d.estimatedMaterialCost);
+          if (typeof d.managementCost === 'string') setManagementCost(d.managementCost);
+          if (typeof d.diplomaticCost === 'string') setDiplomaticCost(d.diplomaticCost);
+          if (typeof d.expectedProfitMargin === 'string')
+            setExpectedProfitMargin(d.expectedProfitMargin);
+          if (typeof d.bonusPoolRate === 'string') setBonusPoolRate(d.bonusPoolRate);
+          if (typeof d.warrantyDurationMonths === 'string')
+            setWarrantyDurationMonths(d.warrantyDurationMonths);
+          if (typeof d.warrantyRetentionPercent === 'string')
+            setWarrantyRetentionPercent(d.warrantyRetentionPercent);
+          if (d.clientPaymentTerms) setClientPaymentTerms(d.clientPaymentTerms);
+          if (typeof d.suppliersRaw === 'string') setSuppliersRaw(d.suppliersRaw);
+          if (Array.isArray(d.contractors)) setContractors(d.contractors);
+          setRestoredDraftAt(d.savedAt || new Date().toISOString());
+        }
+      }
+    } catch {
+      // ignore corrupt storage
+    } finally {
+      draftHydratedRef.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editDraftKey]);
+
+  const initialSnapshotRef = useRef<string>(
+    JSON.stringify({
+      name: project.name,
+      client: project.client,
+      location: project.location,
+      startDate: project.startDate,
+      endDate: project.endDate,
+      contractValue: String(project.contractValue),
+      estimatedSubcontractorCost: String(project.estimatedSubcontractorCost),
+      estimatedMaterialCost: String(project.estimatedMaterialCost),
+      managementCost: String(project.managementCost),
+      diplomaticCost: String(project.diplomaticCost),
+      expectedProfitMargin: String(project.expectedProfitMargin),
+      bonusPoolRate: String(project.bonusPoolRate),
+      warrantyDurationMonths: String(
+        project.warrantyDurationMonths ?? DEFAULT_WARRANTY_DURATION_MONTHS
+      ),
+      warrantyRetentionPercent: String(
+        project.warrantyRetentionPercent ?? DEFAULT_WARRANTY_RETENTION_PERCENT
+      ),
+      clientPaymentTerms: normalizeClientPaymentTerms(project),
+      suppliersRaw: project.suppliers.join(', '),
+      contractors: project.contractors ?? [],
+    })
+  );
+
+  useEffect(() => {
+    if (!draftHydratedRef.current) return;
+    const currentSnapshotObj = {
+      name,
+      client,
+      location,
+      startDate,
+      endDate,
+      contractValue,
+      estimatedSubcontractorCost,
+      estimatedMaterialCost,
+      managementCost,
+      diplomaticCost,
+      expectedProfitMargin,
+      bonusPoolRate,
+      warrantyDurationMonths,
+      warrantyRetentionPercent,
+      clientPaymentTerms,
+      suppliersRaw,
+      contractors,
+    };
+    if (JSON.stringify(currentSnapshotObj) === initialSnapshotRef.current) {
+      return;
+    }
+    try {
+      localStorage.setItem(
+        editDraftKey,
+        JSON.stringify({
+          ...currentSnapshotObj,
+          savedAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    editDraftKey,
+    name,
+    client,
+    location,
+    startDate,
+    endDate,
+    contractValue,
+    estimatedSubcontractorCost,
+    estimatedMaterialCost,
+    managementCost,
+    diplomaticCost,
+    expectedProfitMargin,
+    bonusPoolRate,
+    warrantyDurationMonths,
+    warrantyRetentionPercent,
+    clientPaymentTerms,
+    suppliersRaw,
+    contractors,
+  ]);
+
+  const clearEditDraft = () => {
+    try {
+      localStorage.removeItem(editDraftKey);
+    } catch {
+      // ignore
+    }
+    setRestoredDraftAt(null);
+  };
+
+  const handleDiscardEditDraft = () => {
+    clearEditDraft();
+    setName(project.name);
+    setClient(project.client);
+    setLocation(project.location);
+    setStartDate(project.startDate);
+    setEndDate(project.endDate);
+    setContractValue(String(project.contractValue));
+    setEstimatedSubcontractorCost(String(project.estimatedSubcontractorCost));
+    setEstimatedMaterialCost(String(project.estimatedMaterialCost));
+    setManagementCost(String(project.managementCost));
+    setDiplomaticCost(String(project.diplomaticCost));
+    setExpectedProfitMargin(String(project.expectedProfitMargin));
+    setBonusPoolRate(String(project.bonusPoolRate));
+    setWarrantyDurationMonths(
+      String(project.warrantyDurationMonths ?? DEFAULT_WARRANTY_DURATION_MONTHS)
+    );
+    setWarrantyRetentionPercent(
+      String(project.warrantyRetentionPercent ?? DEFAULT_WARRANTY_RETENTION_PERCENT)
+    );
+    setClientPaymentTerms(normalizeClientPaymentTerms(project));
+    setSuppliersRaw(project.suppliers.join(', '));
+    setContractors(project.contractors ?? []);
+    setError('');
+  };
 
   const parseMoney = (raw: string): number => {
     const n = Number(raw);
@@ -192,13 +373,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
 
     const cleanedContractors = contractors
       .filter((c) => c.name.trim())
-      .map((c) => ({
-        ...c,
-        name: c.name.trim(),
-        trade: c.trade.trim(),
-        quotedAmount: Math.max(0, Math.round(Number(c.quotedAmount) || 0)),
-        note: c.note.trim(),
-      }));
+      .map(sanitizeProjectContractor);
 
     const suppliers = suppliersRaw
       .split(',')
@@ -242,6 +417,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         setError(res.error || 'Không thể lưu thay đổi dự án.');
         return;
       }
+      clearEditDraft();
       onClose();
     } finally {
       setSaving(false);
@@ -277,6 +453,34 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
 
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
           <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs">
+            {restoredDraftAt && (
+              <div
+                data-testid="edit-project-draft-restored-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+              >
+                <div className="flex items-center gap-2 font-medium">
+                  <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    Đã khôi phục bản nháp chỉnh sửa chưa lưu (lúc{' '}
+                    {new Date(restoredDraftAt).toLocaleTimeString('vi-VN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                    ).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="edit-project-discard-draft-btn"
+                  onClick={handleDiscardEditDraft}
+                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Xóa nháp</span>
+                </button>
+              </div>
+            )}
+
             {error && (
               <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center gap-2 font-medium">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -371,13 +575,10 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                   <label htmlFor="edit-prj-contract" className="block font-semibold text-slate-700 mb-1">
                     Giá trúng thầu theo hợp đồng (Đã gồm VAT)
                   </label>
-                  <input
+                  <CurrencyInput
                     id="edit-prj-contract"
-                    type="number"
-                    min={0}
-                    step={1}
-                    value={contractValue}
-                    onChange={(e) => setContractValue(e.target.value)}
+                    value={parsedContract}
+                    onChangeValue={(v) => setContractValue(String(v))}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular focus:outline-none focus:border-slate-900"
                   />
                   <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
@@ -391,13 +592,10 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                       <label htmlFor="edit-prj-sub" className="block font-semibold text-slate-700 mb-1">
                         Giá thầu phụ dự kiến (VNĐ)
                       </label>
-                      <input
+                      <CurrencyInput
                         id="edit-prj-sub"
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={estimatedSubcontractorCost}
-                        onChange={(e) => setEstimatedSubcontractorCost(e.target.value)}
+                        value={parsedSub}
+                        onChangeValue={(v) => setEstimatedSubcontractorCost(String(v))}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular focus:outline-none focus:border-slate-900"
                       />
                       <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
@@ -409,13 +607,10 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                       <label htmlFor="edit-prj-mat" className="block font-semibold text-slate-700 mb-1">
                         Dự toán vật tư (VNĐ)
                       </label>
-                      <input
+                      <CurrencyInput
                         id="edit-prj-mat"
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={estimatedMaterialCost}
-                        onChange={(e) => setEstimatedMaterialCost(e.target.value)}
+                        value={parsedMat}
+                        onChangeValue={(v) => setEstimatedMaterialCost(String(v))}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular focus:outline-none focus:border-slate-900"
                       />
                       <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
@@ -427,13 +622,10 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                       <label htmlFor="edit-prj-mgmt" className="block font-semibold text-slate-700 mb-1">
                         Chi phí quản lý (VNĐ)
                       </label>
-                      <input
+                      <CurrencyInput
                         id="edit-prj-mgmt"
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={managementCost}
-                        onChange={(e) => setManagementCost(e.target.value)}
+                        value={parsedMgmt}
+                        onChangeValue={(v) => setManagementCost(String(v))}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular focus:outline-none focus:border-slate-900"
                       />
                       <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
@@ -449,13 +641,10 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                         <Lock className="w-3 h-3 text-slate-500" />
                         <span>Chi phí ngoại giao - Bảo mật (VNĐ)</span>
                       </label>
-                      <input
+                      <CurrencyInput
                         id="edit-prj-dip"
-                        type="number"
-                        min={0}
-                        step={1}
-                        value={diplomaticCost}
-                        onChange={(e) => setDiplomaticCost(e.target.value)}
+                        value={parsedDip}
+                        onChangeValue={(v) => setDiplomaticCost(String(v))}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular focus:outline-none focus:border-slate-900"
                       />
                       <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
@@ -559,7 +748,10 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
           <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-3 shrink-0 text-xs">
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                clearEditDraft();
+                onClose();
+              }}
               className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
             >
               Hủy

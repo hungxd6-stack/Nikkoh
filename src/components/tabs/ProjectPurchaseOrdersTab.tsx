@@ -11,9 +11,11 @@ import {
   Lock,
   Package,
   Pencil,
+  Phone,
   Plus,
   Printer,
   Trash2,
+  User,
   Wrench,
 } from 'lucide-react';
 import {
@@ -49,6 +51,10 @@ import {
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
 import { CreateFieldPoProposalPayload } from '../../utils/siteSupervisorWorkflow';
+import {
+  computeContractorPriceDelta,
+  formatContractorPaymentRequirement,
+} from '../../utils/subcontractors';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { LinkedContractModal } from '../LinkedContractModal';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
@@ -782,39 +788,83 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
       {/* Quick Launch from Contractors in Overview who don't have a PO yet */}
       {canManage && unlinkedContractors.length > 0 && (
-        <div className="bg-white border border-amber-200 rounded-xl p-4 space-y-2.5">
+        <div
+          data-testid="unlinked-contractors-queue"
+          className="bg-white border border-amber-200 rounded-xl p-4 space-y-3"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold text-amber-900">
-              Nhà thầu dự kiến từ Tổng quan chưa có Đơn đặt hàng (PO) ({unlinkedContractors.length})
+              Nhà thầu được gán trực tiếp đang chờ Purchasing lập PO / HĐ ({unlinkedContractors.length})
             </p>
             <span className="text-[11px] text-amber-800">
-              Bấm “Lập PO ngay” để tự điền tên đối tác, phạm vi &amp; giá chào thầu
+              Bấm “Lập PO ngay” để tự động điền đối tác, người liên hệ, SĐT &amp; các đợt thanh toán
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {unlinkedContractors.map((ctr) => (
-              <div
-                key={ctr.id}
-                className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-              >
-                <div>
-                  <span className="font-bold text-slate-900">{ctr.name}</span>
-                  <span className="text-slate-500 ml-1.5">
-                    · {ctr.trade || 'Hạng mục dự kiến'} ·{' '}
-                    <span className="font-mono-tabular font-semibold text-slate-800">
-                      {formatVND(ctr.quotedAmount)}
-                    </span>
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openCreateNew(ctr)}
-                  className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {unlinkedContractors.map((ctr) => {
+              const delta = computeContractorPriceDelta(ctr);
+              const paymentReq = formatContractorPaymentRequirement(ctr);
+              const isWaiting = ctr.status === 'Chờ Purchasing xử lý';
+              return (
+                <div
+                  key={ctr.id}
+                  id={`alert-target-unlinked-ctr-${ctr.id}`}
+                  data-testid={`unlinked-contractor-card-${ctr.id}`}
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-xs ${
+                    isWaiting
+                      ? 'border-amber-300 bg-amber-50/50'
+                      : 'border-slate-200 bg-slate-50'
+                  }`}
                 >
-                  Lập PO ngay
-                </button>
-              </div>
-            ))}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-slate-900">{ctr.name}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          isWaiting
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {ctr.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      {ctr.trade || 'Hạng mục dự kiến'} ·{' '}
+                      <span className="font-mono-tabular font-bold text-slate-900">
+                        {formatVND(ctr.quotedAmount)}
+                      </span>
+                      {delta.kind === 'SAVED' && (
+                        <span className="ml-1.5 text-emerald-700 font-semibold font-mono-tabular">
+                          (Tiết kiệm {formatVND(delta.absDiffAmount)})
+                        </span>
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <span className="inline-flex items-center gap-1">
+                        <User className="w-3 h-3 text-slate-400" />
+                        {ctr.contactPerson || 'Chưa có người LH'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono-tabular">
+                        <Phone className="w-3 h-3 text-slate-400" />
+                        {ctr.contactPhone || 'Chưa có SĐT'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800 font-semibold">
+                        {paymentReq}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`create-po-from-ctr-${ctr.id}`}
+                    onClick={() => openCreateNew(ctr)}
+                    className="px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
+                  >
+                    Lập PO ngay
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

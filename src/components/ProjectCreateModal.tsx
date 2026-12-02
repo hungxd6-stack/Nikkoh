@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Award,
   BarChart3,
   Check,
+  Clock,
+  RotateCcw,
   ShieldAlert,
   Users,
   X,
@@ -23,6 +25,7 @@ import {
   calculateExpectedCostBudget,
   calculateTotalContractorQuotes,
   isAutoSmallProject,
+  sanitizeProjectContractor,
 } from '../utils/calculations';
 import {
   DEFAULT_WARRANTY_DURATION_MONTHS,
@@ -43,9 +46,11 @@ import {
 } from '../utils/bonusShares';
 import { calculateStaffKpiSummary, StaffKpiSummary } from '../utils/kpi';
 import { syncContractorsToKt02Entries } from '../utils/kt02';
+import { validateContractorForHandover } from '../utils/subcontractors';
 import { BonusShareAllocationTable } from './BonusShareAllocationTable';
 import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
 import { ContractorTablePanel } from './ContractorTablePanel';
+import { CurrencyInput } from './CurrencyInput';
 import { StaffKpiHistoryModal } from './StaffKpiHistoryModal';
 
 interface ProjectCreateModalProps {
@@ -118,7 +123,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   // Contractor Table (auto-calculates estimatedSubcontractorCost)
   const [contractors, setContractors] = useState<ProjectContractor[]>([]);
   const [allowPmManageSubcontractors, setAllowPmManageSubcontractors] =
-    useState<boolean>(false);
+    useState<boolean>(true);
 
   // Super Admin routing controls
   const [manualDirectPM, setManualDirectPM] = useState<boolean>(false);
@@ -142,6 +147,159 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
 
   const [kpiModalStaffId, setKpiModalStaffId] = useState<string | null>(null);
   const [error, setError] = useState('');
+
+  // Auto-save Draft into localStorage (protects mobile/tablet tab reload)
+  const createDraftKey = `nikkoh_draft_create_project_${currentUser.id}`;
+  const draftHydratedRef = useRef(false);
+  const [restoredDraftAt, setRestoredDraftAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(createDraftKey);
+      if (raw) {
+        const d = JSON.parse(raw) as {
+          name?: string;
+          client?: string;
+          location?: string;
+          startDate?: string;
+          endDate?: string;
+          contractValue?: number;
+          expectedProfitMargin?: number;
+          bonusPoolRate?: number;
+          warrantyDurationMonths?: number;
+          warrantyRetentionPercent?: number;
+          clientPaymentTerms?: ClientPaymentTerms;
+          contractors?: ProjectContractor[];
+          allowPmManageSubcontractors?: boolean;
+          manualDirectPM?: boolean;
+          directPMNote?: string;
+          selectedGddaId?: string;
+          selectedStaffByRole?: Partial<Record<RoleId, string[]>>;
+          enabledRoles?: RoleId[];
+          savedAt?: string;
+        };
+        const hasContent = Boolean(
+          d.name?.trim() ||
+            d.client?.trim() ||
+            (Array.isArray(d.contractors) && d.contractors.length > 0) ||
+            d.directPMNote?.trim()
+        );
+        if (hasContent) {
+          if (typeof d.name === 'string') setName(d.name);
+          if (typeof d.client === 'string') setClient(d.client);
+          if (typeof d.location === 'string') setLocation(d.location);
+          if (typeof d.startDate === 'string') setStartDate(d.startDate);
+          if (typeof d.endDate === 'string') setEndDate(d.endDate);
+          if (typeof d.contractValue === 'number') setContractValue(d.contractValue);
+          if (typeof d.expectedProfitMargin === 'number')
+            setExpectedProfitMargin(d.expectedProfitMargin);
+          if (typeof d.bonusPoolRate === 'number') setBonusPoolRate(d.bonusPoolRate);
+          if (typeof d.warrantyDurationMonths === 'number')
+            setWarrantyDurationMonths(d.warrantyDurationMonths);
+          if (typeof d.warrantyRetentionPercent === 'number')
+            setWarrantyRetentionPercent(d.warrantyRetentionPercent);
+          if (d.clientPaymentTerms) setClientPaymentTerms(d.clientPaymentTerms);
+          if (Array.isArray(d.contractors)) setContractors(d.contractors);
+          if (typeof d.allowPmManageSubcontractors === 'boolean')
+            setAllowPmManageSubcontractors(d.allowPmManageSubcontractors);
+          if (typeof d.manualDirectPM === 'boolean') setManualDirectPM(d.manualDirectPM);
+          if (typeof d.directPMNote === 'string') setDirectPMNote(d.directPMNote);
+          if (typeof d.selectedGddaId === 'string') setSelectedGddaId(d.selectedGddaId);
+          if (d.selectedStaffByRole) setSelectedStaffByRole(d.selectedStaffByRole);
+          if (Array.isArray(d.enabledRoles)) setEnabledRoles(d.enabledRoles);
+          setRestoredDraftAt(d.savedAt || new Date().toISOString());
+        }
+      }
+    } catch {
+      // ignore corrupt storage
+    } finally {
+      draftHydratedRef.current = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [createDraftKey]);
+
+  useEffect(() => {
+    if (!draftHydratedRef.current) return;
+    const hasMeaningfulInput =
+      Boolean(name.trim()) ||
+      Boolean(client.trim()) ||
+      contractors.length > 0 ||
+      Boolean(directPMNote.trim());
+    if (!hasMeaningfulInput) return;
+    try {
+      localStorage.setItem(
+        createDraftKey,
+        JSON.stringify({
+          name,
+          client,
+          location,
+          startDate,
+          endDate,
+          contractValue,
+          expectedProfitMargin,
+          bonusPoolRate,
+          warrantyDurationMonths,
+          warrantyRetentionPercent,
+          clientPaymentTerms,
+          contractors,
+          allowPmManageSubcontractors,
+          manualDirectPM,
+          directPMNote,
+          selectedGddaId,
+          selectedStaffByRole,
+          enabledRoles,
+          savedAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    createDraftKey,
+    name,
+    client,
+    location,
+    startDate,
+    endDate,
+    contractValue,
+    expectedProfitMargin,
+    bonusPoolRate,
+    warrantyDurationMonths,
+    warrantyRetentionPercent,
+    clientPaymentTerms,
+    contractors,
+    allowPmManageSubcontractors,
+    manualDirectPM,
+    directPMNote,
+    selectedGddaId,
+    selectedStaffByRole,
+    enabledRoles,
+  ]);
+
+  const clearCreateDraft = () => {
+    try {
+      localStorage.removeItem(createDraftKey);
+    } catch {
+      // ignore
+    }
+    setRestoredDraftAt(null);
+  };
+
+  const handleDiscardDraftAndReset = () => {
+    clearCreateDraft();
+    setName('');
+    setClient('');
+    setLocation('TP. Hồ Chí Minh');
+    setContractValue(1_800_000_000);
+    setExpectedProfitMargin(25);
+    setBonusPoolRate(12);
+    setContractors([]);
+    setAllowPmManageSubcontractors(true);
+    setManualDirectPM(false);
+    setDirectPMNote('');
+    setSelectedStaffByRole({});
+    setError('');
+  };
 
   // Precompute KPI summaries for all active staff
   const kpiMap = useMemo(() => {
@@ -429,13 +587,26 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     const nowIso = new Date().toISOString();
     const cleanedContractors = contractors
       .filter((c) => c.name.trim())
-      .map((c) => ({
-        ...c,
-        name: c.name.trim(),
-        trade: c.trade.trim() || 'Thi công hạng mục thầu phụ',
-        quotedAmount: Math.max(0, Math.round(Number(c.quotedAmount) || 0)),
-        note: c.note.trim(),
-      }));
+      .map((c) => {
+        const sanitized = sanitizeProjectContractor({
+          ...c,
+          trade: c.trade.trim() || 'Thi công hạng mục thầu phụ',
+        });
+        if (
+          sanitized.status === 'Dự kiến' &&
+          validateContractorForHandover(sanitized).valid
+        ) {
+          return {
+            ...sanitized,
+            status: 'Chờ Purchasing xử lý' as const,
+            sentToPurchasingAt: nowIso,
+            sentToPurchasingBy: currentUser.name,
+            sentToAccountantAt: nowIso,
+            sentToAccountantBy: currentUser.name,
+          };
+        }
+        return sanitized;
+      });
 
     const suppliers = cleanedContractors.map((c) => c.name);
     const codeNum = Math.floor(100 + Math.random() * 899);
@@ -468,6 +639,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       budgetMode: 'PROFIT_TARGET' as const,
       contractors: cleanedContractors,
       allowPmManageSubcontractors,
+      pmSubcontractorAccessLocked: !allowPmManageSubcontractors,
       warrantyDurationMonths: Math.max(0, Math.round(warrantyDurationMonths)),
       warrantyRetentionPercent: Math.round(Math.min(50, Math.max(0, warrantyRetentionPercent)) * 10) / 10,
       allowPmManageWarranty: false,
@@ -539,6 +711,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           leadPmId: null,
           questSlots,
         };
+        clearCreateDraft();
         onCreateProject(proj);
         onClose();
         return;
@@ -558,6 +731,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           leadPmId: null,
           questSlots,
         };
+        clearCreateDraft();
         onCreateProject(proj);
         onClose();
         return;
@@ -575,6 +749,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         leadPmId: null,
         questSlots: buildQuestSlots(enabledRoles, nowIso),
       };
+      clearCreateDraft();
       onCreateProject(proj);
       onClose();
       return;
@@ -593,6 +768,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       leadPmId: null,
       questSlots,
     };
+    clearCreateDraft();
     onCreateProject(proj);
     onClose();
   };
@@ -634,6 +810,34 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
 
           <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+              {restoredDraftAt && (
+                <div
+                  data-testid="create-project-draft-restored-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+                >
+                  <div className="flex items-center gap-2 font-medium">
+                    <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      Đã khôi phục bản nháp khởi tạo dự án chưa lưu (lúc{' '}
+                      {new Date(restoredDraftAt).toLocaleTimeString('vi-VN', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                      ).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="create-project-discard-draft-btn"
+                    onClick={handleDiscardDraftAndReset}
+                    className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Xóa nháp</span>
+                  </button>
+                </div>
+              )}
+
               {/* 1. Thông tin cơ bản */}
               <section className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
@@ -727,15 +931,10 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                     <label htmlFor="prj-contract" className="block text-xs font-semibold text-slate-700 mb-1">
                       1. Giá trúng thầu theo HĐ (Đã gồm VAT) *
                     </label>
-                    <input
+                    <CurrencyInput
                       id="prj-contract"
-                      type="number"
-                      min={0}
-                      step={1}
                       value={contractValue}
-                      onChange={(e) =>
-                        setContractValue(Math.max(0, Math.round(Number(e.target.value) || 0)))
-                      }
+                      onChangeValue={setContractValue}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                     <p className="text-[11px] font-mono-tabular text-slate-500 mt-1">
@@ -1064,7 +1263,10 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
             <div className="flex items-center justify-end gap-3 px-6 py-3.5 border-t border-slate-200 bg-slate-50 shrink-0">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  clearCreateDraft();
+                  onClose();
+                }}
                 className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 Hủy

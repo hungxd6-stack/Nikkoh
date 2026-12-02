@@ -24,6 +24,7 @@ import {
   canConfirmPaymentRequestPaid,
 } from '../utils/permissions';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
+import { CurrencyInput } from './CurrencyInput';
 import { NikkohLogo } from './NikkohLogo';
 
 interface PaymentRequestPdfModalProps {
@@ -550,14 +551,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Giá trị Hợp đồng sau VAT (VNĐ)
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
+                  <CurrencyInput
                     value={contractTotalAmount}
-                    onChange={(e) =>
-                      setContractTotalAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))
-                    }
+                    onChangeValue={setContractTotalAmount}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular font-bold"
                   />
                 </div>
@@ -579,13 +575,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Giá trị thanh toán lần này (VNĐ)
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1}
+                  <CurrencyInput
                     value={actualPaymentAmount}
-                    onChange={(e) => {
-                      const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                    onChangeValue={(v) => {
                       setActualPaymentAmount(v);
                       if (isDraft) setRequestedAmount(v);
                     }}
@@ -662,17 +654,16 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Số tiền thực chi lần này (VNĐ) *
                   </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={paymentRequest.requestedAmount > 0 ? paymentRequest.requestedAmount : undefined}
-                    step={1}
+                  <CurrencyInput
                     disabled={!canAdjustAmount}
+                    maxValue={
+                      paymentRequest.requestedAmount > 0
+                        ? paymentRequest.requestedAmount
+                        : undefined
+                    }
                     data-testid="dntt-accountant-paid-amount-input"
                     value={canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount}
-                    onChange={(e) =>
-                      setAcctPayAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))
-                    }
+                    onChangeValue={setAcctPayAmount}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900 disabled:bg-slate-100"
                   />
                   <p className="text-[11px] italic text-slate-600 mt-1">
