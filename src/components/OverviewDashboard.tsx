@@ -28,9 +28,11 @@ import {
   getTotalExpensesAfterTax,
 } from '../utils/calculations';
 import {
+  canViewFinancialProjectTotals,
   canViewProject,
   canViewSensitiveFinancials,
   getProjectTabStatus,
+  isSiteSupervisor,
 } from '../utils/permissions';
 import {
   shouldShowProjectInActiveTab,
@@ -132,7 +134,31 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       };
     });
 
-  const showFinancialAggregate = canViewSensitiveFinancials(currentUser) || currentUser.role === 'ACCOUNTANT' || currentUser.role === 'QS';
+  const isSupervisor = isSiteSupervisor(currentUser);
+  const showFinancialAggregate =
+    canViewFinancialProjectTotals(currentUser) &&
+    (canViewSensitiveFinancials(currentUser) ||
+      currentUser.role === 'ACCOUNTANT' ||
+      currentUser.role === 'QS');
+
+  const myOpenAdvancesCount = activeProjects.reduce(
+    (sum, p) =>
+      sum +
+      (p.siteAdvances ?? []).filter(
+        (a) =>
+          a.createdById === currentUser.id &&
+          (a.status === 'DISBURSED_OPEN' || a.status === 'SETTLEMENT_SUBMITTED')
+      ).length,
+    0
+  );
+  const myPendingProposalsCount = activeProjects.reduce(
+    (sum, p) =>
+      sum +
+      (p.fieldPoProposals ?? []).filter(
+        (prop) => prop.createdById === currentUser.id && prop.status === 'PENDING_PURCHASING'
+      ).length,
+    0
+  );
 
   return (
     <div className="space-y-6">
@@ -202,18 +228,33 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Cảnh báo tạm ứng (67%–70%)</span>
-            <AlertTriangle className="w-4 h-4 text-amber-600" />
+        {isSupervisor ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>Tạm ứng &amp; Đề xuất của tôi</span>
+              <Clock className="w-4 h-4 text-amber-600" />
+            </div>
+            <p className="text-2xl font-bold text-amber-700 font-mono-tabular mt-2">
+              {myOpenAdvancesCount} tạm ứng
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {myPendingProposalsCount} đề xuất Tổ thợ / VT chờ Purchasing
+            </p>
           </div>
-          <p className="text-2xl font-bold text-amber-700 font-mono-tabular mt-2">
-            {advanceAlertProjects.length} dự án
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Cần lập hồ sơ đề nghị tạm ứng lần 2
-          </p>
-        </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>Cảnh báo tạm ứng (67%–70%)</span>
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+            </div>
+            <p className="text-2xl font-bold text-amber-700 font-mono-tabular mt-2">
+              {advanceAlertProjects.length} dự án
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              Cần lập hồ sơ đề nghị tạm ứng lần 2
+            </p>
+          </div>
+        )}
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="flex items-center justify-between text-xs text-slate-500">
@@ -427,39 +468,41 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         )}
 
       {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <div className="mb-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              Giá trị Hợp đồng &amp; Chi phí thực tế (Triệu VNĐ)
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              So sánh theo các dự án đang thi công và đã hoàn thành thuộc quyền xem
-            </p>
+      <div className={`grid grid-cols-1 ${isSupervisor ? '' : 'lg:grid-cols-2'} gap-6`}>
+        {!isSupervisor && (
+          <div className="bg-white border border-slate-200 rounded-xl p-6">
+            <div className="mb-4">
+              <h3 className="text-sm font-bold text-slate-900">
+                Giá trị Hợp đồng &amp; Chi phí thực tế (Triệu VNĐ)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                So sánh theo các dự án đang thi công và đã hoàn thành thuộc quyền xem
+              </p>
+            </div>
+            {chartData.length === 0 ? (
+              <div className="h-64 flex items-center justify-center text-xs text-slate-400">
+                Chưa có dữ liệu dự án để hiển thị biểu đồ.
+              </div>
+            ) : (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                    <Tooltip
+                      formatter={(val: unknown) => `${new Intl.NumberFormat('vi-VN').format(Number(val))} Tr ₫`}
+                      contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E2E8F0' }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 12 }} />
+                    <Bar dataKey="contract" name="Giá trị HĐ" fill="#0F172A" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="expense" name="Chi phí sau thuế" fill="#D97706" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
-          {chartData.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-xs text-slate-400">
-              Chưa có dữ liệu dự án để hiển thị biểu đồ.
-            </div>
-          ) : (
-            <div className="h-64">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
-                  <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
-                  <Tooltip
-                    formatter={(val: unknown) => `${new Intl.NumberFormat('vi-VN').format(Number(val))} Tr ₫`}
-                    contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E2E8F0' }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar dataKey="contract" name="Giá trị HĐ" fill="#0F172A" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="expense" name="Chi phí sau thuế" fill="#D97706" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
+        )}
 
         <div className="bg-white border border-slate-200 rounded-xl p-6">
           <div className="mb-4">
@@ -541,16 +584,18 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-6 text-xs">
-                    <div>
-                      <p className="text-slate-400">Ngân sách đã dùng</p>
-                      <p
-                        className={`font-mono-tabular font-bold ${
-                          budget.shouldTriggerAdvanceRequest ? 'text-amber-700' : 'text-slate-900'
-                        }`}
-                      >
-                        {budget.utilizationPercent}%
-                      </p>
-                    </div>
+                    {!isSupervisor && (
+                      <div>
+                        <p className="text-slate-400">Ngân sách đã dùng</p>
+                        <p
+                          className={`font-mono-tabular font-bold ${
+                            budget.shouldTriggerAdvanceRequest ? 'text-amber-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {budget.utilizationPercent}%
+                        </p>
+                      </div>
+                    )}
                     <div>
                       <p className="text-slate-400">Tiến độ thực tế</p>
                       <p className="font-mono-tabular font-bold text-slate-900">

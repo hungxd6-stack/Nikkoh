@@ -325,7 +325,13 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   );
   const warrantyList = project.warrantyIncidents ?? [];
 
-  const tabAlerts = evaluateHandoverTabAlerts(project, acceptanceRecords);
+  const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
+  const tabAlerts = evaluateHandoverTabAlerts(
+    project,
+    acceptanceRecords,
+    undefined,
+    currentUser
+  );
 
   return (
     <div className="space-y-6">
@@ -1048,10 +1054,16 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             <div className="flex items-center gap-2">
               <Award className="w-5 h-5 text-amber-600" />
               <h3 className="text-base font-bold text-slate-900">
-                Nghiệm thu Bàn giao &amp; Bảng chia Quỹ thưởng Dự án ({project.bonusPoolRate}%)
+                {isSupervisor
+                  ? 'Trạng thái Nghiệm thu & Bàn giao Công trình'
+                  : `Nghiệm thu Bàn giao & Bảng chia Quỹ thưởng Dự án (${project.bonusPoolRate}%)`}
               </h3>
             </div>
-            <p className="text-xs text-slate-500 mt-1">{bonusSummary.modeLabel}</p>
+            <p className="text-xs text-slate-500 mt-1">
+              {isSupervisor
+                ? 'Theo dõi trạng thái nghiệm thu hoàn thành và bàn giao hồ sơ kỹ thuật công trường.'
+                : bonusSummary.modeLabel}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1154,7 +1166,16 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           </div>
         )}
 
-        {!canSeeSensitive ? (
+        {isSupervisor ? (
+          <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex items-center gap-2.5 text-xs text-slate-700">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              {tabStatus === 'COMPLETED'
+                ? `Công trình đã hoàn tất nghiệm thu bàn giao ngày ${formatDateVN(project.completedDate)}.`
+                : 'Giám sát tiếp tục hoàn thiện các biên bản nghiệm thu vật tư / hạng mục và khắc phục tồn tại (nếu có) trước khi bàn giao.'}
+            </span>
+          </div>
+        ) : !canSeeSensitive ? (
           <div className="space-y-4">
             <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
               <div className="flex items-center gap-2.5">

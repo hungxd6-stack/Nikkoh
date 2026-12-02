@@ -311,3 +311,91 @@ export function canConfirmPaymentRequestPaid(user: UserAccount, project: Project
 export function canAdjustPaymentRequestAmount(user: UserAccount): boolean {
   return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
+
+export function isSiteSupervisor(user: UserAccount): boolean {
+  return user.role === 'SITE_SUPERVISOR';
+}
+
+/**
+ * Giám sát công trình KHÔNG được xem tổng giá trị hợp đồng CĐT, dự toán, lợi nhuận,
+ * quỹ thưởng dự án, chi phí ngoại giao/quản lý, công nợ nhà thầu phụ khác hoặc bảng thu tiền CĐT.
+ */
+export function canViewFinancialProjectTotals(
+  user: UserAccount,
+  _project?: Project
+): boolean {
+  return user.role !== 'SITE_SUPERVISOR';
+}
+
+function isUserMemberOrWarrantyOnProject(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (project.leadPmId === user.id) return true;
+  if ((project.teamMemberIds ?? []).includes(user.id)) return true;
+  return (project.warrantyIncidents ?? []).some(
+    (inc) => inc.assignedSupervisorId === user.id
+  );
+}
+
+/**
+ * Luồng 1: Giám sát công trình (thuộc dự án) tạo đề xuất Tổ thợ / Cửa hàng vật tư ngoài gửi Purchasing.
+ * Cấp quản lý (PM phụ trách, GĐDA, Giám đốc) cũng có thể hỗ trợ lập nếu cần.
+ */
+export function canCreateFieldPoProposal(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  if (!isUserMemberOrWarrantyOnProject(user, project)) return false;
+  return user.role === 'SITE_SUPERVISOR' || user.role === 'PM';
+}
+
+/**
+ * Luồng 2 - Bước 1: Giám sát (hoặc PM thuộc dự án) đề xuất Tạm ứng / Chi phí khác gửi PM duyệt.
+ */
+export function canCreateSiteAdvanceRequest(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (!isUserMemberOrWarrantyOnProject(user, project)) return false;
+  return user.role === 'SITE_SUPERVISOR' || user.role === 'PM';
+}
+
+/**
+ * Luồng 2 - Bước 2 & Duyệt chi vượt: Chỉ huy trưởng / PM phụ trách chính, GĐDA phụ trách hoặc Giám đốc.
+ */
+export function canApproveSiteAdvance(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  if (user.role === 'PM' && project.leadPmId === user.id) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Luồng 2 - Bước 3 & 4 (Chi tiền tạm ứng / Thu hồi tiền thừa / Chi bổ sung): Kế toán hoặc Giám đốc.
+ */
+export function canDisburseOrReconcileSiteAdvance(
+  user: UserAccount,
+  _project: Project
+): boolean {
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
+}
+

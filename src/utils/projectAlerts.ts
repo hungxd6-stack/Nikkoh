@@ -1,4 +1,4 @@
-import { AcceptanceRecord, Project } from '../types/nikkoh';
+import { AcceptanceRecord, Project, UserAccount } from '../types/nikkoh';
 import {
   addDaysToDateStr,
   diffDays,
@@ -13,6 +13,7 @@ import { formatVND } from './formatters';
 import { isQuestSlot24hExpired } from './permissions';
 import { calculateClientPaymentSchedule } from './clientPayments';
 import { evaluateProjectWarranty } from './warranty';
+import { computeAdvanceReconciliation } from './siteSupervisorWorkflow';
 
 import {
   computePoFinancials,
@@ -41,9 +42,79 @@ export interface TabAlertItem {
 export function evaluateOverviewTabAlerts(
   project: Project,
   nowMs = Date.now(),
-  todayStr = new Date().toISOString().slice(0, 10)
+  todayStr = new Date().toISOString().slice(0, 10),
+  viewer?: UserAccount
 ): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
+  const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
+
+  if (isSupervisor && viewer) {
+    // Giám sát CHỈ thấy thông báo trạng thái đề xuất/tạm ứng của chính mình (hoặc slot Giám sát còn trống nếu chưa vào team)
+    const ownSlot = project.questSlots.find(
+      (s) =>
+        s.role === 'SITE_SUPERVISOR' &&
+        s.claimedUserIds.length < s.requiredCount &&
+        !s.claimedUserIds.includes(viewer.id) &&
+        isQuestSlot24hExpired(s, nowMs)
+    );
+    if (ownSlot) {
+      alerts.push({
+        id: 'ov-quest-SITE_SUPERVISOR',
+        severity: 'warning',
+        title: 'Vị trí Giám sát công trình đang mở tuyển bổ sung',
+        detail: `Hiện mới có ${ownSlot.claimedUserIds.length}/${ownSlot.requiredCount} Giám sát nhận việc.`,
+        targetDomId: 'alert-target-quest-SITE_SUPERVISOR',
+      });
+    }
+
+    for (const prop of project.fieldPoProposals ?? []) {
+      if (prop.createdById !== viewer.id) continue;
+      if (prop.status === 'REJECTED') {
+        alerts.push({
+          id: `ov-fpo-rej-${prop.id}`,
+          severity: 'danger',
+          title: `Đề xuất ${prop.partnerName} bị Purchasing từ chối`,
+          detail: prop.rejectionReason || 'Vui lòng kiểm tra lý do và gửi lại đề xuất.',
+          targetDomId: `alert-target-fpo-${prop.id}`,
+        });
+      }
+    }
+
+    for (const adv of project.siteAdvances ?? []) {
+      if (adv.createdById !== viewer.id) continue;
+      if (adv.status === 'REJECTED_BY_PM') {
+        alerts.push({
+          id: `ov-adv-rej-${adv.id}`,
+          severity: 'danger',
+          title: `Đề xuất tạm ứng ${adv.code} bị PM từ chối`,
+          detail: adv.pmRejectionReason || 'Kiểm tra lại nội dung và gửi lại nếu cần.',
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else if (adv.status === 'DISBURSED_OPEN') {
+        const rec = computeAdvanceReconciliation(adv, project);
+        alerts.push({
+          id: `ov-adv-open-${adv.id}`,
+          severity: 'warning',
+          title: `Tạm ứng ${adv.code} đã giải ngân — Chờ nộp hồ sơ hoàn ứng`,
+          detail: `Đã nhận ${formatVND(rec.disbursedAmount)} · Đã ghi nhận chi ${formatVND(rec.totalActualSpent)}.`,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else if (adv.status === 'SETTLEMENT_SUBMITTED') {
+        const rec = computeAdvanceReconciliation(adv, project);
+        if (rec.surplusAmount > 0) {
+          alerts.push({
+            id: `ov-adv-surplus-${adv.id}`,
+            severity: 'danger',
+            title: `Dư tạm ứng ${adv.code}: ${formatVND(rec.surplusAmount)}`,
+            detail: 'Giám sát cần hoàn trả tiền thừa lại công ty để Kế toán chốt hoàn ứng.',
+            targetDomId: `alert-target-adv-${adv.id}`,
+          });
+        }
+      }
+    }
+
+    return alerts;
+  }
 
   // 1. Overdue 24h quest slots
   for (const slot of project.questSlots) {
@@ -95,8 +166,47 @@ export function evaluateOverviewTabAlerts(
   return alerts;
 }
 
-export function evaluatePurchaseOrdersTabAlerts(project: Project): TabAlertItem[] {
+export function evaluatePurchaseOrdersTabAlerts(
+  project: Project,
+  viewer?: UserAccount
+): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
+  const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
+
+  if (isSupervisor && viewer) {
+    // Giám sát chỉ xem cảnh báo đề xuất Tổ thợ / Vật tư ngoài của chính mình
+    for (const prop of project.fieldPoProposals ?? []) {
+      if (prop.createdById !== viewer.id) continue;
+      if (prop.status === 'REJECTED') {
+        alerts.push({
+          id: `po-fpo-rej-${prop.id}`,
+          severity: 'danger',
+          title: `Đề xuất ${prop.partnerName} bị từ chối`,
+          detail: prop.rejectionReason || 'Kiểm tra lý do từ chối từ Purchasing.',
+          targetDomId: `alert-target-fpo-${prop.id}`,
+        });
+      }
+    }
+    return alerts;
+  }
+
+  // Cảnh báo đề xuất từ Giám sát đang chờ Purchasing lập PO
+  const pendingProposals = (project.fieldPoProposals ?? []).filter(
+    (p) => p.status === 'PENDING_PURCHASING'
+  );
+  if (pendingProposals.length > 0) {
+    alerts.push({
+      id: `po-fpo-pending-${project.id}`,
+      severity: 'warning',
+      title: `Có ${pendingProposals.length} đề xuất Tổ thợ / Vật tư ngoài từ Giám sát chờ lập PO`,
+      detail: pendingProposals
+        .slice(0, 2)
+        .map((p) => `${p.partnerName} (${formatVND(p.amount)})`)
+        .join(' · '),
+      targetDomId: `alert-target-fpo-${pendingProposals[0].id}`,
+    });
+  }
+
   const pos = project.purchaseOrders ?? [];
 
   for (const po of pos) {
@@ -166,8 +276,123 @@ export function evaluatePurchaseOrdersTabAlerts(project: Project): TabAlertItem[
   return alerts;
 }
 
-export function evaluateExpensesTabAlerts(project: Project): TabAlertItem[] {
+export function evaluateExpensesTabAlerts(
+  project: Project,
+  viewer?: UserAccount
+): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
+  const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
+
+  if (isSupervisor && viewer) {
+    // Giám sát chỉ thấy cảnh báo liên quan trực tiếp đến tạm ứng / hoàn ứng & phiếu chi của chính mình
+    for (const adv of project.siteAdvances ?? []) {
+      if (adv.createdById !== viewer.id) continue;
+      const rec = computeAdvanceReconciliation(adv, project);
+      if (adv.status === 'REJECTED_BY_PM') {
+        alerts.push({
+          id: `exp-adv-rej-${adv.id}`,
+          severity: 'danger',
+          title: `Đề xuất tạm ứng ${adv.code} bị PM từ chối`,
+          detail: adv.pmRejectionReason || adv.description,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else if (adv.status === 'DISBURSED_OPEN') {
+        alerts.push({
+          id: `exp-adv-open-${adv.id}`,
+          severity: 'warning',
+          title: `Khoản tạm ứng ${adv.code} cần nộp hóa đơn & gửi hoàn ứng`,
+          detail: `Đã tạm ứng ${formatVND(rec.disbursedAmount)} · Hiện đã ghi nhận chi ${formatVND(rec.totalActualSpent)}.`,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else if (adv.status === 'SETTLEMENT_SUBMITTED' && rec.surplusAmount > 0) {
+        alerts.push({
+          id: `exp-adv-surplus-${adv.id}`,
+          severity: 'danger',
+          title: `Dư tạm ứng ${adv.code}: ${formatVND(rec.surplusAmount)} — Cần hoàn trả công ty`,
+          detail: `Tổng tạm ứng ${formatVND(rec.disbursedAmount)} · Đã chi ${formatVND(rec.totalActualSpent)}.`,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else if (
+        adv.status === 'SETTLEMENT_SUBMITTED' &&
+        rec.overageAmount > 0 &&
+        adv.reconciliationAction === 'OVERAGE_PM_APPROVED'
+      ) {
+        alerts.push({
+          id: `exp-adv-overage-pm-${adv.id}`,
+          severity: 'warning',
+          title: `Chi vượt tạm ứng ${adv.code} (${formatVND(rec.overageAmount)}) đã được PM duyệt — Chờ Kế toán chi bổ sung`,
+          detail: adv.description,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      }
+    }
+
+    for (const exp of project.expenses) {
+      if (exp.approvalStatus === 'Chờ duyệt' && exp.enteredBy === viewer.name) {
+        alerts.push({
+          id: `exp-legacy-pending-${exp.id}`,
+          severity: 'warning',
+          title: `Phiếu chi của bạn đang chờ duyệt: ${exp.description}`,
+          detail: `Hạng mục ${exp.category}.`,
+          targetDomId: `alert-target-legacy-expense-${exp.id}`,
+        });
+      }
+    }
+
+    return alerts;
+  }
+
+  // Cảnh báo luồng Tạm ứng & Hoàn ứng công trường cho PM / GĐDA / Kế toán / Giám đốc
+  for (const adv of project.siteAdvances ?? []) {
+    const rec = computeAdvanceReconciliation(adv, project);
+    if (adv.status === 'PENDING_PM_APPROVAL') {
+      alerts.push({
+        id: `exp-adv-pm-${adv.id}`,
+        severity: 'warning',
+        title: `Đề xuất tạm ứng công trường chờ PM duyệt: ${adv.code}`,
+        detail: `${adv.createdByName} đề nghị ${formatVND(adv.requestedAmount)} · ${adv.description}`,
+        targetDomId: `alert-target-adv-${adv.id}`,
+      });
+    } else if (adv.status === 'APPROVED_WAITING_ACCOUNTANT') {
+      alerts.push({
+        id: `exp-adv-acct-${adv.id}`,
+        severity: 'danger',
+        title: `Tạm ứng ${adv.code} đã duyệt — Chờ Kế toán giải ngân (${formatVND(adv.requestedAmount)})`,
+        detail: `${adv.createdByName} · Cần chi ngày ${adv.neededDate}.`,
+        targetDomId: `alert-target-adv-${adv.id}`,
+      });
+    } else if (adv.status === 'SETTLEMENT_SUBMITTED') {
+      if (rec.surplusAmount > 0) {
+        alerts.push({
+          id: `exp-adv-surplus-${adv.id}`,
+          severity: 'warning',
+          title: `Hoàn ứng ${adv.code} dư ${formatVND(rec.surplusAmount)} — Chờ Kế toán thu hồi`,
+          detail: `${adv.createdByName} · Tạm ứng ${formatVND(rec.disbursedAmount)}, thực chi ${formatVND(rec.totalActualSpent)}.`,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else if (rec.overageAmount > 0) {
+        alerts.push({
+          id: `exp-adv-overage-${adv.id}`,
+          severity: 'danger',
+          title:
+            adv.reconciliationAction === 'OVERAGE_PM_APPROVED'
+              ? `Chi vượt ${adv.code} (${formatVND(rec.overageAmount)}) chờ Kế toán chi bổ sung`
+              : `Chi vượt tạm ứng ${adv.code} (${formatVND(rec.overageAmount)}) chờ PM duyệt chi bổ sung`,
+          detail: `${adv.createdByName} · ${adv.description}`,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      } else {
+        alerts.push({
+          id: `exp-adv-settle-${adv.id}`,
+          severity: 'warning',
+          title: `Hồ sơ hoàn ứng ${adv.code} chờ Kế toán chốt tất toán`,
+          detail: `${adv.createdByName} · Tổng chi khớp ${formatVND(rec.totalActualSpent)}.`,
+          targetDomId: `alert-target-adv-${adv.id}`,
+        });
+      }
+    }
+  }
+
   const pendingDntts = (project.paymentRequests ?? []).filter(
     (pr) => pr.status === 'COMPLETED'
   );
@@ -282,41 +507,51 @@ export function evaluateExpensesTabAlerts(project: Project): TabAlertItem[] {
 
 export function evaluateWarrantyTabAlerts(
   project: Project,
-  todayStr?: string
+  todayStr?: string,
+  viewer?: UserAccount
 ): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
+  const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
   const warrantyEval = evaluateProjectWarranty(project, todayStr);
   const cpSchedule = calculateClientPaymentSchedule(project, todayStr);
 
-  if (cpSchedule.isBankGuarantee && cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert) {
-    alerts.push({
-      id: `war-bank-guarantee-${project.id}`,
-      severity: cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED' ? 'danger' : 'warning',
-      title:
-        cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
-          ? 'Đã hết thời hạn Bảo lãnh bảo hành ngân hàng'
-          : 'Cảnh báo sắp hết hạn Bảo lãnh bảo hành (≤ 15 ngày)',
-      detail: cpSchedule.warrantyRow.guaranteeAlertMessage,
-      targetDomId: 'alert-target-warranty-guarantee',
-    });
-  } else if (warrantyEval.shouldShowExpiryAlert) {
-    alerts.push({
-      id: `war-expiry-${project.id}`,
-      severity: 'danger',
-      title: 'Cảnh báo sắp hết hạn bảo hành (≤ 15 ngày)',
-      detail: warrantyEval.expiryAlertMessage,
-      targetDomId: 'alert-target-warranty-recovery',
-    });
+  if (!isSupervisor) {
+    if (cpSchedule.isBankGuarantee && cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert) {
+      alerts.push({
+        id: `war-bank-guarantee-${project.id}`,
+        severity: cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED' ? 'danger' : 'warning',
+        title:
+          cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
+            ? 'Đã hết thời hạn Bảo lãnh bảo hành ngân hàng'
+            : 'Cảnh báo sắp hết hạn Bảo lãnh bảo hành (≤ 15 ngày)',
+        detail: cpSchedule.warrantyRow.guaranteeAlertMessage,
+        targetDomId: 'alert-target-warranty-guarantee',
+      });
+    } else if (warrantyEval.shouldShowExpiryAlert) {
+      alerts.push({
+        id: `war-expiry-${project.id}`,
+        severity: 'danger',
+        title: 'Cảnh báo sắp hết hạn bảo hành (≤ 15 ngày)',
+        detail: warrantyEval.expiryAlertMessage,
+        targetDomId: 'alert-target-warranty-recovery',
+      });
+    }
   }
 
-  if (warrantyEval.openIncidentsCount > 0) {
-    const firstOpen = (project.warrantyIncidents ?? []).find(
-      (i) => i.status === 'Đang xử lý'
-    );
+  const relevantOpenIncidents = isSupervisor && viewer
+    ? (project.warrantyIncidents ?? []).filter(
+        (i) =>
+          i.status === 'Đang xử lý' &&
+          (!i.assignedSupervisorId || i.assignedSupervisorId === viewer.id)
+      )
+    : (project.warrantyIncidents ?? []).filter((i) => i.status === 'Đang xử lý');
+
+  if (relevantOpenIncidents.length > 0) {
+    const firstOpen = relevantOpenIncidents[0];
     alerts.push({
       id: `war-open-${project.id}`,
       severity: 'warning',
-      title: `${warrantyEval.openIncidentsCount} phiếu bảo hành đang xử lý ngoài công trình`,
+      title: `${relevantOpenIncidents.length} phiếu bảo hành đang xử lý ngoài công trình`,
       detail: 'Cần Giám sát công trình xử lý, tải ảnh kết quả và báo cáo hoàn thành.',
       targetDomId: firstOpen ? `warranty-incident-${firstOpen.id}` : 'warranty-incidents-list',
     });
@@ -391,9 +626,11 @@ export function evaluateScheduleTabAlerts(
 export function evaluateHandoverTabAlerts(
   project: Project,
   acceptanceRecords: AcceptanceRecord[],
-  todayStr = new Date().toISOString().slice(0, 10)
+  todayStr = new Date().toISOString().slice(0, 10),
+  viewer?: UserAccount
 ): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
+  const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
   const projectRecords = acceptanceRecords.filter(
     (r) => r.projectId === project.id
   );
@@ -415,8 +652,8 @@ export function evaluateHandoverTabAlerts(
     }
   }
 
-  // 30-day settlement deadline check
-  if (!project.settlementCompletedDate) {
+  // 30-day settlement deadline check (ẩn cảnh báo khấu trừ lợi nhuận với Giám sát)
+  if (!isSupervisor && !project.settlementCompletedDate) {
     const dueDays = project.settlementDueDays ?? 30;
     const baseDate =
       project.completedDate || project.expectedCompletionDate || project.endDate;
@@ -449,3 +686,4 @@ export function evaluateHandoverTabAlerts(
 
   return alerts;
 }
+

@@ -208,6 +208,19 @@ export function syncPaymentRequestsWithPurchaseOrders(
   const nextRequests: PaymentRequest[] = [];
 
   const nextPos: PurchaseOrder[] = pos.map((po) => {
+    // Trường hợp A: PO đã chi bằng nguồn Tạm ứng công trường -> khóa & không tạo ĐNTT
+    if (po.isPaidFromAdvance) {
+      let poChanged = false;
+      const clearedInstallments = po.installments.map((inst) => {
+        if (inst.linkedPaymentRequestId) {
+          poChanged = true;
+          return { ...inst, linkedPaymentRequestId: undefined };
+        }
+        return inst;
+      });
+      return poChanged ? { ...po, installments: clearedInstallments } : po;
+    }
+
     const fin = computePoFinancials(po);
     const basis = getPoBasisInfo(po);
     let poChanged = false;
@@ -327,11 +340,20 @@ export function upsertPaymentRequestDetails(
   actor: Pick<UserAccount, 'id' | 'name'>,
   requestId: string,
   updates: UpsertPaymentRequestPayload,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  purchaseOrders?: PurchaseOrder[]
 ): PaymentRequestMutationResult {
   const existing = existingRequests.find((r) => r.id === requestId);
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
+  }
+  const linkedPo = purchaseOrders?.find((p) => p.id === existing.poId);
+  if (linkedPo?.isPaidFromAdvance) {
+    return {
+      ok: false,
+      error:
+        'Đơn đặt hàng (PO) này đã thanh toán bằng nguồn Tạm ứng công trường — KHÔNG lập hoặc chỉnh sửa ĐNTT.',
+    };
   }
   if (existing.status === 'PAID') {
     return {
@@ -482,11 +504,20 @@ export function completePaymentRequest(
   existingRequests: PaymentRequest[],
   actor: Pick<UserAccount, 'id' | 'name'>,
   requestId: string,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  purchaseOrders?: PurchaseOrder[]
 ): PaymentRequestMutationResult {
   const existing = existingRequests.find((r) => r.id === requestId);
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
+  }
+  const linkedPo = purchaseOrders?.find((p) => p.id === existing.poId);
+  if (linkedPo?.isPaidFromAdvance) {
+    return {
+      ok: false,
+      error:
+        'Đơn đặt hàng (PO) này đã thanh toán bằng nguồn Tạm ứng công trường — KHÔNG lập hoặc hoàn thành ĐNTT.',
+    };
   }
   if (existing.status === 'PAID') {
     return { ok: false, error: 'Phiếu ĐNTT này đã hoàn tất thanh toán.' };
@@ -545,6 +576,13 @@ export function confirmPaymentRequestPaid(
   const targetPo = synced.purchaseOrders.find((p) => p.id === targetReq.poId);
   if (!targetPo) {
     return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO) liên kết với phiếu ĐNTT.' };
+  }
+  if (targetPo.isPaidFromAdvance) {
+    return {
+      ok: false,
+      error:
+        'Đơn đặt hàng (PO) này đã thanh toán bằng nguồn Tạm ứng công trường — KHÔNG lập hoặc thanh toán ĐNTT.',
+    };
   }
 
   const paidAmount = Math.max(0, Math.round(Number(payload.paidAmount) || 0));

@@ -12,6 +12,7 @@ import {
   ExpenseApprovalStatus,
   ExpenseCategory,
   ExpenseItem,
+  FieldPoProposal,
   Kt02Entry,
   MaterialItem,
   MaterialRequisition,
@@ -31,6 +32,7 @@ import {
   SampleHeaderInfo,
   SampleItem,
   ScheduleTask,
+  SiteAdvanceRequest,
   UserAccount,
   WarehouseApprovalStatus,
   WarehouseCategory,
@@ -195,6 +197,8 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _clientPaymentTracking?: ClientPaymentTracking;
   _purchaseOrders?: PurchaseOrder[];
   _paymentRequests?: PaymentRequest[];
+  _fieldPoProposals?: FieldPoProposal[];
+  _siteAdvances?: SiteAdvanceRequest[];
 };
 
 interface DuAnRow {
@@ -301,6 +305,8 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.clientPaymentTracking ? { _clientPaymentTracking: p.clientPaymentTracking } : {}),
       ...(p.purchaseOrders ? { _purchaseOrders: p.purchaseOrders } : {}),
       ...(p.paymentRequests ? { _paymentRequests: p.paymentRequests } : {}),
+      ...(p.fieldPoProposals ? { _fieldPoProposals: p.fieldPoProposals } : {}),
+      ...(p.siteAdvances ? { _siteAdvances: p.siteAdvances } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -336,6 +342,8 @@ function fromDuAnRow(
     _clientPaymentTracking,
     _purchaseOrders,
     _paymentRequests,
+    _fieldPoProposals,
+    _siteAdvances,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -400,6 +408,8 @@ function fromDuAnRow(
     clientPaymentTracking: _clientPaymentTracking,
     purchaseOrders: Array.isArray(_purchaseOrders) ? _purchaseOrders : undefined,
     paymentRequests: Array.isArray(_paymentRequests) ? _paymentRequests : undefined,
+    fieldPoProposals: Array.isArray(_fieldPoProposals) ? _fieldPoProposals : undefined,
+    siteAdvances: Array.isArray(_siteAdvances) ? _siteAdvances : undefined,
     expenses,
     contractVariations,
   });

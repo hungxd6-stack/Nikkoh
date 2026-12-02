@@ -64,8 +64,14 @@ import {
 } from '../../utils/clientPayments';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
+import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
+import {
+  CreateSiteAdvancePayload,
+  DisburseSiteAdvancePayload,
+  SubmitSiteAdvanceSettlementPayload,
+} from '../../utils/siteSupervisorWorkflow';
 
 interface ProjectExpensesTabProps {
   project: Project;
@@ -161,6 +167,36 @@ interface ProjectExpensesTabProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onJumpToWarrantyTab?: () => void;
   onJumpToPurchaseOrdersTab?: (poId?: string) => void;
+  onCreateSiteAdvance?: (
+    projectId: string,
+    payload: CreateSiteAdvancePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewSiteAdvance?: (
+    projectId: string,
+    advanceId: string,
+    decision: 'APPROVE' | 'REJECT',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDisburseSiteAdvance?: (
+    projectId: string,
+    advanceId: string,
+    payload: DisburseSiteAdvancePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitSiteAdvanceSettlement?: (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReconcileSiteAdvance?: (
+    projectId: string,
+    advanceId: string,
+    action:
+      | 'CONFIRM_SURPLUS_RETURNED'
+      | 'PM_APPROVE_OVERAGE'
+      | 'CONFIRM_OVERAGE_PAID'
+      | 'CONFIRM_EXACT_SETTLED',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
@@ -187,6 +223,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onRevokeClientPaymentStage,
   onJumpToWarrantyTab,
   onJumpToPurchaseOrdersTab,
+  onCreateSiteAdvance,
+  onReviewSiteAdvance,
+  onDisburseSiteAdvance,
+  onSubmitSiteAdvanceSettlement,
+  onReconcileSiteAdvance,
 }) => {
   const isAccountant = canAccountantEditKt02(currentUser);
   const isLeaderApprover = canLeaderApproveKt02(currentUser, project);
@@ -288,7 +329,18 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
   const budgetAlerts = useMemo(() => evaluateBudgetAlerts(project), [project]);
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
-  const tabAlerts = useMemo(() => evaluateExpensesTabAlerts(project), [project]);
+  const tabAlerts = useMemo(
+    () => evaluateExpensesTabAlerts(project, currentUser),
+    [project, currentUser]
+  );
+  const visibleOtherExpenses = useMemo(() => {
+    if (!isSupervisor) return project.expenses;
+    return project.expenses.filter(
+      (e) =>
+        e.enteredBy === currentUser.name &&
+        e.category !== 'Chi phí ngoại giao'
+    );
+  }, [isSupervisor, project.expenses, currentUser.name]);
   const initialBudget = getInitialBudgetTotal(project);
   const effectiveClientContract = getEffectiveContractValue(project);
   const approverLabel = getKt02ApproverRoleLabel(project);
@@ -675,8 +727,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
       />
 
-      {/* 70% Payment Milestone Banner (if reached) */}
-      {payment70.isUrgentOpen && (
+      {/* 70% Payment Milestone Banner (hidden for SITE_SUPERVISOR) */}
+      {!isSupervisor && payment70.isUrgentOpen && (
         <div
           id="alert-target-payment70"
           className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
@@ -714,26 +766,44 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         </div>
       )}
 
-      {/* 1b. Urgent 15-Day Warranty Pre-Expiry Alert Banner inside KT-02 Tab */}
-      <WarrantyExpiryAlertBanner
+      {/* 1b. Urgent 15-Day Warranty Pre-Expiry Alert Banner (hidden for SITE_SUPERVISOR) */}
+      {!isSupervisor && (
+        <WarrantyExpiryAlertBanner
+          project={project}
+          currentUser={currentUser}
+          domId="alert-target-warranty-expiry-kt02"
+          onOpenWarrantyTab={onJumpToWarrantyTab ? () => onJumpToWarrantyTab() : undefined}
+          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+        />
+      )}
+
+      {/* 1c. Bảng Thanh toán, Tạm ứng từ Chủ đầu tư (CĐT) — ẩn đối với Giám sát */}
+      {!isSupervisor && (
+        <ClientPaymentTrackingPanel
+          project={project}
+          currentUser={currentUser}
+          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+          onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+          onRevokeClientPaymentStage={onRevokeClientPaymentStage}
+          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+        />
+      )}
+
+      {/* 1d. Bảng Theo dõi Tạm ứng & Hoàn ứng Công trường (Flow 2) */}
+      <SiteAdvanceSettlementPanel
         project={project}
         currentUser={currentUser}
-        domId="alert-target-warranty-expiry-kt02"
-        onOpenWarrantyTab={onJumpToWarrantyTab ? () => onJumpToWarrantyTab() : undefined}
-        onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+        onCreateSiteAdvance={onCreateSiteAdvance}
+        onReviewSiteAdvance={onReviewSiteAdvance}
+        onDisburseSiteAdvance={onDisburseSiteAdvance}
+        onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
+        onReconcileSiteAdvance={onReconcileSiteAdvance}
+        onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
       />
 
-      {/* 1c. Bảng Thanh toán, Tạm ứng từ Chủ đầu tư (CĐT) — đối chiếu trực tiếp dòng tiền Thu vs Chi */}
-      <ClientPaymentTrackingPanel
-        project={project}
-        currentUser={currentUser}
-        onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-        onConfirmClientPaymentStage={onConfirmClientPaymentStage}
-        onRevokeClientPaymentStage={onRevokeClientPaymentStage}
-        onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
-      />
-
-      {/* 2. Form KT-02 Summary & Budget Control Bar */}
+      {/* 2. Form KT-02 Summary & Budget Control Bar (hidden for SITE_SUPERVISOR) */}
+      {!isSupervisor && (
+      <>
       <div
         id="alert-target-kt02-summary"
         className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
@@ -1718,8 +1788,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </>
         )}
       </div>
+      </>
+      )}
 
-      {/* Other Expenses / Direct Non-PO Expenses Section (always accessible) */}
+      {/* Other Expenses / Direct Non-PO Expenses Section (scoped for SITE_SUPERVISOR) */}
       <div
         id="other-expenses-section"
         data-testid="other-expenses-section"
@@ -1728,17 +1800,25 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h4 className="text-sm font-bold text-slate-900">
-              Chi phí khác / Chi trực tiếp không qua PO &amp; Xuất kho ({project.expenses.length})
+              {isSupervisor
+                ? `Phiếu chi phí trực tiếp của tôi (${visibleOtherExpenses.length})`
+                : `Chi phí khác / Chi trực tiếp không qua PO & Xuất kho (${visibleOtherExpenses.length})`}
             </h4>
             <p className="text-xs text-slate-500 mt-0.5">
-              Dành cho các khoản chi lẻ, chi phí quản lý, chi ngoại giao hoặc xuất kho KCT · Tổng đã duyệt:{' '}
-              <span className="font-mono-tabular font-bold text-slate-900">
-                {formatVND(
-                  project.expenses
-                    .filter((e) => (e.approvalStatus ?? 'Đã duyệt') === 'Đã duyệt')
-                    .reduce((s, e) => s + calculateExpenseAfterTax(e), 0)
-                )}
-              </span>
+              {isSupervisor ? (
+                'Chỉ hiển thị các khoản chi trực tiếp do chính bạn đề xuất (ẩn tổng hợp chi phí & chi phí nhạy cảm của dự án).'
+              ) : (
+                <>
+                  Dành cho các khoản chi lẻ, chi phí quản lý, chi ngoại giao hoặc xuất kho KCT · Tổng đã duyệt:{' '}
+                  <span className="font-mono-tabular font-bold text-slate-900">
+                    {formatVND(
+                      project.expenses
+                        .filter((e) => (e.approvalStatus ?? 'Đã duyệt') === 'Đã duyệt')
+                        .reduce((s, e) => s + calculateExpenseAfterTax(e), 0)
+                    )}
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
@@ -1925,13 +2005,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </form>
         )}
 
-        {project.expenses.length === 0 ? (
+        {visibleOtherExpenses.length === 0 ? (
           <p className="text-xs text-slate-500 py-2">
-            Chưa có khoản chi trực tiếp / chi phí khác nào được ghi nhận ngoài các hợp đồng KT-02 và PO.
+            {isSupervisor
+              ? 'Bạn chưa gửi khoản chi phí trực tiếp nào trong dự án này.'
+              : 'Chưa có khoản chi trực tiếp / chi phí khác nào được ghi nhận ngoài các hợp đồng KT-02 và PO.'}
           </p>
         ) : (
           <div className="divide-y divide-slate-100 text-xs">
-            {project.expenses.map((exp) => {
+            {visibleOtherExpenses.map((exp) => {
               const isDiplomatic = exp.category === 'Chi phí ngoại giao';
               const hideSensitiveAmount = isDiplomatic && !canSeeSensitive;
               const isEditingTax = editingTaxExpId === exp.id;

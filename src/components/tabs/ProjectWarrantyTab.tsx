@@ -72,7 +72,11 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
 }) => {
   const evaluation = useMemo(() => evaluateProjectWarranty(project), [project]);
   const cpSchedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
-  const tabAlerts = useMemo(() => evaluateWarrantyTabAlerts(project), [project]);
+  const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
+  const tabAlerts = useMemo(
+    () => evaluateWarrantyTabAlerts(project, undefined, currentUser),
+    [project, currentUser]
+  );
 
   const canDelegate = canDelegateWarrantyToPm(currentUser, project);
   const canCreate = canManageProjectWarranty(currentUser, project);
@@ -282,45 +286,49 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
       />
 
       {/* Bank Guarantee Expiry Alert inside Warranty Tab */}
-      {cpSchedule.isBankGuarantee && cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert && (
-        <div
-          id="alert-target-warranty-guarantee"
-          className={`rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3 text-xs ${
-            cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
-              ? 'border-rose-300 bg-rose-50 text-rose-950'
-              : 'border-amber-300 bg-amber-50 text-amber-950'
-          }`}
-        >
-          <div className="flex items-start gap-2.5">
-            <ShieldAlert
-              className={`w-4 h-4 mt-0.5 shrink-0 ${
-                cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
-                  ? 'text-rose-600'
-                  : 'text-amber-600'
-              }`}
-            />
-            <div>
-              <p className="font-bold text-sm">
-                {cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
-                  ? 'Đã hết thời hạn Bảo lãnh bảo hành — Cần giải tỏa chứng thư ngân hàng'
-                  : 'Sắp hết thời hạn Bảo lãnh bảo hành (≤ 15 ngày)'}
-              </p>
-              <p className="mt-0.5 leading-relaxed">{cpSchedule.warrantyRow.guaranteeAlertMessage}</p>
+      {!isSupervisor &&
+        cpSchedule.isBankGuarantee &&
+        cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert && (
+          <div
+            id="alert-target-warranty-guarantee"
+            className={`rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3 text-xs ${
+              cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
+                ? 'border-rose-300 bg-rose-50 text-rose-950'
+                : 'border-amber-300 bg-amber-50 text-amber-950'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert
+                className={`w-4 h-4 mt-0.5 shrink-0 ${
+                  cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
+                    ? 'text-rose-600'
+                    : 'text-amber-600'
+                }`}
+              />
+              <div>
+                <p className="font-bold text-sm">
+                  {cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
+                    ? 'Đã hết thời hạn Bảo lãnh bảo hành — Cần giải tỏa chứng thư ngân hàng'
+                    : 'Sắp hết thời hạn Bảo lãnh bảo hành (≤ 15 ngày)'}
+                </p>
+                <p className="mt-0.5 leading-relaxed">{cpSchedule.warrantyRow.guaranteeAlertMessage}</p>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* Urgent 15-Day Expiry Banner & Accountant Recovery Closure (Cash Retention mode) */}
-      <WarrantyExpiryAlertBanner
-        project={project}
-        currentUser={currentUser}
-        domId="alert-target-warranty-recovery"
-        onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
-      />
+      {!isSupervisor && (
+        <WarrantyExpiryAlertBanner
+          project={project}
+          currentUser={currentUser}
+          domId="alert-target-warranty-recovery"
+          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+        />
+      )}
 
       {/* Recovered Confirmation Banner */}
-      {evaluation.recovered && evaluation.recovery && (
+      {!isSupervisor && evaluation.recovered && evaluation.recovery && (
         <div
           data-testid="warranty-recovered-card"
           className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
@@ -358,8 +366,12 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
         </div>
       )}
 
-      {/* 4 Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* Summary KPI Cards */}
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-2 ${
+          isSupervisor ? 'xl:grid-cols-2' : 'xl:grid-cols-4'
+        } gap-4`}
+      >
         {/* Card 1: Thời hạn bảo hành */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
@@ -442,77 +454,81 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
           )}
         </div>
 
-        {/* Card 2: Giá trị tiền bảo hành hợp đồng */}
-        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-            <span className="font-medium">
-              {evaluation.isBankGuarantee
-                ? 'Bảo lãnh bảo hành ngân hàng'
-                : 'Giá trị tiền bảo hành hợp đồng'}
-            </span>
-            <Wallet className="w-4 h-4 text-amber-600 shrink-0" />
-          </div>
-          <p
-            className="text-xl font-bold text-slate-900 font-mono-tabular"
-            data-testid="warranty-kpi-retention"
-          >
-            {formatVND(evaluation.retentionAmount)}
-          </p>
-          <p className="text-xs text-slate-500 font-mono-tabular">
-            {evaluation.isBankGuarantee ? (
-              <>
-                Không giữ tiền mặt · Chứng thư {cpSchedule.warrantyRetentionPercent}% (
-                {cpSchedule.warrantyRow.guaranteeStartDate
-                  ? `${formatIsoDateVn(cpSchedule.warrantyRow.guaranteeStartDate)} → ${formatIsoDateVn(
-                      cpSchedule.warrantyRow.guaranteeEndDate
-                    )}`
-                  : 'Chưa đặt ngày'}
-                )
-              </>
-            ) : (
-              <>
-                Tỷ lệ giữ lại: <strong className="text-slate-700">{evaluation.retentionPercent}%</strong> × HĐ{' '}
-                {formatVND(evaluation.effectiveContractValue)}
-              </>
-            )}
-          </p>
-        </div>
+        {!isSupervisor && (
+          <>
+            {/* Card 2: Giá trị tiền bảo hành hợp đồng */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                <span className="font-medium">
+                  {evaluation.isBankGuarantee
+                    ? 'Bảo lãnh bảo hành ngân hàng'
+                    : 'Giá trị tiền bảo hành hợp đồng'}
+                </span>
+                <Wallet className="w-4 h-4 text-amber-600 shrink-0" />
+              </div>
+              <p
+                className="text-xl font-bold text-slate-900 font-mono-tabular"
+                data-testid="warranty-kpi-retention"
+              >
+                {formatVND(evaluation.retentionAmount)}
+              </p>
+              <p className="text-xs text-slate-500 font-mono-tabular">
+                {evaluation.isBankGuarantee ? (
+                  <>
+                    Không giữ tiền mặt · Chứng thư {cpSchedule.warrantyRetentionPercent}% (
+                    {cpSchedule.warrantyRow.guaranteeStartDate
+                      ? `${formatIsoDateVn(cpSchedule.warrantyRow.guaranteeStartDate)} → ${formatIsoDateVn(
+                          cpSchedule.warrantyRow.guaranteeEndDate
+                        )}`
+                      : 'Chưa đặt ngày'}
+                    )
+                  </>
+                ) : (
+                  <>
+                    Tỷ lệ giữ lại: <strong className="text-slate-700">{evaluation.retentionPercent}%</strong> × HĐ{' '}
+                    {formatVND(evaluation.effectiveContractValue)}
+                  </>
+                )}
+              </p>
+            </div>
 
-        {/* Card 3: Chi phí sửa chữa phát sinh & Thực thu còn lại */}
-        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-            <span className="font-medium">
-              {evaluation.isBankGuarantee
-                ? 'Chi phí sửa chữa bảo hành'
-                : 'Chi phí sửa chữa & Thực thu còn lại'}
-            </span>
-            <Wrench className="w-4 h-4 text-rose-600 shrink-0" />
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-baseline justify-between gap-2 text-xs">
-              <span className="text-slate-500">Chi phí sửa chữa BH:</span>
-              <span
-                className="font-mono-tabular font-bold text-rose-700"
-                data-testid="warranty-kpi-repair-cost"
-              >
-                {formatVND(evaluation.totalRepairCost)}
-              </span>
+            {/* Card 3: Chi phí sửa chữa phát sinh & Thực thu còn lại */}
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                <span className="font-medium">
+                  {evaluation.isBankGuarantee
+                    ? 'Chi phí sửa chữa bảo hành'
+                    : 'Chi phí sửa chữa & Thực thu còn lại'}
+                </span>
+                <Wrench className="w-4 h-4 text-rose-600 shrink-0" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className="text-slate-500">Chi phí sửa chữa BH:</span>
+                  <span
+                    className="font-mono-tabular font-bold text-rose-700"
+                    data-testid="warranty-kpi-repair-cost"
+                  >
+                    {formatVND(evaluation.totalRepairCost)}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-slate-100">
+                  <span className="text-xs font-medium text-slate-700">
+                    {evaluation.isBankGuarantee ? 'Hình thức thu hồi:' : 'Thực thu còn lại:'}
+                  </span>
+                  <span
+                    className="text-base font-bold font-mono-tabular text-emerald-700"
+                    data-testid="warranty-kpi-net-recoverable"
+                  >
+                    {evaluation.isBankGuarantee
+                      ? 'Đã gộp Quyết toán'
+                      : formatVND(evaluation.netRecoverableAmount)}
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="flex items-baseline justify-between gap-2 pt-1 border-t border-slate-100">
-              <span className="text-xs font-medium text-slate-700">
-                {evaluation.isBankGuarantee ? 'Hình thức thu hồi:' : 'Thực thu còn lại:'}
-              </span>
-              <span
-                className="text-base font-bold font-mono-tabular text-emerald-700"
-                data-testid="warranty-kpi-net-recoverable"
-              >
-                {evaluation.isBankGuarantee
-                  ? 'Đã gộp Quyết toán'
-                  : formatVND(evaluation.netRecoverableAmount)}
-              </span>
-            </div>
-          </div>
-        </div>
+          </>
+        )}
 
         {/* Card 4: Số sự cố bảo hành */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">

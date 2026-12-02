@@ -65,10 +65,12 @@ import {
   canManageProjectContractors,
   canManageProjectTeam,
   canManagePurchaseOrders,
+  canViewFinancialProjectTotals,
   canViewSensitiveFinancials,
   doesQuestSlotAcceptUser,
   getProjectTabStatus,
   isQuestSlot24hExpired,
+  isSiteSupervisor,
 } from '../utils/permissions';
 import { isUserOnProjectTeam } from '../utils/questBoard';
 import {
@@ -76,6 +78,13 @@ import {
   UpsertPaymentRequestPayload,
 } from '../utils/paymentRequests';
 import { UpsertPurchaseOrderPayload } from '../utils/purchaseOrders';
+import {
+  computeAdvanceReconciliation,
+  CreateFieldPoProposalPayload,
+  CreateSiteAdvancePayload,
+  DisburseSiteAdvancePayload,
+  SubmitSiteAdvanceSettlementPayload,
+} from '../utils/siteSupervisorWorkflow';
 import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
 import {
   CompleteWarrantyIncidentPayload,
@@ -370,6 +379,45 @@ interface ProjectDetailWorkspaceProps {
         error?: string;
         remainderPaymentRequest?: PaymentRequest;
       };
+  onCreateFieldPoProposal?: (
+    projectId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRejectFieldPoProposal?: (
+    projectId: string,
+    proposalId: string,
+    reason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateSiteAdvance?: (
+    projectId: string,
+    payload: CreateSiteAdvancePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewSiteAdvance?: (
+    projectId: string,
+    advanceId: string,
+    decision: 'APPROVE' | 'REJECT',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDisburseSiteAdvance?: (
+    projectId: string,
+    advanceId: string,
+    payload: DisburseSiteAdvancePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitSiteAdvanceSettlement?: (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReconcileSiteAdvance?: (
+    projectId: string,
+    advanceId: string,
+    action:
+      | 'CONFIRM_SURPLUS_RETURNED'
+      | 'PM_APPROVE_OVERAGE'
+      | 'CONFIRM_OVERAGE_PAID'
+      | 'CONFIRM_EXACT_SETTLED',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export type DetailTab =
@@ -461,6 +509,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onConfirmPaymentRequestPaid,
+  onCreateFieldPoProposal,
+  onRejectFieldPoProposal,
+  onCreateSiteAdvance,
+  onReviewSiteAdvance,
+  onDisburseSiteAdvance,
+  onSubmitSiteAdvanceSettlement,
+  onReconcileSiteAdvance,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
@@ -503,6 +558,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     }
   }, [activeTab, project.id]);
 
+  const isSupervisor = isSiteSupervisor(currentUser);
+  const showFinancialTotals = canViewFinancialProjectTotals(currentUser, project);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageTeam = canManageProjectTeam(currentUser, project);
   const canEditProjectInfo = canEditProjectInfoAndBudget(currentUser, project);
@@ -513,6 +570,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
   const canManagePos = canManagePurchaseOrders(currentUser, project);
   const poCount = (project.purchaseOrders ?? []).length;
+  const myProposalsCount = (project.fieldPoProposals ?? []).filter(
+    (p) => p.createdById === currentUser.id
+  ).length;
   const pendingDnttCount = (project.paymentRequests ?? []).filter(
     (r) => r.status === 'COMPLETED'
   ).length;
@@ -539,8 +599,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
 
   const overviewAlerts = useMemo(
-    () => evaluateOverviewTabAlerts(project),
-    [project]
+    () => evaluateOverviewTabAlerts(project, undefined, undefined, currentUser),
+    [project, currentUser]
   );
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
   const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
@@ -618,26 +678,31 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
           <div className="text-right space-y-2">
             <div>
-              <p className="text-xs text-slate-500">Giá trị hợp đồng hiện tại</p>
-              <p className="text-xl font-bold text-slate-900 font-mono-tabular">
-                {formatVND(effectiveContract)}
-              </p>
+              {showFinancialTotals && (
+                <>
+                  <p className="text-xs text-slate-500">Giá trị hợp đồng hiện tại</p>
+                  <p className="text-xl font-bold text-slate-900 font-mono-tabular">
+                    {formatVND(effectiveContract)}
+                  </p>
+                </>
+              )}
               <p className="text-xs text-slate-500 font-mono-tabular mt-0.5">
                 Tiến độ HĐ: {formatDateVN(project.startDate)} –{' '}
                 {formatDateVN(project.endDate)}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {(project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
-                <button
-                  type="button"
-                  onClick={() => setShowBonusPopup(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
-                >
-                  <Wallet className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Dòng tiền thưởng dự kiến</span>
-                </button>
-              )}
+              {!isSupervisor &&
+                (project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBonusPopup(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
+                  >
+                    <Wallet className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Dòng tiền thưởng dự kiến</span>
+                  </button>
+                )}
               {canEditProjectInfo && (
                 <button
                   type="button"
@@ -668,28 +733,44 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             { id: 'overview', label: 'Tổng quan & Đội ngũ' },
             {
               id: 'purchaseOrders',
-              label:
-                pendingDnttCount > 0
-                  ? `Đặt hàng (PO) & ĐNTT (${pendingDnttCount} chờ chi)`
-                  : hasPoPostEdit
-                  ? `Đặt hàng (PO) & Hợp đồng (${poCount} !)`
-                  : poCount > 0
-                  ? `Đặt hàng (PO) & Hợp đồng (${poCount})`
-                  : 'Đặt hàng (PO) & Hợp đồng',
+              label: isSupervisor
+                ? myProposalsCount > 0
+                  ? `Đề xuất Tổ thợ / VT (${myProposalsCount})`
+                  : 'Đề xuất Tổ thợ / VT'
+                : pendingDnttCount > 0
+                ? `Đặt hàng (PO) & ĐNTT (${pendingDnttCount} chờ chi)`
+                : hasPoPostEdit
+                ? `Đặt hàng (PO) & Hợp đồng (${poCount} !)`
+                : poCount > 0
+                ? `Đặt hàng (PO) & Hợp đồng (${poCount})`
+                : 'Đặt hàng (PO) & Hợp đồng',
             },
-            { id: 'expenses', label: 'Chi phí & Công nợ (KT-02)' },
+            {
+              id: 'expenses',
+              label: isSupervisor
+                ? 'Tạm ứng & Hoàn ứng'
+                : 'Chi phí & Công nợ (KT-02)',
+            },
             { id: 'materials', label: 'Vật tư & Trình duyệt Mẫu' },
             { id: 'schedule', label: 'Tiến độ thi công' },
-            { id: 'handover', label: 'Nghiệm thu & Chia thưởng' },
+            {
+              id: 'handover',
+              label: isSupervisor
+                ? 'Nghiệm thu & Bàn giao'
+                : 'Nghiệm thu & Chia thưởng',
+            },
             {
               id: 'warranty',
-              label:
-                warrantyEval.shouldShowExpiryAlert ||
-                clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert
-                  ? 'Bảo hành (!)'
-                  : warrantyEval.openIncidentsCount > 0
+              label: isSupervisor
+                ? warrantyEval.openIncidentsCount > 0
                   ? `Bảo hành (${warrantyEval.openIncidentsCount})`
-                  : 'Bảo hành',
+                  : 'Bảo hành'
+                : warrantyEval.shouldShowExpiryAlert ||
+                  clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert
+                ? 'Bảo hành (!)'
+                : warrantyEval.openIncidentsCount > 0
+                ? `Bảo hành (${warrantyEval.openIncidentsCount})`
+                : 'Bảo hành',
             },
           ].map((t) => (
             <button
@@ -700,13 +781,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === t.id
                   ? 'bg-slate-900 text-white'
-                  : t.id === 'warranty' &&
+                  : !isSupervisor &&
+                    t.id === 'warranty' &&
                     (warrantyEval.shouldShowExpiryAlert ||
                       clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert)
                   ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-                  : t.id === 'purchaseOrders' && pendingDnttCount > 0
+                  : !isSupervisor && t.id === 'purchaseOrders' && pendingDnttCount > 0
                   ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-                  : t.id === 'purchaseOrders' && hasPoPostEdit
+                  : !isSupervisor && t.id === 'purchaseOrders' && hasPoPostEdit
                   ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
@@ -726,8 +808,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
           />
 
-          {/* 70% Payment Workflow Card inside Overview (target for smooth scroll) */}
-          {payment70.isUrgentOpen && (
+          {/* 70% Payment Workflow Card inside Overview (hidden for SITE_SUPERVISOR) */}
+          {!isSupervisor && payment70.isUrgentOpen && (
             <div
               id="alert-target-payment70"
               className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
@@ -768,196 +850,291 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left: Financial & Contractor Overview */}
+            {/* Left: Financial & Contractor Overview (or Supervisor Site Summary) */}
             <div className="lg:col-span-2 space-y-5">
-              <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Thông số hợp đồng &amp; Dự toán công trình
-                  </h3>
-                  {canEditProjectInfo && (
-                    <button
-                      type="button"
-                      onClick={() => setShowEditModal(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Chỉnh sửa thông số &amp; Dự toán</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                    <p className="text-slate-500">
-                      Giá trúng thầu theo hợp đồng (Đã gồm VAT)
-                    </p>
-                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                      {formatVND(project.contractValue)}
-                    </p>
-                  </div>
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                    <p className="text-slate-500">
-                      Giá thầu phụ dự kiến (từ Bảng nhà thầu)
-                    </p>
-                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                      {formatVND(project.estimatedSubcontractorCost)}
-                    </p>
-                  </div>
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-1">
-                      <p className="text-slate-500">
-                        Điều khoản Thanh toán CĐT (Tạm ứng L1: {clientPaymentSummary.stages[0].percent}% · Lần 2: {clientPaymentSummary.stages[1].percent}% · Quyết toán: {clientPaymentSummary.stages[2].percent}%)
-                      </p>
-                      <p className="text-xs font-mono-tabular font-semibold text-slate-800">
-                        Đã thu CĐT: <span className="text-emerald-700">{formatVND(clientPaymentSummary.totalReceivedFromClient)}</span> / {formatVND(clientPaymentSummary.effectiveContractValue)} · Còn lại: {formatVND(clientPaymentSummary.totalRemainingFromClient)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('expenses')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Theo dõi thu tiền CĐT
-                    </button>
-                  </div>
-
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+              {isSupervisor ? (
+                <div
+                  data-testid="supervisor-site-overview-card"
+                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      {clientPaymentSummary.isBankGuarantee ? (
-                        <>
-                          <p className="text-slate-500">
-                            Bảo lãnh bảo hành ngân hàng ({clientPaymentSummary.warrantyDurationMonths} tháng · Chứng thư {clientPaymentSummary.warrantyRetentionPercent}% đã gộp Quyết toán)
-                          </p>
-                          <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
-                            Giữ lại tiền mặt: 0 ₫ ·{' '}
-                            <span
-                              className={
-                                clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRED'
-                                  ? 'text-rose-700'
-                                  : clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRING_SOON'
-                                  ? 'text-amber-700'
-                                  : 'text-emerald-700'
-                              }
-                            >
-                              {clientPaymentSummary.warrantyRow.guaranteeStartDate
-                                ? `Hiệu lực ${formatIsoDateVn(clientPaymentSummary.warrantyRow.guaranteeStartDate)} → ${formatIsoDateVn(clientPaymentSummary.warrantyRow.guaranteeEndDate)}`
-                                : 'Chưa thiết lập ngày bảo lãnh'}
-                            </span>
-                          </p>
-                        </>
-                      ) : (
-                        <>
-                          <p className="text-slate-500">
-                            Bảo hành hợp đồng ({warrantyEval.durationMonths} tháng · Giữ lại {warrantyEval.retentionPercent}%)
-                          </p>
-                          <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
-                            Quỹ bảo hành: {formatVND(warrantyEval.retentionAmount)} ·{' '}
-                            <span
-                              className={
-                                warrantyEval.shouldShowExpiryAlert
-                                  ? 'text-rose-700'
-                                  : warrantyEval.recovered
-                                  ? 'text-emerald-700'
-                                  : 'text-slate-600'
-                              }
-                            >
-                              {warrantyEval.statusLabel}
-                            </span>
-                          </p>
-                        </>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('warranty')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Mở Tab Bảo hành
-                    </button>
-                  </div>
-
-                  {project.budgetMode !== 'PROFIT_TARGET' && (
-                    <>
-                      <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                        <p className="text-slate-500">Dự toán vật tư</p>
-                        <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                          {formatVND(project.estimatedMaterialCost)}
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                        <p className="text-slate-500">Chi phí quản lý dự án</p>
-                        <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                          {formatVND(project.managementCost)}
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                        <div className="flex items-center gap-1 text-slate-500">
-                          <Lock className="w-3 h-3" />
-                          <span>Chi phí ngoại giao (Bảo mật)</span>
-                        </div>
-                        <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                          {canSeeSensitive
-                            ? formatVND(project.diplomaticCost)
-                            : 'Chỉ Giám đốc & GĐDA'}
-                        </p>
-                      </div>
-                    </>
-                  )}
-
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                    <div className="flex items-center gap-1 text-slate-500">
-                      <Lock className="w-3 h-3" />
-                      <span>Tỷ lệ lợi nhuận dự kiến</span>
-                    </div>
-                    <p className="text-base font-bold text-amber-700 font-mono-tabular mt-1">
-                      {canSeeSensitive
-                        ? `${project.expectedProfitMargin}%`
-                        : 'Chỉ Giám đốc & GĐDA'}
-                    </p>
-                  </div>
-
-                  <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
-                    <p className="text-amber-900 font-semibold">
-                      Tổng dự toán chi phí dự kiến
-                    </p>
-                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                      {formatVND(initialBudgetTotal)}
-                    </p>
-                    {project.budgetMode === 'PROFIT_TARGET' && (
-                      <p className="text-[11px] text-amber-800 mt-0.5">
-                        = Giá trúng thầu × (1 − {project.expectedProfitMargin}%)
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Thông tin Thi công Công trường &amp; Theo dõi Tạm ứng cá nhân
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Phạm vi hiển thị dành cho Giám sát công trình (ẩn số liệu hợp đồng, lợi nhuận &amp; quỹ thưởng)
                       </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">Địa điểm công trình</p>
+                      <p className="text-sm font-bold text-slate-900 mt-1">
+                        {project.location || '—'}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">Thời gian thi công</p>
+                      <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-1">
+                        {formatDateVN(project.startDate)} → {formatDateVN(project.endDate)}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">Đề xuất Tổ thợ / Vật tư ngoài của tôi</p>
+                      <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                        {myProposalsCount} đề xuất
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('purchaseOrders')}
+                        className="mt-2 text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer"
+                      >
+                        Mở mục Đề xuất gửi Purchasing →
+                      </button>
+                    </div>
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">Khoản Tạm ứng &amp; Hoàn ứng của tôi</p>
+                      {(() => {
+                        const myAdvs = (project.siteAdvances ?? []).filter(
+                          (a) => a.createdById === currentUser.id
+                        );
+                        const myDisbursedTotal = myAdvs.reduce(
+                          (s, a) => s + (a.disbursedAmount || 0),
+                          0
+                        );
+                        const mySpentTotal = myAdvs.reduce(
+                          (s, a) => s + computeAdvanceReconciliation(a, project).totalActualSpent,
+                          0
+                        );
+                        return (
+                          <>
+                            <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                              {myAdvs.length} khoản ({formatVND(myDisbursedTotal)})
+                            </p>
+                            <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+                              Đã ghi nhận chi thực tế: {formatVND(mySpentTotal)}
+                            </p>
+                          </>
+                        );
+                      })()}
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('expenses')}
+                        className="mt-2 text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer"
+                      >
+                        Mở Bảng theo dõi Tạm ứng &amp; Hoàn ứng →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Thông số hợp đồng &amp; Dự toán công trình
+                    </h3>
+                    {canEditProjectInfo && (
+                      <button
+                        type="button"
+                        onClick={() => setShowEditModal(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Chỉnh sửa thông số &amp; Dự toán</span>
+                      </button>
                     )}
                   </div>
 
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                    <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
-                    <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                      {project.bonusPoolRate}%
-                    </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">
+                        Giá trúng thầu theo hợp đồng (Đã gồm VAT)
+                      </p>
+                      <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                        {formatVND(project.contractValue)}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">
+                        Giá thầu phụ dự kiến (từ Bảng nhà thầu)
+                      </p>
+                      <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                        {formatVND(project.estimatedSubcontractorCost)}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <p className="text-slate-500">
+                          Điều khoản Thanh toán CĐT (Tạm ứng L1: {clientPaymentSummary.stages[0].percent}% · Lần 2: {clientPaymentSummary.stages[1].percent}% · Quyết toán: {clientPaymentSummary.stages[2].percent}%)
+                        </p>
+                        <p className="text-xs font-mono-tabular font-semibold text-slate-800">
+                          Đã thu CĐT: <span className="text-emerald-700">{formatVND(clientPaymentSummary.totalReceivedFromClient)}</span> / {formatVND(clientPaymentSummary.effectiveContractValue)} · Còn lại: {formatVND(clientPaymentSummary.totalRemainingFromClient)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('expenses')}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Theo dõi thu tiền CĐT
+                      </button>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        {clientPaymentSummary.isBankGuarantee ? (
+                          <>
+                            <p className="text-slate-500">
+                              Bảo lãnh bảo hành ngân hàng ({clientPaymentSummary.warrantyDurationMonths} tháng · Chứng thư {clientPaymentSummary.warrantyRetentionPercent}% đã gộp Quyết toán)
+                            </p>
+                            <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                              Giữ lại tiền mặt: 0 ₫ ·{' '}
+                              <span
+                                className={
+                                  clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRED'
+                                    ? 'text-rose-700'
+                                    : clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRING_SOON'
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }
+                              >
+                                {clientPaymentSummary.warrantyRow.guaranteeStartDate
+                                  ? `Hiệu lực ${formatIsoDateVn(clientPaymentSummary.warrantyRow.guaranteeStartDate)} → ${formatIsoDateVn(clientPaymentSummary.warrantyRow.guaranteeEndDate)}`
+                                  : 'Chưa thiết lập ngày bảo lãnh'}
+                              </span>
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="text-slate-500">
+                              Bảo hành hợp đồng ({warrantyEval.durationMonths} tháng · Giữ lại {warrantyEval.retentionPercent}%)
+                            </p>
+                            <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                              Quỹ bảo hành: {formatVND(warrantyEval.retentionAmount)} ·{' '}
+                              <span
+                                className={
+                                  warrantyEval.shouldShowExpiryAlert
+                                    ? 'text-rose-700'
+                                    : warrantyEval.recovered
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-600'
+                                }
+                              >
+                                {warrantyEval.statusLabel}
+                              </span>
+                            </p>
+                          </>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('warranty')}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Mở Tab Bảo hành
+                      </button>
+                    </div>
+
+                    {project.budgetMode !== 'PROFIT_TARGET' && (
+                      <>
+                        <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                          <p className="text-slate-500">Dự toán vật tư</p>
+                          <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                            {formatVND(project.estimatedMaterialCost)}
+                          </p>
+                        </div>
+                        <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                          <p className="text-slate-500">Chi phí quản lý dự án</p>
+                          <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                            {formatVND(project.managementCost)}
+                          </p>
+                        </div>
+                        <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                          <div className="flex items-center gap-1 text-slate-500">
+                            <Lock className="w-3 h-3" />
+                            <span>Chi phí ngoại giao (Bảo mật)</span>
+                          </div>
+                          <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                            {canSeeSensitive
+                              ? formatVND(project.diplomaticCost)
+                              : 'Chỉ Giám đốc & GĐDA'}
+                          </p>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <div className="flex items-center gap-1 text-slate-500">
+                        <Lock className="w-3 h-3" />
+                        <span>Tỷ lệ lợi nhuận dự kiến</span>
+                      </div>
+                      <p className="text-base font-bold text-amber-700 font-mono-tabular mt-1">
+                        {canSeeSensitive
+                          ? `${project.expectedProfitMargin}%`
+                          : 'Chỉ Giám đốc & GĐDA'}
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
+                      <p className="text-amber-900 font-semibold">
+                        Tổng dự toán chi phí dự kiến
+                      </p>
+                      <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                        {formatVND(initialBudgetTotal)}
+                      </p>
+                      {project.budgetMode === 'PROFIT_TARGET' && (
+                        <p className="text-[11px] text-amber-800 mt-0.5">
+                          = Giá trúng thầu × (1 − {project.expectedProfitMargin}%)
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                      <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
+                      <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                        {project.bonusPoolRate}%
+                      </p>
+                    </div>
                   </div>
+
+                  {project.directPMNote && (
+                    <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/50 text-xs text-amber-900">
+                      <strong>Ghi chú phân luồng Giao thẳng PM:</strong>{' '}
+                      {project.directPMNote}
+                    </div>
+                  )}
                 </div>
+              )}
 
-                {project.directPMNote && (
-                  <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/50 text-xs text-amber-900">
-                    <strong>Ghi chú phân luồng Giao thẳng PM:</strong>{' '}
-                    {project.directPMNote}
-                  </div>
-                )}
-              </div>
-
-              {/* Open 24h Quest Slots inside Overview (scroll target for overdue alerts) */}
-              {project.questSlots.some(
-                (s) => s.claimedUserIds.length < s.requiredCount
-              ) && (
+              {/* Open 24h Quest Slots inside Overview (hidden for SITE_SUPERVISOR unless claiming own slot) */}
+              {project.questSlots.some((s) => {
+                if (s.claimedUserIds.length >= s.requiredCount) return false;
+                if (isSupervisor) {
+                  return (
+                    !isUserOnProjectTeam(project, currentUser) &&
+                    doesQuestSlotAcceptUser(s, currentUser)
+                  );
+                }
+                return true;
+              }) && (
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                     Trạng thái Giao việc 24h (Vị trí chưa nhận đủ)
                   </h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     {project.questSlots
-                      .filter((s) => s.claimedUserIds.length < s.requiredCount)
+                      .filter((s) => {
+                        if (s.claimedUserIds.length >= s.requiredCount) return false;
+                        if (isSupervisor) {
+                          return (
+                            !isUserOnProjectTeam(project, currentUser) &&
+                            doesQuestSlotAcceptUser(s, currentUser)
+                          );
+                        }
+                        return true;
+                      })
                       .map((slot) => {
                         const cd = formatCountdown(
                           slot.openedAt
@@ -1280,6 +1457,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   {teamUsers.map((member) => {
                     const sharePct = sharePercentByUserId.get(member.id);
                     const showShare =
+                      !isSupervisor &&
                       typeof sharePct === 'number' &&
                       (canSeeSensitive || member.id === currentUser.id);
                     const showHandoverRemoveBtn =
@@ -1441,33 +1619,35 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Full-width Live Contractor Table & Accountant Handover */}
-          <ContractorTablePanel
-            mode="live"
-            contractors={project.contractors ?? []}
-            canEdit={canEditContractors}
-            viewerRole={currentUser.role}
-            allowPmManageSubcontractors={Boolean(project.allowPmManageSubcontractors)}
-            canDelegateToPm={canDelegateContractorsToPm}
-            onToggleAllowPmSubcontractors={(allow) =>
-              onToggleAllowPmSubcontractors?.(project.id, allow)
-            }
-            onSaveLive={(next) => onSaveContractors?.(project.id, next)}
-            onSendToAccountant={(next) =>
-              onSendContractorsToAccountant?.(project.id, next)
-            }
-            onAccountantConfirm={(cid) =>
-              onAccountantConfirmContractor?.(project.id, cid)
-            }
-            onCreatePoForContractor={
-              canManagePos
-                ? (contractor) => {
-                    setPendingContractorForPo(contractor);
-                    setActiveTab('purchaseOrders');
-                  }
-                : undefined
-            }
-          />
+          {/* Full-width Live Contractor Table & Accountant Handover (hidden for SITE_SUPERVISOR) */}
+          {!isSupervisor && (
+            <ContractorTablePanel
+              mode="live"
+              contractors={project.contractors ?? []}
+              canEdit={canEditContractors}
+              viewerRole={currentUser.role}
+              allowPmManageSubcontractors={Boolean(project.allowPmManageSubcontractors)}
+              canDelegateToPm={canDelegateContractorsToPm}
+              onToggleAllowPmSubcontractors={(allow) =>
+                onToggleAllowPmSubcontractors?.(project.id, allow)
+              }
+              onSaveLive={(next) => onSaveContractors?.(project.id, next)}
+              onSendToAccountant={(next) =>
+                onSendContractorsToAccountant?.(project.id, next)
+              }
+              onAccountantConfirm={(cid) =>
+                onAccountantConfirmContractor?.(project.id, cid)
+              }
+              onCreatePoForContractor={
+                canManagePos
+                  ? (contractor) => {
+                      setPendingContractorForPo(contractor);
+                      setActiveTab('purchaseOrders');
+                    }
+                  : undefined
+              }
+            />
+          )}
         </div>
       )}
 
@@ -1495,6 +1675,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
+          onCreateFieldPoProposal={onCreateFieldPoProposal}
+          onRejectFieldPoProposal={onRejectFieldPoProposal}
           onJumpToExpensesTab={() => setActiveTab('expenses')}
         />
       )}
@@ -1527,6 +1709,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
           onConfirmClientPaymentStage={onConfirmClientPaymentStage}
           onRevokeClientPaymentStage={onRevokeClientPaymentStage}
+          onCreateSiteAdvance={onCreateSiteAdvance}
+          onReviewSiteAdvance={onReviewSiteAdvance}
+          onDisburseSiteAdvance={onDisburseSiteAdvance}
+          onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
+          onReconcileSiteAdvance={onReconcileSiteAdvance}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onJumpToPurchaseOrdersTab={(poId) => {
             if (poId) setFocusPoId(poId);
@@ -1627,7 +1814,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
-      {showBonusPopup && (
+      {!isSupervisor && showBonusPopup && (
         <BonusCashflowModal
           project={project}
           currentUser={currentUser}

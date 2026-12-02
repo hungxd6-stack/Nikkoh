@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  FieldPoProposal,
   PoPartnerType,
   PoPaymentInstallment,
   PoWarrantyMode,
@@ -37,12 +38,14 @@ import {
 import { canMarkPoInstallmentPaid } from '../utils/permissions';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
+import { getDisbursedOpenAdvancesForUser } from '../utils/siteSupervisorWorkflow';
 
 interface PurchaseOrderFormModalProps {
   project: Project;
   currentUser: UserAccount;
   editingPo?: PurchaseOrder | null;
   prefillContractor?: ProjectContractor | null;
+  prefillFieldProposal?: FieldPoProposal | null;
   onClose: () => void;
   onSave: (
     payload: UpsertPurchaseOrderPayload
@@ -68,6 +71,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   currentUser,
   editingPo,
   prefillContractor,
+  prefillFieldProposal,
   onClose,
   onSave,
   onCompletePo,
@@ -79,9 +83,18 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
+  const openAdvances = useMemo(
+    () => getDisbursedOpenAdvancesForUser(project),
+    [project]
+  );
 
-  const initialPartnerType: PoPartnerType = editingPo?.partnerType ?? 'SUBCONTRACTOR';
-  const initialPartnerName = editingPo?.partnerName ?? prefillContractor?.name ?? '';
+  const initialPartnerType: PoPartnerType =
+    editingPo?.partnerType ?? prefillFieldProposal?.targetType ?? 'SUBCONTRACTOR';
+  const initialPartnerName =
+    editingPo?.partnerName ??
+    prefillFieldProposal?.partnerName ??
+    prefillContractor?.name ??
+    '';
   const initialPartnerCode =
     editingPo?.partnerCode ??
     (initialPartnerName
@@ -100,7 +113,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
   const [partnerEmail, setPartnerEmail] = useState<string>(editingPo?.partnerEmail ?? '');
   const [partnerMobile, setPartnerMobile] = useState<string>(
-    editingPo?.partnerMobile ?? ''
+    editingPo?.partnerMobile ?? prefillFieldProposal?.phone ?? ''
   );
   const [partnerTaxCode, setPartnerTaxCode] = useState<string>(
     editingPo?.partnerTaxCode ?? ''
@@ -112,7 +125,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.partnerRepTitle ?? 'Giám đốc'
   );
   const [partnerIdCard, setPartnerIdCard] = useState<string>(
-    editingPo?.partnerIdCard ?? ''
+    editingPo?.partnerIdCard ?? prefillFieldProposal?.idCardNumber ?? ''
   );
   const [partnerIdCardDate, setPartnerIdCardDate] = useState<string>(
     editingPo?.partnerIdCardDate ?? ''
@@ -121,10 +134,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.partnerIdCardPlace ?? ''
   );
   const [partnerIdCardFrontUrl, setPartnerIdCardFrontUrl] = useState<string | undefined>(
-    editingPo?.partnerIdCardFrontUrl
+    editingPo?.partnerIdCardFrontUrl ?? prefillFieldProposal?.idCardFrontUrl
   );
   const [partnerIdCardBackUrl, setPartnerIdCardBackUrl] = useState<string | undefined>(
-    editingPo?.partnerIdCardBackUrl
+    editingPo?.partnerIdCardBackUrl ?? prefillFieldProposal?.idCardBackUrl
   );
 
   const [poDate, setPoDate] = useState<string>(editingPo?.poDate ?? todayIso);
@@ -140,12 +153,29 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
 
   const [workScope, setWorkScope] = useState<string>(
-    editingPo?.workScope ?? prefillContractor?.trade ?? ''
+    editingPo?.workScope ??
+      prefillFieldProposal?.workScope ??
+      prefillContractor?.trade ??
+      ''
   );
   const [preTaxAmount, setPreTaxAmount] = useState<number>(
-    editingPo?.preTaxAmount ?? prefillContractor?.quotedAmount ?? 0
+    editingPo?.preTaxAmount ??
+      prefillFieldProposal?.amount ??
+      prefillContractor?.quotedAmount ??
+      0
   );
-  const [vatPercent, setVatPercent] = useState<number>(editingPo?.vatPercent ?? 8);
+  const [vatPercent, setVatPercent] = useState<number>(
+    editingPo?.vatPercent ??
+      (prefillFieldProposal ? (prefillFieldProposal.hasInvoice ? 8 : 0) : 8)
+  );
+  const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(
+    Boolean(editingPo?.isPaidFromAdvance ?? prefillFieldProposal?.isPaidFromAdvance)
+  );
+  const [linkedAdvanceId, setLinkedAdvanceId] = useState<string>(
+    editingPo?.linkedAdvanceId ?? prefillFieldProposal?.linkedAdvanceId ?? ''
+  );
+  const linkedFieldProposalId =
+    editingPo?.linkedFieldProposalId ?? prefillFieldProposal?.id;
   const [contractNumber, setContractNumber] = useState<string>(
     editingPo?.contractNumber ?? ''
   );
@@ -385,6 +415,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     warrantyMonths,
     termsNote,
     linkedContractorId: editingPo?.linkedContractorId ?? prefillContractor?.id,
+    isPaidFromAdvance,
+    linkedAdvanceId: isPaidFromAdvance ? linkedAdvanceId || undefined : undefined,
+    linkedFieldProposalId,
   });
 
   const handleSubmit = async (
@@ -532,6 +565,23 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-800 font-semibold flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {isPaidFromAdvance && (
+            <div
+              data-testid="po-modal-advance-lock-banner"
+              className="rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-blue-950 font-semibold flex items-start gap-2"
+            >
+              <Lock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">
+                  Đã thanh toán bằng nguồn Tạm ứng — KHÔNG lập ĐNTT
+                </p>
+                <p className="text-[11px] font-normal text-blue-900 mt-0.5">
+                  PO này đã chi trực tiếp từ khoản tạm ứng công trường nên hệ thống khóa lập Đề nghị thanh toán (ĐNTT) và không tính trùng vào công nợ KT-02; giá trị PO sẽ tự động đối trừ vào bảng Hoàn ứng.
+                </p>
+              </div>
             </div>
           )}
 
@@ -1072,6 +1122,61 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 />
               </div>
             )}
+
+            {/* Nguồn chi: ĐNTT chuẩn vs Đã chi bằng Tạm ứng công trường */}
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-900">
+                <input
+                  type="checkbox"
+                  checked={isPaidFromAdvance}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setIsPaidFromAdvance(checked);
+                    if (checked && !linkedAdvanceId && openAdvances[0]) {
+                      setLinkedAdvanceId(openAdvances[0].id);
+                    }
+                  }}
+                  className="h-4 w-4 rounded border-slate-300"
+                />
+                <span>
+                  Đã thanh toán bằng nguồn Tạm ứng công trường (KHÔNG lập ĐNTT, đối trừ Hoàn ứng)
+                </span>
+              </label>
+
+              {isPaidFromAdvance && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-blue-950 mb-1">
+                    Khoản Tạm ứng công trường liên kết *
+                  </label>
+                  {openAdvances.length === 0 && !linkedAdvanceId ? (
+                    <p className="text-[11px] text-rose-700 font-semibold">
+                      Chưa có khoản tạm ứng nào đã giải ngân để liên kết.
+                    </p>
+                  ) : (
+                    <select
+                      value={linkedAdvanceId}
+                      onChange={(e) => setLinkedAdvanceId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-blue-300 bg-white text-slate-900 font-semibold"
+                    >
+                      <option value="">-- Chọn khoản tạm ứng --</option>
+                      {(project.siteAdvances ?? [])
+                        .filter(
+                          (adv) =>
+                            adv.status === 'DISBURSED_OPEN' ||
+                            adv.status === 'SETTLEMENT_SUBMITTED' ||
+                            adv.id === linkedAdvanceId
+                        )
+                        .map((adv) => (
+                          <option key={adv.id} value={adv.id}>
+                            {adv.description} ({adv.createdByName} · Tạm ứng:{' '}
+                            {formatVND(adv.disbursedAmount ?? adv.requestedAmount)})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 4. Installments & Final Settlement */}
@@ -1208,7 +1313,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {onOpenPaymentRequest && (
+                      {!isPaidFromAdvance && onOpenPaymentRequest && (
                         <button
                           type="button"
                           disabled={saving}
@@ -1224,6 +1329,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                                 }`}
                           </span>
                         </button>
+                      )}
+                      {isPaidFromAdvance && (
+                        <span className="inline-flex items-center gap-1 px-2 py-1 rounded border border-blue-200 bg-blue-50 text-blue-900 text-[10px] font-bold">
+                          <Lock className="w-3 h-3" />
+                          Đã chi bằng Tạm ứng — KHÔNG lập ĐNTT
+                        </span>
                       )}
                       {inst.isPaid ? (
                         <span className="text-emerald-800 font-semibold font-mono-tabular">

@@ -56,6 +56,24 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
   const activeUsers = users.filter((u) => u.status === 'ACTIVE');
 
   const visibleNotifs = notifications.filter((n) => {
+    if (currentUser.role === 'SITE_SUPERVISOR') {
+      if (n.targetUserIds && n.targetUserIds.length > 0) {
+        return n.targetUserIds.includes(currentUser.id);
+      }
+      if (!n.targetRoles.includes('SITE_SUPERVISOR')) return false;
+      const text = `${n.title} ${n.message}`.toLowerCase();
+      if (
+        text.includes('70%') ||
+        text.includes('kt-02') ||
+        text.includes('đntt') ||
+        text.includes('thu hồi tiền bảo hành') ||
+        text.includes('bảo lãnh bảo hành') ||
+        text.includes('quỹ thưởng')
+      ) {
+        return false;
+      }
+      return true;
+    }
     if (n.targetUserIds && n.targetUserIds.length > 0) {
       return n.targetUserIds.includes(currentUser.id);
     }

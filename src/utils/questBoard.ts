@@ -241,6 +241,12 @@ export function normalizeLegacyProject(
     paymentRequests: Array.isArray(project.paymentRequests)
       ? project.paymentRequests
       : [],
+    fieldPoProposals: Array.isArray(project.fieldPoProposals)
+      ? project.fieldPoProposals
+      : [],
+    siteAdvances: Array.isArray(project.siteAdvances)
+      ? project.siteAdvances
+      : [],
     memberHandovers: Array.isArray(project.memberHandovers)
       ? project.memberHandovers
       : [],

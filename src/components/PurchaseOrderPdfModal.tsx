@@ -368,6 +368,17 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </span>
               </div>
 
+              {po.isPaidFromAdvance && (
+                <div className="grid grid-cols-12 gap-2 pt-1">
+                  <span className="col-span-5 font-bold uppercase text-blue-900">
+                    NGUỒN THANH TOÁN:
+                  </span>
+                  <span className="col-span-7 font-bold text-blue-900">
+                    Đã thanh toán bằng Tạm ứng công trường — KHÔNG lập ĐNTT
+                  </span>
+                </div>
+              )}
+
               {fin.installments.map((inst) => (
                 <div key={inst.id} className="grid grid-cols-12 gap-2">
                   <span className="col-span-5 font-bold uppercase">

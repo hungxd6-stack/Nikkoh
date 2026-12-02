@@ -586,6 +586,109 @@ export interface Project {
   purchaseOrders?: PurchaseOrder[];
   /** Danh sách Đề nghị thanh toán (ĐNTT) liên kết theo từng đợt của PO */
   paymentRequests?: PaymentRequest[];
+  /** Đề xuất thanh toán Tổ thợ / Vật tư ngoài do Giám sát gửi Purchasing */
+  fieldPoProposals?: FieldPoProposal[];
+  /** Bảng theo dõi Tạm ứng & Hoàn ứng Chi phí khác công trường */
+  siteAdvances?: SiteAdvanceRequest[];
+}
+
+export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';
+export type FieldPoProposalStatus = 'PENDING_PURCHASING' | 'PO_CREATED' | 'REJECTED';
+
+export interface FieldPoProposal {
+  id: string;
+  projectId: string;
+  targetType: FieldPoProposalTargetType;
+  partnerName: string;
+  workScope: string;
+  amount: number;
+  phone: string;
+  idCardNumber: string;
+  idCardFrontUrl: string;
+  idCardFrontName?: string;
+  idCardBackUrl: string;
+  idCardBackName?: string;
+  hasInvoice: boolean;
+  /** true = Đã chi từ khoản Tạm ứng công trường (KHÔNG lập ĐNTT); false = Chưa tạm ứng (lập PO & ĐNTT mới) */
+  isPaidFromAdvance: boolean;
+  linkedAdvanceId?: string;
+  status: FieldPoProposalStatus;
+  linkedPoId?: string;
+  linkedPoNumberDisplay?: string;
+  rejectionReason?: string;
+  rejectedByName?: string;
+  rejectedAt?: string;
+  createdById: string;
+  createdByName: string;
+  createdByRole: RoleId;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SiteAdvanceStatus =
+  | 'PENDING_PM_APPROVAL'
+  | 'REJECTED_BY_PM'
+  | 'APPROVED_WAITING_ACCOUNTANT'
+  | 'DISBURSED_OPEN'
+  | 'SETTLEMENT_SUBMITTED'
+  | 'SETTLED';
+
+export type SiteAdvanceReconciliationAction =
+  | 'NONE'
+  | 'SURPLUS_RETURNED'
+  | 'OVERAGE_PM_APPROVED'
+  | 'OVERAGE_PAID';
+
+export interface SiteAdvanceAttachment {
+  id: string;
+  name: string;
+  url: string;
+  uploadedAt: string;
+  uploadedByName: string;
+}
+
+export interface SiteAdvanceRequest {
+  id: string;
+  code: string;
+  projectId: string;
+  description: string;
+  requestedAmount: number;
+  neededDate: string;
+  note?: string;
+  requestAttachments?: SiteAdvanceAttachment[];
+  status: SiteAdvanceStatus;
+  createdById: string;
+  createdByName: string;
+  createdByRole: RoleId;
+  createdAt: string;
+  updatedAt: string;
+  pmReviewedById?: string;
+  pmReviewedByName?: string;
+  pmReviewedAt?: string;
+  pmRejectionReason?: string;
+  disbursedAmount?: number;
+  disbursedDate?: string;
+  disbursedVoucherNumber?: string;
+  disbursedVoucherUrl?: string;
+  disbursedVoucherName?: string;
+  disbursedById?: string;
+  disbursedByName?: string;
+  disbursedAt?: string;
+  /** Số tiền chi tiêu trực tiếp ngoài các PO đã gắn tạm ứng */
+  manualSpentAmount?: number;
+  settlementNote?: string;
+  settlementAttachments?: SiteAdvanceAttachment[];
+  settlementSubmittedAt?: string;
+  settlementSubmittedByName?: string;
+  reconciliationAction?: SiteAdvanceReconciliationAction;
+  overageApprovedByName?: string;
+  overageApprovedAt?: string;
+  settledById?: string;
+  settledByName?: string;
+  settledAt?: string;
+  reconciliationNote?: string;
+  /** ID bản ghi chi_phi liên kết (chống tính trùng chi phí) */
+  linkedExpenseId?: string;
 }
 
 export type PoPartnerType = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';
@@ -821,6 +924,10 @@ export interface PurchaseOrder {
   editHistory: PoEditAuditLog[];
   linkedKt02EntryId?: string;
   linkedContractorId?: string;
+  /** Trường hợp A: Đã chi bằng nguồn Tạm ứng công trường -> KHÔNG tạo ĐNTT và không cộng trùng KT-02 */
+  isPaidFromAdvance?: boolean;
+  linkedAdvanceId?: string;
+  linkedFieldProposalId?: string;
   createdById: string;
   createdByName: string;
   createdByRole: RoleId;

@@ -23,6 +23,7 @@ import {
   canDirectAssignQuestAfter24h,
   canEditProjectInfoAndBudget,
   canManageProjectTeam,
+  canViewFinancialProjectTotals,
   canViewProject,
   canViewSensitiveFinancials,
   getProjectTabStatus,
@@ -308,16 +309,24 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     </div>
 
                     <div className="flex flex-col items-end gap-2">
-                      <div className="text-right">
-                        <p className="text-base font-bold font-mono-tabular text-slate-900">
-                          {formatVND(p.contractValue)}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {canSeeSensitive
-                            ? `Dự toán CP: ${formatVND(expectedBudget)} · LN: ${p.expectedProfitMargin}% · Thưởng: ${p.bonusPoolRate}%`
-                            : `Quỹ thưởng team: ${p.bonusPoolRate}%`}
-                        </p>
-                      </div>
+                      {canViewFinancialProjectTotals(currentUser) ? (
+                        <div className="text-right">
+                          <p className="text-base font-bold font-mono-tabular text-slate-900">
+                            {formatVND(p.contractValue)}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {canSeeSensitive
+                              ? `Dự toán CP: ${formatVND(expectedBudget)} · LN: ${p.expectedProfitMargin}% · Thưởng: ${p.bonusPoolRate}%`
+                              : `Quỹ thưởng team: ${p.bonusPoolRate}%`}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="text-right">
+                          <p className="text-xs font-mono-tabular text-slate-500">
+                            {formatDateVN(p.startDate)} → {formatDateVN(p.endDate)}
+                          </p>
+                        </div>
+                      )}
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -646,13 +655,19 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3 py-3 border-y border-slate-100 text-xs">
-                    <div>
-                      <p className="text-slate-400">Giá trị hợp đồng</p>
-                      <p className="font-mono-tabular font-bold text-slate-900 mt-0.5">
-                        {formatVND(p.contractValue)}
-                      </p>
-                    </div>
+                  <div
+                    className={`grid ${
+                      canViewFinancialProjectTotals(currentUser) ? 'grid-cols-3' : 'grid-cols-2'
+                    } gap-3 py-3 border-y border-slate-100 text-xs`}
+                  >
+                    {canViewFinancialProjectTotals(currentUser) && (
+                      <div>
+                        <p className="text-slate-400">Giá trị hợp đồng</p>
+                        <p className="font-mono-tabular font-bold text-slate-900 mt-0.5">
+                          {formatVND(p.contractValue)}
+                        </p>
+                      </div>
+                    )}
                     <div>
                       <p className="text-slate-400">PM phụ trách</p>
                       <p className="font-semibold text-slate-900 mt-0.5 truncate">
@@ -783,14 +798,16 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                           {formatDateVN(p.completedDate || p.endDate)}
                         </span>
                       </div>
-                      <div className="text-right">
-                        <span className="text-slate-400 block">
-                          Giá trị quyết toán
-                        </span>
-                        <span className="font-mono-tabular font-bold text-slate-900">
-                          {formatVND(p.contractValue)}
-                        </span>
-                      </div>
+                      {canViewFinancialProjectTotals(currentUser) && (
+                        <div className="text-right">
+                          <span className="text-slate-400 block">
+                            Giá trị quyết toán
+                          </span>
+                          <span className="font-mono-tabular font-bold text-slate-900">
+                            {formatVND(p.contractValue)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
@@ -814,9 +831,11 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       <th className="py-3 px-4">Mã &amp; Tên dự án</th>
                       <th className="py-3 px-4">Chủ đầu tư</th>
                       <th className="py-3 px-4">Ngày hoàn thành</th>
-                      <th className="py-3 px-4 text-right">
-                        Giá trị quyết toán HĐ
-                      </th>
+                      {canViewFinancialProjectTotals(currentUser) && (
+                        <th className="py-3 px-4 text-right">
+                          Giá trị quyết toán HĐ
+                        </th>
+                      )}
                       <th className="py-3 px-4 text-right">Thao tác</th>
                     </tr>
                   </thead>
@@ -835,9 +854,11 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         <td className="py-3.5 px-4 font-mono-tabular text-emerald-700 font-semibold">
                           {formatDateVN(p.completedDate || p.endDate)}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-slate-900">
-                          {formatVND(p.contractValue)}
-                        </td>
+                        {canViewFinancialProjectTotals(currentUser) && (
+                          <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-slate-900">
+                            {formatVND(p.contractValue)}
+                          </td>
+                        )}
                         <td className="py-3.5 px-4 text-right">
                           <div className="inline-flex items-center gap-2">
                             {renderEditDeleteActions(p)}

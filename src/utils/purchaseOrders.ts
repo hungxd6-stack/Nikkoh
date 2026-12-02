@@ -470,6 +470,9 @@ export interface UpsertPurchaseOrderPayload {
   warrantyMonths: number;
   termsNote?: string;
   linkedContractorId?: string;
+  isPaidFromAdvance?: boolean;
+  linkedAdvanceId?: string;
+  linkedFieldProposalId?: string;
 }
 
 export interface PoMutationResult {
@@ -609,6 +612,9 @@ export function upsertPurchaseOrder(
       contractPostCompletionEditedFields: [],
       editHistory: [],
       linkedContractorId: payload.linkedContractorId,
+      isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
+      linkedAdvanceId: payload.isPaidFromAdvance ? payload.linkedAdvanceId : undefined,
+      linkedFieldProposalId: payload.linkedFieldProposalId,
       createdById: actor.id,
       createdByName: actor.name,
       createdByRole: actor.role,
@@ -786,6 +792,18 @@ export function upsertPurchaseOrder(
         : 0,
     warrantyMonths: Math.max(0, Math.round(Number(payload.warrantyMonths) || 12)),
     termsNote: payload.termsNote?.trim(),
+    isPaidFromAdvance:
+      payload.isPaidFromAdvance !== undefined
+        ? Boolean(payload.isPaidFromAdvance)
+        : existing.isPaidFromAdvance,
+    linkedAdvanceId:
+      payload.isPaidFromAdvance !== undefined
+        ? payload.isPaidFromAdvance
+          ? payload.linkedAdvanceId
+          : undefined
+        : existing.linkedAdvanceId,
+    linkedFieldProposalId:
+      payload.linkedFieldProposalId ?? existing.linkedFieldProposalId,
     postCompletionEditedFields: Array.from(editedFieldKeys),
     editHistory: [...changedFields, ...existing.editHistory],
     updatedAt: nowIso,
@@ -1003,6 +1021,14 @@ export function syncPurchaseOrderToKt02(
   actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
   nowIso = new Date().toISOString()
 ): { entries: Kt02Entry[]; entryId: string } {
+  // Trường hợp A: PO đã thanh toán bằng nguồn Tạm ứng công trường -> KHÔNG tạo dòng công nợ KT-02 trùng lặp
+  if (po.isPaidFromAdvance) {
+    return {
+      entryId: '',
+      entries: existingEntries.filter((e) => e.purchaseOrderId !== po.id),
+    };
+  }
+
   const fin = computePoFinancials(po);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const category = mapPoPartnerTypeToKt02Category(po.partnerType);

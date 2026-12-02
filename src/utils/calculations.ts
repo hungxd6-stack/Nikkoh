@@ -1019,11 +1019,11 @@ export const BONUS_POPUP_ELIGIBLE_ROLES: UserAccount['role'][] = [
   'PROJECT_DIRECTOR',
   'PM',
   'QS',
-  'SITE_SUPERVISOR',
   'ACCOUNTANT',
 ];
 
 export function shouldAutoShowBonusPopup(project: Project, user: UserAccount): boolean {
+  if (user.role === 'SITE_SUPERVISOR') return false;
   if (!BONUS_POPUP_ELIGIBLE_ROLES.includes(user.role)) return false;
   if (project.stage !== 'IN_EXECUTION' && project.stage !== 'COMPLETED') return false;
   return (

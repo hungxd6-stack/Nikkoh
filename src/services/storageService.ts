@@ -20,7 +20,9 @@ export type StorageFolder =
   | 'acceptance'
   | 'warranty'
   | 'expenses'
-  | 'purchase-orders';
+  | 'purchase-orders'
+  | 'field-proposals'
+  | 'site-advances';
 
 export interface UploadResult {
   ok: boolean;

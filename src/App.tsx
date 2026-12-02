@@ -138,6 +138,21 @@ import {
   upsertPurchaseOrder,
 } from './utils/purchaseOrders';
 import {
+  CreateFieldPoProposalPayload,
+  CreateSiteAdvancePayload,
+  DisburseSiteAdvancePayload,
+  SubmitSiteAdvanceSettlementPayload,
+  accountantDisburseSiteAdvance,
+  computeAdvanceReconciliation,
+  createFieldPoProposal,
+  createSiteAdvanceRequest,
+  markFieldPoProposalLinkedToPo,
+  reconcileSiteAdvanceDifference,
+  rejectFieldPoProposal,
+  reviewSiteAdvanceByPm,
+  submitSiteAdvanceSettlement,
+} from './utils/siteSupervisorWorkflow';
+import {
   CompleteWarrantyIncidentPayload,
   ConfirmWarrantyRecoveryPayload,
   CreateWarrantyIncidentPayload,
@@ -2046,11 +2061,28 @@ export default function App() {
       currentUser
     );
 
+    let nextFieldProposals = project.fieldPoProposals ?? [];
+    let linkedProposalCreatorId: string | undefined;
+    if (payload.linkedFieldProposalId) {
+      const targetProp = nextFieldProposals.find(
+        (p) => p.id === payload.linkedFieldProposalId
+      );
+      if (targetProp) {
+        linkedProposalCreatorId = targetProp.createdById;
+      }
+      nextFieldProposals = markFieldPoProposalLinkedToPo(
+        nextFieldProposals,
+        payload.linkedFieldProposalId,
+        syncedPo
+      );
+    }
+
     const updatedProj: Project = {
       ...project,
       purchaseOrders: syncedDntt.purchaseOrders,
       paymentRequests: syncedDntt.paymentRequests,
       kt02Entries: kt02Sync.entries,
+      fieldPoProposals: nextFieldProposals,
     };
 
     const dbRes = await updateDuAnDirect(updatedProj);
@@ -2087,10 +2119,14 @@ export default function App() {
       dispatchAppNotification({
         id: `n-po-new-${syncedPo.id}`,
         title: `Đơn đặt hàng (PO) mới ${poDisplay} — ${project.code}`,
-        message: `${currentUser.name} vừa lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope}) · Đã đồng bộ sang KT-02.`,
+        message: `${currentUser.name} vừa lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope})${
+          syncedPo.isPaidFromAdvance
+            ? ' · Đã chi bằng nguồn Tạm ứng (KHÔNG lập ĐNTT).'
+            : ' · Đã đồng bộ sang KT-02.'
+        }`,
         type: 'info',
         targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
-        targetUserIds: [project.createdById].filter(Boolean),
+        targetUserIds: [project.createdById, linkedProposalCreatorId ?? ''].filter(Boolean),
         projectId,
         createdAt: new Date().toISOString(),
         read: false,
@@ -2271,7 +2307,9 @@ export default function App() {
       synced.paymentRequests,
       currentUser,
       requestId,
-      updates
+      updates,
+      undefined,
+      synced.purchaseOrders
     );
     if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
       return { ok: false, error: res.error };
@@ -2323,7 +2361,13 @@ export default function App() {
     }
 
     const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
-    const res = completePaymentRequest(synced.paymentRequests, currentUser, requestId);
+    const res = completePaymentRequest(
+      synced.paymentRequests,
+      currentUser,
+      requestId,
+      undefined,
+      synced.purchaseOrders
+    );
     if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
       return { ok: false, error: res.error };
     }
@@ -2404,6 +2448,394 @@ export default function App() {
       ok: true,
       remainderPaymentRequest: res.remainderPaymentRequest,
     };
+  };
+
+  // Flow 1 & Flow 2 Site Supervisor Handlers (Field PO Proposals & Site Advance Settlement)
+  const handleCreateFieldPoProposal = async (
+    projectId: string,
+    payload: CreateFieldPoProposalPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = createFieldPoProposal(project, currentUser, payload);
+    if (!res.ok || !res.proposal || !res.proposals) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      fieldPoProposals: res.proposals,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-field-po-prop-${res.proposal.id}`,
+      title: `Đề xuất Tổ thợ / Vật tư ngoài gửi Purchasing — ${project.code}`,
+      message: `${currentUser.name} gửi đề xuất "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)}${
+        res.proposal.isPaidFromAdvance
+          ? ' · Đã chi bằng nguồn Tạm ứng (KHÔNG lập ĐNTT).'
+          : ' · Yêu cầu lập PO & ĐNTT mới.'
+      }`,
+      type: 'warning',
+      targetRoles: ['PURCHASING', 'PM', 'SUPER_ADMIN'],
+      targetUserIds: [project.leadPmId ?? '', project.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleRejectFieldPoProposal = async (
+    projectId: string,
+    proposalId: string,
+    reason?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = rejectFieldPoProposal(project, currentUser, proposalId, reason ?? '');
+    if (!res.ok || !res.proposal || !res.proposals) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      fieldPoProposals: res.proposals,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-field-po-rej-${proposalId}-${Date.now()}`,
+      title: `Đề xuất Tổ thợ / Vật tư ngoài bị từ chối — ${project.code}`,
+      message: `${currentUser.name} đã từ chối đề xuất "${res.proposal.partnerName}": ${res.proposal.rejectionReason || ''}.`,
+      type: 'danger',
+      targetRoles: ['SITE_SUPERVISOR'],
+      targetUserIds: [res.proposal.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleCreateSiteAdvance = async (
+    projectId: string,
+    payload: CreateSiteAdvancePayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = createSiteAdvanceRequest(project, currentUser, payload);
+    if (!res.ok || !res.advance || !res.advances) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: res.advances,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-site-adv-new-${res.advance.id}`,
+      title: `Đề xuất Tạm ứng công trường chờ PM duyệt — ${project.code}`,
+      message: `${currentUser.name} đề xuất tạm ứng ${formatVND(res.advance.requestedAmount)} cho "${res.advance.description}".`,
+      type: 'warning',
+      targetRoles: ['PM', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+      targetUserIds: [project.leadPmId ?? '', project.directorId ?? '', project.createdById].filter(
+        Boolean
+      ),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleReviewSiteAdvance = async (
+    projectId: string,
+    advanceId: string,
+    decision: 'APPROVE' | 'REJECT',
+    note?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = reviewSiteAdvanceByPm(project, currentUser, advanceId, decision, note);
+    if (!res.ok || !res.advance || !res.advances) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: res.advances,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    if (decision === 'APPROVE') {
+      dispatchAppNotification({
+        id: `n-site-adv-app-${advanceId}-${Date.now()}`,
+        title: `Đề xuất Tạm ứng đã duyệt chờ Kế toán giải ngân — ${project.code}`,
+        message: `${currentUser.name} đã duyệt tạm ứng ${formatVND(res.advance.requestedAmount)} cho "${res.advance.description}" (${res.advance.createdByName}).`,
+        type: 'info',
+        targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+        targetUserIds: [res.advance.createdById].filter(Boolean),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else {
+      dispatchAppNotification({
+        id: `n-site-adv-rej-${advanceId}-${Date.now()}`,
+        title: `Đề xuất Tạm ứng bị từ chối — ${project.code}`,
+        message: `${currentUser.name} đã từ chối đề xuất "${res.advance.description}": ${res.advance.pmRejectionReason || ''}.`,
+        type: 'danger',
+        targetRoles: ['SITE_SUPERVISOR'],
+        targetUserIds: [res.advance.createdById].filter(Boolean),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    return { ok: true };
+  };
+
+  const handleDisburseSiteAdvance = async (
+    projectId: string,
+    advanceId: string,
+    payload: DisburseSiteAdvancePayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = accountantDisburseSiteAdvance(project, currentUser, advanceId, payload);
+    if (!res.ok || !res.advance || !res.advances) {
+      return { ok: false, error: res.error };
+    }
+
+    const adv = res.advance;
+    const expenseId = adv.linkedExpenseId || `exp-adv-${adv.id}`;
+    const advExpense: ExpenseItem = {
+      id: expenseId,
+      category: 'Chi phí khác',
+      description: `[Tạm ứng công trường] ${adv.description}`,
+      preTaxAmount: adv.disbursedAmount ?? adv.requestedAmount,
+      vatPercent: 0,
+      tncnPercent: 0,
+      approvalStatus: 'Đã duyệt',
+      enteredBy: adv.createdByName,
+      enteredByRole: adv.createdByRole,
+      attachmentName: adv.disbursedVoucherName || adv.disbursedVoucherNumber || 'UNC Tạm ứng',
+      attachmentUrl: adv.disbursedVoucherUrl,
+      date: adv.disbursedDate || new Date().toISOString().slice(0, 10),
+    };
+
+    const expDbRes = await upsertChiPhiExpenseDirect(projectId, advExpense);
+    if (!expDbRes.ok) return { ok: false, error: expDbRes.error };
+
+    const existingExp = project.expenses.some((e) => e.id === expenseId);
+    const nextExpenses = existingExp
+      ? project.expenses.map((e) => (e.id === expenseId ? advExpense : e))
+      : [...project.expenses, advExpense];
+
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: res.advances,
+      expenses: nextExpenses,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-site-adv-disb-${advanceId}-${Date.now()}`,
+      title: `Đã giải ngân Tạm ứng công trường — ${project.code}`,
+      message: `${currentUser.name} đã chi tạm ứng ${formatVND(adv.disbursedAmount ?? 0)} cho "${adv.description}". Đã mở theo dõi hoàn ứng.`,
+      type: 'success',
+      targetRoles: ['PM', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+      targetUserIds: [adv.createdById, project.leadPmId ?? ''].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleSubmitSiteAdvanceSettlement = async (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = submitSiteAdvanceSettlement(project, currentUser, advanceId, payload);
+    if (!res.ok || !res.advance || !res.advances) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: res.advances,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const summary = computeAdvanceReconciliation(res.advance, updatedProj);
+    dispatchAppNotification({
+      id: `n-site-adv-settle-${advanceId}-${Date.now()}`,
+      title: `Hồ sơ hoàn ứng công trường mới — ${project.code}`,
+      message: `${currentUser.name} đã gửi hồ sơ hoàn ứng "${res.advance.description}" · Đã chi thực tế ${formatVND(summary.totalActualSpent)} / Tạm ứng ${formatVND(summary.disbursedAmount)}.`,
+      type: 'warning',
+      targetRoles:
+        summary.overageAmount > 0
+          ? ['ACCOUNTANT', 'PM', 'PROJECT_DIRECTOR', 'SUPER_ADMIN']
+          : ['ACCOUNTANT', 'SUPER_ADMIN'],
+      targetUserIds: [project.leadPmId ?? '', project.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleReconcileSiteAdvance = async (
+    projectId: string,
+    advanceId: string,
+    action:
+      | 'CONFIRM_SURPLUS_RETURNED'
+      | 'PM_APPROVE_OVERAGE'
+      | 'CONFIRM_OVERAGE_PAID'
+      | 'CONFIRM_EXACT_SETTLED',
+    note?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = reconcileSiteAdvanceDifference(
+      project,
+      currentUser,
+      advanceId,
+      action,
+      note
+    );
+    if (!res.ok || !res.advance || !res.advances) {
+      return { ok: false, error: res.error };
+    }
+
+    const adv = res.advance;
+    const summary = computeAdvanceReconciliation(adv, project);
+    let nextExpenses = project.expenses;
+
+    if (adv.status === 'SETTLED') {
+      const expenseId = adv.linkedExpenseId || `exp-adv-${adv.id}`;
+      const existingExp = project.expenses.find((e) => e.id === expenseId);
+      const settledExpense: ExpenseItem = existingExp
+        ? {
+            ...existingExp,
+            description: `[Tạm ứng đã hoàn ứng] ${adv.description}`,
+            preTaxAmount: summary.totalActualSpent,
+            approvalStatus: 'Đã duyệt',
+          }
+        : {
+            id: expenseId,
+            category: 'Chi phí khác',
+            description: `[Tạm ứng đã hoàn ứng] ${adv.description}`,
+            preTaxAmount: summary.totalActualSpent,
+            vatPercent: 0,
+            tncnPercent: 0,
+            approvalStatus: 'Đã duyệt',
+            enteredBy: adv.createdByName,
+            enteredByRole: adv.createdByRole,
+            attachmentName: adv.disbursedVoucherName || 'Hoàn ứng công trường',
+            attachmentUrl: adv.settlementAttachments?.[0]?.url ?? adv.disbursedVoucherUrl,
+            date: adv.disbursedDate || new Date().toISOString().slice(0, 10),
+          };
+
+      const expDbRes = await upsertChiPhiExpenseDirect(projectId, settledExpense);
+      if (!expDbRes.ok) return { ok: false, error: expDbRes.error };
+
+      nextExpenses = existingExp
+        ? project.expenses.map((e) => (e.id === expenseId ? settledExpense : e))
+        : [...project.expenses, settledExpense];
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: res.advances,
+      expenses: nextExpenses,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-site-adv-rec-${advanceId}-${action}-${Date.now()}`,
+      title:
+        action === 'PM_APPROVE_OVERAGE'
+          ? `PM đã duyệt chi bổ sung vượt tạm ứng — ${project.code}`
+          : `Đã tất toán hoàn ứng công trường — ${project.code}`,
+      message:
+        action === 'PM_APPROVE_OVERAGE'
+          ? `${currentUser.name} đã duyệt chi bổ sung ${formatVND(summary.overageAmount)} cho "${adv.description}". Chờ Kế toán thanh toán.`
+          : `${currentUser.name} đã xác nhận hoàn ứng "${adv.description}" với tổng thực chi ${formatVND(summary.totalActualSpent)}.`,
+      type: action === 'PM_APPROVE_OVERAGE' ? 'info' : 'success',
+      targetRoles:
+        action === 'PM_APPROVE_OVERAGE'
+          ? ['ACCOUNTANT', 'SUPER_ADMIN']
+          : ['PM', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+      targetUserIds: [adv.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
   };
 
   const handleUpdateLinkedContract = async (
@@ -4037,6 +4469,13 @@ export default function App() {
               onUpsertPaymentRequest={handleUpsertPaymentRequest}
               onCompletePaymentRequest={handleCompletePaymentRequest}
               onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
+              onCreateFieldPoProposal={handleCreateFieldPoProposal}
+              onRejectFieldPoProposal={handleRejectFieldPoProposal}
+              onCreateSiteAdvance={handleCreateSiteAdvance}
+              onReviewSiteAdvance={handleReviewSiteAdvance}
+              onDisburseSiteAdvance={handleDisburseSiteAdvance}
+              onSubmitSiteAdvanceSettlement={handleSubmitSiteAdvanceSettlement}
+              onReconcileSiteAdvance={handleReconcileSiteAdvance}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
