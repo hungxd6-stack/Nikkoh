@@ -1,0 +1,1059 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  History,
+  Lock,
+  Pencil,
+  Printer,
+  Save,
+  ShieldAlert,
+  Split,
+  X,
+} from 'lucide-react';
+import { PaymentRequest, Project, UserAccount } from '../types/nikkoh';
+import { formatDateVN, formatVND } from '../utils/formatters';
+import {
+  ConfirmPaymentRequestPaidPayload,
+  stripRemainderSuffix,
+  UpsertPaymentRequestPayload,
+} from '../utils/paymentRequests';
+import {
+  canAdjustPaymentRequestAmount,
+  canConfirmPaymentRequestPaid,
+} from '../utils/permissions';
+import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
+import { NikkohLogo } from './NikkohLogo';
+
+interface PaymentRequestPdfModalProps {
+  project: Project;
+  paymentRequest: PaymentRequest;
+  currentUser: UserAccount;
+  companyLogoUrl?: string;
+  canEdit: boolean;
+  onClose: () => void;
+  onSaveDetails: (
+    requestId: string,
+    updates: UpsertPaymentRequestPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompleteRequest: (
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPaid: (
+    requestId: string,
+    payload: ConfirmPaymentRequestPaidPayload
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      };
+  onOpenRemainderRequest?: (remainderRequestId: string) => void;
+}
+
+function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
+  const clean = (iso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const [yyyy = '2026', mm = '01', dd = '01'] = clean.split('-');
+  return { dd, mm, yyyy };
+}
+
+function formatNumberPlain(value: number): string {
+  return new Intl.NumberFormat('vi-VN').format(Math.round(Number(value) || 0));
+}
+
+export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
+  project,
+  paymentRequest,
+  currentUser,
+  companyLogoUrl,
+  canEdit,
+  onClose,
+  onSaveDetails,
+  onCompleteRequest,
+  onConfirmPaid,
+  onOpenRemainderRequest,
+}) => {
+  const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
+  const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
+  const isPaid = paymentRequest.status === 'PAID';
+
+  const [editMode, setEditMode] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [createdRemainderReq, setCreatedRemainderReq] = useState<PaymentRequest | null>(
+    null
+  );
+
+  // Editable ĐNTT form fields
+  const [projectTitleHeader, setProjectTitleHeader] = useState(
+    paymentRequest.projectTitleHeader
+  );
+  const [basisType, setBasisType] = useState<'CONTRACT' | 'PO'>(
+    paymentRequest.basisType
+  );
+  const [contractNumber, setContractNumber] = useState(paymentRequest.contractNumber);
+  const [contractDate, setContractDate] = useState(paymentRequest.contractDate);
+  const [partnerName, setPartnerName] = useState(paymentRequest.partnerName);
+  const [contractTotalAmount, setContractTotalAmount] = useState(
+    paymentRequest.contractTotalAmount
+  );
+  const [installmentPercent, setInstallmentPercent] = useState(
+    paymentRequest.installmentPercent
+  );
+  const [requestedAmount, setRequestedAmount] = useState(
+    paymentRequest.requestedAmount
+  );
+  const [actualPaymentAmount, setActualPaymentAmount] = useState(
+    paymentRequest.actualPaymentAmount
+  );
+  const [note, setNote] = useState(paymentRequest.note);
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    paymentRequest.bankAccountNumber
+  );
+  const [beneficiaryName, setBeneficiaryName] = useState(
+    paymentRequest.beneficiaryName
+  );
+  const [bankName, setBankName] = useState(paymentRequest.bankName);
+  const [requestDate, setRequestDate] = useState(paymentRequest.requestDate);
+
+  // Accountant payment confirmation inputs
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [acctPayAmount, setAcctPayAmount] = useState<number>(
+    paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount
+  );
+  const [acctPayDate, setAcctPayDate] = useState<string>(todayIso);
+  const [acctVoucherNo, setAcctVoucherNo] = useState<string>('');
+  const [acctAdjNote, setAcctAdjNote] = useState<string>('');
+
+  useEffect(() => {
+    setProjectTitleHeader(paymentRequest.projectTitleHeader);
+    setBasisType(paymentRequest.basisType);
+    setContractNumber(paymentRequest.contractNumber);
+    setContractDate(paymentRequest.contractDate);
+    setPartnerName(paymentRequest.partnerName);
+    setContractTotalAmount(paymentRequest.contractTotalAmount);
+    setInstallmentPercent(paymentRequest.installmentPercent);
+    setRequestedAmount(paymentRequest.requestedAmount);
+    setActualPaymentAmount(paymentRequest.actualPaymentAmount);
+    setNote(paymentRequest.note);
+    setBankAccountNumber(paymentRequest.bankAccountNumber);
+    setBeneficiaryName(paymentRequest.beneficiaryName);
+    setBankName(paymentRequest.bankName);
+    setRequestDate(paymentRequest.requestDate);
+    setAcctPayAmount(paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount);
+    setErrorMsg(null);
+  }, [paymentRequest]);
+
+  useEffect(() => {
+    document.body.classList.add('nikkoh-print-modal-open');
+    return () => {
+      document.body.classList.remove('nikkoh-print-modal-open');
+    };
+  }, []);
+
+  const dateParts = splitIsoDate(requestDate);
+  const isDraft = paymentRequest.status === 'DRAFT';
+  const postEditedSet = useMemo(
+    () => new Set(paymentRequest.postCompletionEditedFields ?? []),
+    [paymentRequest.postCompletionEditedFields]
+  );
+
+  const fieldHighlight = (fieldKey: string, isYellowDraftTemplate = false): string => {
+    if (postEditedSet.has(fieldKey)) {
+      return 'bg-amber-200 px-1.5 py-0.5 rounded-xs border border-amber-400';
+    }
+    if (isDraft && isYellowDraftTemplate) {
+      return 'bg-yellow-200 px-1.5 py-0.5 rounded-xs';
+    }
+    return '';
+  };
+
+  const displayedActualAmount = isPaid
+    ? paymentRequest.actualPaymentAmount
+    : editMode
+    ? actualPaymentAmount
+    : paymentRequest.actualPaymentAmount;
+
+  const amountInWords = useMemo(
+    () => `${numberToVietnameseWords(displayedActualAmount)}.`,
+    [displayedActualAmount]
+  );
+
+  const acctRemainderPreview = useMemo(() => {
+    const reqAmt = Math.max(0, Math.round(paymentRequest.requestedAmount));
+    const payAmt = Math.max(0, Math.round(acctPayAmount || 0));
+    return reqAmt > payAmt ? reqAmt - payAmt : 0;
+  }, [paymentRequest.requestedAmount, acctPayAmount]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await onSaveDetails(paymentRequest.id, {
+      projectTitleHeader,
+      basisType,
+      contractNumber,
+      contractDate,
+      partnerName,
+      contractTotalAmount,
+      installmentPercent,
+      requestedAmount,
+      actualPaymentAmount,
+      note,
+      bankAccountNumber,
+      beneficiaryName,
+      bankName,
+      requestDate,
+    });
+    setSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể lưu thay đổi phiếu ĐNTT.');
+      return;
+    }
+    setEditMode(false);
+    setSuccessMsg('Đã lưu thông tin Đề nghị thanh toán.');
+  };
+
+  const handleComplete = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    if (editMode) {
+      const saveRes = await onSaveDetails(paymentRequest.id, {
+        projectTitleHeader,
+        basisType,
+        contractNumber,
+        contractDate,
+        partnerName,
+        contractTotalAmount,
+        installmentPercent,
+        requestedAmount,
+        actualPaymentAmount,
+        note,
+        bankAccountNumber,
+        beneficiaryName,
+        bankName,
+        requestDate,
+      });
+      if (!saveRes.ok) {
+        setSaving(false);
+        setErrorMsg(saveRes.error || 'Không thể lưu phiếu ĐNTT trước khi Hoàn thành.');
+        return;
+      }
+      setEditMode(false);
+    }
+    const doneRes = await onCompleteRequest(paymentRequest.id);
+    setSaving(false);
+    if (!doneRes.ok) {
+      setErrorMsg(doneRes.error || 'Không thể xác nhận Hoàn thành ĐNTT.');
+      return;
+    }
+    setSuccessMsg(
+      'Đã chốt Hoàn thành Đề nghị thanh toán và gửi thông báo ưu tiên tới Kế toán.'
+    );
+  };
+
+  const handleConfirmAccountantPaid = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await onConfirmPaid(paymentRequest.id, {
+      paidAmount: canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount,
+      paidDate: acctPayDate || todayIso,
+      voucherNumber: acctVoucherNo,
+      adjustmentNote: acctAdjNote,
+    });
+    setSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể xác nhận đã thanh toán ĐNTT.');
+      return;
+    }
+    if (res.remainderPaymentRequest) {
+      setCreatedRemainderReq(res.remainderPaymentRequest);
+      setSuccessMsg(
+        `Đã xác nhận thanh toán ${formatVND(
+          canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount
+        )}. Hệ thống đã tự động tách dòng phần còn lại (${formatVND(
+          res.remainderPaymentRequest.requestedAmount
+        )}) trên PO & đồng bộ KT-02.`
+      );
+    } else {
+      setSuccessMsg(
+        `Đã xác nhận thanh toán hoàn tất ${formatVND(
+          canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount
+        )} và đồng bộ sang Form KT-02.`
+      );
+    }
+  };
+
+  const modalContent = (
+    <div
+      data-testid="payment-request-pdf-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Đề nghị thanh toán ${paymentRequest.requestNumber}`}
+      className="fixed inset-0 z-[90] bg-slate-900/65 flex items-center justify-center p-3 sm:p-5 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+    >
+      <style media="print">{`@page { size: A4 portrait; margin: 12mm 14mm; }`}</style>
+
+      <div className="bg-white rounded-xl w-full max-w-[860px] max-h-[95vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+        {/* Top Action Bar (.no-print) */}
+        <div className="no-print px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold">
+                Đề nghị Thanh toán (ĐNTT) — {paymentRequest.installmentLabel}
+              </span>
+              <span
+                data-testid="dntt-status-badge"
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                  isPaid
+                    ? 'bg-emerald-700 text-white'
+                    : postEditedSet.size > 0
+                    ? 'bg-amber-400 text-slate-950'
+                    : paymentRequest.status === 'COMPLETED'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-700 text-yellow-200'
+                }`}
+              >
+                {isPaid
+                  ? `Đã thanh toán (${formatVND(paymentRequest.actualPaymentAmount)})`
+                  : postEditedSet.size > 0
+                  ? `Đã sửa sau Hoàn thành (${postEditedSet.size})`
+                  : paymentRequest.status === 'COMPLETED'
+                  ? 'Đã hoàn thành · Chờ Kế toán chi'
+                  : 'Bản nháp (Chưa hoàn thành)'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+              PO: {paymentRequest.poNumberDisplay} · Mã ĐNTT: {paymentRequest.requestNumber} · Khổ A4 Đứng
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {paymentRequest.editHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowHistory((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Lịch sử ({paymentRequest.editHistory.length})</span>
+              </button>
+            )}
+
+            {canEdit && !isPaid && (
+              <>
+                {editMode ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Lưu nháp / Thay đổi</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="dntt-edit-btn"
+                    onClick={() => setEditMode(true)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Chỉnh sửa</span>
+                  </button>
+                )}
+
+                {(isDraft || postEditedSet.size > 0 || editMode) && (
+                  <button
+                    type="button"
+                    data-testid="dntt-complete-btn"
+                    disabled={saving}
+                    onClick={() => void handleComplete()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Hoàn thành</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              data-testid="dntt-export-pdf-btn"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Xuất sang file PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Đóng</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="overflow-y-auto flex-1 bg-slate-100/70 p-4 sm:p-6 space-y-4 print:p-0 print:bg-white print:overflow-visible">
+          {/* Status / Error / Success Alerts (.no-print) */}
+          {errorMsg && (
+            <div className="no-print rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {successMsg && (
+            <div className="no-print rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>{successMsg}</span>
+              </div>
+              {createdRemainderReq && onOpenRemainderRequest && (
+                <button
+                  type="button"
+                  onClick={() => onOpenRemainderRequest(createdRemainderReq.id)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Lập ĐNTT phần còn lại ({formatVND(createdRemainderReq.requestedAmount)})
+                </button>
+              )}
+            </div>
+          )}
+
+          {postEditedSet.size > 0 && (
+            <div className="no-print rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">
+                  Phiếu ĐNTT đã chỉnh sửa sau khi Hoàn thành ({postEditedSet.size} mục)
+                </p>
+                <p className="text-[11px] mt-0.5">
+                  Các mục thay đổi đang được tô vàng để Giám đốc, Kế toán và Người tạo kiểm tra. Bấm &quot;Hoàn thành&quot; để chốt lại bản chính thức.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {showHistory && paymentRequest.editHistory.length > 0 && (
+            <div className="no-print rounded-lg border border-slate-200 bg-white p-3.5 space-y-2 text-xs">
+              <p className="font-bold text-slate-800">
+                Lịch sử chỉnh sửa &amp; Xác nhận thanh toán ĐNTT
+              </p>
+              <div className="max-h-40 overflow-y-auto space-y-1.5">
+                {paymentRequest.editHistory.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded border border-slate-200 bg-slate-50 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div>
+                      <span className="font-semibold text-slate-900">
+                        {log.fieldLabel}:
+                      </span>{' '}
+                      <span className="line-through text-rose-600">{log.oldValue}</span>{' '}
+                      → <span className="font-bold text-emerald-700">{log.newValue}</span>
+                    </div>
+                    <span className="text-[11px] text-slate-500 font-mono-tabular">
+                      {log.editedBy} · {new Date(log.editedAt).toLocaleString('vi-VN')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Inline Edit Panel (.no-print) */}
+          {editMode && !isPaid && (
+            <div className="no-print rounded-xl border border-amber-300 bg-white p-4 space-y-3 text-xs shadow-sm">
+              <div className="flex items-center justify-between">
+                <p className="font-bold text-slate-900">
+                  Chỉnh sửa nội dung Đề nghị thanh toán (ĐNTT)
+                </p>
+                <span className="text-[11px] text-slate-500">
+                  Các thay đổi sau khi đã Hoàn thành sẽ được tô vàng &amp; lưu lịch sử
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Hạng mục &amp; Dự án (Dòng tiêu đề)
+                  </label>
+                  <input
+                    type="text"
+                    value={projectTitleHeader}
+                    onChange={(e) => setProjectTitleHeader(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ngày lập ĐNTT
+                  </label>
+                  <input
+                    type="date"
+                    value={requestDate}
+                    onChange={(e) => setRequestDate(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Số Hợp đồng / PO căn cứ
+                  </label>
+                  <input
+                    type="text"
+                    value={contractNumber}
+                    onChange={(e) => setContractNumber(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ngày ký HĐ / PO
+                  </label>
+                  <input
+                    type="date"
+                    value={contractDate}
+                    onChange={(e) => setContractDate(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Đơn vị / Cá nhân nhận thanh toán
+                  </label>
+                  <input
+                    type="text"
+                    value={partnerName}
+                    onChange={(e) => setPartnerName(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Giá trị Hợp đồng sau VAT (VNĐ)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={contractTotalAmount}
+                    onChange={(e) =>
+                      setContractTotalAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tỷ lệ đợt (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={0.1}
+                    value={installmentPercent}
+                    onChange={(e) => setInstallmentPercent(Number(e.target.value) || 0)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Giá trị thanh toán lần này (VNĐ)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={actualPaymentAmount}
+                    onChange={(e) => {
+                      const v = Math.max(0, Math.round(Number(e.target.value) || 0));
+                      setActualPaymentAmount(v);
+                      if (isDraft) setRequestedAmount(v);
+                    }}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Số tài khoản (VND)
+                  </label>
+                  <input
+                    type="text"
+                    value={bankAccountNumber}
+                    onChange={(e) => setBankAccountNumber(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Bên thụ hưởng
+                  </label>
+                  <input
+                    type="text"
+                    value={beneficiaryName}
+                    onChange={(e) => setBeneficiaryName(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tại Ngân hàng
+                  </label>
+                  <input
+                    type="text"
+                    value={bankName}
+                    onChange={(e) => setBankName(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block font-semibold text-slate-700 mb-1">Ghi chú</label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Điều kiện thanh toán, chứng từ đính kèm..."
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Accountant Payment Confirmation & Partial Payment Split Panel (.no-print) */}
+          {canConfirmPaid && !isPaid && (
+            <div
+              data-testid="dntt-accountant-payment-panel"
+              className="no-print rounded-xl border border-emerald-300 bg-white p-4 space-y-3 text-xs shadow-sm"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                  <span className="font-bold text-slate-900">
+                    Kế toán Xác nhận Thanh toán &amp; Điều chỉnh Thực chi (nếu chi theo dòng tiền thực tế)
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-slate-600">
+                  Đề nghị trên PO: <strong>{formatVND(paymentRequest.requestedAmount)}</strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Số tiền thực chi lần này (VNĐ) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={paymentRequest.requestedAmount > 0 ? paymentRequest.requestedAmount : undefined}
+                    step={1}
+                    disabled={!canAdjustAmount}
+                    data-testid="dntt-accountant-paid-amount-input"
+                    value={canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount}
+                    onChange={(e) =>
+                      setAcctPayAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900 disabled:bg-slate-100"
+                  />
+                  <p className="text-[11px] italic text-slate-600 mt-1">
+                    Bằng chữ:{' '}
+                    <strong>
+                      {numberToVietnameseWords(
+                        canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount
+                      )}
+                      .
+                    </strong>
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ngày chi tiền *
+                  </label>
+                  <input
+                    type="date"
+                    value={acctPayDate}
+                    onChange={(e) => setAcctPayDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Số UNC / Phiếu chi
+                  </label>
+                  <input
+                    type="text"
+                    value={acctVoucherNo}
+                    onChange={(e) => setAcctVoucherNo(e.target.value)}
+                    placeholder="UNC-2026-..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ghi chú điều chỉnh thực chi (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={acctAdjNote}
+                    onChange={(e) => setAcctAdjNote(e.target.value)}
+                    placeholder="VD: Kế toán chi đợt 1 theo cân đối ngân sách công ty, phần còn lại bổ sung sau..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    data-testid="dntt-confirm-paid-btn"
+                    onClick={() => void handleConfirmAccountantPaid()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Xác nhận đã thanh toán hoàn tất</span>
+                  </button>
+                </div>
+              </div>
+
+              {canAdjustAmount && acctRemainderPreview > 0 && acctPayAmount > 0 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950 flex items-start gap-2">
+                  <Split className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      Tự động tách phần còn lại: {formatVND(acctRemainderPreview)}
+                    </p>
+                    <p className="mt-0.5">
+                      Khi xác nhận, PO gốc vẫn giữ nguyên số PO; hệ thống tự động chốt đợt này đã chi{' '}
+                      <strong>{formatVND(acctPayAmount)}</strong>, đồng thời chèn dòng{' '}
+                      <strong>
+                        {stripRemainderSuffix(paymentRequest.installmentLabel)} (Bổ sung phần còn lại)
+                      </strong>{' '}
+                      = <strong>{formatVND(acctRemainderPreview)}</strong> ngay bên dưới và đồng bộ vào KT-02.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isPaid && (
+            <div className="no-print rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>
+                  Đã xác nhận thanh toán thực tế{' '}
+                  <strong className="font-mono-tabular">
+                    {formatVND(paymentRequest.actualPaymentAmount)}
+                  </strong>{' '}
+                  ngày <strong>{formatDateVN(paymentRequest.paidDate || '')}</strong>
+                  {paymentRequest.voucherNumber ? ` · UNC/CT: ${paymentRequest.voucherNumber}` : ''}
+                  {paymentRequest.paidByName ? ` · Người xác nhận: ${paymentRequest.paidByName}` : ''}
+                </span>
+              </div>
+              {paymentRequest.accountantAdjustmentNote && (
+                <span className="text-[11px] italic text-emerald-800">
+                  Ghi chú: {paymentRequest.accountantAdjustmentNote}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf) */}
+          <div
+            data-testid="dntt-pdf-sheet"
+            style={{ fontFamily: '"Times New Roman", Times, Georgia, serif' }}
+            className="bg-white border border-slate-300 shadow-sm p-8 sm:p-10 text-slate-950 text-[13px] leading-relaxed print:border-none print:shadow-none print:p-0"
+          >
+            {/* Optional subtle company logo header matching Nikkoh */}
+            <div className="flex items-center justify-between border-b border-slate-300 pb-2.5 mb-5">
+              <div className="flex items-center gap-2.5">
+                <NikkohLogo variant="dark" size="xs" customLogoUrl={companyLogoUrl} />
+                <div className="text-[10.5px] leading-tight font-sans">
+                  <p className="font-extrabold text-slate-900 uppercase">
+                    CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
+                  </p>
+                  <p className="text-slate-600">
+                    1st Floor, 125 Hoang Van Thai Street, Phuong Liet Ward, Ha noi
+                  </p>
+                </div>
+              </div>
+              <div className="text-right text-[10.5px] font-sans text-slate-600">
+                <p className="font-mono-tabular font-semibold text-slate-800">
+                  Mã phiếu: {paymentRequest.requestNumber}
+                </p>
+                <p className="font-mono-tabular">PO: {paymentRequest.poNumberDisplay}</p>
+              </div>
+            </div>
+
+            {/* Title */}
+            <div className="text-center mb-5">
+              <h2 className="text-[18px] font-bold tracking-wide uppercase">
+                REQUEST FOR PAYMENT
+              </h2>
+              <h3 className="text-[16px] font-bold uppercase mt-0.5">
+                ĐỀ NGHỊ THANH TOÁN
+              </h3>
+            </div>
+
+            {/* Project / WorkScope Header Banner */}
+            <div className="text-center mb-5">
+              <span
+                className={`inline-block font-bold text-[14px] ${fieldHighlight(
+                  'projectTitleHeader',
+                  true
+                )}`}
+              >
+                {projectTitleHeader}
+              </span>
+            </div>
+
+            {/* Contract / Partner Basis */}
+            <div className="space-y-1.5 mb-5 text-[13px]">
+              <p>
+                <span
+                  className={`${
+                    isDraft ? 'bg-yellow-200 text-red-700 px-1 font-semibold' : ''
+                  } ${postEditedSet.has('contractNumber') || postEditedSet.has('contractDate') ? 'bg-amber-200 px-1 border border-amber-400' : ''}`}
+                >
+                  {basisType === 'CONTRACT'
+                    ? 'Căn cứ vào Hợp đồng:'
+                    : 'Căn cứ vào Đơn đặt hàng (PO):'}{' '}
+                  <strong>{contractNumber}</strong> — Ký ngày:{' '}
+                  <strong>{formatDateVN(contractDate)}</strong>
+                </span>
+              </p>
+              <p>
+                <span
+                  className={`${
+                    isDraft ? 'bg-yellow-200 text-red-700 px-1 font-semibold' : ''
+                  } ${postEditedSet.has('partnerName') ? 'bg-amber-200 px-1 border border-amber-400' : ''}`}
+                >
+                  Đề nghị công ty thanh toán cho:{' '}
+                  <strong className="uppercase">{partnerName}</strong>
+                </span>
+              </p>
+              <p className="text-[12px] text-slate-700">
+                (Số tiền thanh toán được xác định theo bảng kê chi tiết bên dưới)
+              </p>
+            </div>
+
+            {/* Payment Value Table */}
+            <table className="w-full border-collapse border border-slate-800 text-[12.5px] mb-3">
+              <thead>
+                <tr className="bg-slate-100 font-bold text-center">
+                  <th className="border border-slate-800 px-2.5 py-2 text-left w-[34%]">
+                    Nội dung thanh toán
+                  </th>
+                  <th className="border border-slate-800 px-2 py-2 w-[10%]">Tỷ lệ</th>
+                  <th className="border border-slate-800 px-2.5 py-2 text-right w-[24%]">
+                    <div>Amount (included VAT)</div>
+                    <div className="font-normal text-[11px]">Giá trị (bao gồm VAT)</div>
+                  </th>
+                  <th className="border border-slate-800 px-2 py-2 w-[9%]">Đơn vị</th>
+                  <th className="border border-slate-800 px-2.5 py-2 text-left w-[23%]">
+                    Ghi chú
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="border border-slate-800 px-2.5 py-2">
+                    {basisType === 'CONTRACT'
+                      ? 'Giá trị Hợp đồng'
+                      : 'Giá trị Đơn đặt hàng (PO)'}
+                  </td>
+                  <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
+                    100%
+                  </td>
+                  <td
+                    className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                      postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
+                    }`}
+                  >
+                    {formatNumberPlain(contractTotalAmount)}
+                  </td>
+                  <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                  <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                    Bao gồm VAT
+                  </td>
+                </tr>
+
+                <tr>
+                  <td className="border border-slate-800 px-2.5 py-2">
+                    <span>
+                      Giá trị thanh toán lần {paymentRequest.installmentOrder}
+                    </span>
+                    <span className="block text-[11px] text-slate-600 italic">
+                      ({paymentRequest.installmentLabel})
+                    </span>
+                  </td>
+                  <td
+                    className={`border border-slate-800 px-2 py-2 text-center font-mono-tabular ${
+                      postEditedSet.has('installmentPercent') ? 'bg-amber-200' : ''
+                    }`}
+                  >
+                    {installmentPercent}%
+                  </td>
+                  <td
+                    className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                      postEditedSet.has('requestedAmount') ? 'bg-amber-200' : ''
+                    }`}
+                  >
+                    {formatNumberPlain(requestedAmount)}
+                  </td>
+                  <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                  <td
+                    className={`border border-slate-800 px-2.5 py-2 text-[11.5px] ${
+                      postEditedSet.has('note') ? 'bg-amber-200' : ''
+                    }`}
+                  >
+                    {note}
+                  </td>
+                </tr>
+
+                {/* Highlighted Gray Summary Row */}
+                <tr className="bg-slate-200 font-bold">
+                  <td className="border border-slate-800 px-2.5 py-2.5" colSpan={2}>
+                    <div>This time payment</div>
+                    <div className="text-[12px]">Giá trị thanh toán lần này</div>
+                  </td>
+                  <td
+                    data-testid="dntt-actual-payment-cell"
+                    className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular text-[14px] ${
+                      postEditedSet.has('actualPaymentAmount')
+                        ? 'bg-amber-200'
+                        : isDraft
+                        ? 'bg-yellow-200'
+                        : ''
+                    }`}
+                  >
+                    {formatNumberPlain(displayedActualAmount)}
+                  </td>
+                  <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
+                  <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
+                    {paymentRequest.accountantAdjustmentNote || ''}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* Amount in Vietnamese Words */}
+            <p className="mb-5 text-[13px]">
+              <strong>Bằng chữ:</strong>{' '}
+              <em data-testid="dntt-amount-in-words" className="font-bold">
+                {amountInWords}
+              </em>
+            </p>
+
+            {/* Bank Account Information Block */}
+            <p className="font-bold mb-1.5 text-[12.5px]">
+              Thông tin tài khoản nhận thanh toán / Bank Account Details:
+            </p>
+            <table className="w-full border-collapse border border-slate-800 text-[12.5px] mb-6">
+              <tbody>
+                <tr>
+                  <td className="border border-slate-800 px-3 py-2 font-semibold w-[36%] bg-slate-50">
+                    Account No. (VND) / Tài khoản số:
+                  </td>
+                  <td
+                    className={`border border-slate-800 px-3 py-2 font-mono-tabular font-bold ${fieldHighlight(
+                      'bankAccountNumber'
+                    )}`}
+                  >
+                    {bankAccountNumber || '—'}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-800 px-3 py-2 font-semibold bg-slate-50">
+                    Beneficiary / Bên thụ hưởng:
+                  </td>
+                  <td
+                    className={`border border-slate-800 px-3 py-2 font-bold uppercase ${fieldHighlight(
+                      'beneficiaryName'
+                    )}`}
+                  >
+                    {beneficiaryName || partnerName || '—'}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-800 px-3 py-2 font-semibold bg-slate-50">
+                    At / Tại Ngân hàng:
+                  </td>
+                  <td
+                    className={`border border-slate-800 px-3 py-2 ${fieldHighlight(
+                      'bankName'
+                    )}`}
+                  >
+                    {bankName || '—'}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* Date Line */}
+            <div className="text-right italic mb-4 text-[12.5px]">
+              <span className={fieldHighlight('requestDate', true)}>
+                Ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}
+              </span>
+            </div>
+
+            {/* 4-Column Signature Section */}
+            <div className="grid grid-cols-4 gap-3 text-center pt-1 print-avoid-break">
+              <div>
+                <p className="font-bold uppercase text-[12px]">NGƯỜI ĐỀ NGHỊ</p>
+                <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
+                <div className="h-20" />
+                <p className="font-semibold text-[12px]">{paymentRequest.createdByName}</p>
+              </div>
+              <div>
+                <p className="font-bold uppercase text-[12px]">PHÒNG KẾ TOÁN</p>
+                <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
+                <div className="h-20" />
+                <p className="font-semibold text-[12px]">
+                  {paymentRequest.paidByName || ''}
+                </p>
+              </div>
+              <div>
+                <p className="font-bold uppercase text-[12px]">PHÒNG KỸ THUẬT</p>
+                <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
+                <div className="h-20" />
+                <p className="font-semibold text-[12px]" />
+              </div>
+              <div>
+                <p className="font-bold uppercase text-[12px]">GIÁM ĐỐC</p>
+                <p className="italic text-[11px] text-slate-600">(Ký duyệt, đóng dấu)</p>
+                <div className="h-20" />
+                <p className="font-semibold text-[12px]" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return createPortal(modalContent, document.body);
+};

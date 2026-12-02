@@ -60,6 +60,7 @@ interface PurchaseOrderFormModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenPrintPreview?: (po: PurchaseOrder) => void;
   onOpenLinkedContract?: (po: PurchaseOrder) => void;
+  onOpenPaymentRequest?: (po: PurchaseOrder, installmentId: string) => void;
 }
 
 export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
@@ -73,6 +74,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   onMarkInstallmentPaid,
   onOpenPrintPreview,
   onOpenLinkedContract,
+  onOpenPaymentRequest,
 }) => {
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -460,6 +462,19 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     Boolean(editingPo) &&
     editingPo!.status === 'COMPLETED' &&
     editingPo!.postCompletionEditedFields.length > 0;
+
+  const handleSaveAndOpenDntt = async (installmentId: string) => {
+    if (!onOpenPaymentRequest) return;
+    setErrorMsg(null);
+    setSaving(true);
+    const res = await onSave(buildPayload());
+    setSaving(false);
+    if (!res.ok || !res.purchaseOrder) {
+      setErrorMsg(res.error || 'Không thể lưu PO trước khi mở ĐNTT.');
+      return;
+    }
+    onOpenPaymentRequest(res.purchaseOrder, installmentId);
+  };
 
   return (
     <div
@@ -1182,66 +1197,92 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-600 italic">
-                      Bằng chữ: <strong>{inst.amountInWords}</strong>
-                    </span>
-                    {inst.isPaid ? (
-                      <span className="text-emerald-800 font-semibold font-mono-tabular">
-                        Đã chi ngày {formatDateVN(inst.paidDate || '')}
-                        {inst.voucherNumber ? ` · CT: ${inst.voucherNumber}` : ''}
-                        {inst.paidByName ? ` · ${inst.paidByName}` : ''}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-slate-600 italic">
+                        Bằng chữ: <strong>{inst.amountInWords}</strong>
                       </span>
-                    ) : (
-                      editingPo &&
-                      canConfirmPaid &&
-                      onMarkInstallmentPaid && (
-                        <>
-                          {payingInstId === inst.id ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <input
-                                type="date"
-                                value={payDateInput}
-                                onChange={(e) => setPayDateInput(e.target.value)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white font-mono-tabular"
-                              />
-                              <input
-                                type="text"
-                                value={payVoucherInput}
-                                onChange={(e) => setPayVoucherInput(e.target.value)}
-                                placeholder="Số UNC / Chứng từ"
-                                className="px-2 py-1 rounded border border-slate-300 bg-white"
-                              />
+                      {inst.isRemainderSplit && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                          Tách phần còn lại
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onOpenPaymentRequest && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleSaveAndOpenDntt(inst.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>
+                            {inst.isRemainderSplit && !inst.isPaid
+                              ? `Lập ĐNTT phần còn lại (${formatVND(inst.computedAmount)})`
+                              : `Lập / Xem ĐNTT Đợt ${
+                                  financialPreview.installments.findIndex((x) => x.id === inst.id) + 1
+                                }`}
+                          </span>
+                        </button>
+                      )}
+                      {inst.isPaid ? (
+                        <span className="text-emerald-800 font-semibold font-mono-tabular">
+                          Đã chi ngày {formatDateVN(inst.paidDate || '')}
+                          {inst.voucherNumber ? ` · CT: ${inst.voucherNumber}` : ''}
+                          {inst.paidByName ? ` · ${inst.paidByName}` : ''}
+                        </span>
+                      ) : (
+                        editingPo &&
+                        canConfirmPaid &&
+                        onMarkInstallmentPaid && (
+                          <>
+                            {payingInstId === inst.id ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="date"
+                                  value={payDateInput}
+                                  onChange={(e) => setPayDateInput(e.target.value)}
+                                  className="px-2 py-1 rounded border border-slate-300 bg-white font-mono-tabular"
+                                />
+                                <input
+                                  type="text"
+                                  value={payVoucherInput}
+                                  onChange={(e) => setPayVoucherInput(e.target.value)}
+                                  placeholder="Số UNC / Chứng từ"
+                                  className="px-2 py-1 rounded border border-slate-300 bg-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void handleConfirmInstallmentPaid(inst.id)}
+                                  className="px-2.5 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
+                                >
+                                  Lưu đã chi
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPayingInstId(null)}
+                                  className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={() => void handleConfirmInstallmentPaid(inst.id)}
-                                className="px-2.5 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
+                                onClick={() => {
+                                  setPayingInstId(inst.id);
+                                  setPayDateInput(todayIso);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 font-semibold cursor-pointer"
                               >
-                                Lưu đã chi
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Xác nhận đã chi
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setPayingInstId(null)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 cursor-pointer"
-                              >
-                                Hủy
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPayingInstId(inst.id);
-                                setPayDateInput(todayIso);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 font-semibold cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Xác nhận đã chi
-                            </button>
-                          )}
-                        </>
-                      )
-                    )}
+                            )}
+                          </>
+                        )
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}

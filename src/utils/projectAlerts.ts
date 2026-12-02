@@ -143,11 +143,50 @@ export function evaluatePurchaseOrdersTabAlerts(project: Project): TabAlertItem[
     }
   }
 
+  for (const pr of project.paymentRequests ?? []) {
+    if (pr.postCompletionEditedFields.length > 0 && pr.status !== 'PAID') {
+      alerts.push({
+        id: `dntt-edited-${pr.id}`,
+        severity: 'warning',
+        title: `ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) đã sửa sau Hoàn thành (${pr.postCompletionEditedFields.length} mục)`,
+        detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền: ${formatVND(pr.actualPaymentAmount)}.`,
+        targetDomId: `alert-target-dntt-${pr.id}`,
+      });
+    } else if (pr.status === 'COMPLETED') {
+      alerts.push({
+        id: `dntt-pending-paid-${pr.id}`,
+        severity: 'danger',
+        title: `Có Đề nghị thanh toán (ĐNTT) mới cần Kế toán xử lý: ${pr.installmentLabel}`,
+        detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền đề nghị: ${formatVND(pr.actualPaymentAmount)}.`,
+        targetDomId: `alert-target-dntt-${pr.id}`,
+      });
+    }
+  }
+
   return alerts;
 }
 
 export function evaluateExpensesTabAlerts(project: Project): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
+  const pendingDntts = (project.paymentRequests ?? []).filter(
+    (pr) => pr.status === 'COMPLETED'
+  );
+  if (pendingDntts.length > 0) {
+    const totalPending = pendingDntts.reduce(
+      (s, r) => s + (r.actualPaymentAmount || r.requestedAmount),
+      0
+    );
+    alerts.push({
+      id: `exp-dntt-pending-${project.id}`,
+      severity: 'danger',
+      title: `Có ${pendingDntts.length} Đề nghị thanh toán (ĐNTT) chờ Kế toán xác nhận chi (${formatVND(totalPending)})`,
+      detail: pendingDntts
+        .slice(0, 2)
+        .map((r) => `${r.partnerName} (${r.installmentLabel}: ${formatVND(r.actualPaymentAmount)})`)
+        .join(' · '),
+      targetDomId: 'alert-target-kt02-summary',
+    });
+  }
   const budget = evaluateBudgetAlerts(project);
 
   if (budget.isOverTotalBudget) {

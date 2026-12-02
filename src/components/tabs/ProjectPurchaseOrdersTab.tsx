@@ -16,6 +16,7 @@ import {
 import {
   HdgktgContractData,
   HdtcContractData,
+  PaymentRequest,
   PoPartnerType,
   Project,
   ProjectContractor,
@@ -24,10 +25,15 @@ import {
 } from '../../types/nikkoh';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
+  canManagePaymentRequests,
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
 } from '../../utils/permissions';
 import { evaluatePurchaseOrdersTabAlerts } from '../../utils/projectAlerts';
+import {
+  ConfirmPaymentRequestPaidPayload,
+  UpsertPaymentRequestPayload,
+} from '../../utils/paymentRequests';
 import {
   computePoFinancials,
   formatPoDisplayNumber,
@@ -37,6 +43,7 @@ import {
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
 import { LinkedContractModal } from '../LinkedContractModal';
+import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { PurchaseOrderFormModal } from '../PurchaseOrderFormModal';
 import { PurchaseOrderPdfModal } from '../PurchaseOrderPdfModal';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
@@ -47,6 +54,7 @@ interface ProjectPurchaseOrdersTabProps {
   companyLogoUrl?: string;
   initialPrefillContractor?: ProjectContractor | null;
   initialFocusPoId?: string | null;
+  initialFocusPaymentRequestId?: string | null;
   onClearExternalTriggers?: () => void;
   onUpsertPurchaseOrder?: (
     projectId: string,
@@ -82,6 +90,30 @@ interface ProjectPurchaseOrdersTabProps {
     projectId: string,
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpsertPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    updates: UpsertPaymentRequestPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompletePaymentRequest?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPaymentRequestPaid?: (
+    projectId: string,
+    requestId: string,
+    payload: ConfirmPaymentRequestPaidPayload
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      };
   onJumpToExpensesTab?: () => void;
 }
 
@@ -91,6 +123,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   companyLogoUrl,
   initialPrefillContractor,
   initialFocusPoId,
+  initialFocusPaymentRequestId,
   onClearExternalTriggers,
   onUpsertPurchaseOrder,
   onCompletePurchaseOrder,
@@ -98,9 +131,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
+  onUpsertPaymentRequest,
+  onCompletePaymentRequest,
+  onConfirmPaymentRequestPaid,
   onJumpToExpensesTab,
 }) => {
   const canManage = canManagePurchaseOrders(currentUser, project);
+  const canEditDntt = canManagePaymentRequests(currentUser, project);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
 
   const [partnerFilter, setPartnerFilter] = useState<PoPartnerType | 'ALL'>('ALL');
@@ -111,12 +148,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [printPoId, setPrintPoId] = useState<string | null>(null);
   const [contractPoId, setContractPoId] = useState<string | null>(null);
   const [confirmDeletePoId, setConfirmDeletePoId] = useState<string | null>(null);
+  const [activeDnttId, setActiveDnttId] = useState<string | null>(null);
+  const [dnttStatusFilter, setDnttStatusFilter] = useState<
+    'ALL' | 'COMPLETED' | 'DRAFT' | 'PAID'
+  >('ALL');
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
 
   const pos = project.purchaseOrders ?? [];
+  const paymentRequests = project.paymentRequests ?? [];
 
   // Respond to external deep-links (Overview contractor "Lập PO" or KT-02 "[PO: ...]")
   useEffect(() => {
@@ -148,6 +190,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       onClearExternalTriggers?.();
     }
   }, [initialFocusPoId, onClearExternalTriggers, pos]);
+
+  useEffect(() => {
+    if (initialFocusPaymentRequestId) {
+      const found = paymentRequests.find((r) => r.id === initialFocusPaymentRequestId);
+      if (found) {
+        setDnttStatusFilter('ALL');
+        setActiveDnttId(found.id);
+      }
+      onClearExternalTriggers?.();
+    }
+  }, [initialFocusPaymentRequestId, onClearExternalTriggers, paymentRequests]);
 
   const tabAlerts = useMemo(
     () => evaluatePurchaseOrdersTabAlerts(project),
@@ -210,6 +263,25 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     () => (contractPoId ? pos.find((p) => p.id === contractPoId) ?? null : null),
     [contractPoId, pos]
   );
+  const activeDntt = useMemo(
+    () => (activeDnttId ? paymentRequests.find((r) => r.id === activeDnttId) ?? null : null),
+    [activeDnttId, paymentRequests]
+  );
+  const filteredDntts = useMemo(() => {
+    if (dnttStatusFilter === 'ALL') return paymentRequests;
+    return paymentRequests.filter((r) => r.status === dnttStatusFilter);
+  }, [paymentRequests, dnttStatusFilter]);
+
+  const openDnttForInstallment = (poId: string, installmentId: string) => {
+    const matched = paymentRequests.find(
+      (r) => r.poId === poId && r.installmentId === installmentId
+    );
+    if (matched) {
+      setActiveDnttId(matched.id);
+      return;
+    }
+    setActiveDnttId(`pr-${poId}-${installmentId}`);
+  };
 
   const openCreateNew = (contractor?: ProjectContractor) => {
     setFeedback(null);
@@ -601,6 +673,45 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           <div className="text-[11px] text-slate-500">
                             Còn lại: {formatVND(fin.finalSettlementRemainingPayable)}
                           </div>
+                          {fin.installments.length > 0 && (
+                            <div className="mt-2 flex flex-col items-end gap-1 font-sans">
+                              {fin.installments.map((inst, instIdx) => {
+                                const pr = paymentRequests.find(
+                                  (r) => r.poId === po.id && r.installmentId === inst.id
+                                );
+                                const isPendingAcct = pr?.status === 'COMPLETED';
+                                const isRemainder = Boolean(inst.isRemainderSplit && !inst.isPaid);
+                                return (
+                                  <button
+                                    key={inst.id}
+                                    type="button"
+                                    data-testid={`po-inst-dntt-btn-${inst.id}`}
+                                    onClick={() => openDnttForInstallment(po.id, inst.id)}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-semibold cursor-pointer whitespace-nowrap ${
+                                      inst.isPaid
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                        : isPendingAcct
+                                        ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                                        : isRemainder
+                                        ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                        : 'border-sky-200 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                                    }`}
+                                  >
+                                    <FileText className="w-2.5 h-2.5 shrink-0" />
+                                    <span>
+                                      {inst.isPaid
+                                        ? `ĐNTT Đợt ${instIdx + 1} (Đã chi ${formatVND(inst.computedAmount)})`
+                                        : isRemainder
+                                        ? `Lập ĐNTT phần còn lại (${formatVND(inst.computedAmount)})`
+                                        : isPendingAcct
+                                        ? `ĐNTT Đợt ${instIdx + 1} (Chờ Kế toán chi)`
+                                        : `Lập / Xem ĐNTT Đợt ${instIdx + 1}`}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-3 px-3 space-y-1">
@@ -808,6 +919,35 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       </div>
                     </div>
 
+                    {fin.installments.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {fin.installments.map((inst, instIdx) => {
+                          const isRemainder = Boolean(inst.isRemainderSplit && !inst.isPaid);
+                          return (
+                            <button
+                              key={inst.id}
+                              type="button"
+                              onClick={() => openDnttForInstallment(po.id, inst.id)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                inst.isPaid
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  : isRemainder
+                                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                  : 'border-sky-200 bg-sky-50 text-sky-900'
+                              }`}
+                            >
+                              <FileText className="w-3 h-3 shrink-0" />
+                              <span>
+                                {isRemainder
+                                  ? `Lập ĐNTT phần còn lại (${formatVND(inst.computedAmount)})`
+                                  : `ĐNTT Đợt ${instIdx + 1} (${formatVND(inst.computedAmount)})`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-2">
                       {fin.needsContract ? (
                         <>
@@ -853,6 +993,162 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               })}
             </div>
           </>
+        )}
+      </div>
+
+      {/* Danh sách Chứng từ Đề nghị thanh toán (ĐNTT) liên kết theo từng đợt PO */}
+      <div
+        id="dntt-registry-panel"
+        data-testid="dntt-registry-panel"
+        className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-bold text-slate-900">
+              Danh sách Chứng từ Đề nghị Thanh toán (ĐNTT) ({paymentRequests.length})
+            </h4>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Tự động khởi tạo theo từng đợt trên PO · Kế toán xác nhận thanh toán thực tế &amp; tự động tách dòng phần còn lại khi chi một phần
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {(
+              [
+                { id: 'ALL', label: `Tất cả (${paymentRequests.length})` },
+                {
+                  id: 'COMPLETED',
+                  label: `Chờ Kế toán chi (${paymentRequests.filter((r) => r.status === 'COMPLETED').length})`,
+                },
+                {
+                  id: 'DRAFT',
+                  label: `Bản nháp (${paymentRequests.filter((r) => r.status === 'DRAFT').length})`,
+                },
+                {
+                  id: 'PAID',
+                  label: `Đã thanh toán (${paymentRequests.filter((r) => r.status === 'PAID').length})`,
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDnttStatusFilter(opt.id)}
+                className={`px-3 py-1.5 rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  dnttStatusFilter === opt.id
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {filteredDntts.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            Chưa có phiếu Đề nghị thanh toán (ĐNTT) nào trong trạng thái đã chọn.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {filteredDntts.map((pr) => {
+              const isEditedAfter =
+                pr.postCompletionEditedFields.length > 0 && pr.status !== 'PAID';
+              return (
+                <div
+                  key={pr.id}
+                  id={`alert-target-dntt-${pr.id}`}
+                  className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs transition-colors ${
+                    pr.status === 'COMPLETED'
+                      ? 'bg-rose-50/50'
+                      : isEditedAfter
+                      ? 'bg-amber-50/50'
+                      : 'hover:bg-slate-50/70'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular font-bold text-slate-900">
+                        {pr.requestNumber}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="font-semibold text-slate-800">
+                        {pr.installmentLabel}
+                      </span>
+                      {pr.isRemainderSplit && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold">
+                          Phần còn lại tách tự động
+                        </span>
+                      )}
+                      {isEditedAfter && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">
+                          Sửa sau Hoàn thành ({pr.postCompletionEditedFields.length})
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-800">{pr.partnerName}</span>
+                      <span>·</span>
+                      <span className="font-mono-tabular">PO: {pr.poNumberDisplay}</span>
+                      <span>·</span>
+                      <span>Ngày ĐNTT: {formatDateVN(pr.requestDate)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="text-right font-mono-tabular">
+                      <div className="font-bold text-slate-900">
+                        {formatVND(pr.actualPaymentAmount)}
+                      </div>
+                      {pr.status === 'PAID' &&
+                        pr.actualPaymentAmount !== pr.requestedAmount && (
+                          <div className="text-[10px] text-slate-500">
+                            Đề nghị gốc: {formatVND(pr.requestedAmount)}
+                          </div>
+                        )}
+                      <div
+                        className={`text-[11px] font-sans font-semibold ${
+                          pr.status === 'PAID'
+                            ? 'text-emerald-700'
+                            : pr.status === 'COMPLETED'
+                            ? 'text-rose-700'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        {pr.status === 'PAID'
+                          ? `Đã thanh toán (${formatDateVN(pr.paidDate || '')})`
+                          : pr.status === 'COMPLETED'
+                          ? 'Chờ Kế toán xác nhận chi'
+                          : 'Bản nháp'}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid={`open-dntt-modal-${pr.id}`}
+                      onClick={() => setActiveDnttId(pr.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                        pr.status === 'COMPLETED' && canConfirmPaid
+                          ? 'bg-rose-700 hover:bg-rose-800 text-white'
+                          : pr.isRemainderSplit && pr.status === 'DRAFT'
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                      }`}
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>
+                        {pr.status === 'COMPLETED' && canConfirmPaid
+                          ? 'Mở ĐNTT & Xác nhận chi'
+                          : pr.isRemainderSplit && pr.status === 'DRAFT'
+                          ? 'Lập ĐNTT phần còn lại'
+                          : 'Xem / Xuất ĐNTT PDF'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -903,6 +1199,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           onOpenLinkedContract={(po) => {
             setFormOpen(false);
             setContractPoId(po.id);
+          }}
+          onOpenPaymentRequest={(po, instId) => {
+            setFormOpen(false);
+            openDnttForInstallment(po.id, instId);
           }}
         />
       )}
@@ -956,6 +1256,38 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               return { ok: false, error: 'Chưa kết nối thao tác hoàn thành hợp đồng.' };
             }
             return onCompleteLinkedContract(project.id, contractPo.id);
+          }}
+        />
+      )}
+
+      {activeDntt && (
+        <PaymentRequestPdfModal
+          project={project}
+          paymentRequest={activeDntt}
+          currentUser={currentUser}
+          companyLogoUrl={companyLogoUrl}
+          canEdit={canEditDntt}
+          onClose={() => setActiveDnttId(null)}
+          onSaveDetails={async (reqId, updates) => {
+            if (!onUpsertPaymentRequest) {
+              return { ok: false, error: 'Chưa kết nối thao tác lưu ĐNTT.' };
+            }
+            return onUpsertPaymentRequest(project.id, reqId, updates);
+          }}
+          onCompleteRequest={async (reqId) => {
+            if (!onCompletePaymentRequest) {
+              return { ok: false, error: 'Chưa kết nối thao tác hoàn thành ĐNTT.' };
+            }
+            return onCompletePaymentRequest(project.id, reqId);
+          }}
+          onConfirmPaid={async (reqId, payload) => {
+            if (!onConfirmPaymentRequestPaid) {
+              return { ok: false, error: 'Chưa kết nối thao tác xác nhận thanh toán ĐNTT.' };
+            }
+            return onConfirmPaymentRequestPaid(project.id, reqId, payload);
+          }}
+          onOpenRemainderRequest={(remainderId) => {
+            setActiveDnttId(remainderId);
           }}
         />
       )}

@@ -48,6 +48,11 @@ interface OverviewDashboardProps {
   onOpenProject: (projectId: string) => void;
   onOpenProjectExpenses?: (projectId: string) => void;
   onOpenProjectWarranty?: (projectId: string) => void;
+  onOpenProjectPurchaseOrders?: (
+    projectId: string,
+    poId?: string,
+    paymentRequestId?: string
+  ) => void;
   onNavigateTab: (menu: 'projects' | 'accounts' | 'quest') => void;
   onAccountantConfirmPayment70?: (
     projectId: string,
@@ -70,6 +75,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   onOpenProject,
   onOpenProjectExpenses,
   onOpenProjectWarranty,
+  onOpenProjectPurchaseOrders,
   onNavigateTab,
   onAccountantConfirmPayment70,
   onDirectorClosePayment70,
@@ -104,6 +110,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const expiringBankGuaranteeProjects = visibleProjects.filter(
     (p) => calculateClientPaymentSchedule(p).warrantyRow.shouldShowGuaranteeExpiryAlert
+  );
+  const pendingDnttItems = visibleProjects.flatMap((p) =>
+    (p.paymentRequests ?? [])
+      .filter((pr) => pr.status === 'COMPLETED')
+      .map((pr) => ({ project: p, request: pr }))
   );
 
   const chartData = visibleProjects
@@ -217,6 +228,71 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Urgent Pending ĐNTT Payment Requests Alert for Accountant & Super Admin */}
+      {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        pendingDnttItems.length > 0 && (
+          <div
+            data-testid="dashboard-pending-dntt-section"
+            className="bg-white border border-rose-300 rounded-xl p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                <h3 className="text-sm font-bold text-rose-950">
+                  Có Đề nghị thanh toán (ĐNTT) mới cần Kế toán xử lý &amp; xác nhận ({pendingDnttItems.length})
+                </h3>
+              </div>
+              <span className="text-xs text-rose-700 font-medium">
+                Bấm mở ĐNTT để rà soát, điều chỉnh số tiền thực chi theo dòng tiền (nếu cần) &amp; xác nhận thanh toán
+              </span>
+            </div>
+            <div className="space-y-2.5">
+              {pendingDnttItems.map(({ project: proj, request: req }) => (
+                <div
+                  key={req.id}
+                  className="rounded-lg border border-rose-200 bg-rose-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular font-bold text-slate-900">
+                        {proj.code}
+                      </span>
+                      <span>·</span>
+                      <span className="font-semibold text-slate-900">{req.partnerName}</span>
+                      <span>·</span>
+                      <span className="font-mono-tabular text-slate-600">
+                        PO: {req.poNumberDisplay}
+                      </span>
+                      {req.postCompletionEditedFields.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">
+                          Đã sửa sau Hoàn thành ({req.postCompletionEditedFields.length})
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-rose-950">
+                      <strong>{req.installmentLabel}</strong> ({req.installmentPercent}%) — Số tiền đề nghị:{' '}
+                      <strong className="font-mono-tabular text-rose-800">
+                        {formatVND(req.actualPaymentAmount || req.requestedAmount)}
+                      </strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenProjectPurchaseOrders
+                        ? onOpenProjectPurchaseOrders(proj.id, req.poId, req.id)
+                        : onOpenProject(proj.id)
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Mở ĐNTT &amp; Xác nhận chi
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
       {/* Urgent 70% Payment Alerts for Accountant & Super Admin */}
       {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&

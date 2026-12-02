@@ -16,6 +16,7 @@ import {
   MaterialItem,
   MaterialRequisition,
   Payment70WorkflowState,
+  PaymentRequest,
   PenaltyAdjustmentState,
   Project,
   ProjectBonusShareItem,
@@ -193,6 +194,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _clientPaymentTerms?: ClientPaymentTerms;
   _clientPaymentTracking?: ClientPaymentTracking;
   _purchaseOrders?: PurchaseOrder[];
+  _paymentRequests?: PaymentRequest[];
 };
 
 interface DuAnRow {
@@ -298,6 +300,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.clientPaymentTerms ? { _clientPaymentTerms: p.clientPaymentTerms } : {}),
       ...(p.clientPaymentTracking ? { _clientPaymentTracking: p.clientPaymentTracking } : {}),
       ...(p.purchaseOrders ? { _purchaseOrders: p.purchaseOrders } : {}),
+      ...(p.paymentRequests ? { _paymentRequests: p.paymentRequests } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -332,6 +335,7 @@ function fromDuAnRow(
     _clientPaymentTerms,
     _clientPaymentTracking,
     _purchaseOrders,
+    _paymentRequests,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -395,6 +399,7 @@ function fromDuAnRow(
     clientPaymentTerms: _clientPaymentTerms,
     clientPaymentTracking: _clientPaymentTracking,
     purchaseOrders: Array.isArray(_purchaseOrders) ? _purchaseOrders : undefined,
+    paymentRequests: Array.isArray(_paymentRequests) ? _paymentRequests : undefined,
     expenses,
     contractVariations,
   });

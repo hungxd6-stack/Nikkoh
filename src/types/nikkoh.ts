@@ -584,6 +584,8 @@ export interface Project {
   memberHandovers?: ProjectMemberHandoverRecord[];
   /** Danh sách Đơn đặt hàng (PO) & Hợp đồng liên kết (HĐTC / HĐGKTG) */
   purchaseOrders?: PurchaseOrder[];
+  /** Danh sách Đề nghị thanh toán (ĐNTT) liên kết theo từng đợt của PO */
+  paymentRequests?: PaymentRequest[];
 }
 
 export type PoPartnerType = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';
@@ -605,6 +607,77 @@ export interface PoPaymentInstallment {
   paidDate?: string;
   voucherNumber?: string;
   paidByName?: string;
+  /** Số tiền đề nghị ban đầu trước khi Kế toán chia nhỏ/thanh toán một phần */
+  originalRequestedAmount?: number;
+  /** Đánh dấu dòng bổ sung phần còn lại tự động tách khi Kế toán chi thực tế thấp hơn đề nghị */
+  isRemainderSplit?: boolean;
+  /** ID đợt thanh toán gốc đã sinh ra phần còn lại này */
+  parentInstallmentId?: string;
+  /** ID phiếu Đề nghị thanh toán (ĐNTT) liên kết */
+  linkedPaymentRequestId?: string;
+}
+
+export type PaymentRequestStatus = 'DRAFT' | 'COMPLETED' | 'PAID';
+
+export interface PaymentRequestEditLog {
+  id: string;
+  fieldKey: string;
+  fieldLabel: string;
+  oldValue: string;
+  newValue: string;
+  editedBy: string;
+  editedAt: string;
+}
+
+export interface PaymentRequest {
+  id: string;
+  requestNumber: string;
+  projectId: string;
+  poId: string;
+  poNumberDisplay: string;
+  installmentId: string;
+  installmentLabel: string;
+  installmentOrder: number;
+  isRemainderSplit?: boolean;
+  parentPaymentRequestId?: string;
+  /** Tiêu đề vàng trên đầu phiếu: [Phạm vi công việc] - [Tên dự án] */
+  projectTitleHeader: string;
+  /** Căn cứ theo Hợp đồng (nếu PO > 5tr) hoặc theo PO (nếu ≤ 5tr) */
+  basisType: 'CONTRACT' | 'PO';
+  contractNumber: string;
+  contractDate: string;
+  partnerName: string;
+  /** Tổng giá trị hợp đồng / PO đã bao gồm VAT */
+  contractTotalAmount: number;
+  /** Tỷ lệ (%) của đợt thanh toán */
+  installmentPercent: number;
+  /** Số tiền đề nghị theo đợt trên PO (VNĐ) */
+  requestedAmount: number;
+  /** Số tiền thanh toán lần này / thực chi Kế toán xác nhận (VNĐ) */
+  actualPaymentAmount: number;
+  note: string;
+  bankAccountNumber: string;
+  beneficiaryName: string;
+  bankName: string;
+  /** Ngày lập phiếu ĐNTT (YYYY-MM-DD) */
+  requestDate: string;
+  status: PaymentRequestStatus;
+  completedAt?: string;
+  completedById?: string;
+  completedByName?: string;
+  /** Các trường đã chỉnh sửa sau khi Hoàn thành để tô vàng cảnh báo */
+  postCompletionEditedFields: string[];
+  editHistory: PaymentRequestEditLog[];
+  paidDate?: string;
+  voucherNumber?: string;
+  paidById?: string;
+  paidByName?: string;
+  paidAt?: string;
+  accountantAdjustmentNote?: string;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface PoEditAuditLog {

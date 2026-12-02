@@ -22,6 +22,7 @@ import {
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
+  PaymentRequest,
   Project,
   ProjectBonusShareItem,
   ProjectContractor,
@@ -108,11 +109,20 @@ import {
   canDeleteProject,
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
+  canManagePaymentRequests,
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
   canViewProject,
   getProjectTabStatus,
 } from './utils/permissions';
+import {
+  ConfirmPaymentRequestPaidPayload,
+  UpsertPaymentRequestPayload,
+  completePaymentRequest,
+  confirmPaymentRequestPaid,
+  syncPaymentRequestsWithPurchaseOrders,
+  upsertPaymentRequestDetails,
+} from './utils/paymentRequests';
 import {
   normalizeLegacyProject,
   shouldShowProjectInQuestTab,
@@ -202,6 +212,10 @@ export default function App() {
   const [workspaceInitialTab, setWorkspaceInitialTab] = useState<DetailTab | undefined>(
     undefined
   );
+  const [workspaceFocusPoId, setWorkspaceFocusPoId] = useState<string | null>(null);
+  const [workspaceFocusPaymentRequestId, setWorkspaceFocusPaymentRequestId] = useState<
+    string | null
+  >(null);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
@@ -2024,21 +2038,33 @@ export default function App() {
       po.id === syncedPo.id ? syncedPo : po
     );
 
+    const syncedDntt = syncPaymentRequestsWithPurchaseOrders(
+      {
+        ...project,
+        purchaseOrders: nextPos,
+      },
+      currentUser
+    );
+
     const updatedProj: Project = {
       ...project,
-      purchaseOrders: nextPos,
+      purchaseOrders: syncedDntt.purchaseOrders,
+      paymentRequests: syncedDntt.paymentRequests,
       kt02Entries: kt02Sync.entries,
     };
 
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    const finalSavedPo =
+      syncedDntt.purchaseOrders.find((po) => po.id === syncedPo.id) ?? syncedPo;
+
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
-    const poDisplay = formatPoDisplayNumber(syncedPo.poNumber, syncedPo.revision);
+    const poDisplay = formatPoDisplayNumber(finalSavedPo.poNumber, finalSavedPo.revision);
     if ((res.changedFields?.length ?? 0) > 0) {
       const diffSummary = res
         .changedFields!.slice(0, 4)
@@ -2071,7 +2097,7 @@ export default function App() {
       });
     }
 
-    return { ok: true, purchaseOrder: syncedPo };
+    return { ok: true, purchaseOrder: finalSavedPo };
   };
 
   const handleCompletePurchaseOrder = async (
@@ -2200,9 +2226,17 @@ export default function App() {
       project.kt02Entries ?? [],
       currentUser
     );
+    const syncedDntt = syncPaymentRequestsWithPurchaseOrders(
+      {
+        ...project,
+        purchaseOrders: res.purchaseOrders,
+      },
+      currentUser
+    );
     const updatedProj: Project = {
       ...project,
-      purchaseOrders: res.purchaseOrders,
+      purchaseOrders: syncedDntt.purchaseOrders,
+      paymentRequests: syncedDntt.paymentRequests,
       kt02Entries: kt02Sync.entries,
     };
 
@@ -2214,6 +2248,162 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
     return { ok: true };
+  };
+
+  // Payment Request (ĐNTT) Handlers
+  const handleUpsertPaymentRequest = async (
+    projectId: string,
+    requestId: string,
+    updates: UpsertPaymentRequestPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePaymentRequests(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Bạn không có quyền chỉnh sửa Đề nghị thanh toán (ĐNTT).',
+      };
+    }
+
+    const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
+    const res = upsertPaymentRequestDetails(
+      synced.paymentRequests,
+      currentUser,
+      requestId,
+      updates
+    );
+    if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: synced.purchaseOrders,
+      paymentRequests: res.paymentRequests,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    if ((res.changedFields?.length ?? 0) > 0) {
+      const req = res.paymentRequest;
+      const diffSummary = res
+        .changedFields!.slice(0, 4)
+        .map((c) => `${c.fieldLabel}: "${c.oldValue}" → "${c.newValue}"`)
+        .join('; ');
+      dispatchAppNotification({
+        id: `n-dntt-edit-${requestId}-${Date.now()}`,
+        title: `Chỉnh sửa ĐNTT sau Hoàn thành (${req.requestNumber}) — ${project.code}`,
+        message: `${currentUser.name} đã sửa ĐNTT cho "${req.partnerName}" (${req.installmentLabel}): ${diffSummary}.`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
+        targetUserIds: [project.createdById].filter(Boolean),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    return { ok: true };
+  };
+
+  const handleCompletePaymentRequest = async (
+    projectId: string,
+    requestId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePaymentRequests(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền hoàn thành ĐNTT.' };
+    }
+
+    const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
+    const res = completePaymentRequest(synced.paymentRequests, currentUser, requestId);
+    if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: synced.purchaseOrders,
+      paymentRequests: res.paymentRequests,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const pr = res.paymentRequest;
+    dispatchAppNotification({
+      id: `n-dntt-done-${requestId}-${Date.now()}`,
+      title: `Có Đề nghị thanh toán (ĐNTT) mới cần Kế toán xử lý — ${project.code}`,
+      message: `${currentUser.name} đã hoàn thành ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}.`,
+      type: 'warning',
+      targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+      targetUserIds: [project.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleConfirmPaymentRequestPaid = async (
+    projectId: string,
+    requestId: string,
+    payload: ConfirmPaymentRequestPaidPayload
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    remainderPaymentRequest?: PaymentRequest;
+  }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = confirmPaymentRequestPaid(project, currentUser, requestId, payload);
+    if (!res.ok || !res.project || !res.paidRequest) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const paidReq = res.paidRequest;
+    const remainderText = res.remainderPaymentRequest
+      ? ` · Tự động tách phần còn lại ${formatVND(res.remainderPaymentRequest.requestedAmount)} thành dòng mới trên PO & đã cập nhật KT-02.`
+      : ' · Đã đồng bộ sang Form KT-02.';
+    dispatchAppNotification({
+      id: `n-dntt-paid-${requestId}-${Date.now()}`,
+      title: `Đã thanh toán ĐNTT (${formatVND(paidReq.actualPaymentAmount)}) — ${project.code}`,
+      message: `${currentUser.name} đã xác nhận chi ${formatVND(paidReq.actualPaymentAmount)} cho "${paidReq.partnerName}" (${paidReq.installmentLabel})${remainderText}`,
+      type: 'success',
+      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'PURCHASING'],
+      targetUserIds: [project.createdById, project.directorId ?? '', project.leadPmId ?? ''].filter(
+        Boolean
+      ),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return {
+      ok: true,
+      remainderPaymentRequest: res.remainderPaymentRequest,
+    };
   };
 
   const handleUpdateLinkedContract = async (
@@ -3838,6 +4028,15 @@ export default function App() {
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
               onCompleteLinkedContract={handleCompleteLinkedContract}
+              initialFocusPoId={workspaceFocusPoId}
+              initialFocusPaymentRequestId={workspaceFocusPaymentRequestId}
+              onClearPoDeepLink={() => {
+                setWorkspaceFocusPoId(null);
+                setWorkspaceFocusPaymentRequestId(null);
+              }}
+              onUpsertPaymentRequest={handleUpsertPaymentRequest}
+              onCompletePaymentRequest={handleCompletePaymentRequest}
+              onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
@@ -3846,16 +4045,29 @@ export default function App() {
               projects={state.projects}
               onOpenProject={(pid) => {
                 setWorkspaceInitialTab('overview');
+                setWorkspaceFocusPoId(null);
+                setWorkspaceFocusPaymentRequestId(null);
                 setSelectedProjectId(pid);
                 setNavSection('projects');
               }}
               onOpenProjectExpenses={(pid) => {
                 setWorkspaceInitialTab('expenses');
+                setWorkspaceFocusPoId(null);
+                setWorkspaceFocusPaymentRequestId(null);
                 setSelectedProjectId(pid);
                 setNavSection('projects');
               }}
               onOpenProjectWarranty={(pid) => {
                 setWorkspaceInitialTab('warranty');
+                setWorkspaceFocusPoId(null);
+                setWorkspaceFocusPaymentRequestId(null);
+                setSelectedProjectId(pid);
+                setNavSection('projects');
+              }}
+              onOpenProjectPurchaseOrders={(pid, poId, paymentRequestId) => {
+                setWorkspaceInitialTab('purchaseOrders');
+                setWorkspaceFocusPoId(poId ?? null);
+                setWorkspaceFocusPaymentRequestId(paymentRequestId ?? null);
                 setSelectedProjectId(pid);
                 setNavSection('projects');
               }}

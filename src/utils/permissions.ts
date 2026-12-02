@@ -300,4 +300,14 @@ export function canCreateOtherExpense(user: UserAccount, project: Project): bool
   return project.leadPmId === user.id || project.teamMemberIds.includes(user.id);
 }
 
+export function canManagePaymentRequests(user: UserAccount, project: Project): boolean {
+  return canManagePurchaseOrders(user, project) || user.role === 'ACCOUNTANT';
+}
 
+export function canConfirmPaymentRequestPaid(user: UserAccount, project: Project): boolean {
+  return canMarkPoInstallmentPaid(user, project);
+}
+
+export function canAdjustPaymentRequestAmount(user: UserAccount): boolean {
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
+}

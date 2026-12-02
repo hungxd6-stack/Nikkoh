@@ -14,6 +14,7 @@ import {
   doesQuestSlotAcceptUser,
   getProjectTabStatus,
 } from './permissions';
+import { syncPaymentRequestsWithPurchaseOrders } from './paymentRequests';
 
 export const CORE_EXECUTION_QUEST_ROLES: RoleId[] = [
   'PM',
@@ -212,7 +213,7 @@ export function normalizeLegacyProject(
     contactPerson: project.sampleHeader?.contactPerson ?? '',
   };
 
-  return {
+  const baseNormalized: Project = {
     ...project,
     suppliers: Array.isArray(project.suppliers) ? project.suppliers : [],
     rejectedDirectorIds: Array.isArray(project.rejectedDirectorIds)
@@ -237,6 +238,9 @@ export function normalizeLegacyProject(
     purchaseOrders: Array.isArray(project.purchaseOrders)
       ? project.purchaseOrders
       : [],
+    paymentRequests: Array.isArray(project.paymentRequests)
+      ? project.paymentRequests
+      : [],
     memberHandovers: Array.isArray(project.memberHandovers)
       ? project.memberHandovers
       : [],
@@ -251,4 +255,15 @@ export function normalizeLegacyProject(
     clientPaymentTerms: normalizeClientPaymentTerms(project),
     clientPaymentTracking: normalizeClientPaymentTracking(project),
   };
+
+  if (baseNormalized.purchaseOrders && baseNormalized.purchaseOrders.length > 0) {
+    const synced = syncPaymentRequestsWithPurchaseOrders(baseNormalized);
+    return {
+      ...baseNormalized,
+      purchaseOrders: synced.purchaseOrders,
+      paymentRequests: synced.paymentRequests,
+    };
+  }
+
+  return baseNormalized;
 }
