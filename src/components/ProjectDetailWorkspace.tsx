@@ -65,8 +65,11 @@ import {
   canManageProjectTeam,
   canManagePurchaseOrders,
   canViewSensitiveFinancials,
+  doesQuestSlotAcceptUser,
   getProjectTabStatus,
+  isQuestSlot24hExpired,
 } from '../utils/permissions';
+import { isUserOnProjectTeam } from '../utils/questBoard';
 import { UpsertPurchaseOrderPayload } from '../utils/purchaseOrders';
 import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
 import {
@@ -913,6 +916,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                               ).toISOString()
                             : undefined
                         );
+                        const isExpired = isQuestSlot24hExpired(slot);
+                        const canSelfClaim =
+                          !isUserOnProjectTeam(project, currentUser) &&
+                          doesQuestSlotAcceptUser(slot, currentUser);
                         const candidates = users.filter(
                           (u) =>
                             u.role === slot.role &&
@@ -950,6 +957,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                             <p className="text-[11px] text-slate-600">
                               Đã nhận {slot.claimedUserIds.length}/{slot.requiredCount} vị trí
                             </p>
+                            {canSelfClaim && onAssignQuestSlotUser && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAssignQuestSlotUser(
+                                    project.id,
+                                    slot.role,
+                                    currentUser.id
+                                  )
+                                }
+                                className="w-full py-1.5 px-3 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                Nhận nhiệm vụ ngay
+                              </button>
+                            )}
                             {allowDirect &&
                               onAssignQuestSlotUser &&
                               candidates.length > 0 && (
@@ -983,9 +1005,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                                           ''
                                       )
                                     }
-                                    className="px-2.5 py-1 rounded bg-amber-600 text-white text-[11px] font-semibold cursor-pointer"
+                                    className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                                   >
-                                    Gán chỉ định trực tiếp
+                                    {isExpired
+                                      ? 'Gán chỉ định trực tiếp'
+                                      : 'Gán nhân sự ngay (Bỏ qua 24h)'}
                                   </button>
                                 </div>
                               )}

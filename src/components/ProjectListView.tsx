@@ -26,7 +26,14 @@ import {
   canViewProject,
   canViewSensitiveFinancials,
   getProjectTabStatus,
+  isQuestSlot24hExpired,
 } from '../utils/permissions';
+import {
+  getOpenQuestSlotsForUser,
+  getUnfilledQuestSlots,
+  shouldShowProjectInActiveTab,
+  shouldShowProjectInQuestTab,
+} from '../utils/questBoard';
 import {
   evaluateScheduleVariance,
   getInitialBudgetTotal,
@@ -104,11 +111,11 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
     return true;
   });
 
-  const pendingProjects = visibleProjects.filter(
-    (p) => getProjectTabStatus(p) === 'PENDING'
+  const pendingProjects = visibleProjects.filter((p) =>
+    shouldShowProjectInQuestTab(p, currentUser)
   );
-  const activeProjects = visibleProjects.filter(
-    (p) => getProjectTabStatus(p) === 'ACTIVE'
+  const activeProjects = visibleProjects.filter((p) =>
+    shouldShowProjectInActiveTab(p, currentUser)
   );
   const completedProjectsAll = visibleProjects.filter(
     (p) => getProjectTabStatus(p) === 'COMPLETED'
@@ -257,6 +264,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               const canSeeSensitive = canViewSensitiveFinancials(currentUser, p);
               const canManage = canManageProjectTeam(currentUser, p);
               const expectedBudget = getInitialBudgetTotal(p);
+              const myOpenSlots = getOpenQuestSlotsForUser(p, currentUser);
+              const unfilledSlots = getUnfilledQuestSlots(p);
+              const isRunningWithOpenSlots =
+                p.stage === 'IN_EXECUTION' && unfilledSlots.length > 0;
 
               return (
                 <div
@@ -285,6 +296,15 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       <h3 className="text-lg font-bold text-slate-900 mt-1">
                         {p.name}
                       </h3>
+                      {isRunningWithOpenSlots && (
+                        <div className="mt-2 inline-flex flex-wrap items-center gap-2 px-3 py-1 rounded-md border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900">
+                          <span>
+                            {myOpenSlots.length > 0
+                              ? `Dự án đang chạy — Đang tuyển vị trí ${getRoleLabel(myOpenSlots[0].role)} (${myOpenSlots[0].claimedUserIds.length}/${myOpenSlots[0].requiredCount})`
+                              : `Dự án đang chạy — Còn ${unfilledSlots.length} vị trí chưa nhận đủ`}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-col items-end gap-2">
@@ -302,7 +322,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenProject(p.id)}
-                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           Mở chi tiết
                         </button>
@@ -416,18 +436,20 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     </div>
                   )}
 
-                  {/* Stage 3: Quest Board (24h countdown per role + Direct Assign after 24h) */}
-                  {p.stage === 'OPEN_QUEST_BOARD' && (
+                  {/* Stage 3 & Stage 4 (IN_EXECUTION with unfilled slots): Quest Board */}
+                  {(p.stage === 'OPEN_QUEST_BOARD' || isRunningWithOpenSlots) && (
                     <div className="space-y-3 pt-2 border-t border-slate-100">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-slate-900">
-                          Bảng nhận nhiệm vụ 24 giờ (Quá 24h mở khóa &ldquo;Gán chỉ định trực tiếp&rdquo;)
+                          {p.stage === 'IN_EXECUTION'
+                            ? 'Vị trí nhân sự còn trống cần nhận / bổ sung vào dự án đang chạy'
+                            : 'Bảng nhận nhiệm vụ 24 giờ (Quá 24h mở khóa “Gán chỉ định trực tiếp”)'}
                         </p>
-                        {canManage && (
+                        {p.stage === 'OPEN_QUEST_BOARD' && canManage && (
                           <button
                             type="button"
                             onClick={() => onStartExecution(p.id)}
-                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                           >
                             Chốt Team &amp; Chuyển sang Đang thực hiện
                           </button>
@@ -444,6 +466,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                               : undefined,
                             nowMs
                           );
+                          const isExpired = isQuestSlot24hExpired(slot, nowMs);
                           const filled = slot.claimedUserIds.length >= slot.requiredCount;
                           const claimedNames = slot.claimedUserIds
                             .map((uid) => users.find((u) => u.id === uid)?.name)
@@ -459,9 +482,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             slot.invitedUserIds.includes(currentUser.id);
                           const isMyRoleSlot =
                             currentUser.role === slot.role && isInvitedMe;
-                          const alreadyClaimedByMe = slot.claimedUserIds.includes(
-                            currentUser.id
-                          );
+                          const alreadyClaimedByMe =
+                            slot.claimedUserIds.includes(currentUser.id) ||
+                            p.leadPmId === currentUser.id ||
+                            p.teamMemberIds.includes(currentUser.id);
                           const candidatesForRole = users.filter(
                             (u) =>
                               u.role === slot.role &&
@@ -521,9 +545,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onClaimQuestSlot(p.id, slot.role)}
-                                    className="w-full py-1.5 px-3 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                                    className="w-full py-1.5 px-3 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold whitespace-nowrap cursor-pointer"
                                   >
-                                    Nhận nhiệm vụ
+                                    Nhận nhiệm vụ ngay
                                   </button>
                                 )}
 
@@ -542,7 +566,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                           [slotKey]: e.target.value,
                                         }))
                                       }
-                                      className="flex-1 px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                                      className="flex-1 min-w-0 px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
                                     >
                                       {candidatesForRole.map((c) => (
                                         <option key={c.id} value={c.id}>
@@ -561,10 +585,14 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                             ''
                                         )
                                       }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                                     >
                                       <UserCheck className="w-3 h-3" />
-                                      <span>Gán chỉ định trực tiếp</span>
+                                      <span>
+                                        {isExpired
+                                          ? 'Gán chỉ định trực tiếp'
+                                          : 'Gán nhân sự ngay (Bỏ qua 24h)'}
+                                      </span>
                                     </button>
                                   </div>
                                 )}

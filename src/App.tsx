@@ -114,6 +114,10 @@ import {
   getProjectTabStatus,
 } from './utils/permissions';
 import {
+  normalizeLegacyProject,
+  shouldShowProjectInQuestTab,
+} from './utils/questBoard';
+import {
   UpsertPurchaseOrderPayload,
   completeLinkedContract,
   completePurchaseOrder,
@@ -216,7 +220,7 @@ export default function App() {
       return;
     }
     lastProjectsRefreshMsRef.current = now;
-    const res = await fetchLatestDuAnAndChiPhi();
+    const res = await fetchLatestDuAnAndChiPhi(state.users);
     if (res.ok && res.projects) {
       const freshProjects = res.projects;
       isRemoteSyncRef.current = true;
@@ -1004,10 +1008,11 @@ export default function App() {
 
   const assignUserToQuestSlot = (projectId: string, role: RoleId, userId: string) => {
     if (!userId || !currentUser) return;
-    const targetProj = state.projects.find((p) => p.id === projectId);
-    if (!targetProj) return;
+    const rawTargetProj = state.projects.find((p) => p.id === projectId);
+    if (!rawTargetProj) return;
+    const targetProj = normalizeLegacyProject(rawTargetProj, state.users);
 
-    // Self-claim by the user themselves vs direct assignment after 24h by GĐDA/PM/Super Admin
+    // Self-claim by the user themselves vs direct assignment by Giám đốc/GĐDA/PM
     if (userId !== currentUser.id) {
       const directRes = applyDirectAssignQuestUser(targetProj, currentUser, role, userId);
       if (directRes.ok && directRes.project) {
@@ -1116,15 +1121,47 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? nextProj : p)),
     }));
+    dispatchAppNotification({
+      id: `n-quest-claim-${projectId}-${role}-${userId}-${Date.now()}`,
+      title: `Nhận nhiệm vụ (${getRoleLabel(role)}) — ${nextProj.code}`,
+      message: `${currentUser.name} đã xác nhận nhận vị trí ${getRoleLabel(role)} tại dự án "${nextProj.name}".`,
+      type: 'success',
+      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM'],
+      targetUserIds: Array.from(
+        new Set(
+          [nextProj.createdById, nextProj.directorId, nextProj.leadPmId].filter(
+            (id): id is string => Boolean(id)
+          )
+        )
+      ),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
   };
 
   const handleStartExecution = (projectId: string) => {
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === projectId ? { ...p, stage: 'IN_EXECUTION' } : p
-      ),
-    }));
+    const rawTarget = state.projects.find((p) => p.id === projectId);
+    if (rawTarget) {
+      const updatedProj = normalizeLegacyProject(
+        { ...rawTarget, stage: 'IN_EXECUTION' },
+        state.users
+      );
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+    } else {
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) =>
+          p.id === projectId
+            ? normalizeLegacyProject({ ...p, stage: 'IN_EXECUTION' }, prev.users)
+            : p
+        ),
+      }));
+    }
     setProjectInitialTab('ACTIVE');
   };
 
@@ -1263,10 +1300,22 @@ export default function App() {
       }
     );
 
+    const nextSlots = (target.questSlots ?? []).map((slot) => {
+      if (slot.role !== member.role) return slot;
+      if (slot.claimedUserIds.includes(userId)) return slot;
+      const nextClaimed = [...slot.claimedUserIds, userId];
+      return {
+        ...slot,
+        requiredCount: Math.max(slot.requiredCount, nextClaimed.length),
+        claimedUserIds: nextClaimed,
+      };
+    });
+
     const updatedProj: Project = {
       ...target,
       teamMemberIds: nextTeam,
       leadPmId: nextLeadPm,
+      questSlots: nextSlots,
       customBonusShares: rebalanced.shares,
       customBonusReservePercent: rebalanced.reservePercent,
       bonusShareHistory: [
@@ -3436,8 +3485,8 @@ export default function App() {
   }
 
   const pendingApprovalsCount = state.users.filter((u) => u.status === 'PENDING_APPROVAL').length;
-  const visiblePendingProjectsCount = state.projects.filter(
-    (p) => canViewProject(p, currentUser) && getProjectTabStatus(p) === 'PENDING'
+  const visiblePendingProjectsCount = state.projects.filter((p) =>
+    shouldShowProjectInQuestTab(p, currentUser)
   ).length;
   const openRequisitionsCount = state.materialRequisitions.filter(
     (r) => r.status === 'Chờ duyệt xuất kho'

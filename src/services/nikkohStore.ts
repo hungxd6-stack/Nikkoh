@@ -60,6 +60,7 @@ import {
   toChiPhiExpenseRow,
   toChiPhiVariationRow,
 } from '../utils/expenseSync';
+import { normalizeLegacyProject } from '../utils/questBoard';
 
 export interface NikkohAppState {
   users: UserAccount[];
@@ -334,7 +335,7 @@ function fromDuAnRow(
     ...cleanSampleHeader
   } = rawHeader;
 
-  return {
+  return normalizeLegacyProject({
     id: r.id,
     code: r.ma_du_an,
     name: r.ten_du_an,
@@ -396,7 +397,7 @@ function fromDuAnRow(
     purchaseOrders: Array.isArray(_purchaseOrders) ? _purchaseOrders : undefined,
     expenses,
     contractVariations,
-  };
+  });
 }
 
 interface ChiPhiRow {
@@ -1027,7 +1028,9 @@ export async function upsertChiPhiVariationDirect(
   }
 }
 
-export async function fetchLatestDuAnAndChiPhi(): Promise<{
+export async function fetchLatestDuAnAndChiPhi(
+  users: UserAccount[] = []
+): Promise<{
   ok: boolean;
   projects?: Project[];
   error?: string;
@@ -1087,10 +1090,13 @@ export async function fetchLatestDuAnAndChiPhi(): Promise<{
     }
 
     const projects = duAnRows.map((row) =>
-      fromDuAnRow(
-        row,
-        expensesByProject.get(row.id) ?? [],
-        variationsByProject.get(row.id) ?? []
+      normalizeLegacyProject(
+        fromDuAnRow(
+          row,
+          expensesByProject.get(row.id) ?? [],
+          variationsByProject.get(row.id) ?? []
+        ),
+        users
       )
     );
     return { ok: true, projects };
@@ -1299,10 +1305,13 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
     }
 
     const projects = duAnRows.map((row) =>
-      fromDuAnRow(
-        row,
-        expensesByProject.get(row.id) ?? [],
-        variationsByProject.get(row.id) ?? []
+      normalizeLegacyProject(
+        fromDuAnRow(
+          row,
+          expensesByProject.get(row.id) ?? [],
+          variationsByProject.get(row.id) ?? []
+        ),
+        users
       )
     );
 

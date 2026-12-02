@@ -32,6 +32,10 @@ import {
   canViewSensitiveFinancials,
   getProjectTabStatus,
 } from '../utils/permissions';
+import {
+  shouldShowProjectInActiveTab,
+  shouldShowProjectInQuestTab,
+} from '../utils/questBoard';
 import { evaluateProjectWarranty, ConfirmWarrantyRecoveryPayload } from '../utils/warranty';
 import { calculateClientPaymentSchedule, formatIsoDateVn } from '../utils/clientPayments';
 import { Payment70AlertCard } from './Payment70AlertCard';
@@ -72,8 +76,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   onConfirmWarrantyRecovery,
 }) => {
   const visibleProjects = projects.filter((p) => canViewProject(p, currentUser));
-  const pendingProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'PENDING');
-  const activeProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'ACTIVE');
+  const pendingProjects = projects.filter((p) =>
+    shouldShowProjectInQuestTab(p, currentUser)
+  );
+  const activeProjects = projects.filter((p) =>
+    shouldShowProjectInActiveTab(p, currentUser)
+  );
   const completedProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'COMPLETED');
 
   const totalActiveContract = activeProjects.reduce((sum, p) => sum + getEffectiveContractValue(p), 0);

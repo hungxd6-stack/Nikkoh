@@ -16,12 +16,25 @@ export function getProjectTabStatus(project: Project): ProjectTabStatus {
   return 'PENDING';
 }
 
+export function doesQuestSlotAcceptUser(
+  slot: QuestRoleSlot,
+  user: UserAccount
+): boolean {
+  if (slot.role !== user.role) return false;
+  if (slot.claimedUserIds.length >= slot.requiredCount) return false;
+  if (slot.claimedUserIds.includes(user.id)) return false;
+  if (slot.invitedUserIds && slot.invitedUserIds.length > 0) {
+    return slot.invitedUserIds.includes(user.id);
+  }
+  return true;
+}
+
 /**
  * Phương án A - Bảo mật chặt:
  * - Giám đốc công ty: Xem toàn bộ cả 3 tab.
  * - GĐDA: Tab 1 xem dự án chờ nhận (48h) hoặc dự án do mình tạo / phụ trách; Tab 2 & Tab 3 chỉ xem dự án mình phụ trách.
  * - Các vai trò còn lại:
- *   - Tab 1: Thấy dự án đang mở tuyển có tên mình trong danh sách mời (`invitedUserIds`) hoặc đúng vị trí chuyên môn đang mở trống.
+ *   - Tab 1: Thấy dự án đang mở tuyển (hoặc dự án đang chạy còn vị trí trống 0/1) có tên mình trong danh sách mời (`invitedUserIds`) hoặc đúng vị trí chuyên môn đang mở trống.
  *   - Tab 2: Chỉ thấy dự án có tên mình trong danh sách team (teamMemberIds hoặc leadPmId).
  *   - Tab 3: Chỉ thấy dự án có tên mình trong team (Riêng Kế toán được mở quyền xem toàn bộ Tab 3 để quyết toán/thuế).
  */
@@ -67,11 +80,23 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
   const isAssignedToWarranty = (project.warrantyIncidents ?? []).some(
     (inc) => inc.assignedSupervisorId === user.id
   );
-  return (
+  const isTeamOrWarranty =
     project.leadPmId === user.id ||
     project.teamMemberIds.includes(user.id) ||
-    isAssignedToWarranty
-  );
+    isAssignedToWarranty;
+
+  if (isTeamOrWarranty) {
+    return true;
+  }
+
+  // Dự án đang chạy (IN_EXECUTION) vẫn còn vị trí trống phù hợp với vai trò người dùng -> mở quyền xem để nhận nhiệm vụ ở Tab 1
+  if (tab === 'ACTIVE') {
+    return (project.questSlots ?? []).some((slot) =>
+      doesQuestSlotAcceptUser(slot, user)
+    );
+  }
+
+  return false;
 }
 
 /**
@@ -223,9 +248,15 @@ export function canDirectAssignQuestAfter24h(
 ): boolean {
   if (!canUserDirectAssignQuestSlot(user, project)) return false;
   if (isQuestSlot24hExpired(slot, nowMs)) return true;
-  // Legacy open slots (no pre-invited users) still allow Super Admin quick override
-  const hasInvited = Boolean(slot.invitedUserIds && slot.invitedUserIds.length > 0);
-  return !hasInvited && user.role === 'SUPER_ADMIN';
+  // Giám đốc công ty (SUPER_ADMIN) và GĐDA phụ trách / khởi tạo được quyền gán nhân sự ngay (Bỏ qua 24h)
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function canManagePurchaseOrders(user: UserAccount, project: Project): boolean {

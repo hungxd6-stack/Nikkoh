@@ -1977,7 +1977,7 @@ export function applyDirectAssignQuestUser(
     return {
       ok: false,
       error:
-        'Nút Gán chỉ định trực tiếp chỉ mở khóa cho GĐDA hoặc PM sau 24 giờ kể từ khi phát thông báo nhiệm vụ.',
+        'PM chỉ được gán chỉ định trực tiếp sau 24 giờ kể từ khi phát thông báo nhiệm vụ (hoặc liên hệ Giám đốc để gán ngay bỏ qua 24h).',
     };
   }
 

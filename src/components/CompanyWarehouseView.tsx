@@ -35,7 +35,8 @@ import {
   getVisibleWarehouseItems,
   validateRequisitionQuantity,
 } from '../utils/warehouse';
-import { canViewProject, getProjectTabStatus } from '../utils/permissions';
+import { canViewProject } from '../utils/permissions';
+import { shouldShowProjectInActiveTab } from '../utils/questBoard';
 
 interface CompanyWarehouseViewProps {
   currentUser: UserAccount;
@@ -125,10 +126,7 @@ export const CompanyWarehouseView: React.FC<CompanyWarehouseViewProps> = ({
   );
 
   const activeVisibleProjects = useMemo(
-    () =>
-      projects.filter(
-        (p) => getProjectTabStatus(p) === 'ACTIVE' && canViewProject(p, currentUser)
-      ),
+    () => projects.filter((p) => shouldShowProjectInActiveTab(p, currentUser)),
     [projects, currentUser]
   );
 
