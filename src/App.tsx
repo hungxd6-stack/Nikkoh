@@ -15,6 +15,7 @@ import {
   AppNotification,
   ContractVariation,
   DailyProgressReport,
+  DepartedBonusDecision,
   ExpenseItem,
   MaterialItem,
   MaterialOrderStatus,
@@ -60,6 +61,11 @@ import {
   roundToTenth,
   validateBonusSharesTotal,
 } from './utils/bonusShares';
+import {
+  applyMemberRemovalAndHandover,
+  applyUpdateDepartedMemberBonusDecision,
+  MemberHandoverRemovalPayload,
+} from './utils/memberHandover';
 import {
   AccountantUpsertKt02Payload,
   FieldPaymentRequestPayload,
@@ -1283,6 +1289,138 @@ export default function App() {
     });
 
     return { ok: true, summary: rebalanced.summary };
+  };
+
+  const handleRemoveAndHandoverMember = (
+    projectId: string,
+    payload: MemberHandoverRemovalPayload
+  ): { ok: boolean; error?: string; summary?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyMemberRemovalAndHandover(
+      target,
+      state.users,
+      state.acceptanceRecords,
+      currentUser,
+      payload
+    );
+    if (!res.ok || !res.project || !res.record) {
+      return { ok: false, error: res.error ?? 'Không thể thực hiện bàn giao nhân sự.' };
+    }
+
+    const updatedProj = res.project;
+    const record = res.record;
+    const updatedAccMap = new Map(
+      (res.updatedAcceptanceRecords ?? []).map((rec) => [rec.id, rec])
+    );
+
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      acceptanceRecords:
+        updatedAccMap.size > 0
+          ? prev.acceptanceRecords.map((rec) => updatedAccMap.get(rec.id) ?? rec)
+          : prev.acceptanceRecords,
+    }));
+
+    const notifyUserIds = Array.from(
+      new Set(
+        [
+          record.replacementUserId,
+          updatedProj.leadPmId,
+          updatedProj.directorId,
+          updatedProj.createdById,
+        ].filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const workloadSummary = [
+      record.transferredTaskCount > 0
+        ? `${record.transferredTaskCount} hạng mục tiến độ`
+        : null,
+      record.transferredWarrantyCount > 0
+        ? `${record.transferredWarrantyCount} sự cố bảo hành`
+        : null,
+      record.transferredAcceptanceCount > 0
+        ? `${record.transferredAcceptanceCount} hồ sơ nghiệm thu`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    const settlementText =
+      record.decision === 'KEEP_BY_PROGRESS'
+        ? `Chốt thưởng bàn giao tại mốc ${record.projectProgressAtRemoval}% tiến độ: ${formatVND(record.lockedBonusAmount)}`
+        : 'Chuyển giá trị thưởng bàn giao về 0 ₫ (100% quỹ chia đội ngũ hiện tại)';
+
+    dispatchAppNotification({
+      id: `n-member-handover-${projectId}-${record.id}`,
+      title: `Bàn giao nhân sự dự án ${updatedProj.code}: ${record.outgoingUserName} → ${record.replacementUserName}`,
+      message: `${currentUser.name} đã loại bỏ ${record.outgoingUserName} (${record.reasonDetail}) và chuyển giao sang ${record.replacementUserName}${
+        workloadSummary ? ` (${workloadSummary})` : ''
+      }. ${settlementText}.${record.handoverNote ? ` Ghi chú: ${record.handoverNote}` : ''}`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: notifyUserIds,
+      projectId,
+      createdAt: record.removedAt,
+      read: false,
+    });
+
+    return { ok: true, summary: res.summary };
+  };
+
+  const handleUpdateDepartedBonusDecision = (
+    projectId: string,
+    handoverRecordId: string,
+    decision: DepartedBonusDecision,
+    note?: string
+  ): { ok: boolean; error?: string; summary?: string } => {
+    if (!currentUser) return { ok: false, error: 'Chưa đăng nhập.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyUpdateDepartedMemberBonusDecision(
+      target,
+      state.users,
+      currentUser,
+      handoverRecordId,
+      decision,
+      note
+    );
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error ?? 'Không thể cập nhật thưởng bàn giao.' };
+    }
+
+    const updatedProj = res.project;
+    void updateDuAnDirect(updatedProj);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-departed-bonus-${projectId}-${handoverRecordId}-${Date.now()}`,
+      title: `Cập nhật chốt thưởng bàn giao — ${updatedProj.code}`,
+      message: res.summary ?? `Đã cập nhật phương án chốt thưởng cho dự án "${updatedProj.name}".`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: Array.from(
+        new Set(
+          [updatedProj.createdById, updatedProj.directorId, updatedProj.leadPmId].filter(
+            (id): id is string => Boolean(id)
+          )
+        )
+      ),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true, summary: res.summary };
   };
 
   const handleCompleteProjectHandover = (projectId: string) => {
@@ -3081,6 +3219,8 @@ export default function App() {
               onUpdateBonusShares={handleUpdateProjectBonusShares}
               onAddTeamMember={handleAddTeamMember}
               onRemoveTeamMember={handleRemoveTeamMember}
+              onRemoveAndHandoverMember={handleRemoveAndHandoverMember}
+              onUpdateDepartedBonusDecision={handleUpdateDepartedBonusDecision}
               initialTab={workspaceInitialTab}
               onToggleAllowPmWarranty={handleToggleAllowPmWarranty}
               onCreateWarrantyIncident={handleCreateWarrantyIncident}

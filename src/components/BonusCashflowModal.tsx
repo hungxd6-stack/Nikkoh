@@ -245,6 +245,20 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                     - {formatVND(summary.totalSettlementPenalty)}
                   </span>
                 </div>
+                {summary.totalDepartedFixedBonus > 0 && (
+                  <div className="px-4 py-2.5 flex items-center justify-between bg-slate-50/70">
+                    <span className="text-slate-600">
+                      • Chốt cố định nhân sự đã rời dự án (phần còn lại chia team hiện tại{' '}
+                      <strong className="font-mono-tabular text-slate-900">
+                        {formatVND(summary.activeDistributablePool)}
+                      </strong>
+                      ):
+                    </span>
+                    <span className="font-mono-tabular font-semibold text-slate-900">
+                      {formatVND(summary.totalDepartedFixedBonus)}
+                    </span>
+                  </div>
+                )}
                 <div className="px-4 py-3.5 bg-amber-50/70 flex items-center justify-between">
                   <span className="font-bold text-slate-900">
                     TỔNG TIỀN THỰC NHẬN DỰ KIẾN TOÀN TEAM (NET):
@@ -279,7 +293,9 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                   {summary.rows.map((r) => (
                     <div
                       key={r.slotKey}
-                      className="px-4 py-2 flex items-center justify-between gap-2 text-xs"
+                      className={`px-4 py-2 flex items-center justify-between gap-2 text-xs ${
+                        r.isDeparted ? 'bg-slate-50/80' : ''
+                      }`}
                     >
                       <div className="min-w-0">
                         <span className="font-semibold text-slate-900">{r.userName}</span>
@@ -287,9 +303,19 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                       </div>
                       <div className="flex items-center gap-3 shrink-0 font-mono-tabular">
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
-                          {r.sharePercentOfPool}%
+                          {r.isDeparted
+                            ? r.departedDecision === 'KEEP_BY_PROGRESS'
+                              ? `Cố định`
+                              : '0%'
+                            : `${r.sharePercentOfPool}%`}
                         </span>
-                        <span className="font-bold text-amber-800 w-28 text-right">
+                        <span
+                          className={`font-bold w-28 text-right ${
+                            r.isDeparted && r.netBonus === 0
+                              ? 'text-slate-500'
+                              : 'text-amber-800'
+                          }`}
+                        >
                           {formatVND(r.netBonus)}
                         </span>
                       </div>

@@ -1,4 +1,5 @@
 import {
+  DepartedBonusDecision,
   ExpenseCategory,
   ExpenseItem,
   MaterialItem,
@@ -331,6 +332,15 @@ export interface BonusDistributionRow {
   netBonus: number;
   /** @deprecated Alias of preTaxBonus or netBonus for backward table summary */
   amount: number;
+  /** Nhân sự đã rời dự án / bàn giao */
+  isDeparted?: boolean;
+  handoverRecordId?: string;
+  departedProgressPercent?: number;
+  departedDecision?: DepartedBonusDecision;
+  departedReason?: string;
+  departedReplacementName?: string;
+  departedOriginalSharePercent?: number;
+  departedLockedAmount?: number;
 }
 
 export interface ProjectBonusSummary {
@@ -349,6 +359,10 @@ export interface ProjectBonusSummary {
   excessTeamBonusPool: number;
   companyExcessShare: number;
   bonusPoolAmount: number;
+  /** Tổng phần thưởng chốt cố định cho nhân sự đã rời dự án (Phương án A) */
+  totalDepartedFixedBonus: number;
+  /** Quỹ thưởng còn lại chia cho đội ngũ đang tham gia theo tỷ lệ % */
+  activeDistributablePool: number;
   isDirectPMMode: boolean;
   modeLabel: string;
 
@@ -757,9 +771,32 @@ export function calculateBonusDistribution(
     ];
   }
 
-  const rows: BonusDistributionRow[] = defs.map((def) => {
-    const baseBonus = Math.round((baseTeamBonusPool * def.pct) / 100);
-    const excessBonus = Math.round((excessTeamBonusPool * def.pct) / 100);
+  const handovers = project.memberHandovers ?? [];
+  const rawDepartedFixed = handovers.reduce(
+    (sum, h) =>
+      sum +
+      (h.decision === 'KEEP_BY_PROGRESS'
+        ? Math.max(0, Math.round(Number(h.lockedBonusAmount) || 0))
+        : 0),
+    0
+  );
+  const totalDepartedFixedBonus = Math.min(bonusPoolAmount, rawDepartedFixed);
+  const activeDistributablePool = Math.max(0, bonusPoolAmount - totalDepartedFixedBonus);
+
+  const activeBasePool =
+    totalDepartedFixedBonus === 0
+      ? baseTeamBonusPool
+      : bonusPoolAmount > 0
+        ? Math.round((baseTeamBonusPool * activeDistributablePool) / bonusPoolAmount)
+        : 0;
+  const activeExcessPool =
+    totalDepartedFixedBonus === 0
+      ? excessTeamBonusPool
+      : Math.max(0, activeDistributablePool - activeBasePool);
+
+  const activeRows: BonusDistributionRow[] = defs.map((def) => {
+    const baseBonus = Math.round((activeBasePool * def.pct) / 100);
+    const excessBonus = Math.round((activeExcessPool * def.pct) / 100);
     const grossBonus = baseBonus + excessBonus;
 
     const schedulePenalty = Math.round((totalSchedulePenalty * def.schedPenPct) / 100);
@@ -790,8 +827,61 @@ export function calculateBonusDistribution(
       tncnAmount,
       netBonus,
       amount: netBonus,
+      isDeparted: false,
     };
   });
+
+  const departedRows: BonusDistributionRow[] = handovers.map((h) => {
+    const rawLocked =
+      h.decision === 'KEEP_BY_PROGRESS'
+        ? Math.max(0, Math.round(Number(h.lockedBonusAmount) || 0))
+        : 0;
+    const effectiveLocked =
+      rawLocked > 0 && rawDepartedFixed > bonusPoolAmount && rawDepartedFixed > 0
+        ? Math.round((rawLocked / rawDepartedFixed) * totalDepartedFixedBonus)
+        : rawLocked;
+    const outgoingUser = users.find((u) => u.id === h.outgoingUserId);
+    const tncnRate = outgoingUser?.personalTaxRate ?? 10;
+    const tncnAmount = Math.round((effectiveLocked * tncnRate) / 100);
+    const netBonus = Math.max(0, effectiveLocked - tncnAmount);
+    const effectiveSharePct =
+      bonusPoolAmount > 0 && effectiveLocked > 0
+        ? Math.round((effectiveLocked / bonusPoolAmount) * 1000) / 10
+        : 0;
+
+    return {
+      slotKey: `DEPARTED_${h.id}`,
+      roleId: h.outgoingUserRole,
+      roleLabel:
+        h.decision === 'KEEP_BY_PROGRESS'
+          ? `Đã rời dự án (Chốt tại ${h.projectProgressAtRemoval}% tiến độ)`
+          : 'Đã rời dự án (Chuyển thưởng về 0 ₫)',
+      userId: h.outgoingUserId,
+      userName: h.outgoingUserName,
+      sharePercentOfPool: effectiveSharePct,
+      baseBonus: effectiveLocked,
+      excessBonus: 0,
+      grossBonus: effectiveLocked,
+      schedulePenalty: 0,
+      budgetPenalty: 0,
+      settlementPenalty: 0,
+      preTaxBonus: effectiveLocked,
+      tncnRate,
+      tncnAmount,
+      netBonus,
+      amount: netBonus,
+      isDeparted: true,
+      handoverRecordId: h.id,
+      departedProgressPercent: h.projectProgressAtRemoval,
+      departedDecision: h.decision,
+      departedReason: h.reasonDetail || h.reasonCategory,
+      departedReplacementName: h.replacementUserName,
+      departedOriginalSharePercent: h.outgoingSharePercent,
+      departedLockedAmount: effectiveLocked,
+    };
+  });
+
+  const rows: BonusDistributionRow[] = [...activeRows, ...departedRows];
 
   return {
     effectiveContractValue,
@@ -809,6 +899,8 @@ export function calculateBonusDistribution(
     excessTeamBonusPool,
     companyExcessShare,
     bonusPoolAmount,
+    totalDepartedFixedBonus,
+    activeDistributablePool,
     isDirectPMMode,
     modeLabel: hasCustomBonusShares
       ? `${
@@ -846,9 +938,11 @@ export function getPersonalBonusForUser(
 ): PersonalBonusCashflow {
   const hasCustom = Boolean(project.customBonusShares && project.customBonusShares.length > 0);
   const matched = hasCustom
-    ? summary.rows.find((r) => r.userId === user.id)
-    : summary.rows.find((r) => r.userId === user.id) ??
-      summary.rows.find((r) => r.roleId === user.role);
+    ? summary.rows.find((r) => !r.isDeparted && r.userId === user.id) ??
+      summary.rows.find((r) => r.userId === user.id)
+    : summary.rows.find((r) => !r.isDeparted && r.userId === user.id) ??
+      summary.rows.find((r) => r.userId === user.id) ??
+      summary.rows.find((r) => !r.isDeparted && r.roleId === user.role);
 
   if (matched) {
     return {

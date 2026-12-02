@@ -17,6 +17,7 @@ import {
   AcceptanceRecord,
   ContractVariation,
   DailyProgressReport,
+  DepartedBonusDecision,
   ExpenseItem,
   MaterialItem,
   MaterialOrderStatus,
@@ -69,9 +70,14 @@ import {
   CreateWarrantyIncidentPayload,
   evaluateProjectWarranty,
 } from '../utils/warranty';
+import {
+  canRemoveAndHandoverMember,
+  MemberHandoverRemovalPayload,
+} from '../utils/memberHandover';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ContractorTablePanel } from './ContractorTablePanel';
+import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { scrollToAndHighlightDomId, TabAlertBanner } from './TabAlertBanner';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
@@ -244,6 +250,16 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     userId: string
   ) => { ok: boolean; summary?: string } | void;
+  onRemoveAndHandoverMember?: (
+    projectId: string,
+    payload: MemberHandoverRemovalPayload
+  ) => { ok: boolean; error?: string; summary?: string } | void;
+  onUpdateDepartedBonusDecision?: (
+    projectId: string,
+    handoverRecordId: string,
+    decision: DepartedBonusDecision,
+    note?: string
+  ) => { ok: boolean; error?: string; summary?: string } | void;
   initialTab?: DetailTab;
   onToggleAllowPmWarranty?: (projectId: string, allow: boolean) => void;
   onCreateWarrantyIncident?: (
@@ -327,6 +343,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateBonusShares,
   onAddTeamMember,
   onRemoveTeamMember,
+  onRemoveAndHandoverMember,
+  onUpdateDepartedBonusDecision,
   initialTab,
   onToggleAllowPmWarranty,
   onCreateWarrantyIncident,
@@ -338,6 +356,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showBonusShareModal, setShowBonusShareModal] = useState(false);
+  const [handoverTargetMember, setHandoverTargetMember] = useState<UserAccount | null>(null);
   const [selectedAddMemberId, setSelectedAddMemberId] = useState<string>('');
   const [rebalanceNotice, setRebalanceNotice] = useState<string>('');
   const [slotSelectMap, setSlotSelectMap] = useState<Record<string, string>>({});
@@ -350,6 +369,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       initialTab === 'warranty' ? false : shouldAutoShowBonusPopup(project, currentUser)
     );
     setRebalanceNotice('');
+    setHandoverTargetMember(null);
   }, [project.id, currentUser.id, initialTab]);
 
   useEffect(() => {
@@ -368,6 +388,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canManageTeam = canManageProjectTeam(currentUser, project);
   const canEditProjectInfo = canEditProjectInfoAndBudget(currentUser, project);
   const canEditBonusShares = canEditProjectBonusShares(currentUser, project);
+  const canHandoverMembers = canRemoveAndHandoverMember(currentUser, project);
   const allowDelete = Boolean(onDeleteProject && canDeleteProject(currentUser, project));
   const canEditContractors = canManageProjectContractors(currentUser, project);
   const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
@@ -1045,7 +1066,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     const showShare =
                       typeof sharePct === 'number' &&
                       (canSeeSensitive || member.id === currentUser.id);
-                    const canRemoveMember =
+                    const showHandoverRemoveBtn =
+                      canHandoverMembers &&
+                      tabStatus !== 'COMPLETED' &&
+                      Boolean(onRemoveAndHandoverMember);
+                    const canQuickRemoveFallback =
+                      !onRemoveAndHandoverMember &&
                       (canManageTeam || canEditBonusShares) &&
                       tabStatus !== 'COMPLETED' &&
                       Boolean(onRemoveTeamMember) &&
@@ -1078,7 +1104,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                               {sharePct}%
                             </span>
                           )}
-                          {canRemoveMember && (
+                          {showHandoverRemoveBtn && (
+                            <button
+                              type="button"
+                              title={`Loại bỏ / Bàn giao nhiệm vụ của ${member.name}`}
+                              aria-label={`Loại bỏ / Bàn giao ${member.name}`}
+                              data-testid={`open-handover-removal-${member.id}`}
+                              onClick={() => setHandoverTargetMember(member)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                            >
+                              <UserMinus className="w-3 h-3 shrink-0" />
+                              <span>Loại bỏ / Bàn giao</span>
+                            </button>
+                          )}
+                          {canQuickRemoveFallback && (
                             <button
                               type="button"
                               title={`Gỡ ${member.name} khỏi dự án`}
@@ -1101,6 +1140,88 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   })}
                 </div>
               </div>
+
+              {(project.memberHandovers?.length ?? 0) > 0 && (
+                <div
+                  data-testid="departed-members-section"
+                  className="pt-3 border-t border-slate-100 space-y-2"
+                >
+                  <p className="text-xs font-semibold text-slate-700">
+                    Nhân sự đã rời dự án / Bàn giao ({project.memberHandovers!.length})
+                  </p>
+                  <div className="space-y-2">
+                    {project.memberHandovers!.map((h) => {
+                      const nextDecision: DepartedBonusDecision =
+                        h.decision === 'KEEP_BY_PROGRESS' ? 'ZERO_OUT' : 'KEEP_BY_PROGRESS';
+                      return (
+                        <div
+                          key={h.id}
+                          data-testid={`departed-member-card-${h.id}`}
+                          className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 truncate">
+                                {h.outgoingUserName}{' '}
+                                <span className="font-normal text-slate-500">
+                                  → {h.replacementUserName}
+                                </span>
+                              </p>
+                              <p className="text-slate-500">
+                                {h.reasonDetail} · Mốc {h.projectProgressAtRemoval}% tiến độ
+                              </p>
+                            </div>
+                            {canSeeSensitive && (
+                              <span
+                                className={`font-mono-tabular font-bold shrink-0 ${
+                                  h.decision === 'KEEP_BY_PROGRESS'
+                                    ? 'text-amber-800'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {h.decision === 'KEEP_BY_PROGRESS'
+                                  ? formatVND(h.lockedBonusAmount)
+                                  : '0 ₫'}
+                              </span>
+                            )}
+                          </div>
+                          {h.handoverNote && (
+                            <p className="text-slate-600 italic">Ghi chú: {h.handoverNote}</p>
+                          )}
+                          {canHandoverMembers && onUpdateDepartedBonusDecision && (
+                            <div className="pt-1 flex items-center justify-between gap-2 border-t border-slate-200/70">
+                              <span className="text-slate-500">
+                                {h.decision === 'KEEP_BY_PROGRESS'
+                                  ? 'Phương án A · Giữ theo tiến độ'
+                                  : 'Phương án B · Không tính thưởng'}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`overview-toggle-departed-${h.id}`}
+                                onClick={() => {
+                                  const res = onUpdateDepartedBonusDecision(
+                                    project.id,
+                                    h.id,
+                                    nextDecision
+                                  );
+                                  if (res && res.summary) {
+                                    setRebalanceNotice(res.summary);
+                                  }
+                                }}
+                                className="font-semibold text-amber-800 hover:text-amber-950 underline cursor-pointer whitespace-nowrap"
+                              >
+                                {h.decision === 'KEEP_BY_PROGRESS'
+                                  ? 'Đổi về 0 ₫'
+                                  : `Giữ ${formatVND(h.proratedBonusAmount)}`}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1209,6 +1330,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           canEditBonusShares={canEditBonusShares}
           onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
           onOpenWarrantyTab={() => setActiveTab('warranty')}
+          canEditDepartedBonus={canHandoverMembers}
+          onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
+            const res = onUpdateDepartedBonusDecision?.(
+              pid,
+              handoverRecordId,
+              decision,
+              note
+            );
+            if (res && res.summary) {
+              setRebalanceNotice(res.summary);
+            }
+            return res;
+          }}
         />
       )}
 
@@ -1252,11 +1386,28 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <BonusShareEditorModal
           project={project}
           users={users}
-          estimatedBonusPool={bonusSummary.bonusPoolAmount}
+          estimatedBonusPool={bonusSummary.activeDistributablePool}
           onClose={() => setShowBonusShareModal(false)}
           onSave={(shares, reservePercent, reason) => {
             onUpdateBonusShares?.(project.id, shares, reservePercent, reason);
             setRebalanceNotice('');
+          }}
+        />
+      )}
+
+      {handoverTargetMember && canHandoverMembers && onRemoveAndHandoverMember && (
+        <MemberHandoverRemovalModal
+          project={project}
+          outgoingMember={handoverTargetMember}
+          users={users}
+          acceptanceRecords={acceptanceRecords}
+          onClose={() => setHandoverTargetMember(null)}
+          onConfirm={(payload) => {
+            const res = onRemoveAndHandoverMember(project.id, payload);
+            if (res && res.ok && res.summary) {
+              setRebalanceNotice(res.summary);
+            }
+            return res;
           }}
         />
       )}

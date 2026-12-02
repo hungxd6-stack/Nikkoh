@@ -17,6 +17,7 @@ import {
   AcceptanceRecord,
   AcceptanceStatus,
   AcceptanceType,
+  DepartedBonusDecision,
   Project,
   ProjectTabStatus,
   UserAccount,
@@ -145,6 +146,13 @@ interface ProjectHandoverTabProps {
   canEditBonusShares?: boolean;
   onOpenBonusShareEditor?: () => void;
   onOpenWarrantyTab?: () => void;
+  canEditDepartedBonus?: boolean;
+  onUpdateDepartedBonusDecision?: (
+    projectId: string,
+    handoverRecordId: string,
+    decision: DepartedBonusDecision,
+    note?: string
+  ) => { ok: boolean; error?: string; summary?: string } | void;
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -167,6 +175,8 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   canEditBonusShares = false,
   onOpenBonusShareEditor,
   onOpenWarrantyTab,
+  canEditDepartedBonus = false,
+  onUpdateDepartedBonusDecision,
 }) => {
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const bonusSummary = calculateBonusDistribution(project, users);
@@ -1246,6 +1256,12 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 <p className="text-base font-bold font-mono-tabular text-amber-900 mt-1">
                   {formatVND(bonusSummary.bonusPoolAmount)}
                 </p>
+                {bonusSummary.totalDepartedFixedBonus > 0 && (
+                  <p className="text-[11px] text-amber-900/90 mt-1 font-mono-tabular">
+                    Chốt đã rời: {formatVND(bonusSummary.totalDepartedFixedBonus)} · Chia đội hiện tại:{' '}
+                    {formatVND(bonusSummary.activeDistributablePool)}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1275,27 +1291,93 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   {bonusSummary.rows.map((r) => {
                     const totalPen =
                       r.schedulePenalty + r.budgetPenalty + r.settlementPenalty;
+                    const isDeparted = Boolean(r.isDeparted);
+                    const nextDecision: DepartedBonusDecision =
+                      r.departedDecision === 'KEEP_BY_PROGRESS'
+                        ? 'ZERO_OUT'
+                        : 'KEEP_BY_PROGRESS';
                     return (
-                      <tr key={r.slotKey} className="hover:bg-slate-50">
-                        <td className="py-3 px-4 font-semibold text-slate-900">{r.roleLabel}</td>
-                        <td className="py-3 px-4 text-slate-700">{r.userName}</td>
-                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold">
-                          {r.sharePercentOfPool}%
+                      <tr
+                        key={r.slotKey}
+                        data-testid={
+                          isDeparted && r.handoverRecordId
+                            ? `bonus-row-departed-${r.handoverRecordId}`
+                            : `bonus-row-${r.slotKey}`
+                        }
+                        className={
+                          isDeparted
+                            ? 'bg-slate-50/90 hover:bg-slate-100/70'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
+                        <td className="py-3 px-4 font-semibold text-slate-900">
+                          <div>{r.roleLabel}</div>
+                          {isDeparted && (
+                            <div className="text-[11px] font-normal text-slate-500 mt-0.5">
+                              {r.departedReason}
+                              {r.departedReplacementName
+                                ? ` · Bàn giao → ${r.departedReplacementName}`
+                                : ''}
+                            </div>
+                          )}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-800">
+                        <td className="py-3 px-4 text-slate-700">
+                          <div className="font-medium text-slate-900 whitespace-nowrap">
+                            {r.userName}
+                          </div>
+                          {isDeparted &&
+                            canEditDepartedBonus &&
+                            r.handoverRecordId &&
+                            onUpdateDepartedBonusDecision && (
+                              <button
+                                type="button"
+                                data-testid={`toggle-departed-bonus-${r.handoverRecordId}`}
+                                onClick={() =>
+                                  onUpdateDepartedBonusDecision(
+                                    project.id,
+                                    r.handoverRecordId!,
+                                    nextDecision
+                                  )
+                                }
+                                className="mt-1 block text-left text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline cursor-pointer whitespace-nowrap"
+                              >
+                                {r.departedDecision === 'KEEP_BY_PROGRESS'
+                                  ? 'Đổi → Phương án B (0 ₫)'
+                                  : `Đổi → Phương án A (Giữ ${r.departedProgressPercent ?? 0}%)`}
+                              </button>
+                            )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold whitespace-nowrap">
+                          {isDeparted ? (
+                            <span className="text-slate-600">
+                              {r.departedDecision === 'KEEP_BY_PROGRESS'
+                                ? `Cố định (${r.sharePercentOfPool}%)`
+                                : '0%'}
+                            </span>
+                          ) : (
+                            `${r.sharePercentOfPool}%`
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-800 whitespace-nowrap">
                           {formatVND(r.grossBonus)}
                         </td>
                         <td
-                          className={`py-3 px-4 text-right font-mono-tabular ${
+                          className={`py-3 px-4 text-right font-mono-tabular whitespace-nowrap ${
                             totalPen > 0 ? 'text-red-600 font-semibold' : 'text-slate-400'
                           }`}
                         >
                           {totalPen > 0 ? `- ${formatVND(totalPen)}` : '0 ₫'}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-600">
+                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
                           {r.tncnAmount > 0 ? `- ${formatVND(r.tncnAmount)}` : '0 ₫'}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono-tabular font-bold text-amber-800">
+                        <td
+                          className={`py-3 px-4 text-right font-mono-tabular font-bold whitespace-nowrap ${
+                            isDeparted && r.netBonus === 0
+                              ? 'text-slate-500'
+                              : 'text-amber-800'
+                          }`}
+                        >
                           {formatVND(r.netBonus)}
                         </td>
                       </tr>

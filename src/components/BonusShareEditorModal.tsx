@@ -47,6 +47,14 @@ const ACTION_BADGE_MAP: Record<
     label: 'Tự động · Thay thế nhân sự',
     className: 'bg-blue-100 text-blue-800',
   },
+  MEMBER_HANDOVER_REMOVED: {
+    label: 'Loại bỏ & Bàn giao',
+    className: 'bg-rose-100 text-rose-800',
+  },
+  DEPARTED_BONUS_UPDATED: {
+    label: 'Chốt thưởng bàn giao',
+    className: 'bg-amber-100 text-amber-900',
+  },
 };
 
 export const BonusShareEditorModal: React.FC<BonusShareEditorModalProps> = ({

@@ -157,6 +157,8 @@ export interface ScheduleTask {
   plannedProgress: number;
   actualProgress: number;
   assigneeRole: string;
+  assigneeUserId?: string;
+  assigneeUserName?: string;
 }
 
 export interface DailyProgressReport {
@@ -392,7 +394,9 @@ export type BonusShareHistoryAction =
   | 'MANUAL_ADJUST'
   | 'AUTO_MEMBER_ADDED'
   | 'AUTO_MEMBER_REMOVED'
-  | 'AUTO_MEMBER_REPLACED';
+  | 'AUTO_MEMBER_REPLACED'
+  | 'MEMBER_HANDOVER_REMOVED'
+  | 'DEPARTED_BONUS_UPDATED';
 
 export interface BonusShareHistoryItem {
   id: string;
@@ -405,6 +409,49 @@ export interface BonusShareHistoryItem {
   reason?: string;
   sharesSnapshot: ProjectBonusShareItem[];
   reservePercent: number;
+}
+
+export type MemberRemovalReason =
+  | 'Nhân sự nghỉ việc'
+  | 'Điều chuyển công tác'
+  | 'Không đáp ứng tiến độ/chất lượng'
+  | 'Lý do khác';
+
+export type DepartedBonusDecision = 'KEEP_BY_PROGRESS' | 'ZERO_OUT';
+
+export interface ProjectMemberHandoverRecord {
+  id: string;
+  removedAt: string;
+  removedById: string;
+  removedByName: string;
+  removedByRole: RoleId;
+  outgoingUserId: string;
+  outgoingUserName: string;
+  outgoingUserRole: RoleId;
+  replacementUserId: string;
+  replacementUserName: string;
+  replacementUserRole: RoleId;
+  reasonCategory: MemberRemovalReason;
+  reasonDetail: string;
+  handoverNote: string;
+  /** % tiến độ hoàn thành thực tế trung bình của dự án tại thời điểm bàn giao */
+  projectProgressAtRemoval: number;
+  /** % tỷ lệ chia thưởng của nhân sự trước khi rời dự án */
+  outgoingSharePercent: number;
+  /** Giá trị thưởng dự kiến (gross) của nhân sự tại thời điểm bàn giao */
+  expectedBonusAtRemoval: number;
+  /** Thưởng tạm tính theo tiến độ = expectedBonusAtRemoval * (projectProgressAtRemoval / 100) */
+  proratedBonusAmount: number;
+  /** Phương án chốt quyền lợi thưởng (A: KEEP_BY_PROGRESS | B: ZERO_OUT) */
+  decision: DepartedBonusDecision;
+  /** Giá trị thưởng chốt cố định (VNĐ) — bằng proratedBonusAmount nếu KEEP_BY_PROGRESS, 0 nếu ZERO_OUT */
+  lockedBonusAmount: number;
+  transferredTaskCount: number;
+  transferredWarrantyCount: number;
+  transferredAcceptanceCount: number;
+  lastDecisionUpdatedAt?: string;
+  lastDecisionUpdatedByName?: string;
+  lastDecisionNote?: string;
 }
 
 export interface Project {
@@ -476,6 +523,8 @@ export interface Project {
   customBonusShares?: ProjectBonusShareItem[];
   customBonusReservePercent?: number;
   bonusShareHistory?: BonusShareHistoryItem[];
+  /** Lịch sử loại bỏ / thay thế nhân sự & chốt quyền lợi thưởng bàn giao */
+  memberHandovers?: ProjectMemberHandoverRecord[];
 }
 
 export interface ProjectInfoBudgetUpdate {

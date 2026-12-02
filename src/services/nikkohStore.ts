@@ -19,6 +19,7 @@ import {
   ProjectBonusShareItem,
   ProjectBudgetMode,
   ProjectContractor,
+  ProjectMemberHandoverRecord,
   ProjectWorkflowStage,
   QuestRoleSlot,
   RequisitionStatus,
@@ -184,6 +185,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _allowPmManageWarranty?: boolean;
   _warrantyExpiryAlertSentAt?: string;
   _warrantyRecovery?: WarrantyRecoveryState;
+  _memberHandovers?: ProjectMemberHandoverRecord[];
 };
 
 interface DuAnRow {
@@ -285,6 +287,7 @@ function toDuAnRow(p: Project): DuAnRow {
         ? { _warrantyExpiryAlertSentAt: p.warrantyExpiryAlertSentAt }
         : {}),
       ...(p.warrantyRecovery ? { _warrantyRecovery: p.warrantyRecovery } : {}),
+      ...(p.memberHandovers ? { _memberHandovers: p.memberHandovers } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -315,6 +318,7 @@ function fromDuAnRow(
     _allowPmManageWarranty,
     _warrantyExpiryAlertSentAt,
     _warrantyRecovery,
+    _memberHandovers,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -374,6 +378,7 @@ function fromDuAnRow(
     allowPmManageWarranty: Boolean(_allowPmManageWarranty),
     warrantyExpiryAlertSentAt: _warrantyExpiryAlertSentAt,
     warrantyRecovery: _warrantyRecovery,
+    memberHandovers: Array.isArray(_memberHandovers) ? _memberHandovers : undefined,
     expenses,
     contractVariations,
   };
