@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   AcceptanceRecord,
+  ClientPaymentTerms,
   Project,
   ProjectBonusShareItem,
   ProjectContractor,
@@ -26,8 +27,13 @@ import {
 import {
   DEFAULT_WARRANTY_DURATION_MONTHS,
   DEFAULT_WARRANTY_RETENTION_PERCENT,
-  calculateWarrantyRetentionAmount,
 } from '../utils/warranty';
+import {
+  DEFAULT_ADVANCE_1_PERCENT,
+  DEFAULT_PAYMENT_2_PERCENT,
+  createEmptyClientPaymentTracking,
+  validateClientPaymentTerms,
+} from '../utils/clientPayments';
 import {
   BonusMemberInput,
   computeSuggestedBonusShares,
@@ -38,6 +44,7 @@ import {
 import { calculateStaffKpiSummary, StaffKpiSummary } from '../utils/kpi';
 import { syncContractorsToKt02Entries } from '../utils/kt02';
 import { BonusShareAllocationTable } from './BonusShareAllocationTable';
+import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
 import { ContractorTablePanel } from './ContractorTablePanel';
 import { StaffKpiHistoryModal } from './StaffKpiHistoryModal';
 
@@ -95,13 +102,18 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   const [expectedProfitMargin, setExpectedProfitMargin] = useState<number>(25);
   const [bonusPoolRate, setBonusPoolRate] = useState<number>(12);
 
-  // Contract Warranty Configuration
+  // Contract Warranty & Client Payment Terms Configuration
   const [warrantyDurationMonths, setWarrantyDurationMonths] = useState<number>(
     DEFAULT_WARRANTY_DURATION_MONTHS
   );
   const [warrantyRetentionPercent, setWarrantyRetentionPercent] = useState<number>(
     DEFAULT_WARRANTY_RETENTION_PERCENT
   );
+  const [clientPaymentTerms, setClientPaymentTerms] = useState<ClientPaymentTerms>({
+    advance1Percent: DEFAULT_ADVANCE_1_PERCENT,
+    payment2Percent: DEFAULT_PAYMENT_2_PERCENT,
+    warrantyMode: 'CASH_RETENTION',
+  });
 
   // Contractor Table (auto-calculates estimatedSubcontractorCost)
   const [contractors, setContractors] = useState<ProjectContractor[]>([]);
@@ -158,11 +170,6 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     const excessPool = Math.round(excessProfit * 0.3);
     return basePool + excessPool;
   }, [contractValue, expectedProfitAmount, bonusPoolRate]);
-
-  const estimatedWarrantyFund = useMemo(
-    () => calculateWarrantyRetentionAmount(contractValue, warrantyRetentionPercent),
-    [contractValue, warrantyRetentionPercent]
-  );
 
   const autoSmall = isAutoSmallProject(contractValue);
   const effectiveDirectPM = isSuperAdmin && (autoSmall || manualDirectPM);
@@ -401,6 +408,17 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       setError('Tỷ lệ giữ lại bảo hành phải nằm trong khoảng 0% - 50%.');
       return;
     }
+    const paymentTermsValidation = validateClientPaymentTerms(
+      clientPaymentTerms,
+      warrantyRetentionPercent
+    );
+    if (!paymentTermsValidation.isValid) {
+      setError(
+        paymentTermsValidation.error ||
+          'Tổng tỷ lệ thanh toán hợp đồng phải đúng 100%. Vui lòng kiểm tra lại.'
+      );
+      return;
+    }
     if (selectedBonusMembers.length > 0 && !bonusValidation.isValid) {
       setError(
         `Tổng tỷ lệ chia thưởng cá nhân phải đúng 100% (hiện tại ${bonusValidation.total}%). Vui lòng điều chỉnh hoặc bấm "Tính lại tỷ lệ gợi ý".`
@@ -453,6 +471,18 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       warrantyDurationMonths: Math.max(0, Math.round(warrantyDurationMonths)),
       warrantyRetentionPercent: Math.round(Math.min(50, Math.max(0, warrantyRetentionPercent)) * 10) / 10,
       allowPmManageWarranty: false,
+      clientPaymentTerms: {
+        advance1Percent: clientPaymentTerms.advance1Percent,
+        payment2Percent: clientPaymentTerms.payment2Percent,
+        warrantyMode: clientPaymentTerms.warrantyMode,
+        ...(clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
+          ? {
+              warrantyGuaranteeStartDate: clientPaymentTerms.warrantyGuaranteeStartDate || undefined,
+              warrantyGuaranteeEndDate: clientPaymentTerms.warrantyGuaranteeEndDate || undefined,
+            }
+          : {}),
+      },
+      clientPaymentTracking: createEmptyClientPaymentTracking(),
       kt02Entries: initialKt02,
       createdById: currentUser.id,
       createdByRole: currentUser.role,
@@ -785,77 +815,18 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   </div>
                 </div>
 
-                {/* Cấu hình Bảo hành theo Hợp đồng */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                      Thông số Bảo hành &amp; Giữ lại Tiền Bảo hành theo Hợp đồng
-                    </p>
-                    <span className="text-[11px] text-slate-500">
-                      Tự động kích hoạt khi Nghiệm thu bàn giao · Cảnh báo Kế toán trước hạn 15 ngày
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label htmlFor="prj-warranty-months" className="block text-xs font-semibold text-slate-700 mb-1">
-                        Thời hạn bảo hành (tháng)
-                      </label>
-                      <input
-                        id="prj-warranty-months"
-                        type="number"
-                        min={0}
-                        max={120}
-                        step={1}
-                        value={warrantyDurationMonths}
-                        onChange={(e) =>
-                          setWarrantyDurationMonths(
-                            Math.max(0, Math.round(Number(e.target.value) || 0))
-                          )
-                        }
-                        className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
-                      />
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        Mặc định 12 tháng (VD: 6, 12, 24 tháng)
-                      </p>
-                    </div>
-
-                    <div>
-                      <label htmlFor="prj-warranty-percent" className="block text-xs font-semibold text-slate-700 mb-1">
-                        Tỷ lệ giữ lại bảo hành (%)
-                      </label>
-                      <input
-                        id="prj-warranty-percent"
-                        type="number"
-                        min={0}
-                        max={50}
-                        step={0.1}
-                        value={warrantyRetentionPercent}
-                        onChange={(e) =>
-                          setWarrantyRetentionPercent(Number(e.target.value) || 0)
-                        }
-                        className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
-                      />
-                      <p className="text-[11px] text-slate-500 mt-1">
-                        Mặc định 5% giá trị HĐ (nhập thập phân 0.1%)
-                      </p>
-                    </div>
-
-                    <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-center">
-                      <span className="text-[11px] font-medium text-slate-500">
-                        Giá trị Quỹ Bảo hành dự kiến (VNĐ)
-                      </span>
-                      <span
-                        data-testid="create-warranty-fund-preview"
-                        className="text-base font-extrabold font-mono-tabular text-slate-900 mt-0.5"
-                      >
-                        {formatVND(estimatedWarrantyFund)}
-                      </span>
-                      <span className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                        = {warrantyRetentionPercent}% × {formatVND(contractValue)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                {/* Điều khoản Tạm ứng, Thanh toán Hợp đồng & Bảo hành */}
+                <ContractPaymentTermsFields
+                  idPrefix="create"
+                  contractValue={contractValue}
+                  terms={clientPaymentTerms}
+                  warrantyDurationMonths={warrantyDurationMonths}
+                  warrantyRetentionPercent={warrantyRetentionPercent}
+                  referenceHandoverDate={endDate}
+                  onChangeTerms={setClientPaymentTerms}
+                  onChangeWarrantyDurationMonths={setWarrantyDurationMonths}
+                  onChangeWarrantyRetentionPercent={setWarrantyRetentionPercent}
+                />
               </section>
 
               {/* 3. Bảng Gán Nhà thầu Dự kiến */}

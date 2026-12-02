@@ -11,6 +11,7 @@ import {
 } from './calculations';
 import { formatVND } from './formatters';
 import { isQuestSlot24hExpired } from './permissions';
+import { calculateClientPaymentSchedule } from './clientPayments';
 import { evaluateProjectWarranty } from './warranty';
 
 export type WorkspaceTabKey =
@@ -165,6 +166,20 @@ export function evaluateExpensesTabAlerts(project: Project): TabAlertItem[] {
     });
   }
 
+  const cpSchedule = calculateClientPaymentSchedule(project);
+  if (cpSchedule.isBankGuarantee && cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert) {
+    alerts.push({
+      id: `exp-bank-guarantee-${project.id}`,
+      severity: cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED' ? 'danger' : 'warning',
+      title:
+        cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
+          ? 'Đã hết thời hạn Bảo lãnh bảo hành — Cần giải tỏa chứng thư ngân hàng'
+          : `Sắp hết hạn Bảo lãnh bảo hành (còn ${Math.max(0, cpSchedule.warrantyRow.guaranteeDaysRemaining ?? 0)} ngày)`,
+      detail: cpSchedule.warrantyRow.guaranteeAlertMessage,
+      targetDomId: 'alert-target-client-payments',
+    });
+  }
+
   return alerts;
 }
 
@@ -174,8 +189,20 @@ export function evaluateWarrantyTabAlerts(
 ): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
   const warrantyEval = evaluateProjectWarranty(project, todayStr);
+  const cpSchedule = calculateClientPaymentSchedule(project, todayStr);
 
-  if (warrantyEval.shouldShowExpiryAlert) {
+  if (cpSchedule.isBankGuarantee && cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert) {
+    alerts.push({
+      id: `war-bank-guarantee-${project.id}`,
+      severity: cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED' ? 'danger' : 'warning',
+      title:
+        cpSchedule.warrantyRow.guaranteeStatus === 'EXPIRED'
+          ? 'Đã hết thời hạn Bảo lãnh bảo hành ngân hàng'
+          : 'Cảnh báo sắp hết hạn Bảo lãnh bảo hành (≤ 15 ngày)',
+      detail: cpSchedule.warrantyRow.guaranteeAlertMessage,
+      targetDomId: 'alert-target-warranty-guarantee',
+    });
+  } else if (warrantyEval.shouldShowExpiryAlert) {
     alerts.push({
       id: `war-expiry-${project.id}`,
       severity: 'danger',

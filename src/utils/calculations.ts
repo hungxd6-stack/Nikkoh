@@ -121,6 +121,37 @@ export function applyProjectInfoBudgetUpdate(
       ? Math.round(Math.min(50, Math.max(0, updates.warrantyRetentionPercent)) * 10) / 10
       : project.warrantyRetentionPercent ?? 5;
 
+  const nextClientPaymentTerms = updates.clientPaymentTerms
+    ? {
+        advance1Percent: Math.round(Math.min(100, Math.max(0, updates.clientPaymentTerms.advance1Percent)) * 10) / 10,
+        payment2Percent: Math.round(Math.min(100, Math.max(0, updates.clientPaymentTerms.payment2Percent)) * 10) / 10,
+        warrantyMode: updates.clientPaymentTerms.warrantyMode,
+        warrantyGuaranteeStartDate:
+          updates.clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
+            ? updates.clientPaymentTerms.warrantyGuaranteeStartDate?.trim() || undefined
+            : undefined,
+        warrantyGuaranteeEndDate:
+          updates.clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
+            ? updates.clientPaymentTerms.warrantyGuaranteeEndDate?.trim() || undefined
+            : undefined,
+      }
+    : project.clientPaymentTerms;
+
+  const guaranteeDateChanged =
+    Boolean(updates.clientPaymentTerms) &&
+    (project.clientPaymentTerms?.warrantyMode !== nextClientPaymentTerms?.warrantyMode ||
+      project.clientPaymentTerms?.warrantyGuaranteeEndDate !==
+        nextClientPaymentTerms?.warrantyGuaranteeEndDate);
+
+  const nextClientPaymentTracking =
+    guaranteeDateChanged && project.clientPaymentTracking
+      ? {
+          ...project.clientPaymentTracking,
+          warrantyGuaranteePreExpiryAlertSentAt: undefined,
+          warrantyGuaranteeExpiryAlertSentAt: undefined,
+        }
+      : project.clientPaymentTracking;
+
   return {
     ...project,
     name: updates.name.trim(),
@@ -140,6 +171,8 @@ export function applyProjectInfoBudgetUpdate(
     contractors,
     warrantyDurationMonths,
     warrantyRetentionPercent,
+    clientPaymentTerms: nextClientPaymentTerms,
+    clientPaymentTracking: nextClientPaymentTracking,
     isAutoSmallProject: isAutoSmallProject(contractValue),
   };
 }

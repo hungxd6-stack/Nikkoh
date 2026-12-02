@@ -22,6 +22,7 @@ export type ProjectWarrantyLifecycleStatus =
 export interface ProjectWarrantyEvaluation {
   durationMonths: number;
   retentionPercent: number;
+  isBankGuarantee: boolean;
   effectiveContractValue: number;
   retentionAmount: number;
   isActivated: boolean;
@@ -138,7 +139,9 @@ export function evaluateProjectWarranty(
   todayStr: string = new Date().toISOString().slice(0, 10)
 ): ProjectWarrantyEvaluation {
   const durationMonths = normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
-  const retentionPercent = normalizeWarrantyRetentionPercent(project.warrantyRetentionPercent);
+  const rawRetentionPercent = normalizeWarrantyRetentionPercent(project.warrantyRetentionPercent);
+  const isBankGuarantee = project.clientPaymentTerms?.warrantyMode === 'BANK_GUARANTEE';
+  const retentionPercent = isBankGuarantee ? 0 : rawRetentionPercent;
   const effectiveContractValue = getEffectiveContractValue(project);
   const retentionAmount = calculateWarrantyRetentionAmount(
     effectiveContractValue,
@@ -153,7 +156,9 @@ export function evaluateProjectWarranty(
     (sum, inc) => sum + Math.max(0, Math.round(Number(inc.repairCost) || 0)),
     0
   );
-  const netRecoverableAmount = Math.max(0, retentionAmount - totalRepairCost);
+  const netRecoverableAmount = isBankGuarantee
+    ? 0
+    : Math.max(0, retentionAmount - totalRepairCost);
 
   const hasHandover = Boolean(
     project.handoverAccepted || project.stage === 'COMPLETED' || project.completedDate
@@ -162,7 +167,7 @@ export function evaluateProjectWarranty(
   const endDate = startDate ? addMonthsToDateStr(startDate, durationMonths) : undefined;
   const daysRemaining = endDate ? diffDateDays(todayStr, endDate) : null;
 
-  const recovered = Boolean(project.warrantyRecovery?.recovered);
+  const recovered = !isBankGuarantee && Boolean(project.warrantyRecovery?.recovered);
 
   let status: ProjectWarrantyLifecycleStatus = 'NOT_STARTED';
   let statusLabel = 'Chưa kích hoạt (Chưa bàn giao)';
@@ -179,11 +184,14 @@ export function evaluateProjectWarranty(
       statusLabel = `Sắp hết hạn ≤ ${WARRANTY_EXPIRY_ALERT_DAYS} ngày`;
     } else {
       status = 'ACTIVE';
-      statusLabel = 'Đang bảo hành';
+      statusLabel = isBankGuarantee
+        ? 'Bảo lãnh bảo hành ngân hàng'
+        : 'Đang bảo hành';
     }
   }
 
   const shouldShowExpiryAlert =
+    !isBankGuarantee &&
     hasHandover &&
     !recovered &&
     daysRemaining !== null &&
@@ -194,14 +202,16 @@ export function evaluateProjectWarranty(
 
   const formattedEndDate = endDate ? formatDateVN(endDate) : '—';
   const amountLabel = formatVND(netRecoverableAmount);
-  const expiryAlertMessage =
-    daysRemaining !== null && daysRemaining < 0
-      ? `Cảnh báo: Dự án ${project.name} đã kết thúc thời hạn bảo hành ${Math.abs(daysRemaining)} ngày (Ngày ${formattedEndDate}). Đề nghị Kế toán lập hồ sơ nghiệm thu hết hạn bảo hành và thu hồi số tiền bảo hành ${amountLabel} từ Chủ đầu tư.`
-      : `Cảnh báo: Dự án ${project.name} còn ${Math.max(0, daysRemaining ?? 0)} ngày nữa kết thúc thời hạn bảo hành (Ngày ${formattedEndDate}). Đề nghị Kế toán lập hồ sơ nghiệm thu hết hạn bảo hành và thu hồi số tiền bảo hành ${amountLabel} từ Chủ đầu tư.`;
+  const expiryAlertMessage = isBankGuarantee
+    ? ''
+    : daysRemaining !== null && daysRemaining < 0
+    ? `Cảnh báo: Dự án ${project.name} đã kết thúc thời hạn bảo hành ${Math.abs(daysRemaining)} ngày (Ngày ${formattedEndDate}). Đề nghị Kế toán lập hồ sơ nghiệm thu hết hạn bảo hành và thu hồi số tiền bảo hành ${amountLabel} từ Chủ đầu tư.`
+    : `Cảnh báo: Dự án ${project.name} còn ${Math.max(0, daysRemaining ?? 0)} ngày nữa kết thúc thời hạn bảo hành (Ngày ${formattedEndDate}). Đề nghị Kế toán lập hồ sơ nghiệm thu hết hạn bảo hành và thu hồi số tiền bảo hành ${amountLabel} từ Chủ đầu tư.`;
 
   return {
     durationMonths,
     retentionPercent,
+    isBankGuarantee,
     effectiveContractValue,
     retentionAmount,
     isActivated: hasHandover,

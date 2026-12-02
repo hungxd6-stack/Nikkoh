@@ -454,6 +454,57 @@ export interface ProjectMemberHandoverRecord {
   lastDecisionNote?: string;
 }
 
+export type WarrantyGuaranteeMode = 'CASH_RETENTION' | 'BANK_GUARANTEE';
+
+export type ClientPaymentStageKey = 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT';
+
+export interface ClientPaymentTerms {
+  /** Tỷ lệ Tạm ứng lần 1 (% giá trị hợp đồng, bước 0.1) */
+  advance1Percent: number;
+  /** Tỷ lệ Thanh toán lần 2 (% giá trị hợp đồng, bước 0.1) */
+  payment2Percent: number;
+  /** Hình thức bảo hành cuối kỳ: Giữ lại tiền mặt (CASH_RETENTION) hoặc Bảo lãnh ngân hàng (BANK_GUARANTEE) */
+  warrantyMode: WarrantyGuaranteeMode;
+  /** Ngày bắt đầu hiệu lực Bảo lãnh bảo hành (YYYY-MM-DD) — dùng khi warrantyMode === 'BANK_GUARANTEE' */
+  warrantyGuaranteeStartDate?: string;
+  /** Ngày kết thúc hiệu lực Bảo lãnh bảo hành (YYYY-MM-DD) — dùng khi warrantyMode === 'BANK_GUARANTEE' */
+  warrantyGuaranteeEndDate?: string;
+}
+
+export interface ClientPaymentStageRecord {
+  stage: ClientPaymentStageKey;
+  received: boolean;
+  actualAmount: number;
+  receivedDate?: string;
+  voucherNumber?: string;
+  confirmedById?: string;
+  confirmedByName?: string;
+  confirmedAt?: string;
+}
+
+export interface ClientPaymentRevocationLog {
+  id: string;
+  stage: ClientPaymentStageKey;
+  stageLabel: string;
+  previousAmount: number;
+  previousReceivedDate?: string;
+  previousVoucherNumber?: string;
+  reason: string;
+  revokedById: string;
+  revokedByName: string;
+  revokedByRole: RoleId;
+  revokedAt: string;
+}
+
+export interface ClientPaymentTracking {
+  stages: Record<ClientPaymentStageKey, ClientPaymentStageRecord>;
+  revocationHistory: ClientPaymentRevocationLog[];
+  /** Thời điểm hệ thống đã bắn cảnh báo sắp hết hạn Bảo lãnh bảo hành (15 ngày trước hạn) */
+  warrantyGuaranteePreExpiryAlertSentAt?: string;
+  /** Thời điểm hệ thống đã bắn cảnh báo hết hạn Bảo lãnh bảo hành (khi đến/quá ngày hết hạn) */
+  warrantyGuaranteeExpiryAlertSentAt?: string;
+}
+
 export interface Project {
   id: string;
   code: string;
@@ -517,6 +568,10 @@ export interface Project {
   warrantyExpiryAlertSentAt?: string;
   /** Trạng thái Kế toán xác nhận nghiệm thu hết hạn & thu hồi tiền bảo hành */
   warrantyRecovery?: WarrantyRecoveryState;
+  /** Điều khoản Tạm ứng & Thanh toán Hợp đồng với Chủ đầu tư */
+  clientPaymentTerms?: ClientPaymentTerms;
+  /** Theo dõi trạng thái thu tiền CĐT, xác nhận sao kê & lịch sử thu hồi */
+  clientPaymentTracking?: ClientPaymentTracking;
   handoverAccepted: boolean;
   penaltyAdjustment?: PenaltyAdjustmentState;
   payment70Workflow?: Payment70WorkflowState;
@@ -545,6 +600,7 @@ export interface ProjectInfoBudgetUpdate {
   contractors?: ProjectContractor[];
   warrantyDurationMonths?: number;
   warrantyRetentionPercent?: number;
+  clientPaymentTerms?: ClientPaymentTerms;
 }
 
 export interface AppNotification {

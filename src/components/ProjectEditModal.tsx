@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertCircle, Lock, Save, X } from 'lucide-react';
 import {
+  ClientPaymentTerms,
   Project,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
@@ -13,8 +14,12 @@ import { formatVND } from '../utils/formatters';
 import {
   DEFAULT_WARRANTY_DURATION_MONTHS,
   DEFAULT_WARRANTY_RETENTION_PERCENT,
-  calculateWarrantyRetentionAmount,
 } from '../utils/warranty';
+import {
+  normalizeClientPaymentTerms,
+  validateClientPaymentTerms,
+} from '../utils/clientPayments';
+import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
 import { ContractorTablePanel } from './ContractorTablePanel';
 
 interface ProjectEditModalProps {
@@ -23,7 +28,7 @@ interface ProjectEditModalProps {
   onSave: (
     projectId: string,
     updates: ProjectInfoBudgetUpdate
-  ) => { ok: boolean; error?: string } | void;
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
@@ -66,6 +71,9 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   const [warrantyRetentionPercent, setWarrantyRetentionPercent] = useState<string>(
     String(project.warrantyRetentionPercent ?? DEFAULT_WARRANTY_RETENTION_PERCENT)
   );
+  const [clientPaymentTerms, setClientPaymentTerms] = useState<ClientPaymentTerms>(() =>
+    normalizeClientPaymentTerms(project)
+  );
   const [suppliersRaw, setSuppliersRaw] = useState<string>(
     project.suppliers.join(', ')
   );
@@ -73,6 +81,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
     project.contractors ?? []
   );
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const parseMoney = (raw: string): number => {
     const n = Number(raw);
@@ -109,12 +118,8 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   const parsedWarrantyPercent = Math.round(
     Math.min(50, Math.max(0, Number(warrantyRetentionPercent) || 0)) * 10
   ) / 10;
-  const previewWarrantyFund = calculateWarrantyRetentionAmount(
-    parsedContract,
-    parsedWarrantyPercent
-  );
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
@@ -173,6 +178,18 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       return;
     }
 
+    const paymentTermsValidation = validateClientPaymentTerms(
+      clientPaymentTerms,
+      warPctVal
+    );
+    if (!paymentTermsValidation.isValid) {
+      setError(
+        paymentTermsValidation.error ||
+          'Tổng tỷ lệ thanh toán hợp đồng phải đúng 100%. Vui lòng kiểm tra lại.'
+      );
+      return;
+    }
+
     const cleanedContractors = contractors
       .filter((c) => c.name.trim())
       .map((c) => ({
@@ -188,31 +205,47 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const res = onSave(project.id, {
-      name: name.trim(),
-      client: client.trim(),
-      location: location.trim(),
-      startDate,
-      endDate,
-      contractValue: parsedContract,
-      estimatedSubcontractorCost: parsedSub,
-      estimatedMaterialCost: isProfitTargetMode ? 0 : parsedMat,
-      managementCost: isProfitTargetMode ? 0 : parsedMgmt,
-      diplomaticCost: isProfitTargetMode ? 0 : parsedDip,
-      expectedProfitMargin: Math.round(marginVal * 100) / 100,
-      bonusPoolRate: Math.round(bonusVal * 100) / 100,
-      suppliers,
-      budgetMode: project.budgetMode,
-      contractors: cleanedContractors,
-      warrantyDurationMonths: Math.round(warMonthsVal),
-      warrantyRetentionPercent: Math.round(warPctVal * 10) / 10,
-    });
+    setSaving(true);
+    try {
+      const res = await onSave(project.id, {
+        name: name.trim(),
+        client: client.trim(),
+        location: location.trim(),
+        startDate,
+        endDate,
+        contractValue: parsedContract,
+        estimatedSubcontractorCost: parsedSub,
+        estimatedMaterialCost: isProfitTargetMode ? 0 : parsedMat,
+        managementCost: isProfitTargetMode ? 0 : parsedMgmt,
+        diplomaticCost: isProfitTargetMode ? 0 : parsedDip,
+        expectedProfitMargin: Math.round(marginVal * 100) / 100,
+        bonusPoolRate: Math.round(bonusVal * 100) / 100,
+        suppliers,
+        budgetMode: project.budgetMode,
+        contractors: cleanedContractors,
+        warrantyDurationMonths: Math.round(warMonthsVal),
+        warrantyRetentionPercent: Math.round(warPctVal * 10) / 10,
+        clientPaymentTerms: {
+          advance1Percent: clientPaymentTerms.advance1Percent,
+          payment2Percent: clientPaymentTerms.payment2Percent,
+          warrantyMode: clientPaymentTerms.warrantyMode,
+          ...(clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
+            ? {
+                warrantyGuaranteeStartDate: clientPaymentTerms.warrantyGuaranteeStartDate || undefined,
+                warrantyGuaranteeEndDate: clientPaymentTerms.warrantyGuaranteeEndDate || undefined,
+              }
+            : {}),
+        },
+      });
 
-    if (res && res.ok === false) {
-      setError(res.error || 'Không thể lưu thay đổi dự án.');
-      return;
+      if (res && res.ok === false) {
+        setError(res.error || 'Không thể lưu thay đổi dự án.');
+        return;
+      }
+      onClose();
+    } finally {
+      setSaving(false);
     }
-    onClose();
   };
 
   return (
@@ -449,71 +482,18 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
               </div>
             </div>
 
-            {/* Section 2b: Thông số Bảo hành hợp đồng */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                  Thông số Bảo hành &amp; Giữ lại Tiền Bảo hành
-                </h3>
-                <span className="text-[11px] text-slate-500">
-                  Mốc bảo hành tự động tính từ Ngày nghiệm thu bàn giao
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label htmlFor="edit-prj-warranty-months" className="block font-semibold text-slate-700 mb-1">
-                    Thời hạn bảo hành (tháng)
-                  </label>
-                  <input
-                    id="edit-prj-warranty-months"
-                    type="number"
-                    min={0}
-                    max={120}
-                    step={1}
-                    value={warrantyDurationMonths}
-                    onChange={(e) => setWarrantyDurationMonths(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:outline-none focus:border-slate-900"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    {parsedWarrantyMonths} tháng sau bàn giao
-                  </p>
-                </div>
-
-                <div>
-                  <label htmlFor="edit-prj-warranty-percent" className="block font-semibold text-slate-700 mb-1">
-                    Tỷ lệ giữ lại bảo hành (%)
-                  </label>
-                  <input
-                    id="edit-prj-warranty-percent"
-                    type="number"
-                    min={0}
-                    max={50}
-                    step={0.1}
-                    value={warrantyRetentionPercent}
-                    onChange={(e) => setWarrantyRetentionPercent(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular focus:outline-none focus:border-slate-900"
-                  />
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Nhập số thập phân theo bước 0,1% (VD: 5%, 7.5%, 10%)
-                  </p>
-                </div>
-
-                <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-center">
-                  <p className="text-[11px] text-slate-500 font-medium">
-                    Giá trị Quỹ Bảo hành (VNĐ)
-                  </p>
-                  <p
-                    data-testid="edit-warranty-fund-preview"
-                    className="text-base font-bold text-slate-900 font-mono-tabular mt-0.5"
-                  >
-                    {formatVND(previewWarrantyFund)}
-                  </p>
-                  <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                    {parsedWarrantyPercent}% giá trị hợp đồng
-                  </p>
-                </div>
-              </div>
-            </div>
+            {/* Section 2b: Điều khoản Tạm ứng, Thanh toán Hợp đồng & Bảo hành */}
+            <ContractPaymentTermsFields
+              idPrefix="edit"
+              contractValue={parsedContract}
+              terms={clientPaymentTerms}
+              warrantyDurationMonths={parsedWarrantyMonths}
+              warrantyRetentionPercent={parsedWarrantyPercent}
+              referenceHandoverDate={project.completedDate || endDate}
+              onChangeTerms={setClientPaymentTerms}
+              onChangeWarrantyDurationMonths={(months) => setWarrantyDurationMonths(String(months))}
+              onChangeWarrantyRetentionPercent={(pct) => setWarrantyRetentionPercent(String(pct))}
+            />
 
             {/* Section 3: Tỷ lệ */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -586,10 +566,11 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               <Save className="w-3.5 h-3.5 text-amber-400" />
-              <span>Lưu thay đổi</span>
+              <span>{saving ? 'Đang lưu...' : 'Lưu thay đổi'}</span>
             </button>
           </div>
         </form>

@@ -5,6 +5,8 @@ import {
   AcceptanceType,
   AppNotification,
   BonusShareHistoryItem,
+  ClientPaymentTerms,
+  ClientPaymentTracking,
   ContractVariation,
   DailyProgressReport,
   ExpenseApprovalStatus,
@@ -186,6 +188,8 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _warrantyExpiryAlertSentAt?: string;
   _warrantyRecovery?: WarrantyRecoveryState;
   _memberHandovers?: ProjectMemberHandoverRecord[];
+  _clientPaymentTerms?: ClientPaymentTerms;
+  _clientPaymentTracking?: ClientPaymentTracking;
 };
 
 interface DuAnRow {
@@ -288,6 +292,8 @@ function toDuAnRow(p: Project): DuAnRow {
         : {}),
       ...(p.warrantyRecovery ? { _warrantyRecovery: p.warrantyRecovery } : {}),
       ...(p.memberHandovers ? { _memberHandovers: p.memberHandovers } : {}),
+      ...(p.clientPaymentTerms ? { _clientPaymentTerms: p.clientPaymentTerms } : {}),
+      ...(p.clientPaymentTracking ? { _clientPaymentTracking: p.clientPaymentTracking } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -319,6 +325,8 @@ function fromDuAnRow(
     _warrantyExpiryAlertSentAt,
     _warrantyRecovery,
     _memberHandovers,
+    _clientPaymentTerms,
+    _clientPaymentTracking,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -379,6 +387,8 @@ function fromDuAnRow(
     warrantyExpiryAlertSentAt: _warrantyExpiryAlertSentAt,
     warrantyRecovery: _warrantyRecovery,
     memberHandovers: Array.isArray(_memberHandovers) ? _memberHandovers : undefined,
+    clientPaymentTerms: _clientPaymentTerms,
+    clientPaymentTracking: _clientPaymentTracking,
     expenses,
     contractVariations,
   };

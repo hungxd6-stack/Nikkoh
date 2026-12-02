@@ -33,6 +33,7 @@ import {
   getProjectTabStatus,
 } from '../utils/permissions';
 import { evaluateProjectWarranty, ConfirmWarrantyRecoveryPayload } from '../utils/warranty';
+import { calculateClientPaymentSchedule, formatIsoDateVn } from '../utils/clientPayments';
 import { Payment70AlertCard } from './Payment70AlertCard';
 import { WarrantyExpiryAlertBanner } from './WarrantyExpiryAlertBanner';
 
@@ -41,6 +42,7 @@ interface OverviewDashboardProps {
   users: UserAccount[];
   projects: Project[];
   onOpenProject: (projectId: string) => void;
+  onOpenProjectExpenses?: (projectId: string) => void;
   onOpenProjectWarranty?: (projectId: string) => void;
   onNavigateTab: (menu: 'projects' | 'accounts' | 'quest') => void;
   onAccountantConfirmPayment70?: (
@@ -62,6 +64,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   users,
   projects,
   onOpenProject,
+  onOpenProjectExpenses,
   onOpenProjectWarranty,
   onNavigateTab,
   onAccountantConfirmPayment70,
@@ -90,6 +93,9 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const expiringWarrantyProjects = visibleProjects.filter(
     (p) => evaluateProjectWarranty(p).shouldShowExpiryAlert
+  );
+  const expiringBankGuaranteeProjects = visibleProjects.filter(
+    (p) => calculateClientPaymentSchedule(p).warrantyRow.shouldShowGuaranteeExpiryAlert
   );
 
   const chartData = visibleProjects
@@ -269,6 +275,69 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
                 />
               ))}
+            </div>
+          </div>
+        )}
+
+      {/* Bank Guarantee Expiring / Expired Alerts for Accountant & Super Admin */}
+      {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        expiringBankGuaranteeProjects.length > 0 && (
+          <div
+            data-testid="dashboard-bank-guarantee-expiry-section"
+            className="bg-white border border-amber-200 rounded-xl p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Cảnh báo Chứng thư Bảo lãnh Bảo hành Ngân hàng ({expiringBankGuaranteeProjects.length})
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500">
+                Theo dõi thời hạn giải tỏa chứng thư bảo lãnh bảo hành với ngân hàng
+              </span>
+            </div>
+            <div className="space-y-2.5">
+              {expiringBankGuaranteeProjects.map((p) => {
+                const sched = calculateClientPaymentSchedule(p);
+                const isExpired = sched.warrantyRow.guaranteeStatus === 'EXPIRED';
+                return (
+                  <div
+                    key={p.id}
+                    className={`rounded-lg border p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                      isExpired
+                        ? 'border-rose-200 bg-rose-50/70 text-rose-950'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-950'
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono-tabular font-bold text-slate-900">{p.code}</span>
+                        <span>·</span>
+                        <span className="font-semibold">
+                          {isExpired
+                            ? 'Đã hết hạn Bảo lãnh'
+                            : `Còn ${Math.max(0, sched.warrantyRow.guaranteeDaysRemaining ?? 0)} ngày`}
+                        </span>
+                        <span>·</span>
+                        <span className="font-mono-tabular">
+                          Hết hạn: {formatIsoDateVn(sched.warrantyRow.guaranteeEndDate)}
+                        </span>
+                      </div>
+                      <p className="leading-relaxed">{sched.warrantyRow.guaranteeAlertMessage}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenProjectExpenses ? onOpenProjectExpenses(p.id) : onOpenProject(p.id)
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Mở theo dõi CĐT
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

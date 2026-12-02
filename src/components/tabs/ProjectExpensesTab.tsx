@@ -52,7 +52,13 @@ import {
   ConfirmWarrantyRecoveryPayload,
   evaluateProjectWarranty,
 } from '../../utils/warranty';
+import {
+  ConfirmClientPaymentStagePayload,
+  RevokeClientPaymentStagePayload,
+  UpdateClientPaymentTermsPayload,
+} from '../../utils/clientPayments';
 import { formatDateVN, formatVND } from '../../utils/formatters';
+import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
 import { ContractorTablePanel } from '../ContractorTablePanel';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
@@ -137,6 +143,18 @@ interface ProjectExpensesTabProps {
     projectId: string,
     payload: ConfirmWarrantyRecoveryPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onUpdateClientPaymentTerms?: (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onConfirmClientPaymentStage?: (
+    projectId: string,
+    payload: ConfirmClientPaymentStagePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onRevokeClientPaymentStage?: (
+    projectId: string,
+    payload: RevokeClientPaymentStagePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onJumpToWarrantyTab?: () => void;
 }
 
@@ -161,6 +179,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onKt02SettleEntry,
   onKt02LeaderApprove,
   onConfirmWarrantyRecovery,
+  onUpdateClientPaymentTerms,
+  onConfirmClientPaymentStage,
+  onRevokeClientPaymentStage,
   onJumpToWarrantyTab,
 }) => {
   const isAccountant = canAccountantEditKt02(currentUser);
@@ -595,6 +616,16 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         currentUser={currentUser}
         domId="alert-target-warranty-expiry-kt02"
         onOpenWarrantyTab={onJumpToWarrantyTab ? () => onJumpToWarrantyTab() : undefined}
+        onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+      />
+
+      {/* 1c. Bảng Thanh toán, Tạm ứng từ Chủ đầu tư (CĐT) — đối chiếu trực tiếp dòng tiền Thu vs Chi */}
+      <ClientPaymentTrackingPanel
+        project={project}
+        currentUser={currentUser}
+        onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+        onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+        onRevokeClientPaymentStage={onRevokeClientPaymentStage}
         onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
       />
 

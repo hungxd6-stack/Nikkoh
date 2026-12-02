@@ -1,0 +1,689 @@
+import {
+  ClientPaymentRevocationLog,
+  ClientPaymentStageKey,
+  ClientPaymentStageRecord,
+  ClientPaymentTerms,
+  ClientPaymentTracking,
+  Project,
+  UserAccount,
+  WarrantyGuaranteeMode,
+} from '../types/nikkoh';
+import {
+  calculateExpenseAfterTax,
+  getEffectiveContractValue,
+  isExpenseApproved,
+} from './calculations';
+import { computeKt02ProjectTotals } from './kt02';
+import {
+  addMonthsToDateStr,
+  evaluateProjectWarranty,
+  normalizeWarrantyDurationMonths,
+  normalizeWarrantyRetentionPercent,
+} from './warranty';
+
+export const DEFAULT_ADVANCE_1_PERCENT = 30;
+export const DEFAULT_PAYMENT_2_PERCENT = 40;
+export const GUARANTEE_EXPIRY_WARNING_DAYS = 15;
+
+export function roundPaymentPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value * 10) / 10;
+}
+
+function clampPercent(value: number, min = 0, max = 100): number {
+  if (!Number.isFinite(value)) return min;
+  return roundPaymentPercent(Math.min(max, Math.max(min, value)));
+}
+
+function parseIsoDateUtc(dateStr?: string): number | null {
+  if (!dateStr) return null;
+  const trimmed = dateStr.trim().slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const ms = Date.UTC(y, m - 1, d);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function diffDaysUtc(fromDateStr: string, toDateStr: string): number | null {
+  const fromMs = parseIsoDateUtc(fromDateStr);
+  const toMs = parseIsoDateUtc(toDateStr);
+  if (fromMs === null || toMs === null) return null;
+  return Math.round((toMs - fromMs) / (1000 * 60 * 60 * 24));
+}
+
+export function formatIsoDateVn(dateStr?: string): string {
+  if (!dateStr) return '—';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (!match) return dateStr;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+export function getClientPaymentStageLabel(stage: ClientPaymentStageKey): string {
+  switch (stage) {
+    case 'ADVANCE_1':
+      return 'Tạm ứng lần 1';
+    case 'PAYMENT_2':
+      return 'Thanh toán lần 2';
+    case 'SETTLEMENT':
+      return 'Thanh toán Quyết toán';
+  }
+}
+
+export function createEmptyClientPaymentTracking(): ClientPaymentTracking {
+  return {
+    stages: {
+      ADVANCE_1: { stage: 'ADVANCE_1', received: false, actualAmount: 0 },
+      PAYMENT_2: { stage: 'PAYMENT_2', received: false, actualAmount: 0 },
+      SETTLEMENT: { stage: 'SETTLEMENT', received: false, actualAmount: 0 },
+    },
+    revocationHistory: [],
+  };
+}
+
+export function normalizeClientPaymentTerms(
+  project?: Pick<Project, 'clientPaymentTerms' | 'warrantyRetentionPercent'> | null
+): ClientPaymentTerms {
+  const raw = project?.clientPaymentTerms;
+  const warrantyMode: WarrantyGuaranteeMode =
+    raw?.warrantyMode === 'BANK_GUARANTEE' ? 'BANK_GUARANTEE' : 'CASH_RETENTION';
+  const advance1Percent =
+    typeof raw?.advance1Percent === 'number' && Number.isFinite(raw.advance1Percent)
+      ? clampPercent(raw.advance1Percent)
+      : DEFAULT_ADVANCE_1_PERCENT;
+  const payment2Percent =
+    typeof raw?.payment2Percent === 'number' && Number.isFinite(raw.payment2Percent)
+      ? clampPercent(raw.payment2Percent)
+      : DEFAULT_PAYMENT_2_PERCENT;
+
+  return {
+    advance1Percent,
+    payment2Percent,
+    warrantyMode,
+    warrantyGuaranteeStartDate: raw?.warrantyGuaranteeStartDate?.trim() || undefined,
+    warrantyGuaranteeEndDate: raw?.warrantyGuaranteeEndDate?.trim() || undefined,
+  };
+}
+
+export function normalizeClientPaymentTracking(
+  project?: Pick<Project, 'clientPaymentTracking'> | null
+): ClientPaymentTracking {
+  const empty = createEmptyClientPaymentTracking();
+  const raw = project?.clientPaymentTracking;
+  if (!raw) return empty;
+
+  const normalizeStage = (key: ClientPaymentStageKey): ClientPaymentStageRecord => {
+    const s = raw.stages?.[key];
+    if (!s) return empty.stages[key];
+    return {
+      stage: key,
+      received: Boolean(s.received),
+      actualAmount: Number.isFinite(Number(s.actualAmount))
+        ? Math.max(0, Math.round(Number(s.actualAmount)))
+        : 0,
+      receivedDate: s.receivedDate || undefined,
+      voucherNumber: s.voucherNumber || undefined,
+      confirmedById: s.confirmedById || undefined,
+      confirmedByName: s.confirmedByName || undefined,
+      confirmedAt: s.confirmedAt || undefined,
+    };
+  };
+
+  return {
+    stages: {
+      ADVANCE_1: normalizeStage('ADVANCE_1'),
+      PAYMENT_2: normalizeStage('PAYMENT_2'),
+      SETTLEMENT: normalizeStage('SETTLEMENT'),
+    },
+    revocationHistory: Array.isArray(raw.revocationHistory) ? raw.revocationHistory : [],
+    warrantyGuaranteePreExpiryAlertSentAt:
+      raw.warrantyGuaranteePreExpiryAlertSentAt || undefined,
+    warrantyGuaranteeExpiryAlertSentAt: raw.warrantyGuaranteeExpiryAlertSentAt || undefined,
+  };
+}
+
+export interface PaymentTermsValidationResult {
+  advance1Percent: number;
+  payment2Percent: number;
+  settlementPercent: number;
+  warrantyRetentionAppliedPercent: number;
+  mergedWarrantyPercent: number;
+  totalPercent: number;
+  isValid: boolean;
+  error?: string;
+}
+
+export function validateClientPaymentTerms(
+  terms: ClientPaymentTerms,
+  warrantyRetentionPercentRaw: number
+): PaymentTermsValidationResult {
+  const advance1Percent = roundPaymentPercent(terms.advance1Percent);
+  const payment2Percent = roundPaymentPercent(terms.payment2Percent);
+  const warrantyRetentionPercent = normalizeWarrantyRetentionPercent(warrantyRetentionPercentRaw);
+  const isBankGuarantee = terms.warrantyMode === 'BANK_GUARANTEE';
+
+  const warrantyRetentionAppliedPercent = isBankGuarantee ? 0 : warrantyRetentionPercent;
+  const mergedWarrantyPercent = isBankGuarantee ? warrantyRetentionPercent : 0;
+
+  const rawSettlement = roundPaymentPercent(
+    100 - advance1Percent - payment2Percent - warrantyRetentionAppliedPercent
+  );
+  const totalPercent = roundPaymentPercent(
+    advance1Percent + payment2Percent + rawSettlement + warrantyRetentionAppliedPercent
+  );
+
+  if (advance1Percent < 0 || payment2Percent < 0) {
+    return {
+      advance1Percent,
+      payment2Percent,
+      settlementPercent: rawSettlement,
+      warrantyRetentionAppliedPercent,
+      mergedWarrantyPercent,
+      totalPercent,
+      isValid: false,
+      error: 'Tỷ lệ thanh toán các đợt không được nhỏ hơn 0%.',
+    };
+  }
+
+  if (rawSettlement < 0) {
+    const excess = roundPaymentPercent(Math.abs(rawSettlement));
+    return {
+      advance1Percent,
+      payment2Percent,
+      settlementPercent: rawSettlement,
+      warrantyRetentionAppliedPercent,
+      mergedWarrantyPercent,
+      totalPercent: roundPaymentPercent(
+        advance1Percent + payment2Percent + warrantyRetentionAppliedPercent
+      ),
+      isValid: false,
+      error: isBankGuarantee
+        ? `Tổng Tạm ứng lần 1 (${advance1Percent}%) + Thanh toán lần 2 (${payment2Percent}%) đang vượt quá 100% là ${excess}%.`
+        : `Tổng Tạm ứng lần 1 (${advance1Percent}%) + Thanh toán lần 2 (${payment2Percent}%) + Giữ lại bảo hành (${warrantyRetentionAppliedPercent}%) đang vượt quá 100% là ${excess}%.`,
+    };
+  }
+
+  if (isBankGuarantee && terms.warrantyGuaranteeStartDate && terms.warrantyGuaranteeEndDate) {
+    const days = diffDaysUtc(terms.warrantyGuaranteeStartDate, terms.warrantyGuaranteeEndDate);
+    if (days !== null && days < 0) {
+      return {
+        advance1Percent,
+        payment2Percent,
+        settlementPercent: rawSettlement,
+        warrantyRetentionAppliedPercent,
+        mergedWarrantyPercent,
+        totalPercent,
+        isValid: false,
+        error: 'Ngày kết thúc bảo lãnh bảo hành không được nhỏ hơn ngày bắt đầu.',
+      };
+    }
+  }
+
+  return {
+    advance1Percent,
+    payment2Percent,
+    settlementPercent: rawSettlement,
+    warrantyRetentionAppliedPercent,
+    mergedWarrantyPercent,
+    totalPercent,
+    isValid: totalPercent === 100,
+    error: totalPercent === 100 ? undefined : `Tổng tỷ lệ thanh toán phải bằng 100% (hiện tại ${totalPercent}%).`,
+  };
+}
+
+export type BankGuaranteeStatus =
+  | 'NOT_APPLICABLE'
+  | 'NOT_SET'
+  | 'ACTIVE'
+  | 'EXPIRING_SOON'
+  | 'EXPIRED';
+
+export interface ClientPaymentStageScheduleRow {
+  stage: ClientPaymentStageKey;
+  label: string;
+  percent: number;
+  expectedAmount: number;
+  received: boolean;
+  actualAmount: number;
+  receivedDate?: string;
+  voucherNumber?: string;
+  confirmedByName?: string;
+  confirmedAt?: string;
+  note?: string;
+}
+
+export interface ClientPaymentScheduleSummary {
+  effectiveContractValue: number;
+  terms: ClientPaymentTerms;
+  validation: PaymentTermsValidationResult;
+  warrantyDurationMonths: number;
+  warrantyRetentionPercent: number;
+  isBankGuarantee: boolean;
+  stages: ClientPaymentStageScheduleRow[];
+  warrantyRow: {
+    percent: number;
+    expectedRetentionAmount: number;
+    expectedRecoveryDate?: string;
+    recovered: boolean;
+    recoveredAmount: number;
+    recoveredDate?: string;
+    confirmedByName?: string;
+    guaranteeStartDate?: string;
+    guaranteeEndDate?: string;
+    guaranteeDaysRemaining: number | null;
+    guaranteeStatus: BankGuaranteeStatus;
+    shouldShowGuaranteeExpiryAlert: boolean;
+    shouldDispatchGuaranteeExpiryNotification: boolean;
+    guaranteeAlertMessage: string;
+  };
+  totalReceivedFromClient: number;
+  totalRemainingFromClient: number;
+  actualCashOutflow: number;
+  netCashflowGap: number;
+  revocationHistory: ClientPaymentRevocationLog[];
+}
+
+export function calculateClientPaymentSchedule(
+  project: Project,
+  todayStr: string = new Date().toISOString().slice(0, 10)
+): ClientPaymentScheduleSummary {
+  const effectiveContractValue = getEffectiveContractValue(project);
+  const terms = normalizeClientPaymentTerms(project);
+  const tracking = normalizeClientPaymentTracking(project);
+  const warrantyDurationMonths = normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
+  const warrantyRetentionPercent = normalizeWarrantyRetentionPercent(project.warrantyRetentionPercent);
+  const validation = validateClientPaymentTerms(terms, warrantyRetentionPercent);
+  const isBankGuarantee = terms.warrantyMode === 'BANK_GUARANTEE';
+
+  const advance1Expected = Math.round(
+    (effectiveContractValue * Math.max(0, validation.advance1Percent)) / 100
+  );
+  const payment2Expected = Math.round(
+    (effectiveContractValue * Math.max(0, validation.payment2Percent)) / 100
+  );
+  const warrantyRetentionExpected = isBankGuarantee
+    ? 0
+    : Math.round((effectiveContractValue * validation.warrantyRetentionAppliedPercent) / 100);
+  const settlementExpected = validation.isValid
+    ? Math.max(
+        0,
+        effectiveContractValue - advance1Expected - payment2Expected - warrantyRetentionExpected
+      )
+    : Math.round((effectiveContractValue * Math.max(0, validation.settlementPercent)) / 100);
+
+  const s1 = tracking.stages.ADVANCE_1;
+  const s2 = tracking.stages.PAYMENT_2;
+  const s3 = tracking.stages.SETTLEMENT;
+
+  const stages: ClientPaymentStageScheduleRow[] = [
+    {
+      stage: 'ADVANCE_1',
+      label: getClientPaymentStageLabel('ADVANCE_1'),
+      percent: validation.advance1Percent,
+      expectedAmount: advance1Expected,
+      received: s1.received,
+      actualAmount: s1.received ? s1.actualAmount : 0,
+      receivedDate: s1.receivedDate,
+      voucherNumber: s1.voucherNumber,
+      confirmedByName: s1.confirmedByName,
+      confirmedAt: s1.confirmedAt,
+    },
+    {
+      stage: 'PAYMENT_2',
+      label: getClientPaymentStageLabel('PAYMENT_2'),
+      percent: validation.payment2Percent,
+      expectedAmount: payment2Expected,
+      received: s2.received,
+      actualAmount: s2.received ? s2.actualAmount : 0,
+      receivedDate: s2.receivedDate,
+      voucherNumber: s2.voucherNumber,
+      confirmedByName: s2.confirmedByName,
+      confirmedAt: s2.confirmedAt,
+    },
+    {
+      stage: 'SETTLEMENT',
+      label: getClientPaymentStageLabel('SETTLEMENT'),
+      percent: Math.max(0, validation.settlementPercent),
+      expectedAmount: settlementExpected,
+      received: s3.received,
+      actualAmount: s3.received ? s3.actualAmount : 0,
+      receivedDate: s3.receivedDate,
+      voucherNumber: s3.voucherNumber,
+      confirmedByName: s3.confirmedByName,
+      confirmedAt: s3.confirmedAt,
+      note:
+        isBankGuarantee && validation.mergedWarrantyPercent > 0
+          ? `Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành`
+          : undefined,
+    },
+  ];
+
+  // Warranty row (Row 4)
+  const warrantyEval = evaluateProjectWarranty(project, todayStr);
+  const recovered = !isBankGuarantee && Boolean(project.warrantyRecovery?.recovered);
+  const recoveredAmount = recovered
+    ? Math.max(
+        0,
+        Math.round(project.warrantyRecovery?.recoveredAmount ?? warrantyRetentionExpected)
+      )
+    : 0;
+
+  let guaranteeStartDate: string | undefined = terms.warrantyGuaranteeStartDate;
+  let guaranteeEndDate: string | undefined = terms.warrantyGuaranteeEndDate;
+
+  if (isBankGuarantee) {
+    if (!guaranteeStartDate) {
+      guaranteeStartDate = project.completedDate || project.endDate || undefined;
+    }
+    if (!guaranteeEndDate && guaranteeStartDate && warrantyDurationMonths > 0) {
+      guaranteeEndDate = addMonthsToDateStr(guaranteeStartDate, warrantyDurationMonths) || undefined;
+    }
+  }
+
+  let guaranteeDaysRemaining: number | null = null;
+  let guaranteeStatus: BankGuaranteeStatus = 'NOT_APPLICABLE';
+  let guaranteeAlertMessage = '';
+
+  if (isBankGuarantee) {
+    if (!guaranteeEndDate) {
+      guaranteeStatus = 'NOT_SET';
+    } else {
+      guaranteeDaysRemaining = diffDaysUtc(todayStr, guaranteeEndDate);
+      if (guaranteeDaysRemaining === null) {
+        guaranteeStatus = 'NOT_SET';
+      } else if (guaranteeDaysRemaining <= 0) {
+        guaranteeStatus = 'EXPIRED';
+        guaranteeAlertMessage = `Dự án ${project.name} đã hết thời hạn Bảo lãnh bảo hành (Ngày ${formatIsoDateVn(
+          guaranteeEndDate
+        )}). Đề nghị Kế toán và Giám đốc thực hiện thủ tục giải tỏa chứng thư bảo lãnh với ngân hàng.`;
+      } else if (guaranteeDaysRemaining <= GUARANTEE_EXPIRY_WARNING_DAYS) {
+        guaranteeStatus = 'EXPIRING_SOON';
+        guaranteeAlertMessage = `Dự án ${project.name} sắp hết thời hạn Bảo lãnh bảo hành (còn ${guaranteeDaysRemaining} ngày — đến ngày ${formatIsoDateVn(
+          guaranteeEndDate
+        )}). Đề nghị Kế toán và Giám đốc chuẩn bị thủ tục giải tỏa chứng thư bảo lãnh với ngân hàng.`;
+      } else {
+        guaranteeStatus = 'ACTIVE';
+      }
+    }
+  }
+
+  const shouldShowGuaranteeExpiryAlert =
+    isBankGuarantee && (guaranteeStatus === 'EXPIRING_SOON' || guaranteeStatus === 'EXPIRED');
+  const shouldDispatchGuaranteeExpiryNotification =
+    isBankGuarantee &&
+    ((guaranteeStatus === 'EXPIRED' && !tracking.warrantyGuaranteeExpiryAlertSentAt) ||
+      (guaranteeStatus === 'EXPIRING_SOON' &&
+        !tracking.warrantyGuaranteePreExpiryAlertSentAt &&
+        !tracking.warrantyGuaranteeExpiryAlertSentAt));
+
+  // Cashflow reconciliation totals
+  const receivedFromStages = stages.reduce((sum, row) => sum + (row.received ? row.actualAmount : 0), 0);
+  const totalReceivedFromClient = receivedFromStages + recoveredAmount;
+  const totalRemainingFromClient = Math.max(0, effectiveContractValue - totalReceivedFromClient);
+
+  const legacyApprovedPaid = (project.expenses ?? [])
+    .filter(isExpenseApproved)
+    .reduce((sum, e) => sum + calculateExpenseAfterTax(e), 0);
+  const kt02Paid = computeKt02ProjectTotals(project.kt02Entries ?? [], project).totalPaid;
+  const actualCashOutflow = Math.round(legacyApprovedPaid + kt02Paid);
+  const netCashflowGap = totalReceivedFromClient - actualCashOutflow;
+
+  return {
+    effectiveContractValue,
+    terms,
+    validation,
+    warrantyDurationMonths,
+    warrantyRetentionPercent,
+    isBankGuarantee,
+    stages,
+    warrantyRow: {
+      percent: isBankGuarantee ? 0 : validation.warrantyRetentionAppliedPercent,
+      expectedRetentionAmount: warrantyRetentionExpected,
+      expectedRecoveryDate: warrantyEval.endDate || undefined,
+      recovered,
+      recoveredAmount,
+      recoveredDate: project.warrantyRecovery?.recoveredDate,
+      confirmedByName: project.warrantyRecovery?.confirmedByName,
+      guaranteeStartDate,
+      guaranteeEndDate,
+      guaranteeDaysRemaining,
+      guaranteeStatus,
+      shouldShowGuaranteeExpiryAlert,
+      shouldDispatchGuaranteeExpiryNotification,
+      guaranteeAlertMessage,
+    },
+    totalReceivedFromClient,
+    totalRemainingFromClient,
+    actualCashOutflow,
+    netCashflowGap,
+    revocationHistory: tracking.revocationHistory,
+  };
+}
+
+// ============================================================
+// PERMISSIONS
+// ============================================================
+
+export function canConfirmClientPayment(user: Pick<UserAccount, 'role'>): boolean {
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
+}
+
+export function canRevokeClientPayment(user: Pick<UserAccount, 'role'>): boolean {
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
+}
+
+export function canEditClientPaymentTerms(
+  user: Pick<UserAccount, 'id' | 'role'>,
+  project: Pick<Project, 'createdById' | 'directorId'>
+): boolean {
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (project.createdById === user.id) return true;
+  if (user.role === 'PROJECT_DIRECTOR' && project.directorId === user.id) return true;
+  return false;
+}
+
+// ============================================================
+// PURE STATE MUTATIONS
+// ============================================================
+
+export interface UpdateClientPaymentTermsPayload {
+  terms: ClientPaymentTerms;
+  warrantyDurationMonths?: number;
+  warrantyRetentionPercent?: number;
+}
+
+export function applyUpdateClientPaymentTerms(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'role'>,
+  payload: UpdateClientPaymentTermsPayload
+): { ok: true; project: Project } | { ok: false; error: string } {
+  if (!canEditClientPaymentTerms(actor, project)) {
+    return {
+      ok: false,
+      error: 'Bạn không có quyền điều chỉnh điều khoản thanh toán hợp đồng của dự án này.',
+    };
+  }
+
+  const nextRetention =
+    typeof payload.warrantyRetentionPercent === 'number' &&
+    Number.isFinite(payload.warrantyRetentionPercent)
+      ? normalizeWarrantyRetentionPercent(payload.warrantyRetentionPercent)
+      : normalizeWarrantyRetentionPercent(project.warrantyRetentionPercent);
+
+  const nextDuration =
+    typeof payload.warrantyDurationMonths === 'number' &&
+    Number.isFinite(payload.warrantyDurationMonths)
+      ? normalizeWarrantyDurationMonths(payload.warrantyDurationMonths)
+      : normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
+
+  const cleanedTerms: ClientPaymentTerms = {
+    advance1Percent: clampPercent(payload.terms.advance1Percent),
+    payment2Percent: clampPercent(payload.terms.payment2Percent),
+    warrantyMode:
+      payload.terms.warrantyMode === 'BANK_GUARANTEE' ? 'BANK_GUARANTEE' : 'CASH_RETENTION',
+    warrantyGuaranteeStartDate:
+      payload.terms.warrantyMode === 'BANK_GUARANTEE'
+        ? payload.terms.warrantyGuaranteeStartDate?.trim() || undefined
+        : undefined,
+    warrantyGuaranteeEndDate:
+      payload.terms.warrantyMode === 'BANK_GUARANTEE'
+        ? payload.terms.warrantyGuaranteeEndDate?.trim() || undefined
+        : undefined,
+  };
+
+  const validation = validateClientPaymentTerms(cleanedTerms, nextRetention);
+  if (!validation.isValid) {
+    return { ok: false, error: validation.error || 'Tỷ lệ thanh toán hợp đồng không hợp lệ.' };
+  }
+
+  const existingTracking = normalizeClientPaymentTracking(project);
+  const guaranteeDateChanged =
+    project.clientPaymentTerms?.warrantyMode !== cleanedTerms.warrantyMode ||
+    project.clientPaymentTerms?.warrantyGuaranteeEndDate !== cleanedTerms.warrantyGuaranteeEndDate;
+
+  const updatedTracking: ClientPaymentTracking = {
+    ...existingTracking,
+    warrantyGuaranteePreExpiryAlertSentAt: guaranteeDateChanged
+      ? undefined
+      : existingTracking.warrantyGuaranteePreExpiryAlertSentAt,
+    warrantyGuaranteeExpiryAlertSentAt: guaranteeDateChanged
+      ? undefined
+      : existingTracking.warrantyGuaranteeExpiryAlertSentAt,
+  };
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      warrantyDurationMonths: nextDuration,
+      warrantyRetentionPercent: nextRetention,
+      clientPaymentTerms: cleanedTerms,
+      clientPaymentTracking: updatedTracking,
+    },
+  };
+}
+
+export interface ConfirmClientPaymentStagePayload {
+  stage: ClientPaymentStageKey;
+  actualAmount: number;
+  receivedDate: string;
+  voucherNumber?: string;
+}
+
+export function applyConfirmClientPaymentStage(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  payload: ConfirmClientPaymentStagePayload,
+  nowIso: string = new Date().toISOString()
+): { ok: true; project: Project } | { ok: false; error: string } {
+  if (!canConfirmClientPayment(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền xác nhận tiền về từ Chủ đầu tư.',
+    };
+  }
+
+  const amount = Math.round(Number(payload.actualAmount));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { ok: false, error: 'Số tiền thực nhận phải lớn hơn 0 VNĐ.' };
+  }
+
+  const receivedDate = payload.receivedDate?.trim().slice(0, 10) || '';
+  if (parseIsoDateUtc(receivedDate) === null) {
+    return { ok: false, error: 'Vui lòng chọn ngày tiền về tài khoản hợp lệ.' };
+  }
+
+  const tracking = normalizeClientPaymentTracking(project);
+  const updatedStage: ClientPaymentStageRecord = {
+    stage: payload.stage,
+    received: true,
+    actualAmount: amount,
+    receivedDate,
+    voucherNumber: payload.voucherNumber?.trim() || undefined,
+    confirmedById: actor.id,
+    confirmedByName: actor.name,
+    confirmedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      clientPaymentTracking: {
+        ...tracking,
+        stages: {
+          ...tracking.stages,
+          [payload.stage]: updatedStage,
+        },
+      },
+    },
+  };
+}
+
+export interface RevokeClientPaymentStagePayload {
+  stage: ClientPaymentStageKey;
+  reason: string;
+}
+
+export function applyRevokeClientPaymentStage(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  payload: RevokeClientPaymentStagePayload,
+  nowIso: string = new Date().toISOString()
+): { ok: true; project: Project; log: ClientPaymentRevocationLog } | { ok: false; error: string } {
+  if (!canRevokeClientPayment(actor)) {
+    return {
+      ok: false,
+      error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền thu hồi xác nhận thanh toán CĐT.',
+    };
+  }
+
+  const reason = payload.reason?.trim() || '';
+  if (!reason) {
+    return { ok: false, error: 'Vui lòng nhập lý do thu hồi xác nhận thanh toán.' };
+  }
+
+  const tracking = normalizeClientPaymentTracking(project);
+  const currentStage = tracking.stages[payload.stage];
+  if (!currentStage || !currentStage.received) {
+    return { ok: false, error: 'Đợt thanh toán này chưa được xác nhận nên không thể thu hồi.' };
+  }
+
+  const log: ClientPaymentRevocationLog = {
+    id: `cpr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    stage: payload.stage,
+    stageLabel: getClientPaymentStageLabel(payload.stage),
+    previousAmount: currentStage.actualAmount,
+    previousReceivedDate: currentStage.receivedDate,
+    previousVoucherNumber: currentStage.voucherNumber,
+    reason,
+    revokedById: actor.id,
+    revokedByName: actor.name,
+    revokedByRole: actor.role,
+    revokedAt: nowIso,
+  };
+
+  const resetStage: ClientPaymentStageRecord = {
+    stage: payload.stage,
+    received: false,
+    actualAmount: 0,
+  };
+
+  return {
+    ok: true,
+    log,
+    project: {
+      ...project,
+      clientPaymentTracking: {
+        ...tracking,
+        stages: {
+          ...tracking.stages,
+          [payload.stage]: resetStage,
+        },
+        revocationHistory: [log, ...tracking.revocationHistory],
+      },
+    },
+  };
+}

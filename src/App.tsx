@@ -67,6 +67,17 @@ import {
   MemberHandoverRemovalPayload,
 } from './utils/memberHandover';
 import {
+  applyConfirmClientPaymentStage,
+  applyRevokeClientPaymentStage,
+  applyUpdateClientPaymentTerms,
+  calculateClientPaymentSchedule,
+  ConfirmClientPaymentStagePayload,
+  getClientPaymentStageLabel,
+  normalizeClientPaymentTracking,
+  RevokeClientPaymentStagePayload,
+  UpdateClientPaymentTermsPayload,
+} from './utils/clientPayments';
+import {
   AccountantUpsertKt02Payload,
   FieldPaymentRequestPayload,
   accountantAddKt02Installment,
@@ -182,6 +193,7 @@ export default function App() {
   const lastTouchMsRef = useRef(0);
   const lastProjectsRefreshMsRef = useRef(0);
   const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
+  const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
 
   const refreshLatestProjectsFromSupabase = async (force = false) => {
     const now = Date.now();
@@ -415,6 +427,58 @@ export default function App() {
           id: `n-war-exp-${p.id}`,
           title: `Cảnh báo sắp hết hạn bảo hành — ${p.code}`,
           message: evalRes.expiryAlertMessage,
+          type: 'danger',
+          targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+          projectId: p.id,
+          createdAt: nowIso,
+          read: false,
+        },
+        state.users
+      );
+    });
+  }, [isHydrating, currentUser?.id, state.projects]);
+
+  // Automatic Bank Guarantee expiry alert -> fires once for pre-expiry (<=15d) and once upon expiry (<=0d) to ACCOUNTANT & SUPER_ADMIN
+  useEffect(() => {
+    if (isHydrating || !currentUser) return;
+    const dueGuaranteeProjects = state.projects.filter((p) => {
+      const sched = calculateClientPaymentSchedule(p);
+      if (!sched.warrantyRow.shouldDispatchGuaranteeExpiryNotification) return false;
+      const dedupKey = `${p.id}:${sched.warrantyRow.guaranteeStatus}:${sched.warrantyRow.guaranteeEndDate ?? ''}`;
+      return !autoGuaranteeAlertedIdsRef.current.has(dedupKey);
+    });
+    if (dueGuaranteeProjects.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    dueGuaranteeProjects.forEach((p) => {
+      const sched = calculateClientPaymentSchedule(p);
+      const dedupKey = `${p.id}:${sched.warrantyRow.guaranteeStatus}:${sched.warrantyRow.guaranteeEndDate ?? ''}`;
+      autoGuaranteeAlertedIdsRef.current.add(dedupKey);
+      const tracking = normalizeClientPaymentTracking(p);
+      const isExpired = sched.warrantyRow.guaranteeStatus === 'EXPIRED';
+      const updatedProj: Project = {
+        ...p,
+        clientPaymentTracking: {
+          ...tracking,
+          ...(isExpired
+            ? { warrantyGuaranteeExpiryAlertSentAt: nowIso }
+            : { warrantyGuaranteePreExpiryAlertSentAt: nowIso }),
+        },
+      };
+      void updateDuAnDirect(updatedProj);
+      setState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((item) =>
+          item.id === p.id ? updatedProj : item
+        ),
+      }));
+      dispatchAppNotification(
+        {
+          id: `${isExpired ? 'n-bg-exp' : 'n-bg-soon'}-${p.id}-${sched.warrantyRow.guaranteeEndDate ?? 'due'}`,
+          title: isExpired
+            ? `Hết hạn Bảo lãnh bảo hành — ${p.code}`
+            : `Sắp hết hạn Bảo lãnh bảo hành — ${p.code}`,
+          message: sched.warrantyRow.guaranteeAlertMessage,
           type: 'danger',
           targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
           projectId: p.id,
@@ -1440,10 +1504,10 @@ export default function App() {
     }));
   };
 
-  const handleUpdateProjectInfo = (
+  const handleUpdateProjectInfo = async (
     projectId: string,
     updates: ProjectInfoBudgetUpdate
-  ): { ok: boolean; error?: string } => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) {
       return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
     }
@@ -1467,7 +1531,18 @@ export default function App() {
         currentUser
       ),
     };
-    void updateDuAnDirect(updatedProject);
+    const dbRes = await updateDuAnDirect(updatedProject);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu thay đổi dự án lên Supabase.' };
+    }
+
+    if (updates.clientPaymentTerms) {
+      for (const key of Array.from(autoGuaranteeAlertedIdsRef.current)) {
+        if (key.startsWith(`${projectId}:`)) {
+          autoGuaranteeAlertedIdsRef.current.delete(key);
+        }
+      }
+    }
 
     updateState((prev) => ({
       ...prev,
@@ -2645,6 +2720,122 @@ export default function App() {
     }));
   };
 
+  const handleUpdateClientPaymentTerms = async (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const result = applyUpdateClientPaymentTerms(target, currentUser, payload);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+
+    const updatedProj = result.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu điều khoản thanh toán lên Supabase.' };
+    }
+
+    for (const key of Array.from(autoGuaranteeAlertedIdsRef.current)) {
+      if (key.startsWith(`${projectId}:`)) {
+        autoGuaranteeAlertedIdsRef.current.delete(key);
+      }
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    return { ok: true };
+  };
+
+  const handleConfirmClientPaymentStage = async (
+    projectId: string,
+    payload: ConfirmClientPaymentStagePayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const result = applyConfirmClientPaymentStage(target, currentUser, payload, nowIso);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+
+    const updatedProj = result.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu xác nhận thanh toán CĐT lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-cp-confirm-${projectId}-${payload.stage}-${Date.now()}`,
+        title: `Đã nhận tiền CĐT (${getClientPaymentStageLabel(payload.stage)}) — ${updatedProj.code}`,
+        message: `${currentUser.name} xác nhận đã nhận ${formatVND(payload.actualAmount)} từ Chủ đầu tư dự án ${updatedProj.name} (Ngày ${payload.receivedDate}${payload.voucherNumber ? ` · CT: ${payload.voucherNumber}` : ''}).`,
+        type: 'success',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'ACCOUNTANT'],
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleRevokeClientPaymentStage = async (
+    projectId: string,
+    payload: RevokeClientPaymentStagePayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const result = applyRevokeClientPaymentStage(target, currentUser, payload, nowIso);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+
+    const updatedProj = result.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu lịch sử thu hồi lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-cp-revoke-${projectId}-${payload.stage}-${Date.now()}`,
+        title: `Thu hồi xác nhận tiền CĐT (${result.log.stageLabel}) — ${updatedProj.code}`,
+        message: `${currentUser.name} đã thu hồi xác nhận ${result.log.stageLabel} (${formatVND(result.log.previousAmount)}) của dự án ${updatedProj.name}. Lý do: ${result.log.reason}.`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
   const handleUpdateSettlementDates = (
     projectId: string,
     settlementDueDays: number,
@@ -3227,6 +3418,9 @@ export default function App() {
               onCompleteWarrantyIncident={handleCompleteWarrantyIncident}
               onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
               onUpdateHandoverDate={handleUpdateHandoverDate}
+              onUpdateClientPaymentTerms={handleUpdateClientPaymentTerms}
+              onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
+              onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
@@ -3235,6 +3429,11 @@ export default function App() {
               projects={state.projects}
               onOpenProject={(pid) => {
                 setWorkspaceInitialTab('overview');
+                setSelectedProjectId(pid);
+                setNavSection('projects');
+              }}
+              onOpenProjectExpenses={(pid) => {
+                setWorkspaceInitialTab('expenses');
                 setSelectedProjectId(pid);
                 setNavSection('projects');
               }}

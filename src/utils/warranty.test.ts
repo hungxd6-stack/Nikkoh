@@ -154,6 +154,30 @@ describe('Warranty lifecycle & 15-day pre-expiry alert', () => {
     assert.equal(expiredEval.daysRemaining, -5);
     assert.equal(expiredEval.shouldShowExpiryAlert, true);
   });
+
+  it('zeroes cash retention and suppresses cash recovery alert when Bank Guarantee mode is active', () => {
+    const bgProj = makeProject({
+      handoverAccepted: true,
+      stage: 'COMPLETED',
+      completedDate: '2025-05-10',
+      warrantyDurationMonths: 12,
+      warrantyRetentionPercent: 5,
+      clientPaymentTerms: {
+        advance1Percent: 30,
+        payment2Percent: 40,
+        warrantyMode: 'BANK_GUARANTEE',
+        warrantyGuaranteeStartDate: '2025-05-10',
+        warrantyGuaranteeEndDate: '2026-05-10',
+      },
+    });
+    const bgEval = evaluateProjectWarranty(bgProj, '2026-05-15');
+    assert.equal(bgEval.isBankGuarantee, true);
+    assert.equal(bgEval.retentionPercent, 0);
+    assert.equal(bgEval.retentionAmount, 0);
+    assert.equal(bgEval.netRecoverableAmount, 0);
+    assert.equal(bgEval.shouldShowExpiryAlert, false);
+    assert.equal(bgEval.shouldDispatchAutoExpiryNotification, false);
+  });
 });
 
 describe('Warranty permissions & PM delegation toggle', () => {

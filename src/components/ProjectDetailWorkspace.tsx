@@ -74,6 +74,13 @@ import {
   canRemoveAndHandoverMember,
   MemberHandoverRemovalPayload,
 } from '../utils/memberHandover';
+import {
+  calculateClientPaymentSchedule,
+  ConfirmClientPaymentStagePayload,
+  formatIsoDateVn,
+  RevokeClientPaymentStagePayload,
+  UpdateClientPaymentTermsPayload,
+} from '../utils/clientPayments';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ContractorTablePanel } from './ContractorTablePanel';
@@ -212,7 +219,7 @@ interface ProjectDetailWorkspaceProps {
   onUpdateProjectInfo: (
     projectId: string,
     updates: ProjectInfoBudgetUpdate
-  ) => { ok: boolean; error?: string } | void;
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onDirectAdjustPenalty?: (
     projectId: string,
     amount: number,
@@ -276,6 +283,18 @@ interface ProjectDetailWorkspaceProps {
     payload: ConfirmWarrantyRecoveryPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onUpdateHandoverDate?: (projectId: string, handoverDate: string) => void;
+  onUpdateClientPaymentTerms?: (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onConfirmClientPaymentStage?: (
+    projectId: string,
+    payload: ConfirmClientPaymentStagePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onRevokeClientPaymentStage?: (
+    projectId: string,
+    payload: RevokeClientPaymentStagePayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 export type DetailTab =
@@ -351,6 +370,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCompleteWarrantyIncident,
   onConfirmWarrantyRecovery,
   onUpdateHandoverDate,
+  onUpdateClientPaymentTerms,
+  onConfirmClientPaymentStage,
+  onRevokeClientPaymentStage,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
@@ -415,6 +437,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
   const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
+  const clientPaymentSummary = useMemo(
+    () => calculateClientPaymentSchedule(project),
+    [project]
+  );
 
   const directorUser = users.find((u) => u.id === project.directorId);
   const leadPmUser = users.find((u) => u.id === project.leadPmId);
@@ -540,7 +566,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             {
               id: 'warranty',
               label:
-                warrantyEval.shouldShowExpiryAlert
+                warrantyEval.shouldShowExpiryAlert ||
+                clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert
                   ? 'Bảo hành (!)'
                   : warrantyEval.openIncidentsCount > 0
                   ? `Bảo hành (${warrantyEval.openIncidentsCount})`
@@ -555,7 +582,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === t.id
                   ? 'bg-slate-900 text-white'
-                  : t.id === 'warranty' && warrantyEval.shouldShowExpiryAlert
+                  : t.id === 'warranty' &&
+                    (warrantyEval.shouldShowExpiryAlert ||
+                      clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert)
                   ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
@@ -653,30 +682,74 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       {formatVND(project.estimatedSubcontractorCost)}
                     </p>
                   </div>
-                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
                       <p className="text-slate-500">
-                        Bảo hành hợp đồng ({warrantyEval.durationMonths} tháng · Giữ lại {warrantyEval.retentionPercent}%)
+                        Điều khoản Thanh toán CĐT (Tạm ứng L1: {clientPaymentSummary.stages[0].percent}% · Lần 2: {clientPaymentSummary.stages[1].percent}% · Quyết toán: {clientPaymentSummary.stages[2].percent}%)
                       </p>
-                      <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
-                        Quỹ bảo hành: {formatVND(warrantyEval.retentionAmount)} ·{' '}
-                        <span
-                          className={
-                            warrantyEval.shouldShowExpiryAlert
-                              ? 'text-rose-700'
-                              : warrantyEval.recovered
-                              ? 'text-emerald-700'
-                              : 'text-slate-600'
-                          }
-                        >
-                          {warrantyEval.statusLabel}
-                        </span>
+                      <p className="text-xs font-mono-tabular font-semibold text-slate-800">
+                        Đã thu CĐT: <span className="text-emerald-700">{formatVND(clientPaymentSummary.totalReceivedFromClient)}</span> / {formatVND(clientPaymentSummary.effectiveContractValue)} · Còn lại: {formatVND(clientPaymentSummary.totalRemainingFromClient)}
                       </p>
                     </div>
                     <button
                       type="button"
+                      onClick={() => setActiveTab('expenses')}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Theo dõi thu tiền CĐT
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      {clientPaymentSummary.isBankGuarantee ? (
+                        <>
+                          <p className="text-slate-500">
+                            Bảo lãnh bảo hành ngân hàng ({clientPaymentSummary.warrantyDurationMonths} tháng · Chứng thư {clientPaymentSummary.warrantyRetentionPercent}% đã gộp Quyết toán)
+                          </p>
+                          <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                            Giữ lại tiền mặt: 0 ₫ ·{' '}
+                            <span
+                              className={
+                                clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRED'
+                                  ? 'text-rose-700'
+                                  : clientPaymentSummary.warrantyRow.guaranteeStatus === 'EXPIRING_SOON'
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                              }
+                            >
+                              {clientPaymentSummary.warrantyRow.guaranteeStartDate
+                                ? `Hiệu lực ${formatIsoDateVn(clientPaymentSummary.warrantyRow.guaranteeStartDate)} → ${formatIsoDateVn(clientPaymentSummary.warrantyRow.guaranteeEndDate)}`
+                                : 'Chưa thiết lập ngày bảo lãnh'}
+                            </span>
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-slate-500">
+                            Bảo hành hợp đồng ({warrantyEval.durationMonths} tháng · Giữ lại {warrantyEval.retentionPercent}%)
+                          </p>
+                          <p className="text-sm font-bold text-slate-900 font-mono-tabular mt-0.5">
+                            Quỹ bảo hành: {formatVND(warrantyEval.retentionAmount)} ·{' '}
+                            <span
+                              className={
+                                warrantyEval.shouldShowExpiryAlert
+                                  ? 'text-rose-700'
+                                  : warrantyEval.recovered
+                                  ? 'text-emerald-700'
+                                  : 'text-slate-600'
+                              }
+                            >
+                              {warrantyEval.statusLabel}
+                            </span>
+                          </p>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
                       onClick={() => setActiveTab('warranty')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Mở Tab Bảo hành
                     </button>
@@ -1272,6 +1345,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onKt02SettleEntry={onKt02SettleEntry}
           onKt02LeaderApprove={onKt02LeaderApprove}
           onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+          onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+          onRevokeClientPaymentStage={onRevokeClientPaymentStage}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
         />
       )}
