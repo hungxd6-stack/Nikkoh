@@ -263,6 +263,9 @@ export function syncPaymentRequestsWithPurchaseOrders(
       }
 
       // Sync DRAFT requests cleanly with updated PO / Contract fields
+      const poSentAt =
+        existing.purchasingSentAt || po.purchasingSentAt || po.createdAt || nowIso;
+
       if (existing.status === 'DRAFT') {
         const nextStatus = inst.isPaid ? 'PAID' : 'DRAFT';
         const syncedReq: PaymentRequest = {
@@ -284,6 +287,20 @@ export function syncPaymentRequestsWithPurchaseOrders(
           beneficiaryName:
             po.bankAccountHolder || po.partnerName || existing.beneficiaryName,
           bankName: po.bankName || existing.bankName,
+          purchasingSentAt: poSentAt,
+          poSyncedFields: [
+            'projectTitleHeader',
+            'contractNumber',
+            'contractDate',
+            'partnerName',
+            'contractTotalAmount',
+            'installmentPercent',
+            'requestedAmount',
+            'actualPaymentAmount',
+            'bankAccountNumber',
+            'beneficiaryName',
+            'bankName',
+          ],
           status: nextStatus,
           ...(inst.isPaid
             ? {
@@ -302,12 +319,73 @@ export function syncPaymentRequestsWithPurchaseOrders(
           voucherNumber: inst.voucherNumber ?? existing.voucherNumber,
           paidByName: inst.paidByName || existing.paidByName,
           actualPaymentAmount: computedAmt,
+          purchasingSentAt: poSentAt,
+          accountantSentAt: existing.accountantSentAt || existing.completedAt,
           postCompletionEditedFields: [],
+          poSyncedFields: [],
+        });
+      } else if (existing.status === 'COMPLETED') {
+        // Propagate PO updates / Rev bumps into unpaid COMPLETED ĐNTTs while highlighting changed fields in yellow
+        const nextHeader = `${po.workScope || 'Hạng mục công việc'} - ${project.name}`;
+        const nextBankAcc = po.bankAccountNumber || existing.bankAccountNumber;
+        const nextBeneficiary =
+          po.bankAccountHolder || po.partnerName || existing.beneficiaryName;
+        const nextBankName = po.bankName || existing.bankName;
+
+        const syncedChangedKeys = new Set<string>(existing.poSyncedFields ?? []);
+        const postEditedKeys = new Set<string>(existing.postCompletionEditedFields ?? []);
+        let financialOrPartnerChanged = false;
+
+        const markIfChanged = (key: string, prevVal: unknown, nextVal: unknown) => {
+          if (String(prevVal ?? '') !== String(nextVal ?? '')) {
+            syncedChangedKeys.add(key);
+            postEditedKeys.add(key);
+            financialOrPartnerChanged = true;
+          }
+        };
+
+        markIfChanged('projectTitleHeader', existing.projectTitleHeader, nextHeader);
+        markIfChanged('contractNumber', existing.contractNumber, basis.contractNumber);
+        markIfChanged('partnerName', existing.partnerName, po.partnerName);
+        markIfChanged('contractTotalAmount', existing.contractTotalAmount, basis.contractTotalAmount);
+        markIfChanged('installmentPercent', existing.installmentPercent, instPercent);
+        markIfChanged('requestedAmount', existing.requestedAmount, computedAmt);
+        markIfChanged('bankAccountNumber', existing.bankAccountNumber, nextBankAcc);
+        markIfChanged('beneficiaryName', existing.beneficiaryName, nextBeneficiary);
+        markIfChanged('bankName', existing.bankName, nextBankName);
+
+        nextRequests.push({
+          ...existing,
+          poNumberDisplay: basis.poDisplay,
+          installmentLabel: inst.label,
+          installmentOrder: idx + 1,
+          projectTitleHeader: nextHeader,
+          basisType: basis.basisType,
+          contractNumber: basis.contractNumber,
+          partnerName: po.partnerName,
+          contractTotalAmount: basis.contractTotalAmount,
+          installmentPercent: instPercent,
+          requestedAmount: computedAmt,
+          actualPaymentAmount: financialOrPartnerChanged
+            ? computedAmt
+            : existing.actualPaymentAmount,
+          bankAccountNumber: nextBankAcc,
+          beneficiaryName: nextBeneficiary,
+          bankName: nextBankName,
+          purchasingSentAt: poSentAt,
+          accountantSentAt: existing.accountantSentAt || existing.completedAt,
+          poSyncedFields: Array.from(syncedChangedKeys),
+          postCompletionEditedFields: Array.from(postEditedKeys),
+          accountantApprovedForPrint: financialOrPartnerChanged
+            ? false
+            : existing.accountantApprovedForPrint,
         });
       } else {
         nextRequests.push({
           ...existing,
           poNumberDisplay: basis.poDisplay,
+          purchasingSentAt: poSentAt,
+          accountantSentAt: existing.accountantSentAt || existing.completedAt,
         });
       }
 
@@ -500,6 +578,18 @@ export function upsertPaymentRequestDetails(
   };
 }
 
+export function buildPaymentRequestPdfFilename(req: PaymentRequest): string {
+  const cleanDate = (req.requestDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const [y, m, d] = cleanDate.split('-');
+  const datePart =
+    y && m && d ? `${y}.${m.padStart(2, '0')}.${d.padStart(2, '0')}` : cleanDate.replace(/-/g, '.');
+  const cleanPartner = (req.partnerName || 'DoiTac')
+    .replace(/[/\\:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${datePart}.DNTT.NK-${cleanPartner || 'DoiTac'}`;
+}
+
 export function completePaymentRequest(
   existingRequests: PaymentRequest[],
   actor: Pick<UserAccount, 'id' | 'name'>,
@@ -529,10 +619,86 @@ export function completePaymentRequest(
     completedAt: nowIso,
     completedById: actor.id,
     completedByName: actor.name,
-    postCompletionEditedFields: [],
+    accountantSentAt: nowIso,
+    returnedReason: undefined,
+    accountantApprovedForPrint: false,
     updatedAt: nowIso,
   };
 
+  return {
+    ok: true,
+    paymentRequest: updated,
+    paymentRequests: existingRequests.map((r) => (r.id === requestId ? updated : r)),
+  };
+}
+
+export function accountantApprovePaymentRequestForPrint(
+  existingRequests: PaymentRequest[],
+  actor: Pick<UserAccount, 'id' | 'name'>,
+  requestId: string,
+  nowIso = new Date().toISOString()
+): PaymentRequestMutationResult {
+  const existing = existingRequests.find((r) => r.id === requestId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
+  }
+  const updated: PaymentRequest = {
+    ...existing,
+    status: existing.status === 'DRAFT' ? 'COMPLETED' : existing.status,
+    completedAt: existing.completedAt || nowIso,
+    accountantSentAt: existing.accountantSentAt || existing.completedAt || nowIso,
+    accountantApprovedForPrint: true,
+    accountantApprovedAt: nowIso,
+    accountantApprovedByName: actor.name,
+    returnedReason: undefined,
+    postCompletionEditedFields: [],
+    poSyncedFields: [],
+    updatedAt: nowIso,
+  };
+  return {
+    ok: true,
+    paymentRequest: updated,
+    paymentRequests: existingRequests.map((r) => (r.id === requestId ? updated : r)),
+  };
+}
+
+export function accountantReturnPaymentRequestToPurchasing(
+  existingRequests: PaymentRequest[],
+  actor: Pick<UserAccount, 'id' | 'name'>,
+  requestId: string,
+  reason: string,
+  nowIso = new Date().toISOString()
+): PaymentRequestMutationResult {
+  const existing = existingRequests.find((r) => r.id === requestId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
+  }
+  if (existing.status === 'PAID') {
+    return { ok: false, error: 'Phiếu ĐNTT đã thanh toán, không thể trả lại.' };
+  }
+  const trimmedReason = reason.trim();
+  if (!trimmedReason) {
+    return { ok: false, error: 'Vui lòng nhập lý do trả lại để Purchasing chỉnh sửa.' };
+  }
+  const returnLog: PaymentRequestEditLog = {
+    id: `pr-ret-${Date.now()}`,
+    fieldKey: 'status',
+    fieldLabel: 'Kế toán trả lại ĐNTT',
+    oldValue: 'Chờ Kế toán xử lý',
+    newValue: trimmedReason,
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+  const updated: PaymentRequest = {
+    ...existing,
+    status: 'DRAFT',
+    accountantApprovedForPrint: false,
+    returnedReason: trimmedReason,
+    returnedByName: actor.name,
+    returnedAt: nowIso,
+    editHistory: [returnLog, ...existing.editHistory],
+    updatedAt: nowIso,
+  };
   return {
     ok: true,
     paymentRequest: updated,

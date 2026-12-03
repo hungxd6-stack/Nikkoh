@@ -19,6 +19,8 @@ import {
   computePoFinancials,
   formatPoDisplayNumber,
   getContractTemplateType,
+  getEffectiveContractReviewStatus,
+  needsFormalContract,
 } from './purchaseOrders';
 import { resolveKt02PipelineState } from './kt02';
 
@@ -854,4 +856,218 @@ export function evaluateHandoverTabAlerts(
 
   return alerts;
 }
+
+export type WorkspaceTabPendingCounts = Record<WorkspaceTabKey, number>;
+
+/**
+ * Tính số lượng đầu việc đang chờ xử lý của CHÍNH VAI TRÒ đang đăng nhập trên từng tab của dự án
+ * để hiển thị huy hiệu hình tròn màu đỏ trên thanh điều hướng tab.
+ */
+export function evaluateWorkspaceTabPendingCounts(
+  project: Project,
+  viewer: UserAccount,
+  acceptanceRecords: AcceptanceRecord[] = [],
+  todayStr = getLocalDateStr()
+): WorkspaceTabPendingCounts {
+  const role = viewer.role;
+  const pos = project.purchaseOrders ?? [];
+  const dntts = project.paymentRequests ?? [];
+  const proposals = project.fieldPoProposals ?? [];
+  const contractors = project.contractors ?? [];
+  const kt02 = (project.kt02Entries ?? []).filter(
+    (r) => r.recordState !== 'DELETED' && r.recordState !== 'TRANSFERRED_OUT'
+  );
+  const activeExpenses = (project.expenses ?? []).filter(
+    (e) => e.recordState !== 'DELETED' && e.recordState !== 'TRANSFERRED_OUT'
+  );
+  const siteAdvances = project.siteAdvances ?? [];
+
+  // 1. Tab Tổng quan
+  let overviewCount = 0;
+  const overviewAlerts = evaluateOverviewTabAlerts(project, Date.now(), todayStr, viewer);
+  if (role === 'SUPER_ADMIN' || role === 'PROJECT_DIRECTOR') {
+    overviewCount = overviewAlerts.length;
+  } else if (role === 'PM') {
+    overviewCount = overviewAlerts.filter(
+      (a) =>
+        a.id.startsWith('ov-quest-') ||
+        a.id.startsWith('ov-advance-') ||
+        a.id.startsWith('ov-payment70') ||
+        a.id.startsWith('ov-pay-')
+    ).length;
+  } else if (role === 'ACCOUNTANT') {
+    overviewCount = overviewAlerts.filter(
+      (a) =>
+        a.id.startsWith('ov-cp-') ||
+        a.id.startsWith('ov-warranty') ||
+        a.id.startsWith('ov-advance-')
+    ).length;
+  } else {
+    overviewCount = (project.questSlots ?? []).filter(
+      (s) => s.role === role && s.claimedUserIds.length < s.requiredCount
+    ).length;
+  }
+
+  // 2. Tab Đặt hàng (PO) & Hợp đồng
+  let poTabCount = 0;
+  const linkedContractorIds = new Set(
+    pos.map((p) => p.linkedContractorId).filter(Boolean) as string[]
+  );
+  const unlinkedContractorsCount = contractors.filter(
+    (c) => !linkedContractorIds.has(c.id)
+  ).length;
+  const pendingProposals = proposals.filter((p) => p.status === 'PENDING_PURCHASING');
+
+  if (role === 'PURCHASING') {
+    const draftPosOrReturnedContracts = pos.filter((po) => {
+      const fin = computePoFinancials(po);
+      const revStatus = getEffectiveContractReviewStatus(po);
+      if (po.status === 'DRAFT') return true;
+      if (revStatus === 'RETURNED_TO_PURCHASING') return true;
+      if (needsFormalContract(fin.totalAmount) && revStatus === 'DRAFT') return true;
+      return false;
+    }).length;
+    const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
+    poTabCount =
+      unlinkedContractorsCount +
+      pendingProposals.length +
+      draftPosOrReturnedContracts +
+      draftDntts;
+  } else if (role === 'ACCOUNTANT') {
+    const contractsWaitingAcct = pos.filter((po) => {
+      const fin = computePoFinancials(po);
+      return (
+        needsFormalContract(fin.totalAmount) &&
+        getEffectiveContractReviewStatus(po) === 'PENDING_ACCOUNTANT'
+      );
+    }).length;
+    const dnttsWaitingAcct = dntts.filter((r) => r.status === 'COMPLETED').length;
+    poTabCount = contractsWaitingAcct + dnttsWaitingAcct;
+  } else if (role === 'SITE_SUPERVISOR') {
+    const ownPendingProposals = pendingProposals.filter(
+      (p) => p.createdById === viewer.id
+    ).length;
+    const ownNeedDocs = activeExpenses.filter(
+      (e) =>
+        e.workflowStatus === 'NEED_MORE_DOCS' &&
+        (e.enteredBy === viewer.name || e.recipientName === viewer.name)
+    ).length;
+    poTabCount = ownPendingProposals + ownNeedDocs;
+  } else {
+    // SUPER_ADMIN / PROJECT_DIRECTOR / PM / createdById / QS / ADMIN
+    const contractsNeedingAttention = pos.filter((po) => {
+      const fin = computePoFinancials(po);
+      const revStatus = getEffectiveContractReviewStatus(po);
+      return (
+        needsFormalContract(fin.totalAmount) &&
+        (revStatus === 'PENDING_ACCOUNTANT' || revStatus === 'RETURNED_TO_PURCHASING')
+      );
+    }).length;
+    const pendingDntts = dntts.filter((r) => r.status === 'COMPLETED').length;
+    const pendingOtherForLeader =
+      role === 'SUPER_ADMIN' || role === 'PROJECT_DIRECTOR'
+        ? activeExpenses.filter(
+            (e) =>
+              e.workflowStatus === 'PENDING_LEADER_APPROVAL' ||
+              e.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL'
+          ).length
+        : 0;
+    poTabCount =
+      pendingProposals.length +
+      contractsNeedingAttention +
+      pendingDntts +
+      pendingOtherForLeader;
+  }
+
+  // 3. Tab Chi phí & Công nợ (KT-02)
+  let expensesCount = 0;
+  if (role === 'PURCHASING') {
+    expensesCount = kt02.filter((row) => {
+      const st = resolveKt02PipelineState(row, project).stage;
+      return st === 'WAITING_PURCHASING_PO' || st === 'PO_READY_WAITING_DNTT';
+    }).length;
+  } else if (role === 'ACCOUNTANT') {
+    const kt02Ready = kt02.filter(
+      (row) => resolveKt02PipelineState(row, project).stage === 'READY_FOR_ACCOUNTANT'
+    ).length;
+    const otherWaitingAcct = activeExpenses.filter(
+      (e) =>
+        e.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+        e.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+        e.workflowStatus === 'PENDING_ACCOUNTANT_DOC_CHECK' ||
+        e.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY'
+    ).length;
+    const advWaitingAcct = siteAdvances.filter(
+      (a) =>
+        a.status === 'APPROVED_WAITING_ACCOUNTANT' ||
+        a.status === 'SETTLEMENT_SUBMITTED'
+    ).length;
+    expensesCount = kt02Ready + otherWaitingAcct + advWaitingAcct;
+  } else if (role === 'SITE_SUPERVISOR') {
+    const ownNeedDocs = activeExpenses.filter(
+      (e) =>
+        e.workflowStatus === 'NEED_MORE_DOCS' &&
+        (e.enteredBy === viewer.name || e.recipientName === viewer.name)
+    ).length;
+    const ownOpenAdv = siteAdvances.filter(
+      (a) =>
+        a.createdById === viewer.id &&
+        (a.status === 'DISBURSED_OPEN' || a.status === 'REJECTED_BY_PM')
+    ).length;
+    expensesCount = ownNeedDocs + ownOpenAdv;
+  } else if (role === 'PM') {
+    const advForPm = siteAdvances.filter((a) => a.status === 'PENDING_PM_APPROVAL').length;
+    const kt02EditWarn = kt02.filter((r) => r.hasEditWarning).length;
+    const needDocs = activeExpenses.filter((e) => e.workflowStatus === 'NEED_MORE_DOCS').length;
+    expensesCount = advForPm + kt02EditWarn + needDocs;
+  } else {
+    // SUPER_ADMIN / PROJECT_DIRECTOR / QS / ADMIN
+    const leaderOther = activeExpenses.filter(
+      (e) =>
+        e.workflowStatus === 'PENDING_LEADER_APPROVAL' ||
+        e.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' ||
+        (!e.workflowStatus && e.approvalStatus === 'Chờ duyệt')
+    ).length;
+    const kt02Attention = kt02.filter(
+      (r) => r.hasEditWarning || r.status === 'Chờ duyệt chi'
+    ).length;
+    const advForLeader = siteAdvances.filter(
+      (a) => a.status === 'PENDING_PM_APPROVAL'
+    ).length;
+    expensesCount = leaderOther + kt02Attention + advForLeader;
+  }
+
+  // 4. Tab Vật tư & Mẫu
+  const materialsCount =
+    role === 'ACCOUNTANT' ? 0 : evaluateMaterialsTabAlerts(project, todayStr).length;
+
+  // 5. Tab Tiến độ
+  const scheduleCount =
+    role === 'ACCOUNTANT' || role === 'PURCHASING'
+      ? 0
+      : evaluateScheduleTabAlerts(project, todayStr).length;
+
+  // 6. Tab Nghiệm thu & Bàn giao
+  const handoverCount =
+    role === 'PURCHASING'
+      ? 0
+      : evaluateHandoverTabAlerts(project, acceptanceRecords, todayStr, viewer).length;
+
+  // 7. Tab Bảo hành
+  const warrantyCount =
+    role === 'PURCHASING'
+      ? 0
+      : evaluateWarrantyTabAlerts(project, todayStr, viewer).length;
+
+  return {
+    overview: overviewCount,
+    purchaseOrders: poTabCount,
+    expenses: expensesCount,
+    materials: materialsCount,
+    schedule: scheduleCount,
+    handover: handoverCount,
+    warranty: warrantyCount,
+  };
+}
+
 

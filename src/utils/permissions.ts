@@ -262,6 +262,7 @@ export function canDirectAssignQuestAfter24h(
 
 export function canManagePurchaseOrders(user: UserAccount, project: Project): boolean {
   if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (project.createdById && project.createdById === user.id) return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
     (project.directorId === user.id || project.createdById === user.id)
@@ -277,6 +278,25 @@ export function canManagePurchaseOrders(user: UserAccount, project: Project): bo
     user.role === 'QS' ||
     user.role === 'ADMIN'
   );
+}
+
+/**
+ * Giám sát công trình (thuộc dự án) được tạo PO giới hạn cho Tổ thợ (LABOR) và Vật tư ngoài (SUPPLIER),
+ * KHÔNG được tạo hoặc xem nhóm Nhà thầu phụ (SUBCONTRACTOR).
+ */
+export function canCreateSupervisorLimitedPo(user: UserAccount, project: Project): boolean {
+  if (user.role !== 'SITE_SUPERVISOR') return false;
+  return isUserMemberOrWarrantyOnProject(user, project);
+}
+
+/**
+ * Kế toán (hoặc Giám đốc công ty) có quyền kiểm tra & xác nhận duyệt cho phép in PDF Hợp đồng / ĐNTT.
+ */
+export function canAccountantApproveContractPrint(
+  user: UserAccount,
+  _project?: Project
+): boolean {
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
 
 export function canMarkPoInstallmentPaid(user: UserAccount, project: Project): boolean {
