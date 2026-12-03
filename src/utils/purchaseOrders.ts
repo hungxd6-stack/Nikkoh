@@ -502,6 +502,7 @@ export interface UpsertPurchaseOrderPayload {
   workScope: string;
   preTaxAmount: number;
   vatPercent: number;
+  clientQuotedAmount?: number;
   contractNumber: string;
   installments: PoPaymentInstallment[];
   finalSettlementAmount?: number;
@@ -629,6 +630,10 @@ export function upsertPurchaseOrder(
       workScope: payload.workScope.trim(),
       preTaxAmount: preTax,
       vatPercent: vatPct,
+      clientQuotedAmount:
+        typeof payload.clientQuotedAmount === 'number' && payload.clientQuotedAmount > 0
+          ? Math.round(payload.clientQuotedAmount)
+          : undefined,
       contractNumber:
         payload.contractNumber.trim() ||
         (needsFormalContract(totalAmount)
@@ -900,6 +905,12 @@ export function upsertPurchaseOrder(
     workScope: payload.workScope.trim(),
     preTaxAmount: preTax,
     vatPercent: vatPct,
+    clientQuotedAmount:
+      typeof payload.clientQuotedAmount === 'number'
+        ? payload.clientQuotedAmount > 0
+          ? Math.round(payload.clientQuotedAmount)
+          : undefined
+        : existing.clientQuotedAmount,
     contractNumber:
       payload.contractNumber.trim() ||
       (needsFormalContract(totalAmount)
