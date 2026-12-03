@@ -104,7 +104,7 @@ import { CurrencyInput } from '../CurrencyInput';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
-import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
+import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
 import {
   CreateSiteAdvancePayload,
@@ -1290,12 +1290,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   if (isGroup3Restricted) {
     return (
       <div className="space-y-5" data-testid="expenses-group3-restricted-view">
-        {/* Per-tab Direct Alerts Banner (strictly scoped to own advances) */}
-        <TabAlertBanner
-          alerts={tabAlerts}
-          onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
-        />
-
         {/* Nhóm 3 (Giám sát & Purchasing): Chỉ hiển thị Bảng Theo dõi Tạm ứng & Hoàn ứng Công trường của tôi */}
         <SiteAdvanceSettlementPanel
           project={project}
@@ -1313,12 +1307,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* 1. Per-tab Direct Alerts Banner with smooth scroll */}
-      <TabAlertBanner
-        alerts={tabAlerts}
-        onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
-      />
-
       {/* 1a. Audit Trail Control Banner for Deleted & Transferred-Out Expenses */}
       {auditTrailItems.length > 0 && (
         <div

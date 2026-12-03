@@ -33,6 +33,7 @@ import {
 import { ConfirmWarrantyRecoveryPayload } from '../utils/warranty';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
+import { CurrencyInput } from './CurrencyInput';
 
 interface ClientPaymentTrackingPanelProps {
   project: Project;
@@ -79,7 +80,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
 
   // Confirm Payment Modal (Anti-Misclick)
   const [confirmStage, setConfirmStage] = useState<ClientPaymentStageKey | null>(null);
-  const [confirmAmount, setConfirmAmount] = useState<string>('');
+  const [confirmAmount, setConfirmAmount] = useState<number>(0);
   const [confirmDate, setConfirmDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [confirmVoucher, setConfirmVoucher] = useState<string>('');
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -91,7 +92,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
 
   // Warranty Cash Retention Recovery Modal (Row 4)
   const [showRecoveryModal, setShowRecoveryModal] = useState(false);
-  const [recoveryAmount, setRecoveryAmount] = useState<string>('');
+  const [recoveryAmount, setRecoveryAmount] = useState<number>(0);
   const [recoveryDate, setRecoveryDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [recoveryNote, setRecoveryNote] = useState<string>('');
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
@@ -109,7 +110,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
 
   const openConfirmModal = (stage: ClientPaymentStageKey, expectedAmount: number) => {
     setConfirmStage(stage);
-    setConfirmAmount(String(expectedAmount));
+    setConfirmAmount(Math.max(0, Math.round(expectedAmount)));
     setConfirmDate(new Date().toISOString().slice(0, 10));
     setConfirmVoucher('');
     setConfirmError(null);
@@ -179,7 +180,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   };
 
   const openRecoveryModal = () => {
-    setRecoveryAmount(String(schedule.warrantyRow.expectedRetentionAmount));
+    setRecoveryAmount(Math.max(0, Math.round(schedule.warrantyRow.expectedRetentionAmount)));
     setRecoveryDate(new Date().toISOString().slice(0, 10));
     setRecoveryNote('');
     setRecoveryError(null);
@@ -885,18 +886,15 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 >
                   Số tiền thực nhận (VNĐ) *
                 </label>
-                <input
+                <CurrencyInput
                   id="cp-confirm-amount"
-                  type="number"
-                  min={0}
-                  step={1}
                   required
                   value={confirmAmount}
-                  onChange={(e) => setConfirmAmount(e.target.value)}
+                  onChangeValue={setConfirmAmount}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                 />
                 <p className="text-[11px] font-mono-tabular text-emerald-700 mt-1">
-                  Hiển thị: {formatVND(Math.max(0, Math.round(Number(confirmAmount) || 0)))}
+                  Hiển thị: {formatVND(Math.max(0, Math.round(confirmAmount || 0)))}
                 </p>
               </div>
 
@@ -1144,14 +1142,11 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 >
                   Số tiền bảo hành thực nhận (VNĐ) *
                 </label>
-                <input
+                <CurrencyInput
                   id="cp-recovery-amount"
-                  type="number"
-                  min={0}
-                  step={1}
                   required
                   value={recoveryAmount}
-                  onChange={(e) => setRecoveryAmount(e.target.value)}
+                  onChangeValue={setRecoveryAmount}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular font-bold focus:outline-none focus:ring-2 focus:ring-emerald-700"
                 />
               </div>

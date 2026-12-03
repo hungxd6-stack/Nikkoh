@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Receipt, Upload, X } from 'lucide-react';
+import { Receipt, RotateCcw, Upload, X } from 'lucide-react';
 import {
   ExpenseCategory,
   OtherExpenseAttachment,
@@ -10,6 +10,12 @@ import {
 } from '../types/nikkoh';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../services/storageService';
+import {
+  buildProjectDraftKey,
+  clearProjectFormDraft,
+  readProjectFormDraft,
+  writeProjectFormDraft,
+} from '../utils/formDraftStorage';
 import { CurrencyInput } from './CurrencyInput';
 
 interface QuickOtherExpenseModalProps {
@@ -37,20 +43,98 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
   onSubmit,
 }) => {
   const todayIso = new Date().toISOString().slice(0, 10);
-  const [flowType, setFlowType] = useState<OtherExpenseFlowType>('PERSONAL_REIMBURSEMENT');
-  const [category, setCategory] = useState<ExpenseCategory>('Chi phí khác');
-  const [description, setDescription] = useState('');
-  const [date, setDate] = useState(todayIso);
-  const [preTaxAmount, setPreTaxAmount] = useState<number>(0);
-  const [vatPercent, setVatPercent] = useState<number>(0);
-  const [recipientName, setRecipientName] = useState(currentUser.name);
-  const [bankAccountNumber, setBankAccountNumber] = useState('');
-  const [bankName, setBankName] = useState('');
-  const [note, setNote] = useState('');
-  const [attachments, setAttachments] = useState<OtherExpenseAttachment[]>([]);
+  const draftKey = buildProjectDraftKey('other_expense', project.id);
+  const savedDraft = useMemo(
+    () =>
+      readProjectFormDraft<{
+        flowType?: OtherExpenseFlowType;
+        category?: ExpenseCategory;
+        description?: string;
+        date?: string;
+        preTaxAmount?: number;
+        vatPercent?: number;
+        recipientName?: string;
+        bankAccountNumber?: string;
+        bankName?: string;
+        note?: string;
+        attachments?: OtherExpenseAttachment[];
+      }>(draftKey),
+    [draftKey]
+  );
+
+  const [draftRestored, setDraftRestored] = useState<boolean>(() =>
+    Boolean(savedDraft && (savedDraft.description || savedDraft.preTaxAmount))
+  );
+  const [flowType, setFlowType] = useState<OtherExpenseFlowType>(
+    savedDraft?.flowType ?? 'PERSONAL_REIMBURSEMENT'
+  );
+  const [category, setCategory] = useState<ExpenseCategory>(
+    savedDraft?.category ?? 'Chi phí khác'
+  );
+  const [description, setDescription] = useState(savedDraft?.description ?? '');
+  const [date, setDate] = useState(savedDraft?.date ?? todayIso);
+  const [preTaxAmount, setPreTaxAmount] = useState<number>(savedDraft?.preTaxAmount ?? 0);
+  const [vatPercent, setVatPercent] = useState<number>(savedDraft?.vatPercent ?? 0);
+  const [recipientName, setRecipientName] = useState(
+    savedDraft?.recipientName ?? currentUser.name
+  );
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    savedDraft?.bankAccountNumber ?? ''
+  );
+  const [bankName, setBankName] = useState(savedDraft?.bankName ?? '');
+  const [note, setNote] = useState(savedDraft?.note ?? '');
+  const [attachments, setAttachments] = useState<OtherExpenseAttachment[]>(
+    savedDraft?.attachments ?? []
+  );
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!description && !preTaxAmount && !note && attachments.length === 0) return;
+    writeProjectFormDraft(draftKey, {
+      flowType,
+      category,
+      description,
+      date,
+      preTaxAmount,
+      vatPercent,
+      recipientName,
+      bankAccountNumber,
+      bankName,
+      note,
+      attachments,
+    });
+  }, [
+    draftKey,
+    flowType,
+    category,
+    description,
+    date,
+    preTaxAmount,
+    vatPercent,
+    recipientName,
+    bankAccountNumber,
+    bankName,
+    note,
+    attachments,
+  ]);
+
+  const handleClearDraft = () => {
+    clearProjectFormDraft(draftKey);
+    setFlowType('PERSONAL_REIMBURSEMENT');
+    setCategory('Chi phí khác');
+    setDescription('');
+    setDate(todayIso);
+    setPreTaxAmount(0);
+    setVatPercent(0);
+    setRecipientName(currentUser.name);
+    setBankAccountNumber('');
+    setBankName('');
+    setNote('');
+    setAttachments([]);
+    setDraftRestored(false);
+  };
 
   const handleUploadReceipt = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -113,6 +197,7 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
       setErrorMsg(res.error || 'Không thể gửi đề xuất chi phí ngoài.');
       return;
     }
+    clearProjectFormDraft(draftKey);
     onClose();
   };
 
@@ -138,6 +223,22 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {draftRestored && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900 flex items-center justify-between gap-2">
+              <span className="font-medium">
+                Đã tự động khôi phục bản nháp chưa lưu của dự án này.
+              </span>
+              <button
+                type="button"
+                onClick={handleClearDraft}
+                className="inline-flex items-center gap-1 font-semibold text-sky-800 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Xóa nháp</span>
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700 font-semibold">
               {errorMsg}

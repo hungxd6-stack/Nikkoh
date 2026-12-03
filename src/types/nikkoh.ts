@@ -1101,6 +1101,8 @@ export interface PurchaseOrder {
   workScope: string;
   preTaxAmount: number;
   vatPercent: number;
+  /** Giá chào cho Chủ đầu tư (tùy chọn do PM nhập để đối chiếu chênh lệch lãi/lỗ) */
+  clientQuotedAmount?: number;
   contractNumber: string;
   installments: PoPaymentInstallment[];
   finalSettlementAmount?: number;

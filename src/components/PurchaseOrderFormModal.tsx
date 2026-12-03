@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Lock,
   Plus,
   Printer,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   Upload,
@@ -44,6 +45,12 @@ import {
   computeContractorPriceDelta,
   formatContractorPaymentRequirement,
 } from '../utils/subcontractors';
+import {
+  buildProjectDraftKey,
+  clearProjectFormDraft,
+  readProjectFormDraft,
+  writeProjectFormDraft,
+} from '../utils/formDraftStorage';
 import { CurrencyInput } from './CurrencyInput';
 
 interface PurchaseOrderFormModalProps {
@@ -96,13 +103,59 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     [project]
   );
 
+  const isNewBlankPo = !editingPo && !prefillContractor && !prefillFieldProposal;
+  const draftKey = buildProjectDraftKey('po_form', project.id);
+  const savedDraft = useMemo(
+    () =>
+      isNewBlankPo
+        ? readProjectFormDraft<{
+            partnerType?: PoPartnerType;
+            partnerCode?: string;
+            partnerName?: string;
+            partnerAttention?: string;
+            partnerAddress?: string;
+            partnerEmail?: string;
+            partnerMobile?: string;
+            partnerTaxCode?: string;
+            partnerRepName?: string;
+            partnerRepTitle?: string;
+            partnerIdCard?: string;
+            partnerIdCardDate?: string;
+            partnerIdCardPlace?: string;
+            refText?: string;
+            workScope?: string;
+            preTaxAmount?: number;
+            vatPercent?: number;
+            clientQuotedAmount?: number;
+            bankAccountNumber?: string;
+            bankName?: string;
+            bankAccountHolder?: string;
+            termsNote?: string;
+          }>(draftKey)
+        : null,
+    [isNewBlankPo, draftKey]
+  );
+
+  const [draftRestored, setDraftRestored] = useState<boolean>(() =>
+    Boolean(
+      savedDraft &&
+        (savedDraft.partnerName || savedDraft.workScope || savedDraft.preTaxAmount)
+    )
+  );
+  const canEditClientQuote =
+    currentUser.role !== 'SITE_SUPERVISOR' &&
+    !(currentUser.role === 'PURCHASING' && project.createdById !== currentUser.id);
+
   const allowedTypes: PoPartnerType[] =
     restrictedPartnerTypes && restrictedPartnerTypes.length > 0
       ? restrictedPartnerTypes
       : ['SUBCONTRACTOR', 'SUPPLIER', 'LABOR'];
 
   const rawInitialPartnerType: PoPartnerType =
-    editingPo?.partnerType ?? prefillFieldProposal?.targetType ?? allowedTypes[0];
+    editingPo?.partnerType ??
+    prefillFieldProposal?.targetType ??
+    savedDraft?.partnerType ??
+    allowedTypes[0];
   const initialPartnerType: PoPartnerType = allowedTypes.includes(rawInitialPartnerType)
     ? rawInitialPartnerType
     : allowedTypes[0];
@@ -110,47 +163,60 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.partnerName ??
     prefillFieldProposal?.partnerName ??
     prefillContractor?.name ??
+    savedDraft?.partnerName ??
     '';
   const initialPartnerCode =
     editingPo?.partnerCode ??
+    savedDraft?.partnerCode ??
     (initialPartnerName
       ? suggestPartnerCode(initialPartnerName, initialPartnerType)
       : 'NCC');
 
   const [partnerType, setPartnerType] = useState<PoPartnerType>(initialPartnerType);
   const [partnerCode, setPartnerCode] = useState<string>(initialPartnerCode);
-  const [partnerCodeTouched, setPartnerCodeTouched] = useState<boolean>(Boolean(editingPo));
+  const [partnerCodeTouched, setPartnerCodeTouched] = useState<boolean>(
+    Boolean(editingPo || savedDraft?.partnerCode)
+  );
   const [partnerName, setPartnerName] = useState<string>(initialPartnerName);
   const [partnerAttention, setPartnerAttention] = useState<string>(
-    editingPo?.partnerAttention ?? prefillContractor?.contactPerson ?? ''
+    editingPo?.partnerAttention ??
+      prefillContractor?.contactPerson ??
+      savedDraft?.partnerAttention ??
+      ''
   );
   const [partnerAddress, setPartnerAddress] = useState<string>(
-    editingPo?.partnerAddress ?? ''
+    editingPo?.partnerAddress ?? savedDraft?.partnerAddress ?? ''
   );
-  const [partnerEmail, setPartnerEmail] = useState<string>(editingPo?.partnerEmail ?? '');
+  const [partnerEmail, setPartnerEmail] = useState<string>(
+    editingPo?.partnerEmail ?? savedDraft?.partnerEmail ?? ''
+  );
   const [partnerMobile, setPartnerMobile] = useState<string>(
     editingPo?.partnerMobile ??
       prefillFieldProposal?.phone ??
       prefillContractor?.contactPhone ??
+      savedDraft?.partnerMobile ??
       ''
   );
   const [partnerTaxCode, setPartnerTaxCode] = useState<string>(
-    editingPo?.partnerTaxCode ?? ''
+    editingPo?.partnerTaxCode ?? savedDraft?.partnerTaxCode ?? ''
   );
   const [partnerRepName, setPartnerRepName] = useState<string>(
-    editingPo?.partnerRepName ?? ''
+    editingPo?.partnerRepName ?? savedDraft?.partnerRepName ?? ''
   );
   const [partnerRepTitle, setPartnerRepTitle] = useState<string>(
-    editingPo?.partnerRepTitle ?? 'Giám đốc'
+    editingPo?.partnerRepTitle ?? savedDraft?.partnerRepTitle ?? 'Giám đốc'
   );
   const [partnerIdCard, setPartnerIdCard] = useState<string>(
-    editingPo?.partnerIdCard ?? prefillFieldProposal?.idCardNumber ?? ''
+    editingPo?.partnerIdCard ??
+      prefillFieldProposal?.idCardNumber ??
+      savedDraft?.partnerIdCard ??
+      ''
   );
   const [partnerIdCardDate, setPartnerIdCardDate] = useState<string>(
-    editingPo?.partnerIdCardDate ?? ''
+    editingPo?.partnerIdCardDate ?? savedDraft?.partnerIdCardDate ?? ''
   );
   const [partnerIdCardPlace, setPartnerIdCardPlace] = useState<string>(
-    editingPo?.partnerIdCardPlace ?? ''
+    editingPo?.partnerIdCardPlace ?? savedDraft?.partnerIdCardPlace ?? ''
   );
   const [partnerIdCardFrontUrl, setPartnerIdCardFrontUrl] = useState<string | undefined>(
     editingPo?.partnerIdCardFrontUrl ?? prefillFieldProposal?.idCardFrontUrl
@@ -163,7 +229,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [poSeqOverride, setPoSeqOverride] = useState<string>(
     String(existingPos.length).padStart(2, '0')
   );
-  const [refText, setRefText] = useState<string>(editingPo?.refText ?? '');
+  const [refText, setRefText] = useState<string>(
+    editingPo?.refText ?? savedDraft?.refText ?? ''
+  );
   const [refAttachmentUrl, setRefAttachmentUrl] = useState<string | undefined>(
     editingPo?.refAttachmentUrl
   );
@@ -175,17 +243,29 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.workScope ??
       prefillFieldProposal?.workScope ??
       prefillContractor?.trade ??
+      savedDraft?.workScope ??
       ''
   );
   const [preTaxAmount, setPreTaxAmount] = useState<number>(
     editingPo?.preTaxAmount ??
       prefillFieldProposal?.amount ??
       prefillContractor?.quotedAmount ??
+      savedDraft?.preTaxAmount ??
       0
   );
   const [vatPercent, setVatPercent] = useState<number>(
     editingPo?.vatPercent ??
-      (prefillFieldProposal ? (prefillFieldProposal.hasInvoice ? 8 : 0) : 8)
+      (prefillFieldProposal
+        ? prefillFieldProposal.hasInvoice
+          ? 8
+          : 0
+        : savedDraft?.vatPercent ?? 8)
+  );
+  const [clientQuotedAmount, setClientQuotedAmount] = useState<number>(
+    editingPo?.clientQuotedAmount ??
+      prefillContractor?.initialQuotedAmount ??
+      savedDraft?.clientQuotedAmount ??
+      0
   );
   const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(
     Boolean(editingPo?.isPaidFromAdvance ?? prefillFieldProposal?.isPaidFromAdvance)
@@ -251,11 +331,13 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
 
   const [bankAccountNumber, setBankAccountNumber] = useState<string>(
-    editingPo?.bankAccountNumber ?? ''
+    editingPo?.bankAccountNumber ?? savedDraft?.bankAccountNumber ?? ''
   );
-  const [bankName, setBankName] = useState<string>(editingPo?.bankName ?? '');
+  const [bankName, setBankName] = useState<string>(
+    editingPo?.bankName ?? savedDraft?.bankName ?? ''
+  );
   const [bankAccountHolder, setBankAccountHolder] = useState<string>(
-    editingPo?.bankAccountHolder ?? ''
+    editingPo?.bankAccountHolder ?? savedDraft?.bankAccountHolder ?? ''
   );
   const [startDate, setStartDate] = useState<string>(
     editingPo?.startDate ?? project.startDate ?? todayIso
@@ -272,7 +354,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [warrantyMonths, setWarrantyMonths] = useState<number>(
     editingPo?.warrantyMonths ?? 12
   );
-  const [termsNote, setTermsNote] = useState<string>(editingPo?.termsNote ?? '');
+  const [termsNote, setTermsNote] = useState<string>(
+    editingPo?.termsNote ?? savedDraft?.termsNote ?? ''
+  );
 
   const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -283,6 +367,96 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [payingInstId, setPayingInstId] = useState<string | null>(null);
   const [payDateInput, setPayDateInput] = useState<string>(todayIso);
   const [payVoucherInput, setPayVoucherInput] = useState<string>('');
+
+  useEffect(() => {
+    if (!isNewBlankPo) return;
+    if (
+      !partnerName &&
+      !workScope &&
+      !preTaxAmount &&
+      !partnerMobile &&
+      !bankAccountNumber
+    ) {
+      return;
+    }
+    writeProjectFormDraft(draftKey, {
+      partnerType,
+      partnerCode,
+      partnerName,
+      partnerAttention,
+      partnerAddress,
+      partnerEmail,
+      partnerMobile,
+      partnerTaxCode,
+      partnerRepName,
+      partnerRepTitle,
+      partnerIdCard,
+      partnerIdCardDate,
+      partnerIdCardPlace,
+      refText,
+      workScope,
+      preTaxAmount,
+      vatPercent,
+      clientQuotedAmount,
+      bankAccountNumber,
+      bankName,
+      bankAccountHolder,
+      termsNote,
+    });
+  }, [
+    isNewBlankPo,
+    draftKey,
+    partnerType,
+    partnerCode,
+    partnerName,
+    partnerAttention,
+    partnerAddress,
+    partnerEmail,
+    partnerMobile,
+    partnerTaxCode,
+    partnerRepName,
+    partnerRepTitle,
+    partnerIdCard,
+    partnerIdCardDate,
+    partnerIdCardPlace,
+    refText,
+    workScope,
+    preTaxAmount,
+    vatPercent,
+    clientQuotedAmount,
+    bankAccountNumber,
+    bankName,
+    bankAccountHolder,
+    termsNote,
+  ]);
+
+  const handleClearPoDraft = () => {
+    clearProjectFormDraft(draftKey);
+    setPartnerType(allowedTypes[0]);
+    setPartnerCode('NCC');
+    setPartnerCodeTouched(false);
+    setPartnerName('');
+    setPartnerAttention('');
+    setPartnerAddress('');
+    setPartnerEmail('');
+    setPartnerMobile('');
+    setPartnerTaxCode('');
+    setPartnerRepName('');
+    setPartnerRepTitle('Giám đốc');
+    setPartnerIdCard('');
+    setPartnerIdCardDate('');
+    setPartnerIdCardPlace('');
+    setRefText('');
+    setWorkScope('');
+    setPreTaxAmount(0);
+    setVatPercent(8);
+    setClientQuotedAmount(0);
+    setBankAccountNumber('');
+    setBankName('');
+    setBankAccountHolder('');
+    setTermsNote('');
+    setDraftRestored(false);
+  };
 
   const computedPoNumber = useMemo(() => {
     if (editingPo) return editingPo.poNumber;
@@ -437,6 +611,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     workScope,
     preTaxAmount,
     vatPercent,
+    clientQuotedAmount: clientQuotedAmount > 0 ? clientQuotedAmount : undefined,
     contractNumber: displayContractNumber,
     installments,
     finalSettlementAmount: hasFinalSettlement ? finalSettlementAmount : undefined,
@@ -465,6 +640,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       setSaving(false);
       setErrorMsg(res.error || 'Không thể lưu Đơn đặt hàng (PO).');
       return;
+    }
+
+    if (isNewBlankPo) {
+      clearProjectFormDraft(draftKey);
     }
 
     let savedPo = res.purchaseOrder;
@@ -596,6 +775,22 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="p-5 overflow-y-auto space-y-5 text-xs">
+          {draftRestored && isNewBlankPo && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-sky-900 flex items-center justify-between gap-2">
+              <span className="font-medium">
+                Đã tự động khôi phục bản nháp Đơn đặt hàng (PO) chưa lưu của dự án này.
+              </span>
+              <button
+                type="button"
+                onClick={handleClearPoDraft}
+                className="inline-flex items-center gap-1 font-semibold text-sky-800 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Xóa nháp</span>
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-800 font-semibold flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -1172,6 +1367,48 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 {financialPreview.totalInWords}
               </em>
             </div>
+
+            {canEditClientQuote && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Giá chào cho Chủ đầu tư (VNĐ — tùy chọn đối chiếu lãi/lỗ)
+                  </label>
+                  <CurrencyInput
+                    value={clientQuotedAmount}
+                    onChangeValue={setClientQuotedAmount}
+                    placeholder="VD: 250.000.000"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-semibold"
+                  />
+                </div>
+                <div className="flex flex-col justify-center">
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    Chênh lệch so với giá trị PO sau VAT
+                  </span>
+                  {clientQuotedAmount > 0 ? (
+                    <span
+                      className={`text-sm font-mono-tabular font-bold mt-1 ${
+                        clientQuotedAmount >= financialPreview.totalAmount
+                          ? 'text-emerald-700'
+                          : 'text-rose-700'
+                      }`}
+                    >
+                      {clientQuotedAmount >= financialPreview.totalAmount
+                        ? `Lãi dự kiến: +${formatVND(
+                            clientQuotedAmount - financialPreview.totalAmount
+                          )}`
+                        : `Vượt giá chào CĐT: ${formatVND(
+                            clientQuotedAmount - financialPreview.totalAmount
+                          )}`}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-400 mt-1">
+                      Nhập giá chào CĐT để tự động hiển thị chênh lệch lãi/lỗ trên bảng PO.
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
 
             {financialPreview.needsContract && (
               <div>

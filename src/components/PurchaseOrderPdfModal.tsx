@@ -59,10 +59,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
   const highlightClass = (fieldKey: string, extraDraftKeys = false): string => {
     if (isEdited(fieldKey)) {
-      return 'bg-amber-200 px-1 rounded-xs border border-amber-400';
+      return 'bg-amber-200 px-1 rounded-xs border border-amber-400 print:bg-transparent print:border-0 print:px-0';
     }
     if (po.status === 'DRAFT' && extraDraftKeys) {
-      return 'bg-amber-50 px-1 rounded-xs';
+      return 'bg-amber-50 px-1 rounded-xs print:bg-transparent print:px-0';
     }
     return '';
   };

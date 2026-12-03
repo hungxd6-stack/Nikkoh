@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  RotateCcw,
   Upload,
   X,
 } from 'lucide-react';
@@ -18,6 +19,13 @@ import {
   CreateFieldPoProposalPayload,
   getDisbursedOpenAdvancesForUser,
 } from '../utils/siteSupervisorWorkflow';
+import {
+  buildProjectDraftKey,
+  clearProjectFormDraft,
+  readProjectFormDraft,
+  writeProjectFormDraft,
+} from '../utils/formDraftStorage';
+import { CurrencyInput } from './CurrencyInput';
 
 interface FieldPoProposalModalProps {
   project: Project;
@@ -39,21 +47,48 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     [project, currentUser.id]
   );
 
-  const [targetType, setTargetType] =
-    useState<FieldPoProposalTargetType>('LABOR');
-  const [partnerName, setPartnerName] = useState('');
-  const [workScope, setWorkScope] = useState('');
-  const [amount, setAmount] = useState<number>(0);
-  const [phone, setPhone] = useState('');
-  const [idCardNumber, setIdCardNumber] = useState('');
-  const [idCardFrontUrl, setIdCardFrontUrl] = useState('');
-  const [idCardFrontName, setIdCardFrontName] = useState('');
-  const [idCardBackUrl, setIdCardBackUrl] = useState('');
-  const [idCardBackName, setIdCardBackName] = useState('');
-  const [hasInvoice, setHasInvoice] = useState<boolean>(false);
-  const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(false);
+  const draftKey = buildProjectDraftKey('field_po', project.id);
+  const savedDraft = useMemo(
+    () =>
+      readProjectFormDraft<{
+        targetType?: FieldPoProposalTargetType;
+        partnerName?: string;
+        workScope?: string;
+        amount?: number;
+        phone?: string;
+        idCardNumber?: string;
+        idCardFrontUrl?: string;
+        idCardFrontName?: string;
+        idCardBackUrl?: string;
+        idCardBackName?: string;
+        hasInvoice?: boolean;
+        isPaidFromAdvance?: boolean;
+        linkedAdvanceId?: string;
+      }>(draftKey),
+    [draftKey]
+  );
+
+  const [draftRestored, setDraftRestored] = useState<boolean>(() =>
+    Boolean(savedDraft && (savedDraft.partnerName || savedDraft.workScope || savedDraft.amount))
+  );
+  const [targetType, setTargetType] = useState<FieldPoProposalTargetType>(
+    savedDraft?.targetType ?? 'LABOR'
+  );
+  const [partnerName, setPartnerName] = useState(savedDraft?.partnerName ?? '');
+  const [workScope, setWorkScope] = useState(savedDraft?.workScope ?? '');
+  const [amount, setAmount] = useState<number>(savedDraft?.amount ?? 0);
+  const [phone, setPhone] = useState(savedDraft?.phone ?? '');
+  const [idCardNumber, setIdCardNumber] = useState(savedDraft?.idCardNumber ?? '');
+  const [idCardFrontUrl, setIdCardFrontUrl] = useState(savedDraft?.idCardFrontUrl ?? '');
+  const [idCardFrontName, setIdCardFrontName] = useState(savedDraft?.idCardFrontName ?? '');
+  const [idCardBackUrl, setIdCardBackUrl] = useState(savedDraft?.idCardBackUrl ?? '');
+  const [idCardBackName, setIdCardBackName] = useState(savedDraft?.idCardBackName ?? '');
+  const [hasInvoice, setHasInvoice] = useState<boolean>(savedDraft?.hasInvoice ?? false);
+  const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(
+    savedDraft?.isPaidFromAdvance ?? false
+  );
   const [linkedAdvanceId, setLinkedAdvanceId] = useState<string>(
-    openAdvances[0]?.id ?? ''
+    savedDraft?.linkedAdvanceId ?? openAdvances[0]?.id ?? ''
   );
 
   const [uploadingSide, setUploadingSide] = useState<'front' | 'back' | null>(
@@ -61,6 +96,60 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   );
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!partnerName && !workScope && !amount && !phone && !idCardNumber && !idCardFrontUrl && !idCardBackUrl) {
+      return;
+    }
+    writeProjectFormDraft(draftKey, {
+      targetType,
+      partnerName,
+      workScope,
+      amount,
+      phone,
+      idCardNumber,
+      idCardFrontUrl,
+      idCardFrontName,
+      idCardBackUrl,
+      idCardBackName,
+      hasInvoice,
+      isPaidFromAdvance,
+      linkedAdvanceId,
+    });
+  }, [
+    draftKey,
+    targetType,
+    partnerName,
+    workScope,
+    amount,
+    phone,
+    idCardNumber,
+    idCardFrontUrl,
+    idCardFrontName,
+    idCardBackUrl,
+    idCardBackName,
+    hasInvoice,
+    isPaidFromAdvance,
+    linkedAdvanceId,
+  ]);
+
+  const handleClearDraft = () => {
+    clearProjectFormDraft(draftKey);
+    setTargetType('LABOR');
+    setPartnerName('');
+    setWorkScope('');
+    setAmount(0);
+    setPhone('');
+    setIdCardNumber('');
+    setIdCardFrontUrl('');
+    setIdCardFrontName('');
+    setIdCardBackUrl('');
+    setIdCardBackName('');
+    setHasInvoice(false);
+    setIsPaidFromAdvance(false);
+    setLinkedAdvanceId(openAdvances[0]?.id ?? '');
+    setDraftRestored(false);
+  };
 
   const handleUploadCccd = async (
     side: 'front' | 'back',
@@ -147,6 +236,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       setErrorMsg(res.error || 'Không thể gửi đề xuất sang Purchasing.');
       return;
     }
+    clearProjectFormDraft(draftKey);
     onClose();
   };
 
@@ -178,6 +268,22 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
+          {draftRestored && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900 flex items-center justify-between gap-2">
+              <span className="font-medium">
+                Đã tự động khôi phục bản nháp chưa lưu của dự án này.
+              </span>
+              <button
+                type="button"
+                onClick={handleClearDraft}
+                className="inline-flex items-center gap-1 font-semibold text-sky-800 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Xóa nháp</span>
+              </button>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-800 font-semibold flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -254,16 +360,11 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               <label className="block font-semibold text-slate-700 mb-1">
                 3. Số tiền trước thuế / Giá trị mua (VNĐ) *
               </label>
-              <input
-                type="number"
-                min={1}
-                step={1}
+              <CurrencyInput
                 required
-                value={amount || ''}
-                onChange={(e) =>
-                  setAmount(Math.max(0, Math.round(Number(e.target.value) || 0)))
-                }
-                placeholder="VD: 4500000"
+                value={amount}
+                onChangeValue={setAmount}
+                placeholder="VD: 4.500.000"
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold"
               />
             </div>
