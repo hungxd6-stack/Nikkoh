@@ -207,6 +207,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _fieldPoProposals?: FieldPoProposal[];
   _siteAdvances?: SiteAdvanceRequest[];
   _otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
+  _dailyReportLayoutUrl?: string;
 };
 
 interface DuAnRow {
@@ -322,6 +323,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.fieldPoProposals ? { _fieldPoProposals: p.fieldPoProposals } : {}),
       ...(p.siteAdvances ? { _siteAdvances: p.siteAdvances } : {}),
       ...(p.otherExpenseDntts ? { _otherExpenseDntts: p.otherExpenseDntts } : {}),
+      ...(p.dailyReportLayoutUrl ? { _dailyReportLayoutUrl: p.dailyReportLayoutUrl } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -362,6 +364,7 @@ function fromDuAnRow(
     _fieldPoProposals,
     _siteAdvances,
     _otherExpenseDntts,
+    _dailyReportLayoutUrl,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -401,7 +404,17 @@ function fromDuAnRow(
     sampleHeader: cleanSampleHeader as SampleHeaderInfo,
     samples: Array.isArray(r.trinh_duyet_mau) ? r.trinh_duyet_mau : [],
     scheduleTasks: Array.isArray(r.tien_do_chi_tiet) ? r.tien_do_chi_tiet : [],
-    dailyReports: Array.isArray(r.bao_cao_ngay) ? r.bao_cao_ngay : [],
+    dailyReports: Array.isArray(r.bao_cao_ngay)
+      ? [...r.bao_cao_ngay].sort((a, b) => {
+          const dateCmp = String(b.date ?? '').localeCompare(String(a.date ?? ''));
+          if (dateCmp !== 0) return dateCmp;
+          return String(b.createdAt ?? b.id ?? '').localeCompare(String(a.createdAt ?? a.id ?? ''));
+        })
+      : [],
+    dailyReportLayoutUrl:
+      typeof _dailyReportLayoutUrl === 'string' && _dailyReportLayoutUrl.trim()
+        ? _dailyReportLayoutUrl
+        : undefined,
     warrantyIncidents: Array.isArray(r.su_co_bao_hanh) ? r.su_co_bao_hanh : [],
     handoverAccepted: Boolean(r.da_nghiem_thu_ban_giao),
     penaltyAdjustment: _penaltyAdjustment,
@@ -839,6 +852,37 @@ export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteR
     return {
       ok: false,
       error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${msg}`,
+    };
+  }
+}
+
+export async function updateDuAnDailyReportsDirect(
+  projectId: string,
+  reports: DailyProgressReport[]
+): Promise<SupabaseWriteResult> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: true };
+  }
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.duAn)
+      .update({
+        bao_cao_ngay: reports,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', projectId);
+    if (error) {
+      return {
+        ok: false,
+        error: `Không thể lưu Báo cáo ngày lên Supabase (du_an.bao_cao_ngay): ${error.message}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
+    return {
+      ok: false,
+      error: `Không thể lưu Báo cáo ngày lên Supabase (du_an.bao_cao_ngay): ${msg}`,
     };
   }
 }

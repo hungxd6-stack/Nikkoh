@@ -12,17 +12,20 @@ import {
 } from 'recharts';
 import {
   AlertCircle,
+  Calendar,
   CalendarRange,
   Camera,
   CheckCircle2,
   Clock,
   Download,
   FileSpreadsheet,
+  FileText,
   Plus,
   Printer,
   Table2,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { DailyProgressReport, Project, ScheduleTask, UserAccount } from '../../types/nikkoh';
 import { formatDateVN, getRoleShortLabel } from '../../utils/formatters';
@@ -35,9 +38,13 @@ import {
 } from '../../utils/calculations';
 import { parseScheduleFile } from '../../utils/scheduleParser';
 import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
-import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { computeManpowerTotals } from '../../utils/dailyReportPdf';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { SchedulePdfPrintModal } from '../SchedulePdfPrintModal';
+import {
+  DailyReportFormModal,
+  DailyReportPdfPreviewModal,
+} from '../DailyReportFormModal';
 import { InteractiveGanttChart } from './InteractiveGanttChart';
 
 interface ProjectScheduleTabProps {
@@ -53,7 +60,10 @@ interface ProjectScheduleTabProps {
     plannedStart: string,
     plannedEnd: string
   ) => void;
-  onAddDailyReport: (projectId: string, report: DailyProgressReport) => void;
+  onAddDailyReport: (
+    projectId: string,
+    report: DailyProgressReport
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
@@ -72,52 +82,38 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const [confirmClearSchedule, setConfirmClearSchedule] = useState(false);
   const [showPdfReport, setShowPdfReport] = useState(false);
 
-  // Daily progress report + site photo upload
-  const [reportSummary, setReportSummary] = useState('');
-  const [reportPhotos, setReportPhotos] = useState<string[]>([]);
-  const [isUploadingPhotos, setIsUploadingPhotos] = useState(false);
+  // Daily progress report (Nikkoh PDF form + full persisted history + date filter)
+  const [showDailyReportForm, setShowDailyReportForm] = useState(false);
+  const [previewDailyReport, setPreviewDailyReport] = useState<DailyProgressReport | null>(null);
+  const [dailyDateFilter, setDailyDateFilter] = useState<string>('');
 
   const todayStr = getLocalDateStr();
   const summary = evaluateScheduleVariance(project.scheduleTasks, todayStr);
 
-  const handleDailyPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    if (files.length === 0) return;
-    setUploadError('');
-    setIsUploadingPhotos(true);
-    try {
-      const uploaded: string[] = [];
-      for (const file of files) {
-        const res = await uploadFileToNikkohStorage(file, 'progress', project.id);
-        if (!res.ok || !res.publicUrl) {
-          setUploadError(res.error ?? 'Không thể tải ảnh tiến độ lên Supabase Storage.');
-        } else {
-          uploaded.push(res.publicUrl);
-        }
-      }
-      if (uploaded.length > 0) {
-        setReportPhotos((prev) => [...prev, ...uploaded]);
-      }
-    } finally {
-      setIsUploadingPhotos(false);
-      e.target.value = '';
-    }
-  };
+  const sortedDailyReports = [...(project.dailyReports ?? [])].sort((a, b) => {
+    const dateCmp = String(b.date ?? '').localeCompare(String(a.date ?? ''));
+    if (dateCmp !== 0) return dateCmp;
+    return String(b.createdAt ?? b.id ?? '').localeCompare(String(a.createdAt ?? a.id ?? ''));
+  });
 
-  const handleSubmitDailyReport = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reportSummary.trim()) return;
-    onAddDailyReport(project.id, {
-      id: `dr-${Date.now()}`,
-      date: new Date().toISOString().slice(0, 10),
-      reporterName: currentUser.name,
-      reporterRole: currentUser.role,
-      summary: reportSummary.trim(),
-      photoUrls: reportPhotos,
-    });
-    setReportSummary('');
-    setReportPhotos([]);
-    setUploadStatus('Đã ghi nhận báo cáo tiến độ ngày và lưu ảnh hiện trường lên Supabase Storage.');
+  const filteredDailyReports = dailyDateFilter
+    ? sortedDailyReports.filter((r) => r.date === dailyDateFilter)
+    : sortedDailyReports;
+
+  const handleSaveStructuredDailyReport = async (
+    projectId: string,
+    report: DailyProgressReport
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await onAddDailyReport(projectId, report);
+    if (res && !res.ok) {
+      setUploadError(res.error ?? 'Không thể lưu Báo cáo ngày lên Supabase.');
+      return res;
+    }
+    setUploadError('');
+    setUploadStatus(
+      `Đã lưu Báo cáo ngày ${formatDateVN(report.date)} lên Supabase và gửi thông báo tới PM, GĐDA và Giám đốc.`
+    );
+    return { ok: true };
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -601,122 +597,241 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
         </>
       )}
 
-      {/* Daily Progress Report & Site Photo Upload (nikkoh_files) */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+      {/* Daily Progress Report (Nikkoh DAILY REPORT PDF + Full Persisted History) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
           <div>
             <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Camera className="w-4 h-4 text-amber-600" />
-              <span>Báo cáo Tiến độ Ngày &amp; Ảnh Hiện trường ({(project.dailyReports ?? []).length})</span>
+              <span>
+                Nhật ký Báo cáo Tiến độ Ngày — DAILY REPORT ({sortedDailyReports.length})
+              </span>
             </h4>
             <p className="text-xs text-slate-500 mt-0.5">
-              Giám sát chụp/tải ảnh hiện trường hàng ngày trực tiếp lên bucket Supabase Storage (nikkoh_files) để cập nhật Real-time về Ban Giám đốc.
+              Lưu trữ vĩnh viễn theo từng ngày trên Supabase (mới nhất ở trên cùng) kèm file PDF chuẩn Nikkoh để PM, GĐDA &amp; Giám đốc tra cứu mọi lúc.
             </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs">
+              <Calendar className="w-3.5 h-3.5 text-slate-500" />
+              <input
+                type="date"
+                value={dailyDateFilter}
+                onChange={(e) => setDailyDateFilter(e.target.value)}
+                aria-label="Lọc báo cáo theo ngày"
+                className="bg-transparent text-xs font-mono-tabular text-slate-700 outline-none"
+              />
+              {dailyDateFilter && (
+                <button
+                  type="button"
+                  onClick={() => setDailyDateFilter('')}
+                  className="text-[11px] font-semibold text-red-600 hover:underline ml-1 cursor-pointer"
+                >
+                  Tất cả
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDailyReportForm(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shadow-xs"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Lập Báo cáo ngày (PDF Nikkoh)</span>
+            </button>
           </div>
         </div>
 
-        <form onSubmit={handleSubmitDailyReport} className="space-y-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-3 text-xs">
-            <div className="lg:col-span-3">
-              <label className="block font-semibold text-slate-700 mb-1">
-                Nội dung công việc &amp; Nhân lực thi công trong ngày *
-              </label>
-              <input
-                type="text"
-                required
-                value={reportSummary}
-                onChange={(e) => setReportSummary(e.target.value)}
-                placeholder="VD: Hoàn thiện đóng trần thạch cao khu sảnh tầng 14, 12 thợ đang thi công..."
-                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Tải ảnh hiện trường (Storage)
-              </label>
-              <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-dashed border-slate-300 rounded-lg cursor-pointer hover:border-slate-500">
-                <Upload className="w-3.5 h-3.5 text-slate-500" />
-                <span>
-                  {isUploadingPhotos
-                    ? 'Đang tải ảnh...'
-                    : reportPhotos.length > 0
-                    ? `Đã tải ${reportPhotos.length} ảnh`
-                    : 'Chọn ảnh hiện trường'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  disabled={isUploadingPhotos}
-                  onChange={handleDailyPhotoUpload}
-                  className="hidden"
-                />
-              </label>
-            </div>
+        {filteredDailyReports.length === 0 ? (
+          <div className="text-center py-8 bg-slate-50 rounded-xl border border-dashed border-slate-200 space-y-2">
+            <p className="text-xs text-slate-500">
+              {dailyDateFilter
+                ? `Không có Báo cáo tiến độ ngày ${formatDateVN(dailyDateFilter)}.`
+                : 'Chưa có nhật ký báo cáo tiến độ ngày cho công trình này.'}
+            </p>
+            {dailyDateFilter && (
+              <button
+                type="button"
+                onClick={() => setDailyDateFilter('')}
+                className="text-xs font-semibold text-blue-700 hover:underline cursor-pointer"
+              >
+                Hiển thị tất cả {sortedDailyReports.length} báo cáo đã lưu
+              </button>
+            )}
           </div>
-
-          {reportPhotos.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {reportPhotos.map((url, idx) => (
-                <img
-                  key={idx}
-                  src={url}
-                  alt={`Ảnh hiện trường ${idx + 1}`}
-                  referrerPolicy="no-referrer"
-                  className="w-16 h-16 object-cover rounded-lg border border-slate-300"
-                />
-              ))}
-            </div>
-          )}
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={isUploadingPhotos}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:bg-slate-400 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Gửi báo cáo tiến độ ngày</span>
-            </button>
-          </div>
-        </form>
-
-        {(project.dailyReports ?? []).length === 0 ? (
-          <p className="text-xs text-slate-500 text-center py-4">
-            Chưa có nhật ký báo cáo tiến độ ngày cho công trình này.
-          </p>
         ) : (
-          <div className="divide-y divide-slate-100">
-            {(project.dailyReports ?? []).map((dr) => (
-              <div key={dr.id} className="py-3.5 space-y-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900">
-                    {dr.reporterName} ({getRoleShortLabel(dr.reporterRole)})
-                  </span>
-                  <span className="font-mono-tabular text-slate-500">
-                    {formatDateVN(dr.date)}
-                  </span>
-                </div>
-                <p className="text-slate-700 leading-relaxed">{dr.summary}</p>
-                {dr.photoUrls.length > 0 && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {dr.photoUrls.map((url, idx) => (
-                      <a key={idx} href={url} target="_blank" rel="noreferrer">
-                        <img
-                          src={url}
-                          alt={`Báo cáo ngày ${dr.date} #${idx + 1}`}
-                          referrerPolicy="no-referrer"
-                          className="w-20 h-20 object-cover rounded-lg border border-slate-200 hover:opacity-90"
-                        />
-                      </a>
-                    ))}
+          <div className="space-y-3">
+            {filteredDailyReports.map((dr) => {
+              const totals = computeManpowerTotals(dr.manpowerRows);
+              const totalPhotoCount =
+                dr.photoGroups && dr.photoGroups.length > 0
+                  ? dr.photoGroups.reduce((s, g) => s + (g.photoUrls?.length ?? 0), 0)
+                  : dr.photoUrls.length;
+              const previewThumbs =
+                dr.photoGroups && dr.photoGroups.length > 0
+                  ? dr.photoGroups.flatMap((g) => g.photoUrls).slice(0, 6)
+                  : dr.photoUrls.slice(0, 6);
+
+              return (
+                <div
+                  key={dr.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-white transition-colors p-4 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-slate-900 text-white font-mono-tabular font-bold text-[11px]">
+                          {formatDateVN(dr.date)}
+                        </span>
+                        <span className="font-bold text-slate-900">
+                          {dr.siteEngineerName || dr.reporterName} (
+                          {getRoleShortLabel(dr.reporterRole)})
+                        </span>
+                        {typeof dr.actualProgressPercent === 'number' && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-semibold font-mono-tabular text-[11px]">
+                            Tiến độ: {dr.actualProgressPercent}%
+                          </span>
+                        )}
+                        {totals.todayTotal > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 font-semibold text-[11px]">
+                            <Users className="w-3 h-3" />
+                            <span>
+                              Nhân lực: {totals.todayTotal} (Mai: {totals.tomorrowTotal})
+                            </span>
+                          </span>
+                        )}
+                        {totalPhotoCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 font-semibold text-[11px]">
+                            {totalPhotoCount} ảnh hiện trường
+                          </span>
+                        )}
+                      </div>
+                      {dr.workingHours && (
+                        <div className="text-[11px] text-slate-500">
+                          Giờ làm việc: {dr.workingHours}
+                          {dr.pmName ? ` · PM: ${dr.pmName}` : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDailyReport(dr)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Xem / Tải PDF Daily Report</span>
+                      </button>
+                      {dr.pdfUrl && (
+                        <a
+                          href={dr.pdfUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-slate-500 text-slate-700 text-[11px] font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>PDF gốc</span>
+                        </a>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-            ))}
+
+                  {/* Structured or Legacy summary */}
+                  {dr.todayWorkContent && dr.todayWorkContent.length > 0 ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div className="bg-white rounded-lg border border-slate-200 p-2.5 space-y-1">
+                        <div className="font-bold text-slate-700 text-[11px] uppercase">
+                          Công việc TODAY ({formatDateVN(dr.date)})
+                        </div>
+                        <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                          {dr.todayWorkContent.slice(0, 4).map((line, i) => (
+                            <li key={i}>{line}</li>
+                          ))}
+                          {dr.todayWorkContent.length > 4 && (
+                            <li className="text-slate-400 italic">
+                              ...và {dr.todayWorkContent.length - 4} đầu việc khác (xem chi tiết trong PDF)
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                      <div className="bg-white rounded-lg border border-slate-200 p-2.5 space-y-1">
+                        <div className="font-bold text-slate-700 text-[11px] uppercase">
+                          Kế hoạch TOMORROW ({dr.tomorrowDate ? formatDateVN(dr.tomorrowDate) : 'Ngày mai'})
+                        </div>
+                        {dr.tomorrowWorkContent && dr.tomorrowWorkContent.length > 0 ? (
+                          <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                            {dr.tomorrowWorkContent.slice(0, 4).map((line, i) => (
+                              <li key={i}>{line}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-slate-400 italic">Chưa ghi nhận kế hoạch ngày mai</p>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-slate-700 leading-relaxed">{dr.summary}</p>
+                  )}
+
+                  {dr.issues && dr.issues.length > 0 && (
+                    <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                      <span className="font-bold">Vướng mắc (Issue): </span>
+                      <span>{dr.issues.join(' · ')}</span>
+                    </div>
+                  )}
+
+                  {previewThumbs.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {previewThumbs.map((url, idx) => (
+                        <a key={idx} href={url} target="_blank" rel="noreferrer">
+                          <img
+                            src={url}
+                            alt={`Báo cáo ngày ${dr.date} #${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            className="w-16 h-16 object-cover rounded-lg border border-slate-200 hover:opacity-90"
+                          />
+                        </a>
+                      ))}
+                      {totalPhotoCount > previewThumbs.length && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDailyReport(dr)}
+                          className="w-16 h-16 rounded-lg border border-dashed border-slate-300 bg-slate-100 text-slate-600 font-bold text-[11px] flex items-center justify-center cursor-pointer hover:bg-slate-200"
+                        >
+                          +{totalPhotoCount - previewThumbs.length} ảnh
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
+
+      {showDailyReportForm && (
+        <DailyReportFormModal
+          project={project}
+          currentUser={currentUser}
+          users={users}
+          defaultActualProgress={summary.avgActualProgress}
+          companyLogoUrl={companyLogoUrl}
+          onClose={() => setShowDailyReportForm(false)}
+          onSubmitReport={handleSaveStructuredDailyReport}
+        />
+      )}
+
+      {previewDailyReport && (
+        <DailyReportPdfPreviewModal
+          project={project}
+          report={previewDailyReport}
+          users={users}
+          companyLogoUrl={companyLogoUrl}
+          onClose={() => setPreviewDailyReport(null)}
+        />
+      )}
 
       {showPdfReport && (
         <SchedulePdfPrintModal

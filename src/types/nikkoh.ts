@@ -271,13 +271,52 @@ export interface ScheduleTask {
   assigneeUserName?: string;
 }
 
+export interface DailyReportManpowerRow {
+  id: string;
+  role: string;
+  todayCount: number;
+  tomorrowCount: number;
+}
+
+export interface DailyReportPhotoGroup {
+  id: string;
+  index: number;
+  locationImageUrl?: string;
+  photoUrls: string[];
+  caption?: string;
+}
+
 export interface DailyProgressReport {
   id: string;
   date: string;
+  tomorrowDate?: string;
   reporterName: string;
+  reporterId?: string;
   reporterRole: RoleId;
   summary: string;
   photoUrls: string[];
+  projectName?: string;
+  location?: string;
+  contractorName?: string;
+  scheduleFrom?: string;
+  scheduleTo?: string;
+  actualProgressPercent?: number;
+  pmName?: string;
+  siteEngineerName?: string;
+  workingHours?: string;
+  manpowerRows?: DailyReportManpowerRow[];
+  todayMaterials?: string[];
+  tomorrowMaterials?: string[];
+  todayWorkContent?: string[];
+  tomorrowWorkContent?: string[];
+  todayIncidents?: string[];
+  tomorrowIncidents?: string[];
+  issues?: string[];
+  layoutMapUrl?: string;
+  photoGroups?: DailyReportPhotoGroup[];
+  pdfUrl?: string;
+  pdfFileName?: string;
+  createdAt?: string;
 }
 
 export type WarrantyStatus = 'Đang xử lý' | 'Đã hoàn thành' | 'Đã khắc phục';
@@ -740,6 +779,8 @@ export interface Project {
   samples: SampleItem[];
   scheduleTasks: ScheduleTask[];
   dailyReports?: DailyProgressReport[];
+  /** Ảnh mặt bằng định vị chung tái sử dụng cho Báo cáo ngày (Daily Report) */
+  dailyReportLayoutUrl?: string;
   warrantyIncidents?: WarrantyIncident[];
   /** Thời hạn bảo hành theo hợp đồng (tháng, mặc định 12) */
   warrantyDurationMonths?: number;
@@ -776,7 +817,11 @@ export interface Project {
 }
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';
-export type FieldPoProposalStatus = 'PENDING_PURCHASING' | 'PO_CREATED' | 'REJECTED';
+export type FieldPoProposalStatus =
+  | 'PENDING_PM_ADVANCE_APPROVAL'
+  | 'PENDING_PURCHASING'
+  | 'PO_CREATED'
+  | 'REJECTED';
 
 export interface FieldPoProposal {
   id: string;
@@ -792,10 +837,15 @@ export interface FieldPoProposal {
   idCardBackUrl: string;
   idCardBackName?: string;
   hasInvoice: boolean;
-  /** true = Đã chi từ khoản Tạm ứng công trường (KHÔNG lập ĐNTT); false = Chưa tạm ứng (lập PO & ĐNTT mới) */
+  /** true = Chi từ khoản Tạm ứng công trường (chờ PM duyệt trừ tạm ứng -> Purchasing lập PO lưu hồ sơ, KHÔNG lập ĐNTT); false = Nguồn tiền mới (đẩy thẳng Purchasing làm PO & ĐNTT) */
   isPaidFromAdvance: boolean;
   linkedAdvanceId?: string;
   status: FieldPoProposalStatus;
+  pmAdvanceDecision?: 'APPROVED_ADVANCE' | 'REDIRECTED_TO_NEW_FUND';
+  pmAdvanceReviewedById?: string;
+  pmAdvanceReviewedByName?: string;
+  pmAdvanceReviewedAt?: string;
+  pmAdvanceNote?: string;
   linkedPoId?: string;
   linkedPoNumberDisplay?: string;
   rejectionReason?: string;
@@ -872,6 +922,12 @@ export interface SiteAdvanceRequest {
   reconciliationNote?: string;
   /** ID bản ghi chi_phi liên kết (chống tính trùng chi phí) */
   linkedExpenseId?: string;
+  /** True nếu được tự động đồng bộ từ khoản chi "Tạm ứng thi công / công trường" hiện có */
+  isAutoSyncedFromExpense?: boolean;
+  sourceExpenseId?: string;
+  sourceKt02EntryId?: string;
+  /** Tên người giữ tạm ứng hiển thị rõ trên bảng & dropdown */
+  holderName?: string;
 }
 
 export type PoPartnerType = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';

@@ -17,7 +17,7 @@ import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
   computeAdvanceReconciliation,
   CreateFieldPoProposalPayload,
-  getDisbursedOpenAdvancesForUser,
+  getDisbursedOpenAdvancesForProject,
 } from '../utils/siteSupervisorWorkflow';
 import {
   buildProjectDraftKey,
@@ -43,7 +43,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   onSubmit,
 }) => {
   const openAdvances = useMemo(
-    () => getDisbursedOpenAdvancesForUser(project, currentUser.id),
+    () => getDisbursedOpenAdvancesForProject(project, currentUser.id),
     [project, currentUser.id]
   );
 
@@ -540,34 +540,10 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
             </div>
           </div>
 
-          {/* 7. Tình trạng chi trả / Tạm ứng (BẮT BUỘC) */}
+          {/* 7. Lựa chọn Nguồn tiền thanh toán (BẮT BUỘC) */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
             <label className="block font-bold text-slate-900">
-              7. Tình trạng chi trả / Nguồn tiền tạm ứng *
-            </label>
-
-            <label
-              className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer ${
-                !isPaidFromAdvance
-                  ? 'border-amber-500 bg-amber-50/70 text-slate-900'
-                  : 'border-slate-200 bg-white text-slate-700'
-              }`}
-            >
-              <input
-                type="radio"
-                name="proposalPaymentSource"
-                checked={!isPaidFromAdvance}
-                onChange={() => setIsPaidFromAdvance(false)}
-                className="mt-0.5"
-              />
-              <div>
-                <div className="font-bold">
-                  Phương án B — Chưa tạm ứng (Yêu cầu Purchasing lập PO &amp; ĐNTT chi trả mới)
-                </div>
-                <div className="text-[11px] text-slate-600 mt-0.5">
-                  Purchasing sẽ tạo PO và Kế toán chi trả qua Đề nghị thanh toán (ĐNTT) theo quy trình chuẩn.
-                </div>
-              </div>
+              7. Nguồn tiền thanh toán *
             </label>
 
             <label
@@ -591,10 +567,10 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               />
               <div className="w-full">
                 <div className="font-bold">
-                  Phương án A — Đã chi từ khoản Tạm ứng công trường (Ghi nhận PO &amp; Cập nhật Hoàn ứng)
+                  1. Chi từ Khoản Tạm ứng Công trường (Gửi PM phụ trách duyệt trừ tạm ứng)
                 </div>
                 <div className="text-[11px] text-slate-600 mt-0.5">
-                  PO tạo ra sẽ gắn cờ Đã thanh toán bằng Tạm ứng, KHÔNG lập ĐNTT và tự động cộng vào phần Đã chi thực tế để đối trừ hoàn ứng.
+                  Phiếu sẽ chuyển tới <strong>PM phụ trách chính</strong> duyệt: nếu duyệt sẽ tự động trừ số dư tạm ứng &amp; báo Purchasing chỉ lập PO lưu hồ sơ (không lập ĐNTT mới); nếu PM không dùng quỹ tạm ứng sẽ chuyển thẳng sang Purchasing lập PO &amp; ĐNTT nguồn mới.
                 </div>
               </div>
             </label>
@@ -603,12 +579,12 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               <div className="pt-1">
                 {openAdvances.length === 0 ? (
                   <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 font-semibold">
-                    Bạn chưa có Khoản Tạm ứng công trường nào đã giải ngân (trạng thái Đang theo dõi hoàn ứng). Vui lòng đề xuất tạm ứng tại Tab Chi phí hoặc chọn Phương án B.
+                    Dự án chưa có Khoản Tạm ứng công trường nào đang mở. Vui lòng đề xuất tạm ứng tại Tab Chi phí hoặc chọn Nguồn tiền mới bên dưới.
                   </div>
                 ) : (
                   <div>
                     <label className="block font-semibold text-blue-950 mb-1">
-                      Chọn Khoản Tạm ứng công trường cần đối trừ *
+                      Chọn Khoản Tạm ứng Công trường đang mở của dự án *
                     </label>
                     <select
                       value={linkedAdvanceId}
@@ -620,11 +596,12 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                           adv,
                           project
                         );
+                        const holder = adv.holderName || adv.createdByName;
                         return (
                           <option key={adv.id} value={adv.id}>
-                            {adv.description} — Tạm ứng:{' '}
+                            {adv.description} - {holder} -{' '}
                             {formatVND(adv.disbursedAmount ?? adv.requestedAmount)}{' '}
-                            (Đã chi: {formatVND(summary.totalActualSpent)} · Ngày{' '}
+                            (Còn lại: {formatVND(summary.surplusAmount)} · Ngày{' '}
                             {formatDateVN(adv.disbursedDate || adv.neededDate)})
                           </option>
                         );
@@ -634,6 +611,30 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                 )}
               </div>
             )}
+
+            <label
+              className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer ${
+                !isPaidFromAdvance
+                  ? 'border-amber-500 bg-amber-50/70 text-slate-900'
+                  : 'border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <input
+                type="radio"
+                name="proposalPaymentSource"
+                checked={!isPaidFromAdvance}
+                onChange={() => setIsPaidFromAdvance(false)}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-bold">
+                  2. Nguồn tiền mới (Đẩy thẳng Purchasing làm PO &amp; ĐNTT)
+                </div>
+                <div className="text-[11px] text-slate-600 mt-0.5">
+                  Đẩy trực tiếp sang Purchasing lập Đơn đặt hàng (PO), Hợp đồng (nếu có) và ĐNTT để Kế toán chi tiền mới.
+                </div>
+              </div>
+            </label>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
@@ -654,7 +655,13 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>{saving ? 'Đang gửi...' : 'Gửi đề xuất sang Purchasing'}</span>
+              <span>
+                {saving
+                  ? 'Đang gửi...'
+                  : isPaidFromAdvance
+                  ? 'Gửi PM duyệt trừ tạm ứng'
+                  : 'Gửi thẳng Purchasing làm PO & ĐNTT'}
+              </span>
             </button>
           </div>
         </form>

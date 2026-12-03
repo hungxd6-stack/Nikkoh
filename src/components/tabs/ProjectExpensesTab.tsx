@@ -107,6 +107,7 @@ import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
 import {
+  CreateFieldPoProposalPayload,
   CreateSiteAdvancePayload,
   DisburseSiteAdvancePayload,
   SubmitSiteAdvanceSettlementPayload,
@@ -298,6 +299,16 @@ interface ProjectExpensesTabProps {
       | 'CONFIRM_EXACT_SETTLED',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateFieldPoProposal?: (
+    projectId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalAdvance?: (
+    projectId: string,
+    proposalId: string,
+    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateThreeFlowExpense?: (
     projectId: string,
     payload: CreateThreeFlowExpensePayload
@@ -385,6 +396,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onDisburseSiteAdvance,
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
+  onCreateFieldPoProposal,
+  onReviewFieldPoProposalAdvance,
   onCreateThreeFlowExpense,
   onLeaderReviewOtherExpense,
   onAccountantCheckTh3Docs,
@@ -1299,6 +1312,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           onDisburseSiteAdvance={onDisburseSiteAdvance}
           onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
           onReconcileSiteAdvance={onReconcileSiteAdvance}
+          onCreateFieldPoProposal={onCreateFieldPoProposal}
+          onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
           onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
         />
       </div>
@@ -3850,6 +3865,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         onDisburseSiteAdvance={onDisburseSiteAdvance}
         onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
         onReconcileSiteAdvance={onReconcileSiteAdvance}
+        onCreateFieldPoProposal={onCreateFieldPoProposal}
+        onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
         onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
       />
 

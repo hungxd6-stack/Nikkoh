@@ -263,7 +263,10 @@ interface ProjectDetailWorkspaceProps {
     plannedStart: string,
     plannedEnd: string
   ) => void;
-  onAddDailyReport: (projectId: string, report: DailyProgressReport) => void;
+  onAddDailyReport: (
+    projectId: string,
+    report: DailyProgressReport
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onUpdateSettlementDates: (
     projectId: string,
     settlementDueDays: number,
@@ -448,6 +451,12 @@ interface ProjectDetailWorkspaceProps {
     proposalId: string,
     reason?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalAdvance?: (
+    projectId: string,
+    proposalId: string,
+    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateSiteAdvance?: (
     projectId: string,
     payload: CreateSiteAdvancePayload
@@ -629,6 +638,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onConfirmPaymentRequestPaid,
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
+  onReviewFieldPoProposalAdvance,
   onCreateSiteAdvance,
   onReviewSiteAdvance,
   onDisburseSiteAdvance,
@@ -2007,6 +2017,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onCreateFieldPoProposal={onCreateFieldPoProposal}
           onRejectFieldPoProposal={onRejectFieldPoProposal}
+          onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
           onCreateThreeFlowExpense={onCreateThreeFlowExpense}
           onLeaderReviewOtherExpense={onLeaderReviewOtherExpense}
           onAccountantCheckTh3Docs={onAccountantCheckTh3Docs}
@@ -2058,6 +2069,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDisburseSiteAdvance={onDisburseSiteAdvance}
           onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
           onReconcileSiteAdvance={onReconcileSiteAdvance}
+          onCreateFieldPoProposal={onCreateFieldPoProposal}
+          onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
           onCreateThreeFlowExpense={onCreateThreeFlowExpense}
           onLeaderReviewOtherExpense={onLeaderReviewOtherExpense}
           onAccountantCheckTh3Docs={onAccountantCheckTh3Docs}

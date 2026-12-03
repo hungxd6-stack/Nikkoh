@@ -23,6 +23,7 @@ import {
 } from '../../types/nikkoh';
 import { formatVND } from '../../utils/formatters';
 import {
+  canApproveSiteAdvance,
   canCreateFieldPoProposal,
   canCreateOtherExpense,
   canCreateSupervisorLimitedPo,
@@ -159,6 +160,12 @@ interface ProjectPurchaseOrdersTabProps {
     proposalId: string,
     reason?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalAdvance?: (
+    projectId: string,
+    proposalId: string,
+    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateThreeFlowExpense?: (
     projectId: string,
     payload: CreateThreeFlowExpensePayload
@@ -242,6 +249,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onJumpToExpensesTab,
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
+  onReviewFieldPoProposalAdvance,
   onCreateThreeFlowExpense,
   onLeaderReviewOtherExpense,
   onAccountantCheckTh3Docs,
@@ -525,9 +533,39 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     }
 
     if (row.kind === 'FIELD_PROPOSAL' && row.proposal) {
+      if (
+        row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
+        canApproveSiteAdvance(currentUser, project) &&
+        onReviewFieldPoProposalAdvance
+      ) {
+        return {
+          label: 'Duyệt chi từ tạm ứng',
+          tone: 'emerald',
+          onClick: async () => {
+            const res = await onReviewFieldPoProposalAdvance(
+              project.id,
+              row.proposal!.id,
+              'APPROVE_ADVANCE'
+            );
+            if (!res.ok) {
+              setFeedback({
+                type: 'err',
+                text: res.error || 'Không thể duyệt chi từ tạm ứng.',
+              });
+            } else {
+              setFeedback({
+                type: 'ok',
+                text: `Đã duyệt chi ${formatVND(row.proposal!.amount)} từ tạm ứng và báo Purchasing lập PO lưu hồ sơ (không lập ĐNTT).`,
+              });
+            }
+          },
+        };
+      }
       if (row.proposal.status === 'PENDING_PURCHASING' && canManage) {
         return {
-          label: 'Lập PO từ đề xuất',
+          label: row.proposal.isPaidFromAdvance
+            ? 'Lập PO lưu hồ sơ (Tạm ứng)'
+            : 'Lập PO & ĐNTT từ đề xuất',
           tone: 'slate',
           onClick: () => openCreateFromProposal(row.proposal!),
         };
@@ -1105,6 +1143,40 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                             {row.kind === 'FIELD_PROPOSAL' &&
                               row.proposal &&
+                              row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
+                              canApproveSiteAdvance(currentUser, project) &&
+                              onReviewFieldPoProposalAdvance && (
+                                <button
+                                  type="button"
+                                  data-testid={`po-row-pm-redirect-${row.proposal.id}`}
+                                  onClick={async () => {
+                                    const res = await onReviewFieldPoProposalAdvance(
+                                      project.id,
+                                      row.proposal!.id,
+                                      'REDIRECT_TO_NEW_FUND'
+                                    );
+                                    if (!res.ok) {
+                                      setFeedback({
+                                        type: 'err',
+                                        text:
+                                          res.error ||
+                                          'Không thể chuyển đề xuất sang Purchasing.',
+                                      });
+                                    } else {
+                                      setFeedback({
+                                        type: 'ok',
+                                        text: `Đã từ chối dùng quỹ tạm ứng và đẩy thẳng "${row.proposal!.partnerName}" sang Purchasing lập PO & ĐNTT (Nguồn mới).`,
+                                      });
+                                    }
+                                  }}
+                                  className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer text-center"
+                                >
+                                  Từ chối dùng quỹ tạm ứng (Chuyển Purchasing đi tiền mới)
+                                </button>
+                              )}
+
+                            {row.kind === 'FIELD_PROPOSAL' &&
+                              row.proposal &&
                               row.proposal.status === 'PENDING_PURCHASING' &&
                               canManage &&
                               onRejectFieldPoProposal && (
@@ -1254,6 +1326,38 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           Xem chứng từ / ĐNTT
                         </button>
                       )}
+                      {row.kind === 'FIELD_PROPOSAL' &&
+                        row.proposal &&
+                        row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
+                        canApproveSiteAdvance(currentUser, project) &&
+                        onReviewFieldPoProposalAdvance && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await onReviewFieldPoProposalAdvance(
+                                project.id,
+                                row.proposal!.id,
+                                'REDIRECT_TO_NEW_FUND'
+                              );
+                              if (!res.ok) {
+                                setFeedback({
+                                  type: 'err',
+                                  text:
+                                    res.error ||
+                                    'Không thể chuyển đề xuất sang Purchasing.',
+                                });
+                              } else {
+                                setFeedback({
+                                  type: 'ok',
+                                  text: `Đã từ chối dùng quỹ tạm ứng và đẩy thẳng "${row.proposal!.partnerName}" sang Purchasing lập PO & ĐNTT (Nguồn mới).`,
+                                });
+                              }
+                            }}
+                            className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-amber-400 bg-amber-50 text-amber-950 text-xs font-semibold cursor-pointer"
+                          >
+                            Từ chối dùng quỹ tạm ứng (Chuyển Purchasing đi tiền mới)
+                          </button>
+                        )}
                     </div>
                   </div>
                 );

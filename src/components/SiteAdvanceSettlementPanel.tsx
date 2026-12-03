@@ -19,6 +19,7 @@ import {
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   canApproveSiteAdvance,
+  canCreateFieldPoProposal,
   canCreateSiteAdvanceRequest,
   canDisburseOrReconcileSiteAdvance,
   isRestrictedExpensesTabViewer,
@@ -26,10 +27,14 @@ import {
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
   computeAdvanceReconciliation,
+  CreateFieldPoProposalPayload,
   CreateSiteAdvancePayload,
   DisburseSiteAdvancePayload,
   SubmitSiteAdvanceSettlementPayload,
+  syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
+import { CurrencyInput } from './CurrencyInput';
+import { FieldPoProposalModal } from './FieldPoProposalModal';
 
 interface SiteAdvanceSettlementPanelProps {
   project: Project;
@@ -65,6 +70,16 @@ interface SiteAdvanceSettlementPanelProps {
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onJumpToPurchaseOrdersTab?: (poId?: string) => void;
+  onCreateFieldPoProposal?: (
+    projectId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalAdvance?: (
+    projectId: string,
+    proposalId: string,
+    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const SiteAdvanceSettlementPanel: React.FC<
@@ -78,9 +93,12 @@ export const SiteAdvanceSettlementPanel: React.FC<
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
   onJumpToPurchaseOrdersTab,
+  onCreateFieldPoProposal,
+  onReviewFieldPoProposalAdvance,
 }) => {
   const isGroup3PersonalView = isRestrictedExpensesTabViewer(currentUser, project);
   const canCreateRequest = canCreateSiteAdvanceRequest(currentUser, project);
+  const canProposeFieldPo = canCreateFieldPoProposal(currentUser, project);
   const canApprove = canApproveSiteAdvance(currentUser, project);
   const canDisburseOrReconcile = canDisburseOrReconcileSiteAdvance(
     currentUser,
@@ -88,15 +106,27 @@ export const SiteAdvanceSettlementPanel: React.FC<
   );
 
   const visibleAdvances = useMemo(() => {
-    const all = project.siteAdvances ?? [];
+    const all = syncConstructionAdvancesToSiteAdvances(project);
     if (isGroup3PersonalView) {
+      if (currentUser.role === 'SITE_SUPERVISOR') {
+        // Giám sát thấy các khoản tạm ứng của mình và các khoản tạm ứng thi công đang mở của dự án
+        return all.filter(
+          (a) =>
+            a.createdById === currentUser.id ||
+            a.holderName === currentUser.name ||
+            a.status === 'DISBURSED_OPEN' ||
+            a.status === 'SETTLEMENT_SUBMITTED'
+        );
+      }
       return all.filter((a) => a.createdById === currentUser.id);
     }
     return all;
-  }, [project.siteAdvances, isGroup3PersonalView, currentUser.id]);
+  }, [project, isGroup3PersonalView, currentUser.id, currentUser.name, currentUser.role]);
 
-  // Create Advance Modal state
+  // Create Advance Modal & Field PO Proposal Modal state
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [showFieldProposalModal, setShowFieldProposalModal] = useState(false);
+  const [busyProposalId, setBusyProposalId] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [requestedAmount, setRequestedAmount] = useState<number>(0);
   const [neededDate, setNeededDate] = useState(() =>
@@ -375,19 +405,32 @@ export const SiteAdvanceSettlementPanel: React.FC<
           </h3>
         </div>
 
-        {canCreateRequest && (
-          <button
-            type="button"
-            data-testid="open-create-site-advance-btn"
-            onClick={() => setShowCreateForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>
-              {showCreateForm ? 'Đóng biểu mẫu' : 'Đề xuất Tạm ứng Công trường'}
-            </span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canProposeFieldPo && onCreateFieldPoProposal && (
+            <button
+              type="button"
+              data-testid="open-field-po-from-advance-btn"
+              onClick={() => setShowFieldProposalModal(true)}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-950 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Đề xuất Tổ thợ / Vật tư ngoài</span>
+            </button>
+          )}
+          {canCreateRequest && (
+            <button
+              type="button"
+              data-testid="open-create-site-advance-btn"
+              onClick={() => setShowCreateForm((v) => !v)}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>
+                {showCreateForm ? 'Đóng biểu mẫu' : 'Đề xuất Tạm ứng Công trường'}
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 4-Card Reconciliation Summary Strip */}
@@ -472,18 +515,11 @@ export const SiteAdvanceSettlementPanel: React.FC<
               <label className="block font-semibold text-slate-700 mb-1">
                 Số tiền đề xuất (VNĐ) *
               </label>
-              <input
-                type="number"
-                min={1}
-                step={1}
+              <CurrencyInput
                 required
-                value={requestedAmount || ''}
-                onChange={(e) =>
-                  setRequestedAmount(
-                    Math.max(0, Math.round(Number(e.target.value) || 0))
-                  )
-                }
-                placeholder="VD: 15000000"
+                value={requestedAmount}
+                onChangeValue={setRequestedAmount}
+                placeholder="VD: 15.000.000"
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold"
               />
             </div>
@@ -619,11 +655,16 @@ export const SiteAdvanceSettlementPanel: React.FC<
                         {adv.description}
                       </span>
                       {renderStatusBadge(adv.status)}
+                      {adv.isAutoSyncedFromExpense && (
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                          Đồng bộ tự động · Tách khỏi chi phí quyết toán
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Người đề xuất: <strong>{adv.createdByName}</strong> · Ngày cần chi:{' '}
+                      Người giữ tạm ứng: <strong className="text-slate-900">{adv.holderName || adv.createdByName}</strong> · Ngày chi / cần chi:{' '}
                       <span className="font-mono-tabular">
-                        {formatDateVN(adv.neededDate)}
+                        {formatDateVN(adv.disbursedDate || adv.neededDate)}
                       </span>
                       {adv.note && ` · Ghi chú: ${adv.note}`}
                     </div>
@@ -777,20 +818,14 @@ export const SiteAdvanceSettlementPanel: React.FC<
                           <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                             Số tiền thực chi (VNĐ) *
                           </label>
-                          <input
-                            type="number"
-                            min={1}
-                            step={1}
+                          <CurrencyInput
                             value={disburseDraft.disbursedAmount}
-                            onChange={(e) =>
+                            onChangeValue={(val) =>
                               setDisburseDraftMap((m) => ({
                                 ...m,
                                 [adv.id]: {
                                   ...disburseDraft,
-                                  disbursedAmount: Math.max(
-                                    0,
-                                    Math.round(Number(e.target.value) || 0)
-                                  ),
+                                  disbursedAmount: val,
                                 },
                               }))
                             }
@@ -952,20 +987,14 @@ export const SiteAdvanceSettlementPanel: React.FC<
                           Chi trực tiếp ngoài PO
                         </span>
                         {canEditSettlement ? (
-                          <input
-                            type="number"
-                            min={0}
-                            step={1}
+                          <CurrencyInput
                             value={settleDraft.manualSpentAmount}
-                            onChange={(e) =>
+                            onChangeValue={(val) =>
                               setSettlementDraftMap((m) => ({
                                 ...m,
                                 [adv.id]: {
                                   ...settleDraft,
-                                  manualSpentAmount: Math.max(
-                                    0,
-                                    Math.round(Number(e.target.value) || 0)
-                                  ),
+                                  manualSpentAmount: val,
                                 },
                               }))
                             }
@@ -992,7 +1021,141 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       </div>
                     </div>
 
-                    {/* Linked Case-A POs / Pending Proposals */}
+                    {/* Pending PM Advance Approval Proposals linked to this advance */}
+                    {(() => {
+                      const pendingForThisAdv = (project.fieldPoProposals ?? []).filter(
+                        (p) =>
+                          p.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
+                          p.linkedAdvanceId === adv.id
+                      );
+                      if (pendingForThisAdv.length === 0) return null;
+                      return (
+                        <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-3 space-y-2">
+                          <div className="text-[11px] font-bold text-amber-950 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                            <span>
+                              Chờ PM duyệt trừ tạm ứng ({pendingForThisAdv.length} đề xuất từ Giám sát)
+                            </span>
+                          </div>
+                          <div className="space-y-2">
+                            {pendingForThisAdv.map((prop) => {
+                              const isPropBusy = busyProposalId === prop.id;
+                              return (
+                                <div
+                                  key={prop.id}
+                                  data-testid={`pm-advance-proposal-card-${prop.id}`}
+                                  className="rounded-lg border border-amber-200 bg-white p-2.5 flex flex-wrap items-center justify-between gap-2.5 text-[11px]"
+                                >
+                                  <div className="space-y-0.5 min-w-0">
+                                    <div className="font-bold text-slate-900">
+                                      {prop.partnerName} ·{' '}
+                                      <span className="font-mono-tabular text-blue-900">
+                                        {formatVND(prop.amount)}
+                                      </span>
+                                    </div>
+                                    <div className="text-slate-600">
+                                      {prop.workScope} · Người gửi: {prop.createdByName} · SĐT:{' '}
+                                      {prop.phone}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                      {prop.idCardFrontUrl && (
+                                        <a
+                                          href={prop.idCardFrontUrl}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="text-blue-700 hover:underline font-semibold inline-flex items-center gap-0.5"
+                                        >
+                                          <ExternalLink className="w-3 h-3" /> CCCD mặt trước
+                                        </a>
+                                      )}
+                                      {prop.idCardBackUrl && (
+                                        <a
+                                          href={prop.idCardBackUrl}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="text-blue-700 hover:underline font-semibold inline-flex items-center gap-0.5"
+                                        >
+                                          <ExternalLink className="w-3 h-3" /> CCCD mặt sau
+                                        </a>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {canApprove && onReviewFieldPoProposalAdvance ? (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={isPropBusy}
+                                        data-testid={`pm-approve-adv-prop-${prop.id}`}
+                                        onClick={async () => {
+                                          setBusyProposalId(prop.id);
+                                          const res = await onReviewFieldPoProposalAdvance(
+                                            project.id,
+                                            prop.id,
+                                            'APPROVE_ADVANCE'
+                                          );
+                                          setBusyProposalId(null);
+                                          if (!res.ok) {
+                                            setFeedback({
+                                              type: 'err',
+                                              text: res.error || 'Không thể duyệt chi từ tạm ứng.',
+                                            });
+                                          } else {
+                                            setFeedback({
+                                              type: 'ok',
+                                              text: `Đã duyệt chi ${formatVND(prop.amount)} từ quỹ tạm ứng và thông báo Purchasing lập PO lưu hồ sơ (không lập ĐNTT).`,
+                                            });
+                                          }
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                                      >
+                                        Duyệt chi từ tạm ứng
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isPropBusy}
+                                        data-testid={`pm-redirect-adv-prop-${prop.id}`}
+                                        onClick={async () => {
+                                          setBusyProposalId(prop.id);
+                                          const res = await onReviewFieldPoProposalAdvance(
+                                            project.id,
+                                            prop.id,
+                                            'REDIRECT_TO_NEW_FUND'
+                                          );
+                                          setBusyProposalId(null);
+                                          if (!res.ok) {
+                                            setFeedback({
+                                              type: 'err',
+                                              text:
+                                                res.error ||
+                                                'Không thể chuyển đề xuất sang Purchasing.',
+                                            });
+                                          } else {
+                                            setFeedback({
+                                              type: 'ok',
+                                              text: `Đã từ chối dùng quỹ tạm ứng và đẩy thẳng "${prop.partnerName}" sang Purchasing lập PO & ĐNTT (Nguồn mới).`,
+                                            });
+                                          }
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                                      >
+                                        Từ chối dùng quỹ tạm ứng (Chuyển Purchasing đi tiền mới)
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="px-2 py-1 rounded bg-amber-100 text-amber-900 font-semibold">
+                                      Chờ PM duyệt trừ tạm ứng
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Linked Case-A POs / Approved Proposals */}
                     {summary.linkedPoItems.length > 0 && (
                       <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5">
                         <div className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
@@ -1329,6 +1492,26 @@ export const SiteAdvanceSettlementPanel: React.FC<
             );
           })}
         </div>
+      )}
+
+      {showFieldProposalModal && onCreateFieldPoProposal && (
+        <FieldPoProposalModal
+          project={project}
+          currentUser={currentUser}
+          onClose={() => setShowFieldProposalModal(false)}
+          onSubmit={async (payload) => {
+            const res = await onCreateFieldPoProposal(project.id, payload);
+            if (res.ok) {
+              setFeedback({
+                type: 'ok',
+                text: payload.isPaidFromAdvance
+                  ? 'Đã gửi phiếu đề xuất chi từ quỹ tạm ứng tới PM phụ trách chính phê duyệt.'
+                  : 'Đã đẩy thẳng đề xuất nguồn tiền mới sang Purchasing lập PO & ĐNTT.',
+              });
+            }
+            return res;
+          }}
+        />
       )}
     </div>
   );
