@@ -121,6 +121,69 @@ export type ExpenseCategory =
 
 export type ExpenseApprovalStatus = 'Chờ duyệt' | 'Đã duyệt' | 'Từ chối';
 
+export type ExpenseRecordState = 'ACTIVE' | 'DELETED' | 'TRANSFERRED_OUT';
+
+export type OtherExpenseFlowType =
+  | 'NEW_ADVANCE'
+  | 'COMPANY_PREPAID'
+  | 'PERSONAL_REIMBURSEMENT';
+
+export type OtherExpenseWorkflowStatus =
+  | 'PENDING_LEADER_APPROVAL'
+  | 'APPROVED_WAITING_ACCOUNTANT_DISBURSE'
+  | 'APPROVED_WAITING_ACCOUNTANT_RECORD'
+  | 'PENDING_ACCOUNTANT_DOC_CHECK'
+  | 'NEED_MORE_DOCS'
+  | 'PENDING_DIRECTOR_DNTT_APPROVAL'
+  | 'APPROVED_WAITING_REIMBURSEMENT_PAY'
+  | 'COMPLETED'
+  | 'REJECTED';
+
+export interface OtherExpenseAttachment {
+  id: string;
+  name: string;
+  url: string;
+  fileType?: string;
+  uploadedAt: string;
+  uploadedByName: string;
+  kind?: 'RECEIPT' | 'UNC';
+}
+
+export interface OtherExpenseDnttLineItem {
+  id: string;
+  description: string;
+  preTaxAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+}
+
+export interface OtherExpenseDnttData {
+  requestNumber: string;
+  requestDate: string;
+  dnttProjectId: string;
+  dnttProjectCode: string;
+  dnttProjectName: string;
+  recipientName: string;
+  bankAccountNumber: string;
+  bankName: string;
+  flowType: OtherExpenseFlowType;
+  paymentStatusActual: 'UNPAID' | 'PREPAID';
+  prepaidDate?: string;
+  prepaidVoucherNumber?: string;
+  items: OtherExpenseDnttLineItem[];
+  totalPreTax: number;
+  totalTax: number;
+  totalAmount: number;
+  note?: string;
+  createdById?: string;
+  createdByName?: string;
+  approvedByDirectorName?: string;
+  approvedByDirectorAt?: string;
+  paidByAccountantName?: string;
+  paidByAccountantAt?: string;
+  updatedAt: string;
+}
+
 export interface ExpenseItem {
   id: string;
   category: ExpenseCategory;
@@ -130,11 +193,58 @@ export interface ExpenseItem {
   tncnPercent: number;
   approvalStatus?: ExpenseApprovalStatus; // 'Đã duyệt' counts toward real-time budget & bonus
   enteredBy: string;
+  enteredById?: string;
   enteredByRole: RoleId;
   attachmentName: string;
   attachmentUrl?: string;
   date: string;
   isVariation?: boolean;
+  note?: string;
+  flowType?: OtherExpenseFlowType;
+  workflowStatus?: OtherExpenseWorkflowStatus;
+  companyPrepaidDate?: string;
+  companyPrepaidVoucher?: string;
+  recipientName?: string;
+  bankAccountNumber?: string;
+  bankName?: string;
+  receiptAttachments?: OtherExpenseAttachment[];
+  uncAttachments?: OtherExpenseAttachment[];
+  docReturnReason?: string;
+  docCheckedByName?: string;
+  docCheckedAt?: string;
+  leaderReviewedById?: string;
+  leaderReviewedByName?: string;
+  leaderReviewedAt?: string;
+  rejectionReason?: string;
+  directorDnttApprovedById?: string;
+  directorDnttApprovedByName?: string;
+  directorDnttApprovedAt?: string;
+  accountantCompletedById?: string;
+  accountantCompletedByName?: string;
+  accountantCompletedAt?: string;
+  dntt?: OtherExpenseDnttData;
+  /** Trạng thái lưu vết (mặc định undefined = ACTIVE) */
+  recordState?: ExpenseRecordState;
+  deletedById?: string;
+  deletedByName?: string;
+  deletedAt?: string;
+  deleteReason?: string;
+  transferredById?: string;
+  transferredByName?: string;
+  transferredAt?: string;
+  transferReason?: string;
+  transferredToProjectId?: string;
+  transferredToProjectCode?: string;
+  transferredToProjectName?: string;
+  transferredTargetId?: string;
+  transferredFromProjectId?: string;
+  transferredFromProjectCode?: string;
+  transferredFromProjectName?: string;
+  transferredFromById?: string;
+  transferredFromByName?: string;
+  transferredFromAt?: string;
+  transferInReason?: string;
+  transferredFromId?: string;
 }
 
 export interface ContractVariation {
@@ -376,6 +486,28 @@ export interface Kt02Entry {
   approvedAt?: string;
   settledByName?: string;
   settledAt?: string;
+  /** Trạng thái lưu vết (mặc định undefined = ACTIVE) */
+  recordState?: ExpenseRecordState;
+  deletedById?: string;
+  deletedByName?: string;
+  deletedAt?: string;
+  deleteReason?: string;
+  transferredById?: string;
+  transferredByName?: string;
+  transferredAt?: string;
+  transferReason?: string;
+  transferredToProjectId?: string;
+  transferredToProjectCode?: string;
+  transferredToProjectName?: string;
+  transferredTargetId?: string;
+  transferredFromProjectId?: string;
+  transferredFromProjectCode?: string;
+  transferredFromProjectName?: string;
+  transferredFromById?: string;
+  transferredFromByName?: string;
+  transferredFromAt?: string;
+  transferInReason?: string;
+  transferredFromId?: string;
 }
 
 export interface PenaltyAdjustmentHistoryItem {
@@ -636,6 +768,8 @@ export interface Project {
   fieldPoProposals?: FieldPoProposal[];
   /** Bảng theo dõi Tạm ứng & Hoàn ứng Chi phí khác công trường */
   siteAdvances?: SiteAdvanceRequest[];
+  /** Bản đồ lưu trữ Phiếu ĐNTT của Chi phí khác & Hoàn ứng đồng bộ cùng bảng chi_phi */
+  otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
 }
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';

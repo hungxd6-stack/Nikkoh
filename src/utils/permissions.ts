@@ -400,3 +400,18 @@ export function canDisburseOrReconcileSiteAdvance(
   return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
 
+/**
+ * Phân quyền Xóa & Điều chuyển khoản chi phí / công nợ KT-02 sang dự án khác:
+ * 1. Giám đốc công ty (SUPER_ADMIN)
+ * 2. PM phụ trách chính của dự án (project.leadPmId === user.id)
+ * 3. Người khởi tạo dự án (project.createdById === user.id)
+ */
+export function canManageOrTransferExpense(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (project.leadPmId && project.leadPmId === user.id) return true;
+  if (project.createdById && project.createdById === user.id) return true;
+  return false;
+}

@@ -305,7 +305,9 @@ export function computeContractorMilestones(
       (r) => r.status === 'COMPLETED' || r.status === 'PAID'
     ) || Boolean(contractor.milestones?.dnttCompleted);
 
-  const kt02Entries = project.kt02Entries ?? [];
+  const kt02Entries = (project.kt02Entries ?? []).filter(
+    (e) => e.recordState !== 'DELETED' && e.recordState !== 'TRANSFERRED_OUT'
+  );
   const linkedKt02Entry = kt02Entries.find(
     (e) =>
       e.contractorId === contractor.id ||

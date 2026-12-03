@@ -17,6 +17,7 @@ import {
   Kt02Entry,
   MaterialItem,
   MaterialRequisition,
+  OtherExpenseDnttData,
   Payment70WorkflowState,
   PaymentRequest,
   PenaltyAdjustmentState,
@@ -61,6 +62,8 @@ import { hashPassword, verifyPassword } from '../utils/authCrypto';
 import {
   ChiPhiRealtimeEventType,
   ChiPhiRecordRow,
+  fromChiPhiRowToExpense,
+  fromChiPhiRowToVariation,
   toChiPhiExpenseRow,
   toChiPhiVariationRow,
 } from '../utils/expenseSync';
@@ -202,6 +205,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _paymentRequests?: PaymentRequest[];
   _fieldPoProposals?: FieldPoProposal[];
   _siteAdvances?: SiteAdvanceRequest[];
+  _otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
 };
 
 interface DuAnRow {
@@ -316,6 +320,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.paymentRequests ? { _paymentRequests: p.paymentRequests } : {}),
       ...(p.fieldPoProposals ? { _fieldPoProposals: p.fieldPoProposals } : {}),
       ...(p.siteAdvances ? { _siteAdvances: p.siteAdvances } : {}),
+      ...(p.otherExpenseDntts ? { _otherExpenseDntts: p.otherExpenseDntts } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -355,6 +360,7 @@ function fromDuAnRow(
     _paymentRequests,
     _fieldPoProposals,
     _siteAdvances,
+    _otherExpenseDntts,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -428,6 +434,10 @@ function fromDuAnRow(
     paymentRequests: Array.isArray(_paymentRequests) ? _paymentRequests : undefined,
     fieldPoProposals: Array.isArray(_fieldPoProposals) ? _fieldPoProposals : undefined,
     siteAdvances: Array.isArray(_siteAdvances) ? _siteAdvances : undefined,
+    otherExpenseDntts:
+      _otherExpenseDntts && typeof _otherExpenseDntts === 'object'
+        ? _otherExpenseDntts
+        : undefined,
     expenses,
     contractVariations,
   });
@@ -453,45 +463,11 @@ interface ChiPhiRow {
 }
 
 function toChiPhiRowFromExpense(projectId: string, e: ExpenseItem): ChiPhiRow {
-  return {
-    id: e.id,
-    du_an_id: projectId,
-    loai_ban_ghi: 'CHI_PHI',
-    hang_muc: e.category,
-    dien_giai: e.description,
-    so_tien_truoc_thue: Number(e.preTaxAmount) || 0,
-    thue_vat: Number(e.vatPercent) || 0,
-    thue_tncn: Number(e.tncnPercent) || 0,
-    trang_thai_duyet: e.approvalStatus ?? 'Đã duyệt',
-    nguoi_nhap: e.enteredBy,
-    vai_tro_nguoi_nhap: e.enteredByRole,
-    chung_tu_ten: e.attachmentName,
-    chung_tu_url: e.attachmentUrl ?? null,
-    ngay_chi: e.date,
-    la_phat_sinh: Boolean(e.isVariation),
-    ghi_chu: '',
-  };
+  return toChiPhiExpenseRow(projectId, e) as ChiPhiRow;
 }
 
 function toChiPhiRowFromVariation(projectId: string, v: ContractVariation): ChiPhiRow {
-  return {
-    id: v.id,
-    du_an_id: projectId,
-    loai_ban_ghi: 'PHAT_SINH_CDT',
-    hang_muc: 'Phát sinh hợp đồng CĐT',
-    dien_giai: v.title,
-    so_tien_truoc_thue: Number(v.amount) || 0,
-    thue_vat: 0,
-    thue_tncn: 0,
-    trang_thai_duyet: 'Đã duyệt',
-    nguoi_nhap: v.createdBy,
-    vai_tro_nguoi_nhap: 'SUPER_ADMIN',
-    chung_tu_ten: 'PhuLuc_HopDong_CDT.pdf',
-    chung_tu_url: null,
-    ngay_chi: v.createdAt,
-    la_phat_sinh: true,
-    ghi_chu: v.note ?? '',
-  };
+  return toChiPhiVariationRow(projectId, v) as ChiPhiRow;
 }
 
 interface NghiemThuRow {
@@ -1092,32 +1068,11 @@ export async function fetchLatestDuAnAndChiPhi(
     for (const row of chiPhiRows) {
       if (row.loai_ban_ghi === 'PHAT_SINH_CDT') {
         const list = variationsByProject.get(row.du_an_id) ?? [];
-        list.push({
-          id: row.id,
-          title: row.dien_giai,
-          amount: Number(row.so_tien_truoc_thue) || 0,
-          createdAt: row.ngay_chi,
-          createdBy: row.nguoi_nhap,
-          note: row.ghi_chu ?? '',
-        });
+        list.push(fromChiPhiRowToVariation(row));
         variationsByProject.set(row.du_an_id, list);
       } else {
         const list = expensesByProject.get(row.du_an_id) ?? [];
-        list.push({
-          id: row.id,
-          category: row.hang_muc as ExpenseCategory,
-          description: row.dien_giai,
-          preTaxAmount: Number(row.so_tien_truoc_thue) || 0,
-          vatPercent: Number(row.thue_vat) || 0,
-          tncnPercent: Number(row.thue_tncn) || 0,
-          approvalStatus: row.trang_thai_duyet ?? 'Đã duyệt',
-          enteredBy: row.nguoi_nhap,
-          enteredByRole: row.vai_tro_nguoi_nhap as RoleId,
-          attachmentName: row.chung_tu_ten ?? '',
-          attachmentUrl: row.chung_tu_url ?? undefined,
-          date: row.ngay_chi,
-          isVariation: Boolean(row.la_phat_sinh),
-        });
+        list.push(fromChiPhiRowToExpense(row));
         expensesByProject.set(row.du_an_id, list);
       }
     }
@@ -1307,32 +1262,11 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
     for (const row of chiPhiRows) {
       if (row.loai_ban_ghi === 'PHAT_SINH_CDT') {
         const list = variationsByProject.get(row.du_an_id) ?? [];
-        list.push({
-          id: row.id,
-          title: row.dien_giai,
-          amount: Number(row.so_tien_truoc_thue) || 0,
-          createdAt: row.ngay_chi,
-          createdBy: row.nguoi_nhap,
-          note: row.ghi_chu ?? '',
-        });
+        list.push(fromChiPhiRowToVariation(row));
         variationsByProject.set(row.du_an_id, list);
       } else {
         const list = expensesByProject.get(row.du_an_id) ?? [];
-        list.push({
-          id: row.id,
-          category: row.hang_muc as ExpenseCategory,
-          description: row.dien_giai,
-          preTaxAmount: Number(row.so_tien_truoc_thue) || 0,
-          vatPercent: Number(row.thue_vat) || 0,
-          tncnPercent: Number(row.thue_tncn) || 0,
-          approvalStatus: row.trang_thai_duyet ?? 'Đã duyệt',
-          enteredBy: row.nguoi_nhap,
-          enteredByRole: row.vai_tro_nguoi_nhap as RoleId,
-          attachmentName: row.chung_tu_ten ?? '',
-          attachmentUrl: row.chung_tu_url ?? undefined,
-          date: row.ngay_chi,
-          isVariation: Boolean(row.la_phat_sinh),
-        });
+        list.push(fromChiPhiRowToExpense(row));
         expensesByProject.set(row.du_an_id, list);
       }
     }

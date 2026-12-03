@@ -213,6 +213,17 @@ export function normalizeLegacyProject(
     contactPerson: project.sampleHeader?.contactPerson ?? '',
   };
 
+  const mergedExpenses = Array.isArray(project.expenses)
+    ? project.expenses.map((exp) => {
+        const mirrored = project.otherExpenseDntts?.[exp.id];
+        if (!mirrored) return exp;
+        if (!exp.dntt || (mirrored.updatedAt && exp.dntt.updatedAt && mirrored.updatedAt > exp.dntt.updatedAt)) {
+          return { ...exp, dntt: mirrored };
+        }
+        return exp;
+      })
+    : [];
+
   const baseNormalized: Project = {
     ...project,
     suppliers: Array.isArray(project.suppliers) ? project.suppliers : [],
@@ -221,7 +232,7 @@ export function normalizeLegacyProject(
       : [],
     teamMemberIds,
     questSlots: normalizedSlots,
-    expenses: Array.isArray(project.expenses) ? project.expenses : [],
+    expenses: mergedExpenses,
     contractVariations: Array.isArray(project.contractVariations)
       ? project.contractVariations
       : [],
@@ -250,6 +261,7 @@ export function normalizeLegacyProject(
     memberHandovers: Array.isArray(project.memberHandovers)
       ? project.memberHandovers
       : [],
+    otherExpenseDntts: project.otherExpenseDntts ?? undefined,
     warrantyDurationMonths:
       typeof project.warrantyDurationMonths === 'number'
         ? project.warrantyDurationMonths

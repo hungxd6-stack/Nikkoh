@@ -202,7 +202,21 @@ export function applyProjectInfoBudgetUpdate(
   };
 }
 
-export function isExpenseApproved(item: Pick<ExpenseItem, 'approvalStatus'>): boolean {
+export function isExpenseActiveRecord(
+  item: Pick<ExpenseItem, 'recordState'>
+): boolean {
+  return item.recordState !== 'DELETED' && item.recordState !== 'TRANSFERRED_OUT';
+}
+
+export function isExpenseApproved(
+  item: Pick<ExpenseItem, 'approvalStatus' | 'workflowStatus' | 'recordState'>
+): boolean {
+  if (!isExpenseActiveRecord(item)) {
+    return false;
+  }
+  if (item.workflowStatus && item.workflowStatus !== 'COMPLETED') {
+    return false;
+  }
   return item.approvalStatus !== 'Chờ duyệt' && item.approvalStatus !== 'Từ chối';
 }
 

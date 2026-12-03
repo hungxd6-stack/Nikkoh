@@ -11,6 +11,12 @@ import {
 import { calculateExpenseAfterTax } from './calculations';
 import { formatVND } from './formatters';
 
+import {
+  deserializeExpenseMetaFromGhiChu,
+  getOtherExpenseFlowLabel,
+  serializeExpenseMetaToGhiChu,
+} from './otherExpenses';
+
 export interface ChiPhiRecordRow {
   id: string;
   du_an_id: string;
@@ -49,7 +55,7 @@ export function toChiPhiExpenseRow(projectId: string, e: ExpenseItem): ChiPhiRec
     chung_tu_url: e.attachmentUrl ?? null,
     ngay_chi: e.date,
     la_phat_sinh: Boolean(e.isVariation),
-    ghi_chu: '',
+    ghi_chu: serializeExpenseMetaToGhiChu(e),
   };
 }
 
@@ -78,7 +84,7 @@ export function toChiPhiVariationRow(
 }
 
 export function fromChiPhiRowToExpense(row: ChiPhiRecordRow): ExpenseItem {
-  return {
+  return deserializeExpenseMetaFromGhiChu(row.ghi_chu, {
     id: row.id,
     category: row.hang_muc as ExpenseCategory,
     description: row.dien_giai,
@@ -92,7 +98,7 @@ export function fromChiPhiRowToExpense(row: ChiPhiRecordRow): ExpenseItem {
     attachmentUrl: row.chung_tu_url ?? undefined,
     date: row.ngay_chi,
     isVariation: Boolean(row.la_phat_sinh),
-  };
+  });
 }
 
 export function fromChiPhiRowToVariation(row: ChiPhiRecordRow): ContractVariation {
@@ -260,15 +266,16 @@ export function buildExpenseSyncNotification(
   const afterTaxAmount = calculateExpenseAfterTax(expense);
   const { targetRoles, targetUserIds } = getExpenseNotificationRecipients(project, users);
   const isPending = expense.approvalStatus === 'Chờ duyệt';
+  const flowSuffix = expense.flowType ? ` (${getOtherExpenseFlowLabel(expense.flowType)})` : '';
 
   return {
     id: options?.id ?? buildExpenseNotificationId(expense.id, 'created'),
     title:
       options?.titlePrefix ??
       (isPending
-        ? `Đề xuất chi phí mới chờ duyệt — ${project.code}`
+        ? `Đề xuất chi phí mới chờ xử lý — ${project.code}`
         : `Cập nhật chi phí dự án — ${project.code}`),
-    message: `${expense.enteredBy} vừa cập nhật khoản chi phí ${expense.category} (${formatVND(afterTaxAmount)}) tại dự án ${project.name}`,
+    message: `${expense.enteredBy} vừa cập nhật khoản chi phí ${expense.category}${flowSuffix} (${formatVND(afterTaxAmount)}) tại dự án ${project.name}`,
     type: isPending ? 'warning' : 'info',
     targetRoles,
     targetUserIds,

@@ -353,7 +353,34 @@ export function evaluateExpensesTabAlerts(
     }
 
     for (const exp of project.expenses) {
-      if (exp.approvalStatus === 'Chờ duyệt' && exp.enteredBy === viewer.name) {
+      const isOwnExp =
+        (exp.enteredById && exp.enteredById === viewer.id) ||
+        exp.enteredBy === viewer.name;
+      if (!isOwnExp) continue;
+
+      if (exp.workflowStatus === 'NEED_MORE_DOCS') {
+        alerts.push({
+          id: `exp-3f-more-docs-${exp.id}`,
+          severity: 'danger',
+          title: `Yêu cầu bổ sung chứng từ hoàn ứng: ${exp.description}`,
+          detail:
+            exp.docReturnReason ||
+            'Kế toán yêu cầu bổ sung hóa đơn / chứng từ và gửi lại.',
+          targetDomId: `alert-target-legacy-expense-${exp.id}`,
+        });
+      } else if (
+        exp.workflowStatus &&
+        exp.workflowStatus !== 'COMPLETED' &&
+        exp.workflowStatus !== 'REJECTED'
+      ) {
+        alerts.push({
+          id: `exp-3f-own-${exp.id}`,
+          severity: 'warning',
+          title: `Phiếu đề xuất của bạn đang xử lý: ${exp.description}`,
+          detail: `Hạng mục ${exp.category}.`,
+          targetDomId: `alert-target-legacy-expense-${exp.id}`,
+        });
+      } else if (!exp.workflowStatus && exp.approvalStatus === 'Chờ duyệt') {
         alerts.push({
           id: `exp-legacy-pending-${exp.id}`,
           severity: 'warning',
@@ -458,7 +485,32 @@ export function evaluateExpensesTabAlerts(
   }
 
   const kt02 = project.kt02Entries ?? [];
+  const deletedAuditCount =
+    kt02.filter((r) => r.recordState === 'DELETED').length +
+    project.expenses.filter((e) => e.recordState === 'DELETED').length;
+  const transferredOutAuditCount =
+    kt02.filter((r) => r.recordState === 'TRANSFERRED_OUT').length +
+    project.expenses.filter((e) => e.recordState === 'TRANSFERRED_OUT').length;
+  if (deletedAuditCount > 0 || transferredOutAuditCount > 0) {
+    const parts: string[] = [];
+    if (deletedAuditCount > 0) parts.push(`${deletedAuditCount} khoản ĐÃ XÓA`);
+    if (transferredOutAuditCount > 0) {
+      parts.push(`${transferredOutAuditCount} khoản ĐÃ ĐIỀU CHUYỂN sang dự án khác`);
+    }
+    alerts.push({
+      id: `exp-audit-trail-${project.id}`,
+      severity: 'warning',
+      title: `Lưu vết kiểm soát chi phí: ${parts.join(' · ')}`,
+      detail:
+        'Các dòng này vẫn được giữ nguyên hình ảnh lưu vết trên bảng để đối chiếu và đã được loại trừ khỏi tổng chi & quỹ thưởng.',
+      targetDomId: 'alert-target-expense-audit-banner',
+    });
+  }
+
   for (const row of kt02) {
+    if (row.recordState === 'DELETED' || row.recordState === 'TRANSFERRED_OUT') {
+      continue;
+    }
     if (row.status === 'Chờ duyệt chi') {
       alerts.push({
         id: `exp-kt02-approve-${row.id}`,
@@ -487,7 +539,69 @@ export function evaluateExpensesTabAlerts(
   }
 
   for (const exp of project.expenses) {
-    if (exp.approvalStatus === 'Chờ duyệt') {
+    if (exp.recordState === 'DELETED' || exp.recordState === 'TRANSFERRED_OUT') {
+      continue;
+    }
+    if (exp.workflowStatus === 'PENDING_LEADER_APPROVAL') {
+      alerts.push({
+        id: `exp-3f-leader-${exp.id}`,
+        severity: 'warning',
+        title:
+          exp.flowType === 'COMPANY_PREPAID'
+            ? `Chờ GĐ / GĐDA xác nhận khoản Công ty đã chi trước: ${exp.description}`
+            : `Chờ GĐ / GĐDA duyệt xin chi mới: ${exp.description}`,
+        detail: `Hạng mục ${exp.category} · Người đề nghị: ${exp.enteredBy}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE') {
+      alerts.push({
+        id: `exp-3f-disburse-${exp.id}`,
+        severity: 'danger',
+        title: `Chờ Kế toán lập ĐNTT & Giải ngân: ${exp.description}`,
+        detail: `TH1 · Người nhận: ${exp.recipientName || exp.enteredBy}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD') {
+      alerts.push({
+        id: `exp-3f-record-${exp.id}`,
+        severity: 'warning',
+        title: `Chờ Kế toán ghi nhận hạch toán (Không chi lại): ${exp.description}`,
+        detail: `TH2 · Công ty đã chi ngày ${exp.companyPrepaidDate || exp.date}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (exp.workflowStatus === 'PENDING_ACCOUNTANT_DOC_CHECK') {
+      alerts.push({
+        id: `exp-3f-docs-${exp.id}`,
+        severity: 'warning',
+        title: `Chờ Kế toán kiểm tra chứng từ hoàn ứng (TH3): ${exp.description}`,
+        detail: `Người đề nghị: ${exp.enteredBy}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (exp.workflowStatus === 'NEED_MORE_DOCS') {
+      alerts.push({
+        id: `exp-3f-more-docs-${exp.id}`,
+        severity: 'danger',
+        title: `Yêu cầu bổ sung chứng từ hoàn ứng: ${exp.description}`,
+        detail: exp.docReturnReason || `Người đề nghị: ${exp.enteredBy}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (exp.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL') {
+      alerts.push({
+        id: `exp-3f-dir-dntt-${exp.id}`,
+        severity: 'danger',
+        title: `Chờ Giám đốc duyệt ĐNTT hoàn ứng: ${exp.description}`,
+        detail: `Số phiếu ${exp.dntt?.requestNumber || 'ĐNTT'} · Người nhận: ${exp.recipientName || exp.enteredBy}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (exp.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY') {
+      alerts.push({
+        id: `exp-3f-reimb-${exp.id}`,
+        severity: 'danger',
+        title: `Đã duyệt ĐNTT — Chờ Kế toán chi hoàn ứng: ${exp.description}`,
+        detail: `Người nhận: ${exp.recipientName || exp.enteredBy}.`,
+        targetDomId: `alert-target-legacy-expense-${exp.id}`,
+      });
+    } else if (!exp.workflowStatus && exp.approvalStatus === 'Chờ duyệt') {
       alerts.push({
         id: `exp-legacy-pending-${exp.id}`,
         severity: 'warning',

@@ -24,6 +24,8 @@ import {
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
+  OtherExpenseAttachment,
+  OtherExpenseDnttData,
   PaymentRequest,
   Project,
   ProjectBonusShareItem,
@@ -85,6 +87,7 @@ import {
   DisburseSiteAdvancePayload,
   SubmitSiteAdvanceSettlementPayload,
 } from '../utils/siteSupervisorWorkflow';
+import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
 import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
 import {
   CompleteWarrantyIncidentPayload,
@@ -118,6 +121,7 @@ import { ProjectWarrantyTab } from './tabs/ProjectWarrantyTab';
 
 interface ProjectDetailWorkspaceProps {
   project: Project;
+  allProjects?: Project[];
   currentUser: UserAccount;
   users: UserAccount[];
   companyLogoUrl?: string;
@@ -182,6 +186,28 @@ interface ProjectDetailWorkspaceProps {
   onKt02LeaderApprove?: (
     projectId: string,
     entryId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onSoftDeleteKt02Entry?: (
+    projectId: string,
+    entryId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onTransferKt02Entry?: (
+    sourceProjectId: string,
+    targetProjectId: string,
+    entryId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onSoftDeleteOtherExpense?: (
+    projectId: string,
+    expenseId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onTransferOtherExpense?: (
+    sourceProjectId: string,
+    targetProjectId: string,
+    expenseId: string,
+    reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onAddExpense: (
     projectId: string,
@@ -427,6 +453,55 @@ interface ProjectDetailWorkspaceProps {
       | 'CONFIRM_EXACT_SETTLED',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateThreeFlowExpense?: (
+    projectId: string,
+    payload: CreateThreeFlowExpensePayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; expense?: ExpenseItem }>
+    | { ok: boolean; error?: string; expense?: ExpenseItem };
+  onLeaderReviewOtherExpense?: (
+    projectId: string,
+    expenseId: string,
+    decision: 'APPROVE' | 'REJECT',
+    rejectionReason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantCheckTh3Docs?: (
+    projectId: string,
+    expenseId: string,
+    decision: 'NEED_MORE_DOCS' | 'SUBMIT_DNTT_TO_DIRECTOR',
+    payload: {
+      reason?: string;
+      dntt?: OtherExpenseDnttData;
+      uncAttachments?: OtherExpenseAttachment[];
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onResubmitTh3Docs?: (
+    projectId: string,
+    expenseId: string,
+    payload: { attachments: OtherExpenseAttachment[]; note?: string }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectorReviewTh3Dntt?: (
+    projectId: string,
+    expenseId: string,
+    decision: 'APPROVE' | 'REJECT',
+    rejectionReason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveOtherExpenseDntt?: (
+    projectId: string,
+    expenseId: string,
+    dntt: OtherExpenseDnttData,
+    uncAttachments: OtherExpenseAttachment[]
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onFinalizeOtherExpense?: (
+    projectId: string,
+    expenseId: string,
+    payload: {
+      dntt?: OtherExpenseDnttData;
+      uncAttachments?: OtherExpenseAttachment[];
+      voucherNo?: string;
+      completedDate?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export type DetailTab =
@@ -440,6 +515,7 @@ export type DetailTab =
 
 export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   project,
+  allProjects,
   currentUser,
   users,
   companyLogoUrl,
@@ -462,6 +538,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onKt02SubmitForApproval,
   onKt02SettleEntry,
   onKt02LeaderApprove,
+  onSoftDeleteKt02Entry,
+  onTransferKt02Entry,
+  onSoftDeleteOtherExpense,
+  onTransferOtherExpense,
   onAddExpense,
   onApproveExpense,
   onRejectExpense,
@@ -525,6 +605,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onDisburseSiteAdvance,
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
+  onCreateThreeFlowExpense,
+  onLeaderReviewOtherExpense,
+  onAccountantCheckTh3Docs,
+  onResubmitTh3Docs,
+  onDirectorReviewTh3Dntt,
+  onSaveOtherExpenseDntt,
+  onFinalizeOtherExpense,
 }) => {
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
@@ -1699,7 +1786,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       {activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
+          allProjects={allProjects ?? [project]}
           currentUser={currentUser}
+          users={users}
+          companyLogoUrl={companyLogoUrl}
           onAddExpense={onAddExpense}
           onApproveExpense={onApproveExpense}
           onRejectExpense={onRejectExpense}
@@ -1719,6 +1809,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onKt02SubmitForApproval={onKt02SubmitForApproval}
           onKt02SettleEntry={onKt02SettleEntry}
           onKt02LeaderApprove={onKt02LeaderApprove}
+          onSoftDeleteKt02Entry={onSoftDeleteKt02Entry}
+          onTransferKt02Entry={onTransferKt02Entry}
+          onSoftDeleteOtherExpense={onSoftDeleteOtherExpense}
+          onTransferOtherExpense={onTransferOtherExpense}
           onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
           onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
           onConfirmClientPaymentStage={onConfirmClientPaymentStage}
@@ -1728,6 +1822,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDisburseSiteAdvance={onDisburseSiteAdvance}
           onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
           onReconcileSiteAdvance={onReconcileSiteAdvance}
+          onCreateThreeFlowExpense={onCreateThreeFlowExpense}
+          onLeaderReviewOtherExpense={onLeaderReviewOtherExpense}
+          onAccountantCheckTh3Docs={onAccountantCheckTh3Docs}
+          onResubmitTh3Docs={onResubmitTh3Docs}
+          onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
+          onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
+          onFinalizeOtherExpense={onFinalizeOtherExpense}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onJumpToPurchaseOrdersTab={(poId) => {
             if (poId) setFocusPoId(poId);

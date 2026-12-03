@@ -102,8 +102,16 @@ export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
   };
 }
 
+export function isKt02EntryActive(
+  entry: Pick<Kt02Entry, 'recordState'>
+): boolean {
+  return entry.recordState !== 'DELETED' && entry.recordState !== 'TRANSFERRED_OUT';
+}
+
 export interface Kt02ProjectSummary {
   rowCount: number;
+  deletedCount: number;
+  transferredOutCount: number;
   totalContractValue: number;
   totalPaid: number;
   totalSettled: number;
@@ -125,6 +133,7 @@ export interface Kt02ProjectSummary {
 export function getKt02EffectiveCostTotal(entries?: Kt02Entry[]): number {
   if (!entries || entries.length === 0) return 0;
   return entries.reduce((sum, entry) => {
+    if (!isKt02EntryActive(entry)) return sum;
     if (entry.isSettled) {
       return sum + normalizeVnd(entry.settledAmount);
     }
@@ -145,6 +154,9 @@ export function computeKt02ProjectTotals(
   entries: Kt02Entry[],
   project: Project
 ): Kt02ProjectSummary {
+  let activeRowCount = 0;
+  let deletedCount = 0;
+  let transferredOutCount = 0;
   let totalContractValue = 0;
   let totalPaid = 0;
   let totalSettled = 0;
@@ -157,6 +169,15 @@ export function computeKt02ProjectTotals(
   let editWarningCount = 0;
 
   for (const entry of entries) {
+    if (entry.recordState === 'DELETED') {
+      deletedCount += 1;
+      continue;
+    }
+    if (entry.recordState === 'TRANSFERRED_OUT') {
+      transferredOutCount += 1;
+      continue;
+    }
+    activeRowCount += 1;
     const m = computeKt02RowMetrics(entry);
     totalContractValue += m.contractValueAfterTax;
     totalPaid += m.paidTotal;
@@ -190,7 +211,9 @@ export function computeKt02ProjectTotals(
       : 0;
 
   return {
-    rowCount: entries.length,
+    rowCount: activeRowCount,
+    deletedCount,
+    transferredOutCount,
     totalContractValue,
     totalPaid,
     totalSettled,
@@ -244,9 +267,10 @@ export function syncContractorsToKt02Entries(
 
     const existingIdx = existingByContractorId.get(c.id);
     if (existingIdx !== undefined) {
-      // Only sync basic name/scope/quote/advance if Accountant hasn't manually edited or settled yet
+      // Only sync basic name/scope/quote/advance if Accountant hasn't manually edited/settled and entry is still active
       const target = current[existingIdx];
       if (
+        isKt02EntryActive(target) &&
         target.editHistory.length === 0 &&
         target.installments.length === 0 &&
         !target.isSettled
@@ -505,6 +529,12 @@ export function accountantUpsertKt02Entry(
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy dòng công nợ cần chỉnh sửa.' };
   }
+  if (!isKt02EntryActive(existing)) {
+    return {
+      ok: false,
+      error: 'Dòng công nợ đã bị xóa hoặc điều chuyển sang dự án khác nên chỉ giữ để lưu vết, không thể chỉnh sửa.',
+    };
+  }
 
   const diffLogs: Kt02EditHistoryItem[] = [];
   const pushDiff = (fieldLabel: string, oldVal: string, newVal: string) => {
@@ -607,6 +637,12 @@ export function accountantAddKt02Installment(
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
   }
+  if (!isKt02EntryActive(existing)) {
+    return {
+      ok: false,
+      error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể thêm đợt chi.',
+    };
+  }
   const amount = normalizeVnd(payload.amount);
   if (amount <= 0) {
     return { ok: false, error: 'Số tiền đợt thanh toán phải lớn hơn 0 VNĐ.' };
@@ -668,6 +704,12 @@ export function accountantRemoveKt02Installment(
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
   }
+  if (!isKt02EntryActive(existing)) {
+    return {
+      ok: false,
+      error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể thay đổi đợt thanh toán.',
+    };
+  }
   const target = existing.installments.find((i) => i.id === installmentId);
   if (!target) {
     return { ok: false, error: 'Không tìm thấy đợt thanh toán.' };
@@ -715,6 +757,12 @@ export function accountantSubmitKt02ForApproval(
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
   }
+  if (!isKt02EntryActive(existing)) {
+    return {
+      ok: false,
+      error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể gửi duyệt chi.',
+    };
+  }
   const updated: Kt02Entry = {
     ...existing,
     status: 'Chờ duyệt chi',
@@ -743,6 +791,12 @@ export function accountantSettleKt02Entry(
   const existing = existingEntries.find((e) => e.id === entryId);
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  if (!isKt02EntryActive(existing)) {
+    return {
+      ok: false,
+      error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể quyết toán.',
+    };
   }
   const normalized = normalizeVnd(settledAmount);
   if (normalized <= 0) {
@@ -797,6 +851,12 @@ export function leaderApproveKt02Entry(
   const existing = existingEntries.find((e) => e.id === entryId);
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy dòng công nợ.' };
+  }
+  if (!isKt02EntryActive(existing)) {
+    return {
+      ok: false,
+      error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể phê duyệt.',
+    };
   }
 
   const approvedInstallments = existing.installments.map((inst) =>

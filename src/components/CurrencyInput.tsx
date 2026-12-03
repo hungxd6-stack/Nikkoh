@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { formatDotVndNumber, parseDotVndInput } from '../utils/subcontractors';
 
 export interface CurrencyInputProps {
@@ -12,6 +12,7 @@ export interface CurrencyInputProps {
   className?: string;
   emptyWhenZero?: boolean;
   maxValue?: number;
+  allowNegative?: boolean;
   'data-testid'?: string;
   'aria-label'?: string;
 }
@@ -27,33 +28,55 @@ export const CurrencyInput: React.FC<CurrencyInputProps> = ({
   className = '',
   emptyWhenZero = false,
   maxValue,
+  allowNegative = false,
   'data-testid': dataTestId,
   'aria-label': ariaLabel,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingMinus, setPendingMinus] = useState(false);
 
   const safeNum =
-    typeof value === 'number' && Number.isFinite(value) && value > 0
-      ? Math.round(value)
+    typeof value === 'number' && Number.isFinite(value)
+      ? allowNegative
+        ? Math.round(value)
+        : value > 0
+          ? Math.round(value)
+          : 0
       : 0;
 
-  const displayValue =
-    safeNum === 0 && emptyWhenZero ? '' : formatDotVndNumber(safeNum);
+  const formatSigned = (num: number, keepPendingMinus = false): string => {
+    if (num === 0) {
+      if (allowNegative && keepPendingMinus) return '-';
+      return emptyWhenZero ? '' : '0';
+    }
+    if (num < 0 && allowNegative) {
+      return `-${formatDotVndNumber(Math.abs(num))}`;
+    }
+    return formatDotVndNumber(num);
+  };
+
+  const displayValue = formatSigned(safeNum, pendingMinus);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
     const selectionStart = e.target.selectionStart ?? raw.length;
     const digitsBeforeCursor = raw.slice(0, selectionStart).replace(/\D/g, '').length;
 
-    let nextNum = parseDotVndInput(raw);
+    const minusCount = (raw.match(/-/g) ?? []).length;
+    const isNeg = allowNegative && minusCount % 2 === 1;
+
+    let absNum = parseDotVndInput(raw);
     if (typeof maxValue === 'number' && Number.isFinite(maxValue)) {
-      nextNum = Math.min(Math.round(maxValue), nextNum);
+      absNum = Math.min(Math.round(maxValue), absNum);
     }
 
+    const nextPendingMinus = isNeg && absNum === 0;
+    setPendingMinus(nextPendingMinus);
+
+    const nextNum = absNum === 0 ? 0 : isNeg ? -absNum : absNum;
     onChangeValue(nextNum);
 
-    const nextFormatted =
-      nextNum === 0 && emptyWhenZero ? '' : formatDotVndNumber(nextNum);
+    const nextFormatted = formatSigned(nextNum, nextPendingMinus);
 
     requestAnimationFrame(() => {
       const el = inputRef.current;
@@ -63,7 +86,8 @@ export const CurrencyInput: React.FC<CurrencyInputProps> = ({
         return;
       }
       if (digitsBeforeCursor === 0) {
-        el.setSelectionRange(0, 0);
+        const pos = nextFormatted.startsWith('-') ? 1 : 0;
+        el.setSelectionRange(pos, pos);
         return;
       }
       let seenDigits = 0;
@@ -87,7 +111,7 @@ export const CurrencyInput: React.FC<CurrencyInputProps> = ({
       id={id}
       name={name}
       type="text"
-      inputMode="numeric"
+      inputMode={allowNegative ? 'text' : 'numeric'}
       autoComplete="off"
       disabled={disabled}
       required={required}
