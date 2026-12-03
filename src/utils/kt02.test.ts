@@ -11,6 +11,7 @@ import {
   computeKt02RowMetrics,
   createFieldKt02Request,
   leaderApproveKt02Entry,
+  resolveKt02PipelineState,
   syncContractorsToKt02Entries,
 } from './kt02';
 import {
@@ -18,6 +19,13 @@ import {
   getInitialBudgetTotal,
   getTotalExpensesAfterTax,
 } from './calculations';
+import { upsertPurchaseOrder, syncPurchaseOrderToKt02 } from './purchaseOrders';
+import {
+  syncPaymentRequestsWithPurchaseOrders,
+  completePaymentRequest,
+  confirmPaymentRequestPaid,
+} from './paymentRequests';
+import { evaluateExpensesTabAlerts } from './projectAlerts';
 
 const makeUser = (id: string, role: UserAccount['role'], name: string): UserAccount => ({
   id,
@@ -123,8 +131,8 @@ test('syncContractorsToKt02Entries syncs expected contractors into Form KT-02 wi
   assert.equal(synced.length, 2);
   assert.equal(synced[0].vendorName, 'Thầu MEP Hoàng Gia');
   assert.equal(synced[0].preTaxAmount, 550_123_456);
-  assert.equal(synced[0].status, 'Nháp Kế toán');
-  assert.equal(synced[1].status, 'Chờ Kế toán xử lý');
+  assert.equal(synced[0].status, 'Chờ Purchasing lập PO & HĐ');
+  assert.equal(synced[1].status, 'Chờ Purchasing lập PO & HĐ');
   assert.equal(synced[0].hasWarrantyRetention, true);
   assert.equal(synced[0].warrantyPercent, 5);
 });
@@ -140,7 +148,7 @@ test('Field request RBAC allows Site Supervisor & Purchasing, blocks Accountant'
     note: 'Ứng đợt 1 mua vật tư phụ',
   });
   assert.equal(gsRes.ok, true);
-  assert.equal(gsRes.entry?.status, 'Chờ Kế toán xử lý');
+  assert.equal(gsRes.entry?.status, 'Chờ Purchasing lập PO & HĐ');
   assert.equal(gsRes.entry?.requestedAdvanceAmount, Math.round(45_555_123 * 0.3));
 
   const mhRes = createFieldKt02Request(gsRes.entries!, purchasing, {
@@ -261,3 +269,250 @@ test('Accountant edit triggers Yellow Warning Triangle + edit history log, Leade
   assert.equal(delRes.ok, true);
   assert.equal(delRes.entries?.length, 1);
 });
+
+test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/HĐ waiting ĐNTT) -> Stage 3 (Accountant unlocked) -> Stage 4 (Advance % / Paid) + legacy auto-sync', () => {
+  // 1. Stage 1 default on PM/Supervisor creation & legacy auto-sync without PO/ĐNTT
+  const reqRes = createFieldKt02Request([], supervisor, {
+    category: 'Nhà thầu phụ',
+    vendorName: 'Nhà thầu Điện Nước Thành Đạt',
+    workScope: 'Thi công MEP tầng 1',
+    preTaxAmount: 100_000_000,
+    hasAdvance: true,
+    advancePercent: 30,
+  });
+  assert.equal(reqRes.ok, true);
+  const entry = reqRes.entry!;
+  assert.equal(entry.status, 'Chờ Purchasing lập PO & HĐ');
+
+  // Legacy entry stuck at old 'Chờ Kế toán xử lý' with no PO/ĐNTT auto-normalizes to Stage 1
+  const legacyEntry = { ...entry, status: 'Chờ Kế toán xử lý' as const };
+  const legacyProject: Project = { ...baseProject, kt02Entries: [legacyEntry] };
+  const legacyState = resolveKt02PipelineState(legacyEntry, legacyProject);
+  assert.equal(legacyState.stage, 'WAITING_PURCHASING_PO');
+  assert.equal(legacyState.label, 'Chờ Purchasing lập PO & HĐ');
+  assert.equal(legacyState.canAccountantDisburse, false);
+
+  // Accountant disbursement is blocked at Stage 1
+  const blockedStage1 = accountantAddKt02Installment(
+    [legacyEntry],
+    accountant,
+    legacyEntry.id,
+    { amount: 30_000_000, date: '2026-04-01' },
+    undefined,
+    legacyProject
+  );
+  assert.equal(blockedStage1.ok, false);
+
+  // Stage 1 does NOT alert Accountant, but alerts Purchasing
+  const stage1AccAlerts = evaluateExpensesTabAlerts(legacyProject, accountant);
+  const stage1PurAlerts = evaluateExpensesTabAlerts(legacyProject, purchasing);
+  assert.equal(stage1AccAlerts.some((a) => a.id.includes('exp-kt02-acct-')), false);
+  assert.equal(stage1PurAlerts.some((a) => a.id.includes('exp-kt02-pur-po-')), true);
+
+  // 2. Stage 2: Purchasing saves PO (no ĐNTT sent yet)
+  const poRes = upsertPurchaseOrder([], purchasing, {
+    poNumber: '2026.04.01. NK - Q1 - TD - 00',
+    poDate: '2026-04-01',
+    partnerType: 'SUBCONTRACTOR',
+    partnerCode: 'TD',
+    partnerName: 'Nhà thầu Điện Nước Thành Đạt',
+    partnerAttention: 'Mr. Đạt',
+    partnerAddress: 'Q1, TP.HCM',
+    partnerEmail: 'td@example.com',
+    partnerMobile: '0909000111',
+    partnerTaxCode: '0311223344',
+    partnerRepName: 'Nguyễn Thành Đạt',
+    partnerRepTitle: 'Giám đốc',
+    refText: 'Báo giá MEP tầng 1',
+    workScope: 'Thi công MEP tầng 1',
+    preTaxAmount: 100_000_000,
+    vatPercent: 8,
+    contractNumber: '0104/2026/HĐTC/NIKKOH - TD',
+    bankAccountNumber: '1900888999',
+    bankName: 'Techcombank',
+    bankAccountHolder: 'Nhà thầu Điện Nước Thành Đạt',
+    startDate: '2026-04-02',
+    endDate: '2026-05-01',
+    warrantyMode: 'RETENTION',
+    warrantyRetentionPercent: 5,
+    warrantyMonths: 12,
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1 (Tạm ứng 30%)',
+        percent: 30,
+        amount: 32_400_000,
+        dueCondition: 'Ngay sau khi ký hợp đồng',
+        paymentDays: 7,
+        isPaid: false,
+      },
+      {
+        id: 'inst-2',
+        label: 'Đợt 2 (Quyết toán 70%)',
+        percent: 70,
+        amount: 75_600_000,
+        dueCondition: 'Sau nghiệm thu hoàn thành',
+        paymentDays: 14,
+        isPaid: false,
+      },
+    ],
+  });
+  assert.equal(poRes.ok, true);
+  const linkedPoObj = {
+    ...poRes.purchaseOrder!,
+    linkedKt02EntryId: entry.id,
+  };
+  const linkedPos = [linkedPoObj];
+  const syncedKt02Stage2 = syncPurchaseOrderToKt02(
+    linkedPoObj,
+    [entry],
+    purchasing,
+    undefined,
+    []
+  );
+  const syncedDnttDraft = syncPaymentRequestsWithPurchaseOrders(
+    {
+      ...baseProject,
+      purchaseOrders: linkedPos,
+      kt02Entries: syncedKt02Stage2.entries,
+    },
+    purchasing
+  );
+  const projectStage2: Project = {
+    ...baseProject,
+    purchaseOrders: syncedDnttDraft.purchaseOrders,
+    paymentRequests: syncedDnttDraft.paymentRequests,
+    kt02Entries: syncedKt02Stage2.entries,
+  };
+  const stage2Entry = projectStage2.kt02Entries![0];
+  assert.equal(stage2Entry.status, 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT');
+  const stage2State = resolveKt02PipelineState(stage2Entry, projectStage2);
+  assert.equal(stage2State.stage, 'PO_READY_WAITING_DNTT');
+  assert.equal(stage2State.label, 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT');
+  assert.equal(stage2State.canAccountantDisburse, false);
+
+  // Accountant is still blocked at Stage 2 (ĐNTT still DRAFT)
+  const blockedStage2 = accountantAddKt02Installment(
+    projectStage2.kt02Entries!,
+    accountant,
+    stage2Entry.id,
+    { amount: 32_400_000, date: '2026-04-02' },
+    undefined,
+    projectStage2
+  );
+  assert.equal(blockedStage2.ok, false);
+  const stage2AccAlerts = evaluateExpensesTabAlerts(projectStage2, accountant);
+  assert.equal(stage2AccAlerts.some((a) => a.id.includes('exp-kt02-acct-')), false);
+
+  // 3. Stage 3: Purchasing completes & sends ĐNTT #1 to Accountant
+  const dntt1 = projectStage2.paymentRequests![0];
+  const compDntt = completePaymentRequest(
+    projectStage2.paymentRequests!,
+    purchasing,
+    dntt1.id,
+    undefined,
+    projectStage2.purchaseOrders
+  );
+  assert.equal(compDntt.ok, true);
+  const syncedKt02Stage3 = syncPurchaseOrderToKt02(
+    projectStage2.purchaseOrders![0],
+    projectStage2.kt02Entries!,
+    purchasing,
+    undefined,
+    compDntt.paymentRequests!
+  );
+  const projectStage3: Project = {
+    ...projectStage2,
+    paymentRequests: compDntt.paymentRequests!,
+    kt02Entries: syncedKt02Stage3.entries,
+  };
+  const stage3Entry = projectStage3.kt02Entries![0];
+  assert.equal(stage3Entry.status, 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)');
+  const stage3State = resolveKt02PipelineState(stage3Entry, projectStage3);
+  assert.equal(stage3State.stage, 'READY_FOR_ACCOUNTANT');
+  assert.equal(stage3State.canAccountantDisburse, true);
+  assert.equal(stage3State.pendingAccountantDntts.length, 1);
+
+  // Stage 3 triggers urgent danger alert for Accountant
+  const stage3AccAlerts = evaluateExpensesTabAlerts(projectStage3, accountant);
+  const urgentAlert = stage3AccAlerts.find((a) => a.id.includes('exp-kt02-acct-'));
+  assert.ok(urgentAlert);
+  assert.equal(urgentAlert!.severity, 'danger');
+
+  // 4. Stage 4a: Accountant pays ĐNTT #1 (30%) -> Đã tạm ứng 30%
+  const paid1 = confirmPaymentRequestPaid(projectStage3, accountant, dntt1.id, {
+    paidAmount: 32_400_000,
+    paidDate: '2026-04-05',
+    voucherNumber: 'UNC-001',
+  });
+  assert.equal(paid1.ok, true);
+  const projectStage4a = paid1.project!;
+  const stage4aState = resolveKt02PipelineState(
+    projectStage4a.kt02Entries![0],
+    projectStage4a
+  );
+  assert.equal(stage4aState.stage, 'PAID_OR_ADVANCE');
+  assert.equal(stage4aState.label, 'Đã tạm ứng 30%');
+  assert.equal(stage4aState.paidPercent, 30);
+
+  // 4b: Purchasing sends ĐNTT #2 (70%) -> Stage 3 again -> Accountant pays -> Đã thanh toán
+  const dntt2 = projectStage4a.paymentRequests!.find((r) => r.installmentId === 'inst-2')!;
+  const compDntt2 = completePaymentRequest(
+    projectStage4a.paymentRequests!,
+    purchasing,
+    dntt2.id,
+    undefined,
+    projectStage4a.purchaseOrders
+  );
+  assert.equal(compDntt2.ok, true);
+  const projectStage3Again: Project = {
+    ...projectStage4a,
+    paymentRequests: compDntt2.paymentRequests!,
+  };
+  assert.equal(
+    resolveKt02PipelineState(projectStage3Again.kt02Entries![0], projectStage3Again).stage,
+    'READY_FOR_ACCOUNTANT'
+  );
+
+  const paid2 = confirmPaymentRequestPaid(projectStage3Again, accountant, dntt2.id, {
+    paidAmount: 75_600_000,
+    paidDate: '2026-05-01',
+    voucherNumber: 'UNC-002',
+  });
+  assert.equal(paid2.ok, true);
+  const stage4bState = resolveKt02PipelineState(
+    paid2.project!.kt02Entries![0],
+    paid2.project!
+  );
+  assert.equal(stage4bState.stage, 'PAID_OR_ADVANCE');
+  assert.equal(stage4bState.label, 'Đã thanh toán');
+
+  // 5. Non-PO 'Chi phí khác' approved by Director unlocks Stage 3 for Accountant
+  const otherReq = createFieldKt02Request([], supervisor, {
+    category: 'Chi phí khác',
+    vendorName: 'BQL Tòa nhà Saigon Centre',
+    workScope: 'Phí thang máy vận chuyển ngoài giờ',
+    preTaxAmount: 3_000_000,
+    hasAdvance: false,
+    advancePercent: 0,
+  });
+  const otherEntry = {
+    ...otherReq.entry!,
+    status: 'Đã duyệt chi' as const,
+    approvedByName: superAdmin.name,
+  };
+  const otherProj: Project = { ...baseProject, kt02Entries: [otherEntry] };
+  const otherState = resolveKt02PipelineState(otherEntry, otherProj);
+  assert.equal(otherState.stage, 'READY_FOR_ACCOUNTANT');
+  assert.equal(otherState.canAccountantDisburse, true);
+  const paidOther = accountantAddKt02Installment(
+    [otherEntry],
+    accountant,
+    otherEntry.id,
+    { amount: 3_000_000, date: '2026-04-10' },
+    undefined,
+    otherProj
+  );
+  assert.equal(paidOther.ok, true);
+});
+

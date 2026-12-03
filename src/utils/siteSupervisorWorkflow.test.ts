@@ -120,9 +120,9 @@ test('SITE_SUPERVISOR hides financial totals, blocks bonus popup, and filters ou
     kt02Entries: [
       {
         id: 'kt-1',
-        category: 'Nhà thầu phụ',
-        vendorName: 'Thầu phụ XYZ',
-        workScope: 'Hệ MEP',
+        category: 'Chi phí khác',
+        vendorName: 'BQL Tòa nhà XYZ',
+        workScope: 'Phí thi công ngoài giờ',
         preTaxAmount: 400_000_000,
         vatPercent: 8,
         tncnPercent: 0,
@@ -135,7 +135,8 @@ test('SITE_SUPERVISOR hides financial totals, blocks bonus popup, and filters ou
         installments: [],
         isSettled: false,
         settledAmount: 0,
-        status: 'Chờ Kế toán xử lý',
+        status: 'Đã duyệt chi',
+        approvedByName: 'Giám đốc Hưng',
         hasEditWarning: false,
         note: '',
         createdById: 'u-sa',

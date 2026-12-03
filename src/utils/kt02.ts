@@ -3,8 +3,10 @@ import {
   Kt02EditHistoryItem,
   Kt02Entry,
   Kt02Installment,
+  PaymentRequest,
   Project,
   ProjectContractor,
+  PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
 import { formatVND } from './formatters';
@@ -108,6 +110,195 @@ export function isKt02EntryActive(
   return entry.recordState !== 'DELETED' && entry.recordState !== 'TRANSFERRED_OUT';
 }
 
+export type Kt02PipelineStage =
+  | 'WAITING_PURCHASING_PO'
+  | 'PO_READY_WAITING_DNTT'
+  | 'READY_FOR_ACCOUNTANT'
+  | 'PAID_OR_ADVANCE';
+
+export interface Kt02PipelineState {
+  stage: Kt02PipelineStage;
+  label: string;
+  subLabel?: string;
+  linkedPo?: PurchaseOrder;
+  linkedPaymentRequests: PaymentRequest[];
+  pendingAccountantDntts: PaymentRequest[];
+  paidDntts: PaymentRequest[];
+  draftDntts: PaymentRequest[];
+  needsContract: boolean;
+  isContractCompleted: boolean;
+  canAccountantDisburse: boolean;
+  showOpenPoTabForPurchasing: boolean;
+  needsUrgentAccountantAlert: boolean;
+  hasAnyPayment: boolean;
+  paidPercent: number;
+}
+
+/**
+ * Chuẩn hóa 4 trạng thái tuần tự trên Bảng KT-02 (tự động đồng bộ cả các dòng hiện có chưa có PO/ĐNTT):
+ * 1. WAITING_PURCHASING_PO: Chờ Purchasing lập PO & HĐ (Cam/Vàng) — Khóa nút chi của Kế toán
+ * 2. PO_READY_WAITING_DNTT: Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT (Xanh dương nhạt) — Khóa nút chi của Kế toán
+ * 3. READY_FOR_ACCOUNTANT: Chờ Kế toán xử lý (Đã đủ PO & ĐNTT) (Tím/Xanh đậm) — Mở khóa chi & bắn cảnh báo khẩn Kế toán
+ * 4. PAID_OR_ADVANCE: Đã tạm ứng [X]% / Đã thanh toán (Xanh lá)
+ */
+export function resolveKt02PipelineState(
+  entry: Kt02Entry,
+  project?: Pick<Project, 'purchaseOrders' | 'paymentRequests'>
+): Kt02PipelineState {
+  const m = computeKt02RowMetrics(entry);
+  const pos = (project?.purchaseOrders ?? []).filter((po) => !po.isPaidFromAdvance);
+  const linkedPo = pos.find(
+    (po) =>
+      (entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
+      (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id) ||
+      (entry.contractorId && po.linkedContractorId === entry.contractorId)
+  );
+
+  const linkedPaymentRequests = linkedPo
+    ? (project?.paymentRequests ?? []).filter((pr) => pr.poId === linkedPo.id)
+    : [];
+  const pendingAccountantDntts = linkedPaymentRequests.filter(
+    (pr) => pr.status === 'COMPLETED'
+  );
+  const paidDntts = linkedPaymentRequests.filter((pr) => pr.status === 'PAID');
+  const draftDntts = linkedPaymentRequests.filter((pr) => pr.status === 'DRAFT');
+
+  const poTotal = linkedPo
+    ? Math.round(linkedPo.preTaxAmount + (linkedPo.preTaxAmount * linkedPo.vatPercent) / 100)
+    : 0;
+  const needsContract = linkedPo ? poTotal > 5_000_000 : false;
+  const isContractCompleted = linkedPo
+    ? !needsContract || linkedPo.contractStatus === 'COMPLETED'
+    : false;
+
+  const hasPaidInstallments = m.paidTotal > 0 || paidDntts.length > 0;
+  const isFullyPaid =
+    entry.isSettled ||
+    entry.status === 'Đã quyết toán' ||
+    (m.effectiveBaseline > 0 && m.paidTotal >= m.effectiveBaseline) ||
+    m.paidPercent >= 100;
+
+  const isNonPoOtherExpense = entry.category === 'Chi phí khác' && !linkedPo;
+  const isOtherExpenseLeaderApproved =
+    isNonPoOtherExpense &&
+    (entry.status === 'Đã duyệt chi' ||
+      entry.status === 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)' ||
+      Boolean(entry.approvedByName));
+
+  // Trạng thái 3 (Ưu tiên khi có ĐNTT mới đã được Purchasing hoàn tất gửi sang Kế toán chờ đi tiền)
+  if (pendingAccountantDntts.length > 0) {
+    return {
+      stage: 'READY_FOR_ACCOUNTANT',
+      label: 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)',
+      subLabel: hasPaidInstallments
+        ? `Đã tạm ứng ${m.paidPercent}% · ${pendingAccountantDntts.length} ĐNTT mới chờ chi`
+        : undefined,
+      linkedPo,
+      linkedPaymentRequests,
+      pendingAccountantDntts,
+      paidDntts,
+      draftDntts,
+      needsContract,
+      isContractCompleted,
+      canAccountantDisburse: true,
+      showOpenPoTabForPurchasing: false,
+      needsUrgentAccountantAlert: true,
+      hasAnyPayment: hasPaidInstallments,
+      paidPercent: m.paidPercent,
+    };
+  }
+
+  // Trạng thái 4 (Đã thanh toán / Đã tạm ứng [X]% sau khi Kế toán xác nhận chuyển tiền)
+  if (isFullyPaid || hasPaidInstallments) {
+    const formattedPct = Number.isInteger(m.paidPercent)
+      ? `${m.paidPercent}`
+      : `${m.paidPercent}`;
+    return {
+      stage: 'PAID_OR_ADVANCE',
+      label: isFullyPaid ? 'Đã thanh toán' : `Đã tạm ứng ${formattedPct}%`,
+      subLabel: entry.isSettled ? 'Đã quyết toán' : undefined,
+      linkedPo,
+      linkedPaymentRequests,
+      pendingAccountantDntts,
+      paidDntts,
+      draftDntts,
+      needsContract,
+      isContractCompleted,
+      canAccountantDisburse:
+        !linkedPo && (isOtherExpenseLeaderApproved || isNonPoOtherExpense || entry.status === 'Đã duyệt chi'),
+      showOpenPoTabForPurchasing: Boolean(linkedPo && !isFullyPaid),
+      needsUrgentAccountantAlert: false,
+      hasAnyPayment: true,
+      paidPercent: m.paidPercent,
+    };
+  }
+
+  // Trạng thái 3 (Luồng riêng cho Chi phí khác đã được Giám đốc / GĐDA duyệt chi)
+  if (isOtherExpenseLeaderApproved) {
+    return {
+      stage: 'READY_FOR_ACCOUNTANT',
+      label: 'Chờ Kế toán xử lý (Đã duyệt chi)',
+      subLabel: 'Chi phí khác đã được Giám đốc duyệt theo luồng riêng',
+      linkedPo,
+      linkedPaymentRequests,
+      pendingAccountantDntts,
+      paidDntts,
+      draftDntts,
+      needsContract: false,
+      isContractCompleted: true,
+      canAccountantDisburse: true,
+      showOpenPoTabForPurchasing: false,
+      needsUrgentAccountantAlert: true,
+      hasAnyPayment: false,
+      paidPercent: 0,
+    };
+  }
+
+  // Trạng thái 2 (Purchasing đã lưu PO & Hợp đồng nếu có, nhưng chưa gửi ĐNTT sang Kế toán)
+  if (linkedPo) {
+    return {
+      stage: 'PO_READY_WAITING_DNTT',
+      label: 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT',
+      subLabel:
+        needsContract && !isContractCompleted
+          ? 'Hợp đồng đang nháp — cần hoàn tất & gửi ĐNTT'
+          : draftDntts.length > 0
+          ? `${draftDntts.length} ĐNTT bản nháp chưa gửi Kế toán`
+          : 'Chưa gửi ĐNTT sang Kế toán',
+      linkedPo,
+      linkedPaymentRequests,
+      pendingAccountantDntts,
+      paidDntts,
+      draftDntts,
+      needsContract,
+      isContractCompleted,
+      canAccountantDisburse: false,
+      showOpenPoTabForPurchasing: true,
+      needsUrgentAccountantAlert: false,
+      hasAnyPayment: false,
+      paidPercent: 0,
+    };
+  }
+
+  // Trạng thái 1 (Mặc định khi vừa tạo mới hoặc dòng cũ chưa có PO/ĐNTT liên kết)
+  return {
+    stage: 'WAITING_PURCHASING_PO',
+    label: 'Chờ Purchasing lập PO & HĐ',
+    linkedPo: undefined,
+    linkedPaymentRequests: [],
+    pendingAccountantDntts: [],
+    paidDntts: [],
+    draftDntts: [],
+    needsContract: false,
+    isContractCompleted: false,
+    canAccountantDisburse: false,
+    showOpenPoTabForPurchasing: true,
+    needsUrgentAccountantAlert: false,
+    hasAnyPayment: false,
+    paidPercent: 0,
+  };
+}
+
 export interface Kt02ProjectSummary {
   rowCount: number;
   deletedCount: number;
@@ -120,6 +311,8 @@ export interface Kt02ProjectSummary {
   totalRemaining: number;
   totalRemainingPayableNow: number;
   totalEffectiveCostForBudget: number;
+  pendingPurchasingPoCount: number;
+  pendingPurchasingDnttCount: number;
   pendingAccountantCount: number;
   pendingApprovalCount: number;
   editWarningCount: number;
@@ -164,6 +357,8 @@ export function computeKt02ProjectTotals(
   let totalWarrantyRetention = 0;
   let totalRemaining = 0;
   let totalRemainingPayableNow = 0;
+  let pendingPurchasingPoCount = 0;
+  let pendingPurchasingDnttCount = 0;
   let pendingAccountantCount = 0;
   let pendingApprovalCount = 0;
   let editWarningCount = 0;
@@ -189,7 +384,10 @@ export function computeKt02ProjectTotals(
     totalRemaining += m.remainingTotal;
     totalRemainingPayableNow += m.remainingPayableNow;
 
-    if (entry.status === 'Chờ Kế toán xử lý') pendingAccountantCount += 1;
+    const pipeline = resolveKt02PipelineState(entry, project);
+    if (pipeline.stage === 'WAITING_PURCHASING_PO') pendingPurchasingPoCount += 1;
+    if (pipeline.stage === 'PO_READY_WAITING_DNTT') pendingPurchasingDnttCount += 1;
+    if (pipeline.stage === 'READY_FOR_ACCOUNTANT') pendingAccountantCount += 1;
     if (entry.status === 'Chờ duyệt chi') pendingApprovalCount += 1;
     if (entry.hasEditWarning) editWarningCount += 1;
   }
@@ -222,6 +420,8 @@ export function computeKt02ProjectTotals(
     totalRemaining,
     totalRemainingPayableNow,
     totalEffectiveCostForBudget,
+    pendingPurchasingPoCount,
+    pendingPurchasingDnttCount,
     pendingAccountantCount,
     pendingApprovalCount,
     editWarningCount,
@@ -275,6 +475,10 @@ export function syncContractorsToKt02Entries(
         target.installments.length === 0 &&
         !target.isSettled
       ) {
+        const isLegacyPrePoStatus =
+          !target.purchaseOrderId &&
+          (target.status === 'Chờ Kế toán xử lý' ||
+            target.status === 'Nháp Kế toán');
         current[existingIdx] = {
           ...target,
           vendorName: c.name.trim(),
@@ -284,8 +488,8 @@ export function syncContractorsToKt02Entries(
           advancePercent: advPct,
           requestedAdvanceAmount: reqAdvAmt,
           status:
-            target.status === 'Nháp Kế toán' && isSentStatus
-              ? 'Chờ Kế toán xử lý'
+            isLegacyPrePoStatus
+              ? 'Chờ Purchasing lập PO & HĐ'
               : target.status,
           note: c.note.trim() || target.note,
         };
@@ -311,7 +515,7 @@ export function syncContractorsToKt02Entries(
       settledAmount: 0,
       hasWarrantyRetention: true,
       warrantyPercent: 5,
-      status: isSentStatus ? 'Chờ Kế toán xử lý' : 'Nháp Kế toán',
+      status: isSentStatus ? 'Chờ Purchasing lập PO & HĐ' : 'Chờ Purchasing lập PO & HĐ',
       hasEditWarning: false,
       editHistory: [],
       note: c.note.trim(),
@@ -425,7 +629,7 @@ export function createFieldKt02Request(
     settledAmount: 0,
     hasWarrantyRetention: false,
     warrantyPercent: 5,
-    status: 'Chờ Kế toán xử lý',
+    status: 'Chờ Purchasing lập PO & HĐ',
     hasEditWarning: false,
     editHistory: [],
     note: (payload.note ?? '').trim(),
@@ -625,7 +829,8 @@ export function accountantAddKt02Installment(
   actor: UserAccount,
   entryId: string,
   payload: { label?: string; amount: number; date: string; note?: string },
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  project?: Pick<Project, 'purchaseOrders' | 'paymentRequests'>
 ): Kt02MutationResult {
   if (!canAccountantEditKt02(actor)) {
     return {
@@ -642,6 +847,16 @@ export function accountantAddKt02Installment(
       ok: false,
       error: 'Dòng công nợ đã bị xóa hoặc điều chuyển đi, không thể thêm đợt chi.',
     };
+  }
+  if (project) {
+    const pipeline = resolveKt02PipelineState(existing, project);
+    if (!pipeline.canAccountantDisburse) {
+      return {
+        ok: false,
+        error:
+          'Chưa thể ghi nhận chi tiền: Yêu cầu này cần Purchasing lập PO/HĐ và bấm "Hoàn tất & Gửi ĐNTT sang Kế toán" trước khi Kế toán đi tiền.',
+      };
+    }
   }
   const amount = normalizeVnd(payload.amount);
   if (amount <= 0) {

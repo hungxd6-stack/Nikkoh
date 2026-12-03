@@ -198,7 +198,7 @@ test('applySendContractorsToPurchasing transitions status, syncs KT-02 advance, 
   assert.equal(kt02[0].hasAdvance, true);
   assert.equal(kt02[0].advancePercent, 30);
   assert.equal(kt02[0].requestedAdvanceAmount, 81_000_000);
-  assert.equal(kt02[0].status, 'Chờ Kế toán xử lý');
+  assert.equal(kt02[0].status, 'Chờ Purchasing lập PO & HĐ');
 
   const poInstallments = buildInstallmentsFromContractor(sent, 291_600_000);
   assert.equal(poInstallments.length, 2);

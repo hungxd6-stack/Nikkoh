@@ -20,6 +20,7 @@ import {
   formatPoDisplayNumber,
   getContractTemplateType,
 } from './purchaseOrders';
+import { resolveKt02PipelineState } from './kt02';
 
 export type WorkspaceTabKey =
   | 'overview'
@@ -507,24 +508,52 @@ export function evaluateExpensesTabAlerts(
     });
   }
 
+  const isAccountantViewer = viewer?.role === 'ACCOUNTANT';
+  const isPurchasingViewer = viewer?.role === 'PURCHASING';
+
   for (const row of kt02) {
     if (row.recordState === 'DELETED' || row.recordState === 'TRANSFERRED_OUT') {
       continue;
     }
-    if (row.status === 'Chờ duyệt chi') {
+    const pipeline = resolveKt02PipelineState(row, project);
+
+    if (pipeline.stage === 'READY_FOR_ACCOUNTANT') {
+      const pendingAmt = pipeline.pendingAccountantDntts.reduce(
+        (s, pr) => s + (pr.actualPaymentAmount || pr.requestedAmount),
+        0
+      );
+      alerts.push({
+        id: `exp-kt02-acct-${row.id}`,
+        severity: 'danger',
+        title: `KHẨN — ${pipeline.label}: ${row.vendorName}`,
+        detail:
+          pipeline.pendingAccountantDntts.length > 0
+            ? `Đã đủ PO (${pipeline.linkedPo?.poNumber || row.poNumberDisplay || 'PO'}) & ${pipeline.pendingAccountantDntts.length} ĐNTT (${formatVND(pendingAmt)}) chờ Kế toán chi tiền.`
+            : `${row.workScope} · Đã duyệt chi, sẵn sàng để Kế toán xử lý thanh toán.`,
+        targetDomId: `alert-target-kt02-${row.id}`,
+      });
+    } else if (pipeline.stage === 'WAITING_PURCHASING_PO' && !isAccountantViewer) {
+      alerts.push({
+        id: `exp-kt02-pur-po-${row.id}`,
+        severity: isPurchasingViewer ? 'danger' : 'warning',
+        title: `Chờ Purchasing lập PO & HĐ: ${row.vendorName}`,
+        detail: `${row.workScope} · Giá trị ${formatVND(row.preTaxAmount)}. Cần Purchasing mở tab PO xử lý trước khi chuyển Kế toán.`,
+        targetDomId: `alert-target-kt02-${row.id}`,
+      });
+    } else if (pipeline.stage === 'PO_READY_WAITING_DNTT' && !isAccountantViewer) {
+      alerts.push({
+        id: `exp-kt02-pur-dntt-${row.id}`,
+        severity: 'warning',
+        title: `Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT: ${row.vendorName}`,
+        detail: `${pipeline.subLabel || 'Cần Purchasing hoàn tất & gửi ĐNTT sang Kế toán.'}`,
+        targetDomId: `alert-target-kt02-${row.id}`,
+      });
+    } else if (row.status === 'Chờ duyệt chi') {
       alerts.push({
         id: `exp-kt02-approve-${row.id}`,
         severity: 'warning',
         title: `Chờ duyệt chi KT-02: ${row.vendorName}`,
         detail: `${row.workScope} · Trạng thái Chờ duyệt chi${row.hasEditWarning ? ' (có chỉnh sửa số liệu)' : ''}.`,
-        targetDomId: `alert-target-kt02-${row.id}`,
-      });
-    } else if (row.status === 'Chờ Kế toán xử lý') {
-      alerts.push({
-        id: `exp-kt02-acct-${row.id}`,
-        severity: 'warning',
-        title: `Chờ Kế toán xử lý: ${row.vendorName}`,
-        detail: `${row.createdByName} gửi yêu cầu ${row.hasAdvance ? `tạm ứng ${row.advancePercent}%` : 'thanh toán sau hoàn thành'}.`,
         targetDomId: `alert-target-kt02-${row.id}`,
       });
     } else if (row.hasEditWarning) {

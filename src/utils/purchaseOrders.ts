@@ -5,6 +5,8 @@ import {
   Kt02Category,
   Kt02Entry,
   Kt02Installment,
+  Kt02WorkflowStatus,
+  PaymentRequest,
   PoContractType,
   PoEditAuditLog,
   PoPartnerType,
@@ -1019,7 +1021,8 @@ export function syncPurchaseOrderToKt02(
   po: PurchaseOrder,
   existingEntries: Kt02Entry[] = [],
   actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  paymentRequests: PaymentRequest[] = []
 ): { entries: Kt02Entry[]; entryId: string } {
   // Trường hợp A: PO đã thanh toán bằng nguồn Tạm ứng công trường -> KHÔNG tạo dòng công nợ KT-02 trùng lặp
   if (po.isPaidFromAdvance) {
@@ -1033,11 +1036,17 @@ export function syncPurchaseOrderToKt02(
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const category = mapPoPartnerTypeToKt02Category(po.partnerType);
 
+  const linkedReqs = paymentRequests.filter((r) => r.poId === po.id);
+  const hasCompletedDntt = linkedReqs.some((r) => r.status === 'COMPLETED');
+  const hasPaidDntt = linkedReqs.some((r) => r.status === 'PAID');
+
   const existingIdx = existingEntries.findIndex(
     (e) =>
-      e.purchaseOrderId === po.id ||
-      (po.linkedKt02EntryId && e.id === po.linkedKt02EntryId) ||
-      (po.linkedContractorId && e.contractorId === po.linkedContractorId)
+      e.recordState !== 'DELETED' &&
+      e.recordState !== 'TRANSFERRED_OUT' &&
+      (e.purchaseOrderId === po.id ||
+        (po.linkedKt02EntryId && e.id === po.linkedKt02EntryId) ||
+        (po.linkedContractorId && e.contractorId === po.linkedContractorId))
   );
 
   const paidPoInstallments: Kt02Installment[] = fin.installments
@@ -1052,6 +1061,15 @@ export function syncPurchaseOrderToKt02(
       approvedBy: i.paidByName || actor.name,
       approvedAt: nowIso,
     }));
+
+  const deriveSequentialStatus = (existingInstallmentsCount = 0): Kt02WorkflowStatus => {
+    if (fin.hasFinalSettlement) return 'Đã quyết toán';
+    if (hasCompletedDntt) return 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)';
+    if (paidPoInstallments.length > 0 || hasPaidDntt || existingInstallmentsCount > 0) {
+      return 'Đã duyệt chi';
+    }
+    return 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT';
+  };
 
   if (existingIdx >= 0) {
     const target = existingEntries[existingIdx];
@@ -1077,11 +1095,7 @@ export function syncPurchaseOrderToKt02(
       hasWarrantyRetention: po.warrantyMode === 'RETENTION',
       warrantyPercent:
         po.warrantyMode === 'RETENTION' ? po.warrantyRetentionPercent : 0,
-      status: fin.hasFinalSettlement
-        ? 'Đã quyết toán'
-        : po.status === 'COMPLETED'
-        ? 'Đã duyệt chi'
-        : target.status,
+      status: deriveSequentialStatus(mergedInstallments.length),
       updatedAt: nowIso,
     };
 
@@ -1113,11 +1127,7 @@ export function syncPurchaseOrderToKt02(
     hasWarrantyRetention: po.warrantyMode === 'RETENTION',
     warrantyPercent:
       po.warrantyMode === 'RETENTION' ? po.warrantyRetentionPercent : 0,
-    status: fin.hasFinalSettlement
-      ? 'Đã quyết toán'
-      : po.status === 'COMPLETED'
-      ? 'Chờ duyệt chi'
-      : 'Chờ Kế toán xử lý',
+    status: deriveSequentialStatus(paidPoInstallments.length),
     hasEditWarning: false,
     editHistory: [],
     note: `Liên kết PO ${poDisplay}${po.contractNumber ? ` · HĐ ${po.contractNumber}` : ''}`,
