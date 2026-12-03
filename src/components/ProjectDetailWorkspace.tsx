@@ -1829,9 +1829,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
+          onUpsertPaymentRequest={onUpsertPaymentRequest}
+          onCompletePaymentRequest={onCompletePaymentRequest}
+          onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
-          onJumpToPurchaseOrdersTab={(poId) => {
-            if (poId) setFocusPoId(poId);
+          onJumpToPurchaseOrdersTab={(target) => {
+            if (typeof target === 'string') {
+              setFocusPoId(target);
+            } else if (target) {
+              if (target.poId) setFocusPoId(target.poId);
+              if (target.paymentRequestId) {
+                setFocusPaymentRequestId(target.paymentRequestId);
+              }
+              if (target.contractorId) {
+                const ctr = (project.contractors ?? []).find(
+                  (c) => c.id === target.contractorId
+                );
+                if (ctr) setPendingContractorForPo(ctr);
+              }
+            }
             setActiveTab('purchaseOrders');
           }}
         />

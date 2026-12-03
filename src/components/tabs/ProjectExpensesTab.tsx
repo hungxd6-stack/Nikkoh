@@ -11,6 +11,7 @@ import {
   FileCheck2,
   FileText,
   History,
+  Lock,
   Pencil,
   Plus,
   RotateCcw,
@@ -18,6 +19,7 @@ import {
   ShoppingCart,
   Trash2,
   Upload,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
@@ -30,6 +32,7 @@ import {
   OtherExpenseAttachment,
   OtherExpenseDnttData,
   OtherExpenseFlowType,
+  PaymentRequest,
   Project,
   ProjectContractor,
   UserAccount,
@@ -53,17 +56,25 @@ import {
   getKt02ApproverRoleLabel,
   isKt02EntryActive,
   KT02_CATEGORIES,
+  Kt02PipelineState,
+  resolveKt02PipelineState,
   syncContractorsToKt02Entries,
 } from '../../utils/kt02';
 import {
   canCreateOtherExpense,
   canManageOrTransferExpense,
+  canManagePaymentRequests,
+  canManagePurchaseOrders,
   canViewSensitiveFinancials,
 } from '../../utils/permissions';
 import {
   formatAuditDateTimeVN,
   getTransferableTargetProjects,
 } from '../../utils/expenseTransfer';
+import {
+  ConfirmPaymentRequestPaidPayload,
+  UpsertPaymentRequestPayload,
+} from '../../utils/paymentRequests';
 import {
   CreateThreeFlowExpensePayload,
   canAccountantProcessOtherExpense,
@@ -89,6 +100,7 @@ import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
 import { CurrencyInput } from '../CurrencyInput';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
+import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
@@ -216,7 +228,35 @@ interface ProjectExpensesTabProps {
     payload: RevokeClientPaymentStagePayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onJumpToWarrantyTab?: () => void;
-  onJumpToPurchaseOrdersTab?: (poId?: string) => void;
+  onJumpToPurchaseOrdersTab?: (
+    target?:
+      | string
+      | { poId?: string; contractorId?: string; paymentRequestId?: string }
+  ) => void;
+  onUpsertPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    updates: UpsertPaymentRequestPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCompletePaymentRequest?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPaymentRequestPaid?: (
+    projectId: string,
+    requestId: string,
+    payload: ConfirmPaymentRequestPaidPayload
+  ) =>
+    | Promise<{
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      }>
+    | {
+        ok: boolean;
+        error?: string;
+        remainderPaymentRequest?: PaymentRequest;
+      };
   onCreateSiteAdvance?: (
     projectId: string,
     payload: CreateSiteAdvancePayload
@@ -341,15 +381,22 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
   onFinalizeOtherExpense,
+  onUpsertPaymentRequest,
+  onCompletePaymentRequest,
+  onConfirmPaymentRequestPaid,
 }) => {
   const isAccountant = canAccountantEditKt02(currentUser);
   const isLeaderApprover = canLeaderApproveKt02(currentUser, project);
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
   const isPurchasing = currentUser.role === 'PURCHASING';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
+  const canManagePo = canManagePurchaseOrders(currentUser, project);
+  const canEditPoDntt = canManagePaymentRequests(currentUser, project);
   const canAddOtherExp = canCreateOtherExpense(currentUser, project);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageOrTransfer = canManageOrTransferExpense(currentUser, project);
+
+  const [activePoDnttId, setActivePoDnttId] = useState<string | null>(null);
 
   const [categoryFilter, setCategoryFilter] = useState<Kt02Category | 'ALL'>('ALL');
   const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
@@ -505,6 +552,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         ? project.expenses.find((e) => e.id === activeDnttExpenseId) ?? null
         : null,
     [activeDnttExpenseId, project.expenses]
+  );
+  const activePoDntt = useMemo(
+    () =>
+      activePoDnttId
+        ? (project.paymentRequests ?? []).find((r) => r.id === activePoDnttId) ?? null
+        : null,
+    [activePoDnttId, project.paymentRequests]
   );
   const initialBudget = getInitialBudgetTotal(project);
   const effectiveClientContract = getEffectiveContractValue(project);
@@ -772,7 +826,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     setFieldModalMode(null);
     setFeedback({
       type: 'ok',
-      text: 'Đã gửi yêu cầu tạm ứng / thanh toán sang Kế toán xử lý.',
+      text: 'Đã ghi nhận yêu cầu với trạng thái "Chờ Purchasing lập PO & HĐ". Sau khi Purchasing hoàn tất PO & ĐNTT mới chuyển sang Kế toán đi tiền.',
     });
   };
 
@@ -1054,12 +1108,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           ? `Đề nghị tạm ứng ${entry.advancePercent}% (${entry.requestedAdvanceAmount.toLocaleString('vi-VN')}đ)`
           : 'Chưa chi';
 
+      const pipeline = resolveKt02PipelineState(entry, project);
       const auditStatus =
         entry.recordState === 'DELETED'
           ? `ĐÃ XÓA bởi ${entry.deletedByName || 'Quản lý'} lúc ${formatAuditDateTimeVN(entry.deletedAt)}`
           : entry.recordState === 'TRANSFERRED_OUT'
           ? `ĐÃ DI CHUYỂN SANG [${entry.transferredToProjectCode || ''} - ${entry.transferredToProjectName || ''}]`
-          : entry.status;
+          : pipeline.label;
       const auditNote =
         entry.recordState === 'DELETED'
           ? `Lý do xóa: ${entry.deleteReason || ''}${entry.note ? ` | ${entry.note}` : ''}`
@@ -1140,24 +1195,58 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     XLSX.writeFile(wb, `Form_KT02_${project.code}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
-  const renderStatusText = (entry: Kt02Entry) => {
+  const renderStatusText = (entry: Kt02Entry, pipeline: Kt02PipelineState) => {
     if (entry.recordState === 'DELETED') {
-      return <span className="font-bold text-rose-700">Đã xóa (Lưu vết)</span>;
+      return (
+        <span className="inline-flex items-center rounded px-2 py-0.5 bg-rose-100 border border-rose-300 text-rose-800 font-bold text-[11px] leading-snug">
+          Đã xóa (Lưu vết)
+        </span>
+      );
     }
     if (entry.recordState === 'TRANSFERRED_OUT') {
-      return <span className="font-bold text-amber-800">Đã điều chuyển đi</span>;
+      return (
+        <span className="inline-flex items-center rounded px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] leading-snug">
+          Đã điều chuyển đi
+        </span>
+      );
     }
-    switch (entry.status) {
-      case 'Đã quyết toán':
-        return <span className="font-semibold text-emerald-700">Đã quyết toán</span>;
-      case 'Đã duyệt chi':
-        return <span className="font-semibold text-blue-700">Đã duyệt chi</span>;
-      case 'Chờ duyệt chi':
-        return <span className="font-semibold text-amber-700">Chờ duyệt chi</span>;
-      case 'Chờ Kế toán xử lý':
-        return <span className="font-semibold text-rose-700">Chờ Kế toán xử lý</span>;
-      default:
-        return <span className="font-medium text-slate-600">Nháp Kế toán</span>;
+    switch (pipeline.stage) {
+      case 'WAITING_PURCHASING_PO':
+        return (
+          <span
+            data-testid={`kt02-status-badge-${entry.id}`}
+            className="inline-flex items-center rounded px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 font-bold text-[11px] leading-snug"
+          >
+            {pipeline.label}
+          </span>
+        );
+      case 'PO_READY_WAITING_DNTT':
+        return (
+          <span
+            data-testid={`kt02-status-badge-${entry.id}`}
+            className="inline-flex items-center rounded px-2 py-0.5 bg-sky-100 border border-sky-300 text-sky-900 font-bold text-[11px] leading-snug"
+          >
+            {pipeline.label}
+          </span>
+        );
+      case 'READY_FOR_ACCOUNTANT':
+        return (
+          <span
+            data-testid={`kt02-status-badge-${entry.id}`}
+            className="inline-flex items-center rounded px-2 py-0.5 bg-indigo-100 border border-indigo-400 text-indigo-950 font-bold text-[11px] leading-snug"
+          >
+            {pipeline.label}
+          </span>
+        );
+      case 'PAID_OR_ADVANCE':
+        return (
+          <span
+            data-testid={`kt02-status-badge-${entry.id}`}
+            className="inline-flex items-center rounded px-2 py-0.5 bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-[11px] leading-snug"
+          >
+            {pipeline.label}
+          </span>
+        );
     }
   };
 
@@ -1598,15 +1687,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredEntries.map((entry, idx) => {
                     const m = computeKt02RowMetrics(entry);
+                    const pipeline = resolveKt02PipelineState(entry, project);
                     const isExpanded = Boolean(expandedRowIds[entry.id]);
                     const isDeleted = entry.recordState === 'DELETED';
                     const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                     const isInactive = !isKt02EntryActive(entry);
-                    const isAlertRow =
-                      !isInactive &&
-                      (entry.status === 'Chờ duyệt chi' ||
-                        entry.status === 'Chờ Kế toán xử lý' ||
-                        entry.hasEditWarning);
+                    const primaryDntt =
+                      pipeline.pendingAccountantDntts[0] ??
+                      pipeline.paidDntts[0] ??
+                      pipeline.draftDntts[0];
                     const draft = instDraftMap[entry.id] ?? {
                       label: `Lần ${entry.installments.length + 1}`,
                       amount:
@@ -1632,9 +1721,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               ? 'bg-slate-100/90 text-slate-500'
                               : isTransferredOut
                               ? 'bg-amber-50/75 text-slate-600'
-                              : entry.status === 'Chờ Kế toán xử lý'
-                              ? 'bg-rose-50/40'
-                              : isAlertRow
+                              : pipeline.stage === 'READY_FOR_ACCOUNTANT'
+                              ? 'bg-indigo-50/45'
+                              : pipeline.stage === 'WAITING_PURCHASING_PO'
+                              ? 'bg-amber-50/35'
+                              : pipeline.stage === 'PO_READY_WAITING_DNTT'
+                              ? 'bg-sky-50/30'
+                              : entry.hasEditWarning
                               ? 'bg-amber-50/40'
                               : 'hover:bg-slate-50/70'
                           }`}
@@ -1801,7 +1894,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                 ) : (
                                   <>
                                     <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                                    {isAccountant && !isInactive
+                                    {isAccountant && !isInactive && pipeline.canAccountantDisburse
                                       ? 'Mở rộng / Thêm đợt'
                                       : `Xem (${entry.installments.length} đợt)`}
                                   </>
@@ -1883,10 +1976,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             )}
                           </td>
 
-                          {/* Col 8: Status, Yellow Warning Triangle & Actions */}
+                          {/* Col 8: Status, Quick PO/HĐ/ĐNTT Links & Role-Gated Sequential Actions */}
                           <td className="py-2.5 px-2 break-words">
                             <div className="flex items-center gap-1 flex-wrap">
-                              {renderStatusText(entry)}
+                              {renderStatusText(entry, pipeline)}
                               {!isInactive && entry.hasEditWarning && (
                                 <button
                                   type="button"
@@ -1913,47 +2006,190 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                 )}
                             </div>
 
+                            {!isInactive && pipeline.subLabel && (
+                              <div className="mt-1 text-[10px] text-slate-500 leading-snug">
+                                {pipeline.subLabel}
+                              </div>
+                            )}
+
+                            {/* Quick-view buttons for PO / Hợp đồng / ĐNTT */}
+                            {!isInactive && pipeline.linkedPo && (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onJumpToPurchaseOrdersTab?.({
+                                      poId: pipeline.linkedPo!.id,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[10px] font-semibold cursor-pointer"
+                                  title="Xem nhanh Đơn đặt hàng (PO)"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  PO
+                                </button>
+                                {pipeline.needsContract && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onJumpToPurchaseOrdersTab?.({
+                                        poId: pipeline.linkedPo!.id,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-[10px] font-semibold cursor-pointer"
+                                    title="Xem nhanh Hợp đồng thầu phụ / giao khoán"
+                                  >
+                                    <FileCheck2 className="w-3 h-3" />
+                                    HĐ
+                                  </button>
+                                )}
+                                {primaryDntt && (
+                                  <button
+                                    type="button"
+                                    data-testid={`kt02-quick-dntt-${entry.id}`}
+                                    onClick={() => setActivePoDnttId(primaryDntt.id)}
+                                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer ${
+                                      pipeline.pendingAccountantDntts.length > 0
+                                        ? 'border-indigo-400 bg-indigo-50 hover:bg-indigo-100 text-indigo-950'
+                                        : 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900'
+                                    }`}
+                                    title="Mở nhanh phiếu Đề nghị thanh toán (ĐNTT)"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                    ĐNTT
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
                             {!isInactive && (
                               <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                                {isAccountant && (
-                                  <>
+                                {/* Stage 1 & Stage 2: Purchasing Action Button */}
+                                {(isPurchasing || (canManagePo && !isAccountant)) &&
+                                  pipeline.stage === 'WAITING_PURCHASING_PO' &&
+                                  onJumpToPurchaseOrdersTab && (
                                     <button
                                       type="button"
-                                      onClick={() => openAccountantEdit(entry)}
-                                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                                      data-testid={`kt02-open-po-tab-${entry.id}`}
+                                      onClick={() =>
+                                        onJumpToPurchaseOrdersTab({
+                                          contractorId: entry.contractorId,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer"
                                     >
-                                      <Pencil className="w-3 h-3" />
-                                      Sửa
+                                      <ShoppingCart className="w-3 h-3" />
+                                      Mở tab PO xử lý
                                     </button>
-                                    {entry.status !== 'Chờ duyệt chi' && (
+                                  )}
+
+                                {(isPurchasing || (canManagePo && !isAccountant)) &&
+                                  pipeline.stage === 'PO_READY_WAITING_DNTT' && (
+                                    <button
+                                      type="button"
+                                      data-testid={`kt02-open-dntt-tab-${entry.id}`}
+                                      onClick={() => {
+                                        if (pipeline.draftDntts[0]) {
+                                          setActivePoDnttId(pipeline.draftDntts[0].id);
+                                        } else {
+                                          onJumpToPurchaseOrdersTab?.({
+                                            poId: pipeline.linkedPo?.id,
+                                          });
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      <Send className="w-3 h-3" />
+                                      Lên &amp; Gửi ĐNTT
+                                    </button>
+                                  )}
+
+                                {(isPurchasing || (canManagePo && !isAccountant)) &&
+                                  pipeline.stage === 'PAID_OR_ADVANCE' &&
+                                  pipeline.draftDntts[0] && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setActivePoDnttId(pipeline.draftDntts[0].id)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      <Send className="w-3 h-3" />
+                                      Lên ĐNTT đợt tiếp
+                                    </button>
+                                  )}
+
+                                {/* Accountant: Locked (View-Only) during Stage 1 & Stage 2 */}
+                                {isAccountant && !pipeline.canAccountantDisburse &&
+                                  (pipeline.stage === 'WAITING_PURCHASING_PO' ||
+                                    pipeline.stage === 'PO_READY_WAITING_DNTT') && (
+                                    <span
+                                      data-testid={`kt02-acct-locked-${entry.id}`}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-semibold"
+                                      title="Kế toán chỉ theo dõi — Mở khóa chi tiền sau khi Purchasing hoàn tất PO và gửi ĐNTT"
+                                    >
+                                      <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                                      {pipeline.stage === 'WAITING_PURCHASING_PO'
+                                        ? 'Khóa chi · Chờ PO & ĐNTT'
+                                        : 'Khóa chi · Chờ gửi ĐNTT'}
+                                    </span>
+                                  )}
+
+                                {/* Accountant: Unlocked Disbursement at Stage 3 */}
+                                {isAccountant &&
+                                  pipeline.stage === 'READY_FOR_ACCOUNTANT' && (
+                                    <button
+                                      type="button"
+                                      data-testid={`kt02-acct-pay-btn-${entry.id}`}
+                                      onClick={() => {
+                                        if (pipeline.pendingAccountantDntts[0]) {
+                                          setActivePoDnttId(
+                                            pipeline.pendingAccountantDntts[0].id
+                                          );
+                                        } else {
+                                          setExpandedRowIds((prev) => ({
+                                            ...prev,
+                                            [entry.id]: true,
+                                          }));
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      <Wallet className="w-3 h-3" />
+                                      Chi tạm ứng / Thanh toán
+                                    </button>
+                                  )}
+
+                                {/* Accountant: Edit / Settle once Stage 3 or Stage 4 */}
+                                {isAccountant &&
+                                  (pipeline.stage === 'READY_FOR_ACCOUNTANT' ||
+                                    pipeline.stage === 'PAID_OR_ADVANCE') && (
+                                    <>
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          void onKt02SubmitForApproval?.(project.id, entry.id)
-                                        }
-                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer"
+                                        onClick={() => openAccountantEdit(entry)}
+                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
                                       >
-                                        <Send className="w-3 h-3" />
-                                        Gửi duyệt chi
+                                        <Pencil className="w-3 h-3" />
+                                        Sửa
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSettlingEntry(entry);
-                                        setSettleAmountInput(
-                                          entry.isSettled
-                                            ? entry.settledAmount
-                                            : m.contractValueAfterTax
-                                        );
-                                      }}
-                                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold cursor-pointer"
-                                    >
-                                      <FileCheck2 className="w-3 h-3" />
-                                      Quyết toán
-                                    </button>
-                                  </>
-                                )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSettlingEntry(entry);
+                                          setSettleAmountInput(
+                                            entry.isSettled
+                                              ? entry.settledAmount
+                                              : m.contractValueAfterTax
+                                          );
+                                        }}
+                                        className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        <FileCheck2 className="w-3 h-3" />
+                                        Quyết toán
+                                      </button>
+                                    </>
+                                  )}
 
                                 {isLeaderApprover &&
                                   (entry.status === 'Chờ duyệt chi' ||
@@ -2088,7 +2324,41 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                   </div>
                                 )}
 
-                                {isAccountant && !isInactive && (
+                                {isAccountant && !isInactive && !pipeline.canAccountantDisburse && (
+                                  <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900 flex items-center gap-2">
+                                    <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                                    <span>
+                                      {pipeline.stage === 'PAID_OR_ADVANCE' && pipeline.linkedPo
+                                        ? 'Chờ Purchasing gửi Đề nghị thanh toán (ĐNTT) cho đợt tiếp theo trước khi Kế toán chi bổ sung.'
+                                        : 'Đang khóa nút nhập đợt chi tiền: Yêu cầu này cần Purchasing hoàn tất PO/HĐ và bấm "Hoàn tất & Gửi ĐNTT sang Kế toán" trước khi Kế toán đi tiền.'}
+                                    </span>
+                                  </div>
+                                )}
+
+                                {isAccountant &&
+                                  !isInactive &&
+                                  pipeline.canAccountantDisburse &&
+                                  pipeline.pendingAccountantDntts.length > 0 && (
+                                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/80 px-3 py-2 text-[11px] text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                                      <span>
+                                        Có <strong>{pipeline.pendingAccountantDntts.length}</strong> phiếu ĐNTT từ Purchasing đang chờ Kế toán xác nhận chi tiền &amp; đồng bộ PO.
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setActivePoDnttId(
+                                            pipeline.pendingAccountantDntts[0].id
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        <Wallet className="w-3 h-3" />
+                                        Mở ĐNTT &amp; Xác nhận chi
+                                      </button>
+                                    </div>
+                                  )}
+
+                                {isAccountant && !isInactive && pipeline.canAccountantDisburse && (
                                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 pt-2 border-t border-slate-200">
                                     <input
                                       type="text"
@@ -2178,10 +2448,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       {formatVND(totals.totalContractValue)}
                     </td>
                     <td className="py-3 px-2 text-slate-300 font-sans text-[11px] break-words">
-                      {totals.pendingApprovalCount > 0 &&
-                        `${totals.pendingApprovalCount} chờ duyệt`}
+                      {totals.pendingPurchasingPoCount + totals.pendingPurchasingDnttCount > 0 &&
+                        `${totals.pendingPurchasingPoCount + totals.pendingPurchasingDnttCount} chờ Pur`}
                       {totals.pendingAccountantCount > 0 &&
-                        ` · ${totals.pendingAccountantCount} chờ KT`}
+                        `${totals.pendingPurchasingPoCount + totals.pendingPurchasingDnttCount > 0 ? ' · ' : ''}${totals.pendingAccountantCount} chờ KT`}
                     </td>
                     <td className="py-3 px-2 text-right font-bold text-emerald-300 break-words">
                       {formatVND(totals.totalPaid)}
@@ -2209,10 +2479,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             <div className="md:hidden divide-y divide-slate-200">
               {filteredEntries.map((entry, idx) => {
                 const m = computeKt02RowMetrics(entry);
+                const pipeline = resolveKt02PipelineState(entry, project);
                 const isExpanded = Boolean(expandedRowIds[entry.id]);
                 const isDeleted = entry.recordState === 'DELETED';
                 const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                 const isInactive = !isKt02EntryActive(entry);
+                const primaryDntt =
+                  pipeline.pendingAccountantDntts[0] ??
+                  pipeline.paidDntts[0] ??
+                  pipeline.draftDntts[0];
                 const entryDisplayValue =
                   entry.isSettled && entry.settledAmount > 0
                     ? entry.settledAmount
@@ -2236,9 +2511,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         ? 'bg-slate-100/90'
                         : isTransferredOut
                         ? 'bg-amber-50/75'
-                        : entry.status === 'Chờ Kế toán xử lý'
-                        ? 'bg-rose-50/40'
-                        : entry.hasEditWarning || entry.status === 'Chờ duyệt chi'
+                        : pipeline.stage === 'READY_FOR_ACCOUNTANT'
+                        ? 'bg-indigo-50/45'
+                        : pipeline.stage === 'WAITING_PURCHASING_PO'
+                        ? 'bg-amber-50/35'
+                        : pipeline.stage === 'PO_READY_WAITING_DNTT'
+                        ? 'bg-sky-50/30'
+                        : entry.hasEditWarning
                         ? 'bg-amber-50/40'
                         : 'bg-white'
                     }`}
@@ -2266,21 +2545,54 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         >
                           {entry.workScope}
                         </p>
-                        {entry.purchaseOrderId && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onJumpToPurchaseOrdersTab?.(entry.purchaseOrderId)
-                            }
-                            className="mt-1 inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-amber-900"
-                          >
-                            <FileText className="w-3 h-3" />
-                            <span>PO: {entry.poNumberDisplay || entry.purchaseOrderId}</span>
-                          </button>
+                        {!isInactive && pipeline.linkedPo && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onJumpToPurchaseOrdersTab?.({
+                                  poId: pipeline.linkedPo!.id,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-mono-tabular font-semibold text-amber-900"
+                            >
+                              <FileText className="w-3 h-3" />
+                              <span>PO: {entry.poNumberDisplay || pipeline.linkedPo.poNumber}</span>
+                            </button>
+                            {pipeline.needsContract && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onJumpToPurchaseOrdersTab?.({
+                                    poId: pipeline.linkedPo!.id,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-900"
+                              >
+                                <FileCheck2 className="w-3 h-3" />
+                                <span>HĐ</span>
+                              </button>
+                            )}
+                            {primaryDntt && (
+                              <button
+                                type="button"
+                                onClick={() => setActivePoDnttId(primaryDntt.id)}
+                                className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-900"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>ĐNTT</span>
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
-                      <div className="text-right shrink-0">
-                        {renderStatusText(entry)}
+                      <div className="text-right shrink-0 max-w-[55%]">
+                        {renderStatusText(entry, pipeline)}
+                        {!isInactive && pipeline.subLabel && (
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            {pipeline.subLabel}
+                          </p>
+                        )}
                         {!isInactive && entry.hasEditWarning && (
                           <button
                             type="button"
@@ -2382,40 +2694,109 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           : `Đợt thanh toán (${entry.installments.length})`}
                       </button>
 
-                      {!isInactive && isAccountant && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openAccountantEdit(entry)}
-                            className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold"
-                          >
-                            Sửa
-                          </button>
+                      {!isInactive &&
+                        (isPurchasing || (canManagePo && !isAccountant)) &&
+                        pipeline.stage === 'WAITING_PURCHASING_PO' &&
+                        onJumpToPurchaseOrdersTab && (
                           <button
                             type="button"
                             onClick={() =>
-                              void onKt02SubmitForApproval?.(project.id, entry.id)
+                              onJumpToPurchaseOrdersTab({
+                                contractorId: entry.contractorId,
+                              })
                             }
-                            className="flex-1 min-h-[44px] px-3 py-2 rounded-lg bg-amber-600 text-white font-semibold"
+                            className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-amber-600 text-white font-semibold inline-flex items-center justify-center gap-1.5"
                           >
-                            Gửi duyệt chi
+                            <ShoppingCart className="w-4 h-4" />
+                            Mở tab PO xử lý
                           </button>
+                        )}
+
+                      {!isInactive &&
+                        (isPurchasing || (canManagePo && !isAccountant)) &&
+                        pipeline.stage === 'PO_READY_WAITING_DNTT' && (
                           <button
                             type="button"
                             onClick={() => {
-                              setSettlingEntry(entry);
-                              setSettleAmountInput(
-                                entry.isSettled
-                                  ? entry.settledAmount
-                                  : m.contractValueAfterTax
-                              );
+                              if (pipeline.draftDntts[0]) {
+                                setActivePoDnttId(pipeline.draftDntts[0].id);
+                              } else {
+                                onJumpToPurchaseOrdersTab?.({
+                                  poId: pipeline.linkedPo?.id,
+                                });
+                              }
                             }}
-                            className="flex-1 min-h-[44px] px-3 py-2 rounded-lg bg-emerald-700 text-white font-semibold"
+                            className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-sky-700 text-white font-semibold inline-flex items-center justify-center gap-1.5"
                           >
-                            Quyết toán
+                            <Send className="w-4 h-4" />
+                            Lên &amp; Gửi ĐNTT sang Kế toán
                           </button>
-                        </>
-                      )}
+                        )}
+
+                      {!isInactive &&
+                        isAccountant &&
+                        (pipeline.stage === 'WAITING_PURCHASING_PO' ||
+                          pipeline.stage === 'PO_READY_WAITING_DNTT') && (
+                          <div className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-[11px] font-semibold text-slate-600 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {pipeline.stage === 'WAITING_PURCHASING_PO'
+                                ? 'Đang khóa chi — Chờ Purchasing lập PO & ĐNTT'
+                                : 'Đang khóa chi — Chờ Purchasing gửi ĐNTT'}
+                            </span>
+                          </div>
+                        )}
+
+                      {!isInactive &&
+                        isAccountant &&
+                        pipeline.stage === 'READY_FOR_ACCOUNTANT' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (pipeline.pendingAccountantDntts[0]) {
+                                setActivePoDnttId(pipeline.pendingAccountantDntts[0].id);
+                              } else {
+                                setExpandedRowIds((prev) => ({
+                                  ...prev,
+                                  [entry.id]: true,
+                                }));
+                              }
+                            }}
+                            className="w-full min-h-[44px] px-3 py-2 rounded-lg bg-indigo-700 text-white font-semibold inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Wallet className="w-4 h-4" />
+                            Chi tạm ứng / Thanh toán
+                          </button>
+                        )}
+
+                      {!isInactive &&
+                        isAccountant &&
+                        (pipeline.stage === 'READY_FOR_ACCOUNTANT' ||
+                          pipeline.stage === 'PAID_OR_ADVANCE') && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openAccountantEdit(entry)}
+                              className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-semibold"
+                            >
+                              Sửa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettlingEntry(entry);
+                                setSettleAmountInput(
+                                  entry.isSettled
+                                    ? entry.settledAmount
+                                    : m.contractValueAfterTax
+                                );
+                              }}
+                              className="flex-1 min-h-[44px] px-3 py-2 rounded-lg bg-emerald-700 text-white font-semibold"
+                            >
+                              Quyết toán
+                            </button>
+                          </>
+                        )}
 
                       {!isInactive &&
                         isLeaderApprover &&
@@ -2487,7 +2868,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             </span>
                           </div>
                         ))}
-                        {isAccountant && !isInactive && (
+                        {isAccountant && !isInactive && !pipeline.canAccountantDisburse && (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Chờ Purchasing hoàn tất PO/HĐ &amp; gửi ĐNTT sang Kế toán để mở khóa chi tiền.
+                            </span>
+                          </div>
+                        )}
+                        {isAccountant && !isInactive && pipeline.canAccountantDisburse && (
                           <div className="space-y-2 pt-1">
                             <CurrencyInput
                               value={draft.amount}
@@ -4231,6 +4620,37 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {/* MODAL 8: Quick PO Payment Request (ĐNTT) View / Complete / Confirm Payment directly from KT-02 */}
+      {activePoDntt && (
+        <PaymentRequestPdfModal
+          project={project}
+          paymentRequest={activePoDntt}
+          currentUser={currentUser}
+          companyLogoUrl={companyLogoUrl}
+          canEdit={canEditPoDntt}
+          onClose={() => setActivePoDnttId(null)}
+          onSaveDetails={async (reqId, updates) => {
+            if (!onUpsertPaymentRequest) {
+              return { ok: false, error: 'Chức năng lưu ĐNTT chưa sẵn sàng.' };
+            }
+            return onUpsertPaymentRequest(project.id, reqId, updates);
+          }}
+          onCompleteRequest={async (reqId) => {
+            if (!onCompletePaymentRequest) {
+              return { ok: false, error: 'Chức năng gửi ĐNTT sang Kế toán chưa sẵn sàng.' };
+            }
+            return onCompletePaymentRequest(project.id, reqId);
+          }}
+          onConfirmPaid={async (reqId, payload) => {
+            if (!onConfirmPaymentRequestPaid) {
+              return { ok: false, error: 'Chức năng xác nhận chi ĐNTT chưa sẵn sàng.' };
+            }
+            return onConfirmPaymentRequestPaid(project.id, reqId, payload);
+          }}
+          onOpenRemainderRequest={(remainderId) => setActivePoDnttId(remainderId)}
+        />
       )}
     </div>
   );

@@ -96,6 +96,7 @@ import {
   accountantSettleKt02Entry,
   accountantSubmitKt02ForApproval,
   accountantUpsertKt02Entry,
+  computeKt02RowMetrics,
   createFieldKt02Request,
   getKt02ApproverRoleLabel,
   leaderApproveKt02Entry,
@@ -155,6 +156,7 @@ import {
   UpsertPurchaseOrderPayload,
   completeLinkedContract,
   completePurchaseOrder,
+  computePoFinancials,
   formatPoDisplayNumber,
   markPoInstallmentPaid,
   syncPurchaseOrderToKt02,
@@ -1972,10 +1974,19 @@ export default function App() {
 
     dispatchAppNotification({
       id: `n-kt02-req-${res.entry.id}`,
-      title: `Yêu cầu thanh toán / đặt mua mới — ${project.code}`,
-      message: `${currentUser.name} (${getRoleShortLabel(currentUser.role)}) báo mục "${res.entry.vendorName} — ${res.entry.workScope}" (${formatVND(res.entry.preTaxAmount)})${res.entry.hasAdvance ? `, đề xuất tạm ứng ${res.entry.advancePercent}%` : ''}. Chờ Kế toán xử lý Form KT-02.`,
+      title: `Yêu cầu mới cần Purchasing lập PO & HĐ — ${project.code}`,
+      message: `${currentUser.name} (${getRoleShortLabel(currentUser.role)}) báo mục "${res.entry.vendorName} — ${res.entry.workScope}" (${formatVND(res.entry.preTaxAmount)})${res.entry.hasAdvance ? `, đề xuất tạm ứng ${res.entry.advancePercent}%` : ''}. Trạng thái KT-02: Chờ Purchasing lập PO & HĐ.`,
       type: 'warning',
-      targetRoles: ['ACCOUNTANT', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+      targetRoles: ['PURCHASING', 'PM', 'PROJECT_DIRECTOR', 'SUPER_ADMIN'],
+      targetUserIds: Array.from(
+        new Set(
+          [
+            project.createdById,
+            project.directorId ?? '',
+            project.leadPmId ?? '',
+          ].filter(Boolean)
+        )
+      ),
       projectId,
       createdAt: new Date().toISOString(),
       read: false,
@@ -2039,10 +2050,52 @@ export default function App() {
       project.kt02Entries ?? [],
       currentUser,
       entryId,
-      payload
+      payload,
+      undefined,
+      project
     );
     if (!res.ok || !res.entries) return { ok: false, error: res.error };
-    return persistKt02Entries(project, res.entries);
+    const saved = await persistKt02Entries(project, res.entries);
+    if (!saved.ok) return saved;
+
+    const updatedEntry = res.entries.find((e) => e.id === entryId);
+    if (updatedEntry) {
+      const m = computeKt02RowMetrics(updatedEntry);
+      const targetTotal = Math.max(0, m.effectiveBaseline);
+      const paidTotal = Math.max(0, m.paidTotal);
+      const pct = m.paidPercent;
+      const stageLabel =
+        targetTotal > 0 && paidTotal + 1 < targetTotal
+          ? `Đã tạm ứng ${pct}%`
+          : 'Đã thanh toán';
+      dispatchAppNotification({
+        id: `n-kt02-paid-${entryId}-${Date.now()}`,
+        title: `${stageLabel} (${formatVND(payload.amount)}) — ${project.code}`,
+        message: `Kế toán ${currentUser.name} xác nhận đã chuyển tiền ${formatVND(payload.amount)} cho "${updatedEntry.vendorName}" (${updatedEntry.workScope}). Lũy kế chi: ${formatVND(paidTotal)}/${formatVND(targetTotal)}.`,
+        type: 'success',
+        targetRoles: [
+          'SUPER_ADMIN',
+          'PROJECT_DIRECTOR',
+          'PM',
+          'SITE_SUPERVISOR',
+          'PURCHASING',
+        ],
+        targetUserIds: Array.from(
+          new Set(
+            [
+              project.createdById,
+              project.directorId ?? '',
+              project.leadPmId ?? '',
+              ...(project.teamMemberIds ?? []),
+            ].filter(Boolean)
+          )
+        ),
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    return saved;
   };
 
   const handleKt02RemoveInstallment = async (
@@ -2374,7 +2427,9 @@ export default function App() {
     const kt02Sync = syncPurchaseOrderToKt02(
       res.purchaseOrder,
       project.kt02Entries ?? [],
-      currentUser
+      currentUser,
+      undefined,
+      project.paymentRequests ?? []
     );
     const syncedPo: PurchaseOrder = {
       ...res.purchaseOrder,
@@ -2487,7 +2542,9 @@ export default function App() {
     const kt02Sync = syncPurchaseOrderToKt02(
       res.purchaseOrder,
       project.kt02Entries ?? [],
-      currentUser
+      currentUser,
+      undefined,
+      project.paymentRequests ?? []
     );
     const baseUpdatedProj: Project = {
       ...project,
@@ -2590,17 +2647,19 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
-    const kt02Sync = syncPurchaseOrderToKt02(
-      res.purchaseOrder,
-      project.kt02Entries ?? [],
-      currentUser
-    );
     const syncedDntt = syncPaymentRequestsWithPurchaseOrders(
       {
         ...project,
         purchaseOrders: res.purchaseOrders,
       },
       currentUser
+    );
+    const kt02Sync = syncPurchaseOrderToKt02(
+      res.purchaseOrder,
+      project.kt02Entries ?? [],
+      currentUser,
+      undefined,
+      syncedDntt.paymentRequests
     );
     const baseUpdatedProj: Project = {
       ...project,
@@ -2617,6 +2676,43 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
+
+    const paidInst = res.purchaseOrder.installments.find((i) => i.id === installmentId);
+    const poFin = computePoFinancials(res.purchaseOrder);
+    const paidSum = poFin.paidTotal;
+    const grandTotal = Math.max(0, poFin.totalAmount);
+    const paidPct =
+      grandTotal > 0 ? Math.min(100, Math.round((paidSum / grandTotal) * 100)) : 100;
+    const stageLabel =
+      grandTotal > 0 && paidSum + 1 < grandTotal
+        ? `Đã tạm ứng ${paidPct}%`
+        : 'Đã thanh toán';
+    dispatchAppNotification({
+      id: `n-po-inst-paid-${poId}-${installmentId}-${Date.now()}`,
+      title: `${stageLabel} (${formatVND(paidInst?.amount ?? paidSum)}) — ${project.code}`,
+      message: `${currentUser.name} đã xác nhận chi ${formatVND(paidInst?.amount ?? paidSum)} cho "${res.purchaseOrder.partnerName}" (${paidInst?.label || 'Đợt thanh toán PO'}). Đã đồng bộ trạng thái KT-02.`,
+      type: 'success',
+      targetRoles: [
+        'SUPER_ADMIN',
+        'PROJECT_DIRECTOR',
+        'PM',
+        'SITE_SUPERVISOR',
+        'PURCHASING',
+      ],
+      targetUserIds: Array.from(
+        new Set(
+          [
+            project.createdById,
+            project.directorId ?? '',
+            project.leadPmId ?? '',
+            ...(project.teamMemberIds ?? []),
+          ].filter(Boolean)
+        )
+      ),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
     return { ok: true };
   };
 
@@ -2706,10 +2802,24 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
+    const linkedPo = synced.purchaseOrders.find(
+      (p) => p.id === res.paymentRequest!.poId
+    );
+    const nextKt02Entries = linkedPo
+      ? syncPurchaseOrderToKt02(
+          linkedPo,
+          project.kt02Entries ?? [],
+          currentUser,
+          undefined,
+          res.paymentRequests
+        ).entries
+      : project.kt02Entries ?? [];
+
     const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: synced.purchaseOrders,
       paymentRequests: res.paymentRequests,
+      kt02Entries: nextKt02Entries,
     };
     const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
     const dbRes = await updateDuAnDirect(updatedProj);
@@ -2723,11 +2833,13 @@ export default function App() {
     const pr = res.paymentRequest;
     dispatchAppNotification({
       id: `n-dntt-done-${requestId}-${Date.now()}`,
-      title: `Có Đề nghị thanh toán (ĐNTT) mới cần Kế toán xử lý — ${project.code}`,
-      message: `${currentUser.name} đã hoàn thành ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}.`,
-      type: 'warning',
+      title: `KHẨN — Chờ Kế toán xử lý (Đã đủ PO & ĐNTT) — ${project.code}`,
+      message: `${currentUser.name} đã hoàn tất & gửi ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}. Đã mở khóa chi tiền trên bảng KT-02.`,
+      type: 'danger',
       targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
-      targetUserIds: [project.createdById].filter(Boolean),
+      targetUserIds: Array.from(
+        new Set([project.createdById, project.leadPmId ?? ''].filter(Boolean))
+      ),
       projectId,
       createdAt: new Date().toISOString(),
       read: false,
@@ -2763,17 +2875,44 @@ export default function App() {
     }));
 
     const paidReq = res.paidRequest;
+    const linkedPoAfter = (reconciledProj.purchaseOrders ?? []).find(
+      (p) => p.id === paidReq.poId
+    );
+    const poAfterFin = linkedPoAfter ? computePoFinancials(linkedPoAfter) : null;
+    const paidSumAfter = poAfterFin ? poAfterFin.paidTotal : paidReq.actualPaymentAmount;
+    const totalAfter = poAfterFin
+      ? Math.max(0, poAfterFin.totalAmount)
+      : paidReq.actualPaymentAmount;
+    const paidPct =
+      totalAfter > 0 ? Math.min(100, Math.round((paidSumAfter / totalAfter) * 100)) : 100;
+    const stageLabel =
+      totalAfter > 0 && paidSumAfter + 1 < totalAfter
+        ? `Đã tạm ứng ${paidPct}%`
+        : 'Đã thanh toán';
     const remainderText = res.remainderPaymentRequest
       ? ` · Tự động tách phần còn lại ${formatVND(res.remainderPaymentRequest.requestedAmount)} thành dòng mới trên PO & đã cập nhật KT-02.`
       : ' · Đã đồng bộ sang Form KT-02.';
     dispatchAppNotification({
       id: `n-dntt-paid-${requestId}-${Date.now()}`,
-      title: `Đã thanh toán ĐNTT (${formatVND(paidReq.actualPaymentAmount)}) — ${project.code}`,
+      title: `${stageLabel} ĐNTT (${formatVND(paidReq.actualPaymentAmount)}) — ${project.code}`,
       message: `${currentUser.name} đã xác nhận chi ${formatVND(paidReq.actualPaymentAmount)} cho "${paidReq.partnerName}" (${paidReq.installmentLabel})${remainderText}`,
       type: 'success',
-      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'PURCHASING'],
-      targetUserIds: [project.createdById, project.directorId ?? '', project.leadPmId ?? ''].filter(
-        Boolean
+      targetRoles: [
+        'SUPER_ADMIN',
+        'PROJECT_DIRECTOR',
+        'PM',
+        'SITE_SUPERVISOR',
+        'PURCHASING',
+      ],
+      targetUserIds: Array.from(
+        new Set(
+          [
+            project.createdById,
+            project.directorId ?? '',
+            project.leadPmId ?? '',
+            ...(project.teamMemberIds ?? []),
+          ].filter(Boolean)
+        )
       ),
       projectId,
       createdAt: new Date().toISOString(),
@@ -3252,7 +3391,9 @@ export default function App() {
     const kt02Sync = syncPurchaseOrderToKt02(
       res.purchaseOrder,
       project.kt02Entries ?? [],
-      currentUser
+      currentUser,
+      undefined,
+      project.paymentRequests ?? []
     );
     const updatedContractors = res.purchaseOrder.linkedContractorId
       ? (project.contractors ?? []).map((c) =>

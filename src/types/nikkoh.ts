@@ -426,6 +426,9 @@ export type Kt02Category =
   | 'Chi phí khác';
 
 export type Kt02WorkflowStatus =
+  | 'Chờ Purchasing lập PO & HĐ'
+  | 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT'
+  | 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)'
   | 'Chờ Kế toán xử lý'
   | 'Nháp Kế toán'
   | 'Chờ duyệt chi'

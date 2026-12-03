@@ -258,7 +258,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       return;
     }
     setSuccessMsg(
-      'Đã chốt Hoàn thành Đề nghị thanh toán và gửi thông báo ưu tiên tới Kế toán.'
+      'Đã hoàn tất & gửi Đề nghị thanh toán (ĐNTT) sang Kế toán kèm cảnh báo khẩn (Đã đủ PO & ĐNTT).'
     );
   };
 
@@ -384,7 +384,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Hoàn thành</span>
+                    <span>Hoàn tất & Gửi ĐNTT sang Kế toán</span>
                   </button>
                 )}
               </>
