@@ -38,7 +38,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
 }) => {
   const fin = computePoFinancials(po);
   const liq = computeHdgktgLiquidation(po, data);
-  const isDraft = po.contractStatus === 'DRAFT';
+  const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const editedSet = new Set(po.contractPostCompletionEditedFields ?? []);
   const dateParts = splitDateParts(data.contractDate || po.poDate);
   const startParts = splitDateParts(po.startDate);
@@ -46,10 +46,10 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
 
   const slotClass = (fieldKey?: string): string => {
     if (fieldKey && editedSet.has(fieldKey)) {
-      return 'bg-amber-200 px-1 rounded-xs border border-amber-400';
+      return 'nikkoh-review-highlight border border-amber-400 print:border-0';
     }
-    if (isDraft) {
-      return 'bg-amber-100 px-1 rounded-xs';
+    if (!isApprovedForPrint) {
+      return 'nikkoh-review-highlight';
     }
     return '';
   };
@@ -104,7 +104,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
   return (
     <div
       data-testid="hdgktg-contract-document"
-      className="text-slate-950 text-[12px] leading-relaxed space-y-5 font-serif"
+      className="nikkoh-contract-doc text-slate-950 space-y-5"
     >
       {/* HEADER QUỐC HIỆU */}
       <div className="text-center space-y-1">

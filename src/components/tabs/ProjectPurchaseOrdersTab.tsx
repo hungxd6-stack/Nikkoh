@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Building2,
   CheckCircle2,
+  Clock,
   ExternalLink,
   FileSignature,
   FileText,
@@ -14,11 +16,13 @@ import {
   Phone,
   Plus,
   Printer,
+  Receipt,
   Trash2,
   User,
   Wrench,
 } from 'lucide-react';
 import {
+  ExpenseItem,
   FieldPoProposal,
   HdgktgContractData,
   HdtcContractData,
@@ -29,9 +33,12 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../../types/nikkoh';
+import { calculateExpenseAfterTax } from '../../utils/calculations';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   canCreateFieldPoProposal,
+  canCreateOtherExpense,
+  canCreateSupervisorLimitedPo,
   canManagePaymentRequests,
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
@@ -46,11 +53,17 @@ import {
   computePoFinancials,
   formatPoDisplayNumber,
   getContractTemplateType,
+  getEffectiveContractReviewStatus,
   getPartnerTypeLabel,
   PO_CONTRACT_THRESHOLD_VND,
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
 import { CreateFieldPoProposalPayload } from '../../utils/siteSupervisorWorkflow';
+import {
+  CreateThreeFlowExpensePayload,
+  getOtherExpenseFlowLabel,
+  getOtherExpenseStatusBadge,
+} from '../../utils/otherExpenses';
 import {
   computeContractorPriceDelta,
   formatContractorPaymentRequirement,
@@ -60,6 +73,7 @@ import { LinkedContractModal } from '../LinkedContractModal';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { PurchaseOrderFormModal } from '../PurchaseOrderFormModal';
 import { PurchaseOrderPdfModal } from '../PurchaseOrderPdfModal';
+import { QuickOtherExpenseModal } from '../QuickOtherExpenseModal';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 
 interface ProjectPurchaseOrdersTabProps {
@@ -104,6 +118,15 @@ interface ProjectPurchaseOrdersTabProps {
     projectId: string,
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApproveContractPrint?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnContract?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onUpsertPaymentRequest?: (
     projectId: string,
     requestId: string,
@@ -112,6 +135,15 @@ interface ProjectPurchaseOrdersTabProps {
   onCompletePaymentRequest?: (
     projectId: string,
     requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApprovePaymentRequestPrint?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onConfirmPaymentRequestPaid?: (
     projectId: string,
@@ -138,6 +170,41 @@ interface ProjectPurchaseOrdersTabProps {
     proposalId: string,
     reason?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateThreeFlowExpense?: (
+    projectId: string,
+    payload: CreateThreeFlowExpensePayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; expense?: ExpenseItem }>
+    | { ok: boolean; error?: string; expense?: ExpenseItem };
+}
+
+type PoTabFilterId = 'ALL' | PoPartnerType | 'OTHER_EXPENSE';
+
+function formatShortDayMonthAndRelative(iso?: string): {
+  shortDate: string;
+  relativeText: string;
+} | null {
+  if (!iso) return null;
+  const parsed = new Date(iso.length === 10 ? `${iso}T08:00:00` : iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const shortDate = `${dd}/${mm}`;
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startTarget = new Date(
+    parsed.getFullYear(),
+    parsed.getMonth(),
+    parsed.getDate()
+  ).getTime();
+  const diffDays = Math.floor((startToday - startTarget) / (24 * 60 * 60 * 1000));
+  const relativeText =
+    diffDays <= 0
+      ? 'hôm nay'
+      : diffDays === 1
+      ? '1 ngày trước'
+      : `${diffDays} ngày trước`;
+  return { shortDate, relativeText };
 }
 
 export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> = ({
@@ -154,21 +221,29 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
+  onAccountantApproveContractPrint,
+  onAccountantReturnContract,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
+  onAccountantApprovePaymentRequestPrint,
+  onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onJumpToExpensesTab,
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
+  onCreateThreeFlowExpense,
 }) => {
   const isSupervisor = isSiteSupervisor(currentUser);
+  const canCreateLimitedPo = canCreateSupervisorLimitedPo(currentUser, project);
+  const canCreateOther = canCreateOtherExpense(currentUser, project);
   const canProposeFieldPo = canCreateFieldPoProposal(currentUser, project);
   const canManage = canManagePurchaseOrders(currentUser, project);
   const canEditDntt = canManagePaymentRequests(currentUser, project);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
 
-  const [partnerFilter, setPartnerFilter] = useState<PoPartnerType | 'ALL'>('ALL');
+  const [partnerFilter, setPartnerFilter] = useState<PoTabFilterId>('ALL');
   const [formOpen, setFormOpen] = useState(false);
+  const [otherExpenseModalOpen, setOtherExpenseModalOpen] = useState(false);
   const [editingPoId, setEditingPoId] = useState<string | null>(null);
   const [prefillContractor, setPrefillContractor] =
     useState<ProjectContractor | null>(null);
@@ -250,12 +325,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     const myProposalIds = new Set(visibleProposals.map((p) => p.id));
     return pos.filter(
       (p) =>
-        (p.linkedFieldProposalId && myProposalIds.has(p.linkedFieldProposalId)) ||
-        p.createdById === currentUser.id
+        p.partnerType !== 'SUBCONTRACTOR' &&
+        ((p.linkedFieldProposalId && myProposalIds.has(p.linkedFieldProposalId)) ||
+          p.createdById === currentUser.id)
     );
   }, [isSupervisor, pos, visibleProposals, currentUser.id]);
 
+  const visibleOtherExpenses = useMemo(() => {
+    const active = (project.expenses ?? []).filter(
+      (e) => e.recordState !== 'DELETED' && e.recordState !== 'TRANSFERRED_OUT'
+    );
+    if (!isSupervisor) return active;
+    return active.filter(
+      (e) => e.enteredBy === currentUser.name || e.recipientName === currentUser.name
+    );
+  }, [project.expenses, isSupervisor, currentUser.name]);
+
   const filteredPos = useMemo(() => {
+    if (partnerFilter === 'OTHER_EXPENSE') return [];
     if (partnerFilter === 'ALL') return visiblePos;
     return visiblePos.filter((p) => p.partnerType === partnerFilter);
   }, [visiblePos, partnerFilter]);
@@ -425,51 +512,65 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
       {/* Header & KPI Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">
-              Đơn Đặt Hàng (PO) &amp; Hợp đồng Liên kết (HĐTC / HĐGKTG)
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Số PO giữ nguyên khi cập nhật các đợt thanh toán · Chỉ tăng hậu tố{' '}
-              <span className="font-mono-tabular font-semibold text-slate-700">Rev</span> khi sửa thông tin đối tác · Tự động đồng bộ sang Form KT-02
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-base font-bold text-slate-900">
+            Đặt hàng (PO) &amp; Hợp đồng
+          </h3>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onJumpToExpensesTab && (
-              <button
-                type="button"
-                onClick={onJumpToExpensesTab}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <span>
-                  {isSupervisor
-                    ? 'Mở Hoàn ứng & Chi phí cá nhân'
-                    : 'Mở Chi phí & Công nợ (KT-02)'}
-                </span>
-              </button>
-            )}
-            {canProposeFieldPo && onCreateFieldPoProposal && (
-              <button
-                type="button"
-                data-testid="open-field-po-proposal-btn"
-                onClick={() => setFieldProposalModalOpen(true)}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Wrench className="w-4 h-4 shrink-0" />
-                <span>+ Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi Purchasing)</span>
-              </button>
-            )}
             {canManage && (
               <button
                 type="button"
                 data-testid="create-po-btn"
                 onClick={() => openCreateNew()}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4 shrink-0" />
-                <span>Lập Đơn đặt hàng (PO) mới</span>
+                <span>+ Lập Đơn đặt hàng (PO)</span>
+              </button>
+            )}
+            {canCreateLimitedPo && !canManage && (
+              <button
+                type="button"
+                data-testid="create-supervisor-po-btn"
+                onClick={() => openCreateNew()}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>+ Tạo PO Tổ thợ / Vật tư ngoài</span>
+              </button>
+            )}
+            {canCreateOther && onCreateThreeFlowExpense && (
+              <button
+                type="button"
+                data-testid="open-quick-other-expense-btn"
+                onClick={() => setOtherExpenseModalOpen(true)}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Receipt className="w-4 h-4 shrink-0" />
+                <span>+ Đề xuất Chi phí ngoài / Hoàn ứng</span>
+              </button>
+            )}
+            {canProposeFieldPo && onCreateFieldPoProposal && isSupervisor && (
+              <button
+                type="button"
+                data-testid="open-field-po-proposal-btn"
+                onClick={() => setFieldProposalModalOpen(true)}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5 shrink-0" />
+                <span>Gửi đề xuất Purchasing</span>
+              </button>
+            )}
+            {onJumpToExpensesTab && (
+              <button
+                type="button"
+                onClick={onJumpToExpensesTab}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>
+                  {isSupervisor ? 'Tạm ứng & Hoàn ứng' : 'Mở KT-02'}
+                </span>
               </button>
             )}
           </div>
@@ -479,78 +580,77 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         {!isSupervisor && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-              <span className="text-slate-500 block">Tổng số PO &amp; Giá trị (sau VAT)</span>
+              <span className="text-slate-500 block">Tổng giá trị PO (sau VAT)</span>
               <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
                 {formatVND(summary.totalPoValue)}
               </span>
-              <span className="text-[11px] text-slate-500">
-                {summary.count} đơn đặt hàng
-              </span>
+              <span className="text-[11px] text-slate-500">{summary.count} PO</span>
             </div>
 
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-              <span className="text-slate-500 block">Tổng đã chi thực tế (PO)</span>
+              <span className="text-slate-500 block">Đã thanh toán thực tế</span>
               <span className="font-mono-tabular font-bold text-sm text-emerald-700 mt-1 block">
                 {formatVND(summary.totalPaid)}
               </span>
-              <span className="text-[11px] text-slate-500">
-                {canConfirmPaid
-                  ? 'Kế toán xác nhận chi từng đợt'
-                  : 'Đồng bộ từ chứng từ Kế toán'}
-              </span>
             </div>
 
             <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-              <span className="text-slate-500 block">Còn lại phải trả (sau BH)</span>
+              <span className="text-slate-500 block">Còn lại phải trả</span>
               <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
                 {formatVND(summary.totalRemaining)}
-              </span>
-              <span className="text-[11px] text-slate-500">
-                Theo tiến độ tạm ứng &amp; quyết toán
               </span>
             </div>
 
             <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
               <span className="text-amber-900 block">
-                Hợp đồng liên kết (&gt; {formatVND(PO_CONTRACT_THRESHOLD_VND)})
+                Hợp đồng (&gt; {formatVND(PO_CONTRACT_THRESHOLD_VND)})
               </span>
               <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
                 {summary.completedContractsCount} / {summary.contractRequiredCount} hoàn tất
-              </span>
-              <span className="text-[11px] text-amber-800">
-                ≤ 5tr xuất thẳng PO PDF không cần HĐ
               </span>
             </div>
           </div>
         )}
 
-        {/* Partner Type Filter */}
+        {/* 5 Category Filter Tabs */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 mr-1">
               <Filter className="w-3.5 h-3.5" />
-              Lọc đối tác:
+              Phân loại:
             </span>
             {(
               [
-                { id: 'ALL', label: `Tất cả (${visiblePos.length})` },
                 {
-                  id: 'SUBCONTRACTOR',
-                  label: `Nhà thầu phụ (${visiblePos.filter((p) => p.partnerType === 'SUBCONTRACTOR').length})`,
+                  id: 'ALL' as const,
+                  label: `Tất cả (${visiblePos.length + visibleOtherExpenses.length})`,
                 },
+                ...(!isSupervisor
+                  ? [
+                      {
+                        id: 'SUBCONTRACTOR' as const,
+                        label: `Nhà thầu phụ (${visiblePos.filter((p) => p.partnerType === 'SUBCONTRACTOR').length})`,
+                      },
+                    ]
+                  : []),
                 {
-                  id: 'SUPPLIER',
+                  id: 'SUPPLIER' as const,
                   label: `Nhà cung cấp (${visiblePos.filter((p) => p.partnerType === 'SUPPLIER').length})`,
                 },
                 {
-                  id: 'LABOR',
+                  id: 'LABOR' as const,
                   label: `Nhân công (${visiblePos.filter((p) => p.partnerType === 'LABOR').length})`,
+                },
+                {
+                  id: 'OTHER_EXPENSE' as const,
+                  label: `Chi phí ngoài (${visibleOtherExpenses.length})`,
                 },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
+                data-testid={`po-filter-${opt.id}`}
                 onClick={() => setPartnerFilter(opt.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                   partnerFilter === opt.id
@@ -577,32 +677,20 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         )}
       </div>
 
-      {/* Flow 1: Đề xuất thanh toán Tổ thợ / Vật tư ngoài từ Giám sát */}
-      {(visibleProposals.length > 0 || isSupervisor || canManage) && (
+      {/* Flow 1: Đề xuất thanh toán Tổ thợ / Vật tư ngoài từ Giám sát (chỉ hiện khi có dữ liệu) */}
+      {visibleProposals.length > 0 && partnerFilter !== 'OTHER_EXPENSE' && (
         <div
           id="field-po-proposals-panel"
           data-testid="field-po-proposals-panel"
           className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-bold text-slate-900">
-                Đề xuất Tổ thợ / Vật tư ngoài gửi Purchasing ({visibleProposals.length})
-              </h4>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {isSupervisor
-                  ? 'Chỉ hiển thị các đề xuất do chính bạn gửi Purchasing lập PO (kèm CCCD & nguồn chi).'
-                  : 'Kiểm tra hồ sơ CCCD, hóa đơn và nguồn chi (Tạm ứng hay ĐNTT mới) để bấm "Lập PO từ đề xuất".'}
-              </p>
-            </div>
+            <h4 className="text-sm font-bold text-slate-900">
+              Đề xuất Tổ thợ / Vật tư ngoài gửi Purchasing ({visibleProposals.length})
+            </h4>
           </div>
 
-          {visibleProposals.length === 0 ? (
-            <p className="text-xs text-slate-500 py-1">
-              Chưa có đề xuất Tổ thợ / Vật tư ngoài nào được gửi.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 text-xs">
+          <div className="divide-y divide-slate-100 text-xs">
               {visibleProposals.map((prop) => {
                 const linkedAdvance = prop.linkedAdvanceId
                   ? (project.siteAdvances ?? []).find(
@@ -782,23 +870,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 );
               })}
             </div>
-          )}
         </div>
       )}
 
       {/* Quick Launch from Contractors in Overview who don't have a PO yet */}
-      {canManage && unlinkedContractors.length > 0 && (
+      {canManage && unlinkedContractors.length > 0 && partnerFilter !== 'OTHER_EXPENSE' && (
         <div
           data-testid="unlinked-contractors-queue"
           className="bg-white border border-amber-200 rounded-xl p-4 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold text-amber-900">
-              Nhà thầu được gán trực tiếp đang chờ Purchasing lập PO / HĐ ({unlinkedContractors.length})
+              Nhà thầu chờ Purchasing lập PO / HĐ ({unlinkedContractors.length})
             </p>
-            <span className="text-[11px] text-amber-800">
-              Bấm “Lập PO ngay” để tự động điền đối tác, người liên hệ, SĐT &amp; các đợt thanh toán
-            </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {unlinkedContractors.map((ctr) => {
@@ -870,31 +954,27 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       )}
 
       {/* Main PO Table / Mobile Cards */}
+      {partnerFilter !== 'OTHER_EXPENSE' && (
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         {filteredPos.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500 space-y-2">
-            <p>Chưa có Đơn đặt hàng (PO) nào trong bộ lọc hiện tại.</p>
-            {canManage && (
-              <p className="text-xs text-slate-400">
-                Bấm “+ Lập Đơn đặt hàng (PO) mới” để tạo PO chuẩn biểu mẫu Nikkoh và tự động liên kết hợp đồng (HĐTC / HĐGKTG) khi giá trị trên 5.000.000 VNĐ.
-              </p>
-            )}
+          <div className="p-8 text-center text-sm text-slate-500">
+            Chưa có Đơn đặt hàng (PO) nào trong bộ lọc này.
           </div>
         ) : (
           <>
-            {/* Desktop Table */}
+            {/* Desktop Table with 2-Column Visual Progress (Purchasing & Accountant) */}
             <div className="hidden lg:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-600">
                   <tr>
-                    <th className="py-3 px-3 min-w-[180px]">Số PO &amp; Ngày lập</th>
-                    <th className="py-3 px-3 min-w-[200px]">Đối tác &amp; Phân loại</th>
-                    <th className="py-3 px-3 min-w-[200px]">Phạm vi &amp; Thời gian</th>
-                    <th className="py-3 px-3 text-right min-w-[155px]">
-                      Giá trị (sau VAT) &amp; Đợt TT
+                    <th className="py-3 px-3 min-w-[165px]">Số PO &amp; Ngày lập</th>
+                    <th className="py-3 px-3 min-w-[185px]">Đối tác &amp; Phạm vi</th>
+                    <th className="py-3 px-3 text-right min-w-[165px]">
+                      Giá trị &amp; Đợt TT
                     </th>
-                    <th className="py-3 px-3 min-w-[155px]">Trạng thái &amp; Hợp đồng</th>
-                    <th className="py-3 px-3 text-right min-w-[240px]">Thao tác</th>
+                    <th className="py-3 px-3 min-w-[205px]">Tiến độ Purchasing</th>
+                    <th className="py-3 px-3 min-w-[185px]">Tiến độ Kế toán</th>
+                    <th className="py-3 px-3 text-right min-w-[215px]">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -915,6 +995,42 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     const contractButtonLabel = hasContractDetailsStarted(po)
                       ? `Mở ${contractLabel}`
                       : 'Tạo hợp đồng';
+                    const poDntts = paymentRequests.filter((r) => r.poId === po.id);
+                    const sentOrPaidDntt = poDntts.find(
+                      (r) => r.status === 'COMPLETED' || r.status === 'PAID'
+                    );
+                    const pendingAcctDntt = poDntts.find((r) => r.status === 'COMPLETED');
+                    const latestPaidDntt = poDntts.find((r) => r.status === 'PAID');
+                    const contractRevStatus = getEffectiveContractReviewStatus(po);
+                    const purSentInfo = formatShortDayMonthAndRelative(
+                      po.purchasingSentAt || po.createdAt
+                    );
+                    const purDone =
+                      po.status === 'COMPLETED' &&
+                      (!fin.needsContract ||
+                        contractRevStatus === 'PENDING_ACCOUNTANT' ||
+                        contractRevStatus === 'APPROVED_FOR_PRINT') &&
+                      (po.isPaidFromAdvance || Boolean(sentOrPaidDntt));
+                    const purDoneDateInfo = formatShortDayMonthAndRelative(
+                      sentOrPaidDntt?.accountantSentAt ||
+                        po.contractSubmittedToAccountantAt ||
+                        po.completedAt
+                    );
+                    const acctSentInfo = formatShortDayMonthAndRelative(
+                      pendingAcctDntt?.accountantSentAt ||
+                        pendingAcctDntt?.completedAt ||
+                        po.contractSubmittedToAccountantAt ||
+                        po.accountantSentAt
+                    );
+                    const acctPaidInfo = formatShortDayMonthAndRelative(
+                      latestPaidDntt?.paidDate || latestPaidDntt?.paidAt
+                    );
+                    const acctApprovedInfo = formatShortDayMonthAndRelative(
+                      po.contractApprovedAt
+                    );
+                    const acctReturnedInfo = formatShortDayMonthAndRelative(
+                      po.contractReturnedAt
+                    );
 
                     return (
                       <tr
@@ -961,40 +1077,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               </div>
                               <div className="text-[11px] text-slate-500 mt-0.5">
                                 {getPartnerTypeLabel(po.partnerType)}
-                                {po.partnerCode ? ` · Mã: ${po.partnerCode}` : ''}
+                                {po.partnerCode ? ` · ${po.partnerCode}` : ''}
                               </div>
-                              {po.partnerType === 'LABOR' ? (
-                                <div className="text-[11px] text-slate-500 mt-0.5">
-                                  CCCD: {po.partnerIdCard || 'Chưa nhập'}
-                                  {po.partnerIdCardFrontUrl && po.partnerIdCardBackUrl
-                                    ? ' (Đủ 2 mặt)'
-                                    : ' (Thiếu ảnh CCCD)'}
+                              <div className="text-[11px] text-slate-700 font-medium line-clamp-2 mt-0.5">
+                                {po.workScope}
+                              </div>
+                              {(po.startDate || po.endDate) && (
+                                <div className="text-[10px] text-slate-400 font-mono-tabular mt-0.5">
+                                  {formatDateVN(po.startDate)} → {formatDateVN(po.endDate)}
                                 </div>
-                              ) : (
-                                po.partnerTaxCode && (
-                                  <div className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
-                                    MST: {po.partnerTaxCode}
-                                  </div>
-                                )
                               )}
                             </div>
                           </div>
-                        </td>
-
-                        <td className="py-3 px-3">
-                          <div className="text-slate-800 font-medium line-clamp-2">
-                            {po.workScope}
-                          </div>
-                          {(po.startDate || po.endDate) && (
-                            <div className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                              {formatDateVN(po.startDate)} → {formatDateVN(po.endDate)}
-                            </div>
-                          )}
-                          {po.refText && (
-                            <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[220px]">
-                              Ref: {po.refText}
-                            </div>
-                          )}
                         </td>
 
                         <td className="py-3 px-3 text-right font-mono-tabular">
@@ -1009,13 +1103,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             Còn lại: {formatVND(fin.finalSettlementRemainingPayable)}
                           </div>
                           {po.isPaidFromAdvance ? (
-                            <div className="mt-2 inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 border border-blue-200 text-blue-900 text-[10px] font-bold font-sans">
+                            <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-900 text-[10px] font-bold font-sans">
                               <Lock className="w-3 h-3 shrink-0" />
-                              <span>Đã thanh toán bằng nguồn Tạm ứng — KHÔNG lập ĐNTT</span>
+                              <span>Chi từ Tạm ứng</span>
                             </div>
                           ) : (
                             fin.installments.length > 0 && (
-                              <div className="mt-2 flex flex-col items-end gap-1 font-sans">
+                              <div className="mt-1.5 flex flex-col items-end gap-1 font-sans">
                                 {fin.installments.map((inst, instIdx) => {
                                   const pr = paymentRequests.find(
                                     (r) => r.poId === po.id && r.installmentId === inst.id
@@ -1041,12 +1135,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                       <FileText className="w-2.5 h-2.5 shrink-0" />
                                       <span>
                                         {inst.isPaid
-                                          ? `ĐNTT Đợt ${instIdx + 1} (Đã chi ${formatVND(inst.computedAmount)})`
+                                          ? `ĐNTT Đ${instIdx + 1} (${formatVND(inst.computedAmount)})`
                                           : isRemainder
-                                          ? `Lập ĐNTT phần còn lại (${formatVND(inst.computedAmount)})`
+                                          ? `ĐNTT phần còn lại (${formatVND(inst.computedAmount)})`
                                           : isPendingAcct
-                                          ? `ĐNTT Đợt ${instIdx + 1} (Chờ Kế toán chi)`
-                                          : `Lập / Xem ĐNTT Đợt ${instIdx + 1}`}
+                                          ? `ĐNTT Đ${instIdx + 1} (Chờ KT)`
+                                          : `Lập ĐNTT Đ${instIdx + 1}`}
                                       </span>
                                     </button>
                                   );
@@ -1056,46 +1150,158 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           )}
                         </td>
 
-                        <td className="py-3 px-3 space-y-1">
-                          <div>
-                            {po.status === 'COMPLETED' ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                PO Đã hoàn thành
+                        {/* CỘT 1: TIẾN ĐỘ PURCHASING */}
+                        <td className="py-3 px-3 space-y-1.5">
+                          {purDone ? (
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>
+                                Xong Purchasing
+                                {purDoneDateInfo ? ` (${purDoneDateInfo.shortDate})` : ''}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-semibold">
+                              <Clock className="w-3 h-3 shrink-0 text-amber-700" />
+                              <span>
+                                Gửi Purchasing:{' '}
+                                {purSentInfo
+                                  ? `${purSentInfo.shortDate} (${purSentInfo.relativeText})`
+                                  : formatDateVN(po.poDate)}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* 3-Step Visual Progression: PO -> Hợp đồng -> ĐNTT */}
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
+                            <span
+                              className={`px-1.5 py-0.5 rounded border ${
+                                po.status === 'COMPLETED'
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-amber-50 border-amber-300 text-amber-800'
+                              }`}
+                            >
+                              PO
+                            </span>
+                            <ArrowRight className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                            {fin.needsContract ? (
+                              <span
+                                className={`px-1.5 py-0.5 rounded border ${
+                                  contractRevStatus === 'APPROVED_FOR_PRINT'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : contractRevStatus === 'PENDING_ACCOUNTANT'
+                                    ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                    : contractRevStatus === 'RETURNED_TO_PURCHASING'
+                                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                                    : 'bg-amber-50 border-amber-300 text-amber-800'
+                                }`}
+                              >
+                                Hợp đồng
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700">
-                                PO Bản nháp
+                              <span className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-500">
+                                ≤5tr
                               </span>
                             )}
+                            <ArrowRight className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+                            <span
+                              className={`px-1.5 py-0.5 rounded border ${
+                                po.isPaidFromAdvance
+                                  ? 'bg-blue-50 border-blue-200 text-blue-800'
+                                  : latestPaidDntt
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : sentOrPaidDntt
+                                  ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                  : 'bg-amber-50 border-amber-300 text-amber-800'
+                              }`}
+                            >
+                              {po.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT'}
+                            </span>
                           </div>
 
-                          {fin.needsContract ? (
-                            <div className="text-[11px] space-y-0.5">
-                              <div className="font-semibold text-slate-700">
-                                Bắt buộc {contractLabel} (HĐ: {po.contractNumber || '—'})
+                          {hasContractEdited && (
+                            <div className="text-[10px] text-amber-800 font-semibold">
+                              ⚠️ Có cập nhật cần kiểm tra (tô vàng)
+                            </div>
+                          )}
+                        </td>
+
+                        {/* CỘT 2: TIẾN ĐỘ KẾ TOÁN */}
+                        <td className="py-3 px-3 space-y-1">
+                          {po.isPaidFromAdvance ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-900 text-[11px] font-semibold">
+                              <Lock className="w-3 h-3 shrink-0" />
+                              <span>Đối trừ Hoàn ứng</span>
+                            </span>
+                          ) : paidCount > 0 && paidCount === po.installments.length ? (
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>
+                                Đã thanh toán
+                                {acctPaidInfo ? ` (${acctPaidInfo.shortDate})` : ''}
+                              </span>
+                            </div>
+                          ) : contractRevStatus === 'RETURNED_TO_PURCHASING' ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 border border-rose-300 text-rose-800 text-[11px] font-bold">
+                                <AlertTriangle className="w-3 h-3 shrink-0" />
+                                <span>
+                                  KT trả lại
+                                  {acctReturnedInfo ? ` (${acctReturnedInfo.shortDate})` : ''}
+                                </span>
+                              </span>
+                              {po.contractReturnedReason && (
+                                <p className="text-[10px] text-rose-700 line-clamp-2">
+                                  {po.contractReturnedReason}
+                                </p>
+                              )}
+                            </div>
+                          ) : pendingAcctDntt || contractRevStatus === 'PENDING_ACCOUNTANT' ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Chờ Kế toán
+                                  {acctSentInfo
+                                    ? `: ${acctSentInfo.shortDate} (${acctSentInfo.relativeText})`
+                                    : ''}
+                                </span>
+                              </span>
+                              <div className="text-[10px] text-slate-600 font-medium">
+                                {contractRevStatus === 'PENDING_ACCOUNTANT' && pendingAcctDntt
+                                  ? 'Chờ duyệt in HĐ & chi ĐNTT'
+                                  : contractRevStatus === 'PENDING_ACCOUNTANT'
+                                  ? 'Chờ KT xác nhận duyệt in HĐ'
+                                  : 'Chờ KT kiểm tra & chi ĐNTT'}
                               </div>
-                              <div
-                                className={
-                                  po.contractStatus === 'COMPLETED'
-                                    ? 'text-emerald-700 font-semibold'
-                                    : 'text-amber-700'
-                                }
-                              >
-                                {po.contractStatus === 'COMPLETED'
-                                  ? `${contractLabel} Đã hoàn thành`
-                                  : `${contractLabel} Bản nháp`}
-                              </div>
-                              {hasContractEdited && (
-                                <div className="text-amber-800 font-semibold">
-                                  ⚠️ HĐ sửa sau hoàn thành
+                            </div>
+                          ) : paidCount > 0 ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Đã chi {paidCount}/{po.installments.length} đợt
+                                  {acctPaidInfo ? ` (${acctPaidInfo.shortDate})` : ''}
+                                </span>
+                              </span>
+                              {po.contractApprovedForPrint && (
+                                <div className="text-[10px] text-emerald-700">
+                                  HĐ đã duyệt in PDF
                                 </div>
                               )}
                             </div>
-                          ) : (
-                            <div className="text-[11px] text-slate-500">
-                              ≤ 5.000.000đ · Không cần lập HĐ
+                          ) : po.contractApprovedForPrint ? (
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>
+                                Đã duyệt in PDF
+                                {acctApprovedInfo ? ` (${acctApprovedInfo.shortDate})` : ''}
+                              </span>
                             </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">
+                              Chưa chuyển Kế toán
+                            </span>
                           )}
                         </td>
 
@@ -1344,23 +1550,108 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           </>
         )}
       </div>
+      )}
+
+      {/* Bảng Chi phí ngoài / Hoàn ứng (hiển thị khi lọc 'Chi phí ngoài' hoặc 'Tất cả') */}
+      {(partnerFilter === 'OTHER_EXPENSE' ||
+        (partnerFilter === 'ALL' && visibleOtherExpenses.length > 0)) && (
+        <div
+          data-testid="po-tab-other-expenses-panel"
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden"
+        >
+          <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-bold text-slate-900">
+              Chi phí ngoài / Hoàn ứng ({visibleOtherExpenses.length})
+            </h4>
+            {onJumpToExpensesTab && (
+              <button
+                type="button"
+                onClick={onJumpToExpensesTab}
+                className="text-xs font-semibold text-sky-700 hover:underline cursor-pointer"
+              >
+                Xử lý chi tiết tại Chi phí &amp; Công nợ →
+              </button>
+            )}
+          </div>
+          {visibleOtherExpenses.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              Chưa có khoản Chi phí ngoài / Hoàn ứng nào.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="py-2.5 px-3">Ngày &amp; Nhóm</th>
+                    <th className="py-2.5 px-3">Nội dung &amp; Hình thức</th>
+                    <th className="py-2.5 px-3">Người đề nghị</th>
+                    <th className="py-2.5 px-3 text-right">Số tiền</th>
+                    <th className="py-2.5 px-3">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleOtherExpenses.map((exp) => {
+                    const badge = getOtherExpenseStatusBadge(exp);
+                    const toneClass =
+                      badge.tone === 'emerald'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : badge.tone === 'rose'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : badge.tone === 'amber'
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : badge.tone === 'sky'
+                        ? 'bg-sky-50 border-sky-200 text-sky-800'
+                        : badge.tone === 'purple'
+                        ? 'bg-purple-50 border-purple-200 text-purple-800'
+                        : 'bg-slate-100 border-slate-200 text-slate-700';
+                    return (
+                      <tr key={exp.id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-3 whitespace-nowrap">
+                          <div className="font-mono-tabular font-semibold text-slate-800">
+                            {formatDateVN(exp.date)}
+                          </div>
+                          <div className="text-[11px] text-slate-500">{exp.category}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-slate-900">{exp.description}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {getOtherExpenseFlowLabel(exp.flowType)}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700">
+                          {exp.recipientName || exp.enteredBy}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
+                          {formatVND(calculateExpenseAfterTax(exp))}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${toneClass}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Danh sách Chứng từ Đề nghị thanh toán (ĐNTT) liên kết theo từng đợt PO (hidden for SITE_SUPERVISOR) */}
-      {!isSupervisor && (
+      {!isSupervisor && partnerFilter !== 'OTHER_EXPENSE' && (
       <div
         id="dntt-registry-panel"
         data-testid="dntt-registry-panel"
         className="bg-white border border-slate-200 rounded-xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h4 className="text-sm font-bold text-slate-900">
-              Danh sách Chứng từ Đề nghị Thanh toán (ĐNTT) ({dnttEligibleRequests.length})
-            </h4>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tự động khởi tạo theo từng đợt trên PO · Kế toán xác nhận thanh toán thực tế &amp; tự động tách dòng phần còn lại khi chi một phần
-            </p>
-          </div>
+          <h4 className="text-sm font-bold text-slate-900">
+            Chứng từ Đề nghị Thanh toán (ĐNTT) ({dnttEligibleRequests.length})
+          </h4>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {(
               [
@@ -1511,6 +1802,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           editingPo={editingPo}
           prefillContractor={prefillContractor}
           prefillFieldProposal={prefillFieldProposal}
+          restrictedPartnerTypes={
+            isSupervisor ? ['LABOR', 'SUPPLIER'] : undefined
+          }
           onClose={() => {
             setFormOpen(false);
             setEditingPoId(null);
@@ -1597,6 +1891,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         <LinkedContractModal
           project={project}
           po={contractPo}
+          currentUser={currentUser}
           canManage={canManage}
           onClose={() => setContractPoId(null)}
           onSaveContract={async (updates) => {
@@ -1607,10 +1902,20 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           }}
           onCompleteContract={async () => {
             if (!onCompleteLinkedContract) {
-              return { ok: false, error: 'Chưa kết nối thao tác hoàn thành hợp đồng.' };
+              return { ok: false, error: 'Chưa kết nối thao tác gửi hợp đồng sang Kế toán.' };
             }
             return onCompleteLinkedContract(project.id, contractPo.id);
           }}
+          onAccountantApprovePrint={
+            onAccountantApproveContractPrint
+              ? () => onAccountantApproveContractPrint(project.id, contractPo.id)
+              : undefined
+          }
+          onAccountantReturn={
+            onAccountantReturnContract
+              ? (reason) => onAccountantReturnContract(project.id, contractPo.id, reason)
+              : undefined
+          }
         />
       )}
 
@@ -1630,10 +1935,21 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           }}
           onCompleteRequest={async (reqId) => {
             if (!onCompletePaymentRequest) {
-              return { ok: false, error: 'Chưa kết nối thao tác hoàn thành ĐNTT.' };
+              return { ok: false, error: 'Chưa kết nối thao tác gửi ĐNTT sang Kế toán.' };
             }
             return onCompletePaymentRequest(project.id, reqId);
           }}
+          onAccountantApprovePrint={
+            onAccountantApprovePaymentRequestPrint
+              ? (reqId) => onAccountantApprovePaymentRequestPrint(project.id, reqId)
+              : undefined
+          }
+          onAccountantReturn={
+            onAccountantReturnPaymentRequest
+              ? (reqId, reason) =>
+                  onAccountantReturnPaymentRequest(project.id, reqId, reason)
+              : undefined
+          }
           onConfirmPaid={async (reqId, payload) => {
             if (!onConfirmPaymentRequestPaid) {
               return { ok: false, error: 'Chưa kết nối thao tác xác nhận thanh toán ĐNTT.' };
@@ -1658,6 +1974,25 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 type: 'ok',
                 text: 'Đã gửi đề xuất thanh toán Tổ thợ / Vật tư ngoài sang Purchasing.',
               });
+            }
+            return res;
+          }}
+        />
+      )}
+
+      {otherExpenseModalOpen && onCreateThreeFlowExpense && (
+        <QuickOtherExpenseModal
+          project={project}
+          currentUser={currentUser}
+          onClose={() => setOtherExpenseModalOpen(false)}
+          onSubmit={async (payload) => {
+            const res = await onCreateThreeFlowExpense(project.id, payload);
+            if (res.ok) {
+              setFeedback({
+                type: 'ok',
+                text: 'Đã gửi đề xuất Chi phí ngoài / Hoàn ứng thành công.',
+              });
+              setPartnerFilter('OTHER_EXPENSE');
             }
             return res;
           }}

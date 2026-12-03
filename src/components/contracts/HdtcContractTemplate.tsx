@@ -35,7 +35,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
   onChangeData,
 }) => {
   const fin = computePoFinancials(po);
-  const isDraft = po.contractStatus === 'DRAFT';
+  const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
   const editedSet = new Set(po.contractPostCompletionEditedFields ?? []);
   const dateParts = splitDateParts(data.contractDate || po.poDate);
   const startParts = splitDateParts(po.startDate);
@@ -43,10 +43,10 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
 
   const slotClass = (fieldKey?: string): string => {
     if (fieldKey && editedSet.has(fieldKey)) {
-      return 'bg-amber-200 px-1 rounded-xs border border-amber-400';
+      return 'nikkoh-review-highlight border border-amber-400 print:border-0';
     }
-    if (isDraft) {
-      return 'bg-amber-100 px-1 rounded-xs';
+    if (!isApprovedForPrint) {
+      return 'nikkoh-review-highlight';
     }
     return '';
   };
@@ -98,7 +98,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
   return (
     <div
       data-testid="hdtc-contract-document"
-      className="text-slate-950 text-[12px] leading-relaxed space-y-6 font-serif"
+      className="nikkoh-contract-doc text-slate-950 space-y-6"
     >
       {/* TRANG BÌA (PAGE 1) */}
       <div className="min-h-[680px] flex flex-col justify-center items-center text-center py-16 border-b border-dashed border-slate-300 print:border-none break-after-page">

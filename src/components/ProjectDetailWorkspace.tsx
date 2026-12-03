@@ -88,7 +88,11 @@ import {
   SubmitSiteAdvanceSettlementPayload,
 } from '../utils/siteSupervisorWorkflow';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
-import { evaluateOverviewTabAlerts } from '../utils/projectAlerts';
+import {
+  evaluateOverviewTabAlerts,
+  evaluateWorkspaceTabPendingCounts,
+} from '../utils/projectAlerts';
+import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
 import {
   CompleteWarrantyIncidentPayload,
   ConfirmWarrantyRecoveryPayload,
@@ -387,6 +391,15 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApproveContractPrint?: (
+    projectId: string,
+    poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnContract?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   initialFocusPoId?: string | null;
   initialFocusPaymentRequestId?: string | null;
   onClearPoDeepLink?: () => void;
@@ -398,6 +411,15 @@ interface ProjectDetailWorkspaceProps {
   onCompletePaymentRequest?: (
     projectId: string,
     requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApprovePaymentRequestPrint?: (
+    projectId: string,
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturnPaymentRequest?: (
+    projectId: string,
+    requestId: string,
+    reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onConfirmPaymentRequestPaid?: (
     projectId: string,
@@ -514,7 +536,7 @@ export type DetailTab =
   | 'warranty';
 
 export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
-  project,
+  project: rawProject,
   allProjects,
   currentUser,
   users,
@@ -592,11 +614,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
+  onAccountantApproveContractPrint,
+  onAccountantReturnContract,
   initialFocusPoId,
   initialFocusPaymentRequestId,
   onClearPoDeepLink,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
+  onAccountantApprovePaymentRequestPrint,
+  onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
@@ -613,6 +639,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onSaveOtherExpenseDntt,
   onFinalizeOtherExpense,
 }) => {
+  // PHẦN 0: Tự động chuẩn hóa dữ liệu PO / Hợp đồng / ĐNTT cho mọi dự án đang chạy
+  const project = useMemo(
+    () => normalizeProjectPOAndContracts(rawProject),
+    [rawProject]
+  );
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -665,17 +696,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canEditContractors = canManageProjectContractors(currentUser, project);
   const canDelegateContractorsToPm = canDelegateSubcontractorsToPm(currentUser, project);
   const canManagePos = canManagePurchaseOrders(currentUser, project);
-  const poCount = (project.purchaseOrders ?? []).length;
-  const myProposalsCount = (project.fieldPoProposals ?? []).filter(
-    (p) => p.createdById === currentUser.id
-  ).length;
-  const pendingDnttCount = (project.paymentRequests ?? []).filter(
-    (r) => r.status === 'COMPLETED'
-  ).length;
-  const hasPoPostEdit = (project.purchaseOrders ?? []).some(
-    (p) =>
-      p.postCompletionEditedFields.length > 0 ||
-      p.contractPostCompletionEditedFields.length > 0
+  const tabPendingCounts = useMemo(
+    () => evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords),
+    [project, currentUser, acceptanceRecords]
   );
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
@@ -823,75 +846,60 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Workspace Sub-Navigation Tabs */}
+        {/* Workspace Sub-Navigation Tabs with Role-Scoped Red Numeric Badges */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'overview', label: 'Tổng quan & Đội ngũ' },
-            {
-              id: 'purchaseOrders',
-              label: isSupervisor
-                ? myProposalsCount > 0
-                  ? `Đề xuất Tổ thợ / VT (${myProposalsCount})`
-                  : 'Đề xuất Tổ thợ / VT'
-                : pendingDnttCount > 0
-                ? `Đặt hàng (PO) & ĐNTT (${pendingDnttCount} chờ chi)`
-                : hasPoPostEdit
-                ? `Đặt hàng (PO) & Hợp đồng (${poCount} !)`
-                : poCount > 0
-                ? `Đặt hàng (PO) & Hợp đồng (${poCount})`
-                : 'Đặt hàng (PO) & Hợp đồng',
-            },
-            {
-              id: 'expenses',
-              label: isSupervisor
-                ? 'Tạm ứng & Hoàn ứng'
-                : 'Chi phí & Công nợ (KT-02)',
-            },
-            { id: 'materials', label: 'Vật tư & Trình duyệt Mẫu' },
-            { id: 'schedule', label: 'Tiến độ thi công' },
-            {
-              id: 'handover',
-              label: isSupervisor
-                ? 'Nghiệm thu & Bàn giao'
-                : 'Nghiệm thu & Chia thưởng',
-            },
-            {
-              id: 'warranty',
-              label: isSupervisor
-                ? warrantyEval.openIncidentsCount > 0
-                  ? `Bảo hành (${warrantyEval.openIncidentsCount})`
-                  : 'Bảo hành'
-                : warrantyEval.shouldShowExpiryAlert ||
-                  clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert
-                ? 'Bảo hành (!)'
-                : warrantyEval.openIncidentsCount > 0
-                ? `Bảo hành (${warrantyEval.openIncidentsCount})`
-                : 'Bảo hành',
-            },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              data-testid={`workspace-tab-${t.id}`}
-              onClick={() => setActiveTab(t.id as DetailTab)}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === t.id
-                  ? 'bg-slate-900 text-white'
-                  : !isSupervisor &&
-                    t.id === 'warranty' &&
-                    (warrantyEval.shouldShowExpiryAlert ||
-                      clientPaymentSummary.warrantyRow.shouldShowGuaranteeExpiryAlert)
-                  ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-                  : !isSupervisor && t.id === 'purchaseOrders' && pendingDnttCount > 0
-                  ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
-                  : !isSupervisor && t.id === 'purchaseOrders' && hasPoPostEdit
-                  ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          {(
+            [
+              { id: 'overview', label: 'Tổng quan & Đội ngũ' },
+              {
+                id: 'purchaseOrders',
+                label: isSupervisor
+                  ? 'Đặt hàng (PO) & Đề xuất'
+                  : 'Đặt hàng (PO) & Hợp đồng',
+              },
+              {
+                id: 'expenses',
+                label: isSupervisor
+                  ? 'Tạm ứng & Hoàn ứng'
+                  : 'Chi phí & Công nợ (KT-02)',
+              },
+              { id: 'materials', label: 'Vật tư & Trình duyệt Mẫu' },
+              { id: 'schedule', label: 'Tiến độ thi công' },
+              {
+                id: 'handover',
+                label: isSupervisor
+                  ? 'Nghiệm thu & Bàn giao'
+                  : 'Nghiệm thu & Chia thưởng',
+              },
+              { id: 'warranty', label: 'Bảo hành' },
+            ] as const
+          ).map((t) => {
+            const pendingCount = tabPendingCounts[t.id] ?? 0;
+            const isActive = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                data-testid={`workspace-tab-${t.id}`}
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <span>{t.label}</span>
+                {pendingCount > 0 && (
+                  <span
+                    data-testid={`workspace-tab-badge-${t.id}`}
+                    className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
+                  >
+                    {pendingCount > 99 ? '99+' : pendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -980,7 +988,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
                       <p className="text-slate-500">Đề xuất Tổ thợ / Vật tư ngoài của tôi</p>
                       <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                        {myProposalsCount} đề xuất
+                        {(project.fieldPoProposals ?? []).filter((p) => p.createdById === currentUser.id).length} đề xuất
                       </p>
                       <button
                         type="button"
@@ -1773,11 +1781,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
           onUpdateLinkedContract={onUpdateLinkedContract}
           onCompleteLinkedContract={onCompleteLinkedContract}
+          onAccountantApproveContractPrint={onAccountantApproveContractPrint}
+          onAccountantReturnContract={onAccountantReturnContract}
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
+          onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
+          onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onCreateFieldPoProposal={onCreateFieldPoProposal}
           onRejectFieldPoProposal={onRejectFieldPoProposal}
+          onCreateThreeFlowExpense={onCreateThreeFlowExpense}
           onJumpToExpensesTab={() => setActiveTab('expenses')}
         />
       )}

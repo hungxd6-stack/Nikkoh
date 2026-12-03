@@ -905,6 +905,14 @@ export interface PoPaymentInstallment {
 
 export type PaymentRequestStatus = 'DRAFT' | 'COMPLETED' | 'PAID';
 
+export type ContractReviewStatus =
+  | 'DRAFT'
+  | 'PENDING_ACCOUNTANT'
+  | 'APPROVED_FOR_PRINT'
+  | 'RETURNED_TO_PURCHASING';
+
+export type PoCategoryLabel = 'Nhà thầu phụ' | 'Nhà cung cấp' | 'Nhân công';
+
 export interface PaymentRequestEditLog {
   id: string;
   fieldKey: string;
@@ -951,6 +959,18 @@ export interface PaymentRequest {
   completedAt?: string;
   completedById?: string;
   completedByName?: string;
+  /** Thời điểm gửi Purchasing / chuyển sang Kế toán để theo dõi tiến độ 2 cột */
+  purchasingSentAt?: string;
+  accountantSentAt?: string;
+  /** Trạng thái Kế toán kiểm tra & xác nhận cho phép in PDF ĐNTT */
+  accountantApprovedForPrint?: boolean;
+  accountantApprovedAt?: string;
+  accountantApprovedByName?: string;
+  returnedReason?: string;
+  returnedByName?: string;
+  returnedAt?: string;
+  /** Các trường đồng bộ từ PO cần tô vàng #FEF08A cho Purchasing & Kế toán đối chiếu */
+  poSyncedFields?: string[];
   /** Các trường đã chỉnh sửa sau khi Hoàn thành để tô vàng cảnh báo */
   postCompletionEditedFields: string[];
   editHistory: PaymentRequestEditLog[];
@@ -1102,6 +1122,22 @@ export interface PurchaseOrder {
   contractCompletedAt?: string;
   contractCompletedByName?: string;
   contractPostCompletionEditedFields: string[];
+  /** Luồng kiểm tra & xác nhận cho phép in PDF bởi Kế toán */
+  contractReviewStatus?: ContractReviewStatus;
+  contractSubmittedToAccountantAt?: string;
+  contractSubmittedByName?: string;
+  contractApprovedForPrint?: boolean;
+  contractApprovedById?: string;
+  contractApprovedByName?: string;
+  contractApprovedAt?: string;
+  contractReturnedReason?: string;
+  contractReturnedByName?: string;
+  contractReturnedAt?: string;
+  /** Nhãn phân loại chuẩn hóa & mốc thời gian theo dõi 2 cột (tương thích dự án cũ) */
+  poCategory?: PoCategoryLabel;
+  purchasingSentAt?: string;
+  accountantSentAt?: string;
+  paymentStages?: PoPaymentInstallment[];
   hdtcData?: HdtcContractData;
   hdgktgData?: HdgktgContractData;
   editHistory: PoEditAuditLog[];

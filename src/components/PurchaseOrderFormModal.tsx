@@ -52,6 +52,7 @@ interface PurchaseOrderFormModalProps {
   editingPo?: PurchaseOrder | null;
   prefillContractor?: ProjectContractor | null;
   prefillFieldProposal?: FieldPoProposal | null;
+  restrictedPartnerTypes?: PoPartnerType[];
   onClose: () => void;
   onSave: (
     payload: UpsertPurchaseOrderPayload
@@ -78,6 +79,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   editingPo,
   prefillContractor,
   prefillFieldProposal,
+  restrictedPartnerTypes,
   onClose,
   onSave,
   onCompletePo,
@@ -94,8 +96,16 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     [project]
   );
 
-  const initialPartnerType: PoPartnerType =
-    editingPo?.partnerType ?? prefillFieldProposal?.targetType ?? 'SUBCONTRACTOR';
+  const allowedTypes: PoPartnerType[] =
+    restrictedPartnerTypes && restrictedPartnerTypes.length > 0
+      ? restrictedPartnerTypes
+      : ['SUBCONTRACTOR', 'SUPPLIER', 'LABOR'];
+
+  const rawInitialPartnerType: PoPartnerType =
+    editingPo?.partnerType ?? prefillFieldProposal?.targetType ?? allowedTypes[0];
+  const initialPartnerType: PoPartnerType = allowedTypes.includes(rawInitialPartnerType)
+    ? rawInitialPartnerType
+    : allowedTypes[0];
   const initialPartnerName =
     editingPo?.partnerName ??
     prefillFieldProposal?.partnerName ??
@@ -696,8 +706,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </div>
 
             {/* Partner Type Radio Pills */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              {(['SUBCONTRACTOR', 'SUPPLIER', 'LABOR'] as PoPartnerType[]).map((type) => {
+            <div
+              className={`grid grid-cols-1 ${
+                allowedTypes.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+              } gap-2.5`}
+            >
+              {allowedTypes.map((type) => {
                 const active = partnerType === type;
                 return (
                   <label

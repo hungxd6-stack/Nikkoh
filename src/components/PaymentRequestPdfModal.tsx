@@ -7,6 +7,7 @@ import {
   Lock,
   Pencil,
   Printer,
+  RotateCcw,
   Save,
   ShieldAlert,
   Split,
@@ -15,11 +16,13 @@ import {
 import { PaymentRequest, Project, UserAccount } from '../types/nikkoh';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
+  buildPaymentRequestPdfFilename,
   ConfirmPaymentRequestPaidPayload,
   stripRemainderSuffix,
   UpsertPaymentRequestPayload,
 } from '../utils/paymentRequests';
 import {
+  canAccountantApproveContractPrint,
   canAdjustPaymentRequestAmount,
   canConfirmPaymentRequestPaid,
 } from '../utils/permissions';
@@ -40,6 +43,13 @@ interface PaymentRequestPdfModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteRequest: (
     requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantApprovePrint?: (
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAccountantReturn?: (
+    requestId: string,
+    reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onConfirmPaid: (
     requestId: string,
@@ -77,12 +87,19 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   onClose,
   onSaveDetails,
   onCompleteRequest,
+  onAccountantApprovePrint,
+  onAccountantReturn,
   onConfirmPaid,
   onOpenRemainderRequest,
 }) => {
   const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
+  const canAccountantApprove = canAccountantApproveContractPrint(currentUser, project);
   const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
   const isPaid = paymentRequest.status === 'PAID';
+  const isApprovedForPrint = Boolean(paymentRequest.accountantApprovedForPrint) || isPaid;
+
+  const [showReturnBox, setShowReturnBox] = useState(false);
+  const [returnReason, setReturnReason] = useState('');
 
   const [editMode, setEditMode] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
@@ -166,15 +183,69 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     () => new Set(paymentRequest.postCompletionEditedFields ?? []),
     [paymentRequest.postCompletionEditedFields]
   );
+  const syncedSet = useMemo(
+    () => new Set(paymentRequest.poSyncedFields ?? []),
+    [paymentRequest.poSyncedFields]
+  );
 
   const fieldHighlight = (fieldKey: string, isYellowDraftTemplate = false): string => {
+    if (isPaid) return '';
     if (postEditedSet.has(fieldKey)) {
-      return 'bg-amber-200 px-1.5 py-0.5 rounded-xs border border-amber-400';
+      return 'nikkoh-review-highlight border border-amber-400 print:border-0';
     }
-    if (isDraft && isYellowDraftTemplate) {
-      return 'bg-yellow-200 px-1.5 py-0.5 rounded-xs';
+    if (!isApprovedForPrint && (isYellowDraftTemplate || isDraft || syncedSet.has(fieldKey))) {
+      return 'nikkoh-review-highlight';
     }
     return '';
+  };
+
+  const handlePrintCleanPdf = () => {
+    const prevTitle = document.title;
+    document.title = buildPaymentRequestPdfFilename({
+      ...paymentRequest,
+      partnerName,
+      requestDate,
+    });
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+    setTimeout(restore, 1500);
+  };
+
+  const handleAccountantApprovePrint = async () => {
+    if (!onAccountantApprovePrint) return;
+    setSaving(true);
+    setErrorMsg(null);
+    const res = await onAccountantApprovePrint(paymentRequest.id);
+    setSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể xác nhận duyệt in PDF ĐNTT.');
+      return;
+    }
+    setShowReturnBox(false);
+    setSuccessMsg('Kế toán đã xác nhận duyệt ĐNTT — đã mở khóa xuất PDF sạch.');
+  };
+
+  const handleAccountantReturn = async () => {
+    if (!onAccountantReturn) return;
+    if (!returnReason.trim()) {
+      setErrorMsg('Vui lòng nhập lý do trả lại để Purchasing chỉnh sửa.');
+      return;
+    }
+    setSaving(true);
+    setErrorMsg(null);
+    const res = await onAccountantReturn(paymentRequest.id, returnReason.trim());
+    setSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể trả lại ĐNTT.');
+      return;
+    }
+    setShowReturnBox(false);
+    setReturnReason('');
+    setSuccessMsg('Đã trả lại phiếu ĐNTT cho Purchasing chỉnh sửa.');
   };
 
   const displayedActualAmount = isPaid
@@ -390,14 +461,54 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               </>
             )}
 
+            {canAccountantApprove && !isPaid && !isApprovedForPrint && onAccountantApprovePrint && (
+              <>
+                <button
+                  type="button"
+                  data-testid="dntt-accountant-approve-print-btn"
+                  disabled={saving}
+                  onClick={() => void handleAccountantApprovePrint()}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Kế toán xác nhận duyệt (Cho phép in PDF)</span>
+                </button>
+                {onAccountantReturn && (
+                  <button
+                    type="button"
+                    data-testid="dntt-accountant-return-toggle-btn"
+                    disabled={saving}
+                    onClick={() => setShowReturnBox((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Trả lại Purchasing</span>
+                  </button>
+                )}
+              </>
+            )}
+
             <button
               type="button"
               data-testid="dntt-export-pdf-btn"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              disabled={!isApprovedForPrint && !canAccountantApprove}
+              onClick={handlePrintCleanPdf}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
+                isApprovedForPrint || canAccountantApprove
+                  ? 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                  : 'bg-slate-700 text-slate-300 cursor-not-allowed opacity-80'
+              }`}
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Xuất sang file PDF</span>
+              {isApprovedForPrint || canAccountantApprove ? (
+                <Printer className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isApprovedForPrint || canAccountantApprove
+                  ? 'Xuất file PDF'
+                  : 'Chờ KT duyệt in PDF'}
+              </span>
             </button>
 
             <button
@@ -418,6 +529,45 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             <div className="no-print rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {paymentRequest.returnedReason && (
+            <div className="no-print rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">
+                  Kế toán ({paymentRequest.returnedByName || 'Kế toán'}) yêu cầu chỉnh sửa:
+                </span>{' '}
+                {paymentRequest.returnedReason}
+              </div>
+            </div>
+          )}
+
+          {showReturnBox && canAccountantApprove && onAccountantReturn && (
+            <div className="no-print rounded-lg border border-rose-200 bg-rose-50 p-3 flex flex-wrap items-center gap-2 text-xs">
+              <input
+                type="text"
+                value={returnReason}
+                onChange={(e) => setReturnReason(e.target.value)}
+                placeholder="Nhập lý do trả lại ĐNTT cho Purchasing chỉnh sửa..."
+                className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border border-rose-300 bg-white text-slate-900"
+              />
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleAccountantReturn()}
+                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer"
+              >
+                Xác nhận trả lại
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowReturnBox(false)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+              >
+                Hủy
+              </button>
             </div>
           )}
 
@@ -772,17 +922,16 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
-          {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf) */}
+          {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf — Times New Roman 12pt / 1.45, xóa sạch nền vàng khi in) */}
           <div
             data-testid="dntt-pdf-sheet"
-            style={{ fontFamily: '"Times New Roman", Times, Georgia, serif' }}
-            className="bg-white border border-slate-300 shadow-sm p-8 sm:p-10 text-slate-950 text-[13px] leading-relaxed print:border-none print:shadow-none print:p-0"
+            className="nikkoh-contract-doc bg-white border border-slate-300 shadow-sm p-8 sm:p-10 text-slate-950 print:border-none print:shadow-none print:p-0"
           >
             {/* Optional subtle company logo header matching Nikkoh */}
             <div className="flex items-center justify-between border-b border-slate-300 pb-2.5 mb-5">
               <div className="flex items-center gap-2.5">
                 <NikkohLogo variant="dark" size="xs" customLogoUrl={companyLogoUrl} />
-                <div className="text-[10.5px] leading-tight font-sans">
+                <div className="text-[11px] leading-tight">
                   <p className="font-extrabold text-slate-900 uppercase">
                     CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
                   </p>
@@ -791,7 +940,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="text-right text-[10.5px] font-sans text-slate-600">
+              <div className="text-right text-[11px] text-slate-600">
                 <p className="font-mono-tabular font-semibold text-slate-800">
                   Mã phiếu: {paymentRequest.requestNumber}
                 </p>
@@ -822,13 +971,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
 
             {/* Contract / Partner Basis */}
-            <div className="space-y-1.5 mb-5 text-[13px]">
+            <div className="space-y-1.5 mb-5">
               <p>
-                <span
-                  className={`${
-                    isDraft ? 'bg-yellow-200 text-red-700 px-1 font-semibold' : ''
-                  } ${postEditedSet.has('contractNumber') || postEditedSet.has('contractDate') ? 'bg-amber-200 px-1 border border-amber-400' : ''}`}
-                >
+                <span className={fieldHighlight('contractNumber', true)}>
                   {basisType === 'CONTRACT'
                     ? 'Căn cứ vào Hợp đồng:'
                     : 'Căn cứ vào Đơn đặt hàng (PO):'}{' '}
@@ -837,16 +982,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </span>
               </p>
               <p>
-                <span
-                  className={`${
-                    isDraft ? 'bg-yellow-200 text-red-700 px-1 font-semibold' : ''
-                  } ${postEditedSet.has('partnerName') ? 'bg-amber-200 px-1 border border-amber-400' : ''}`}
-                >
+                <span className={fieldHighlight('partnerName', true)}>
                   Đề nghị công ty thanh toán cho:{' '}
                   <strong className="uppercase">{partnerName}</strong>
                 </span>
               </p>
-              <p className="text-[12px] text-slate-700">
+              <p className="text-slate-700">
                 (Số tiền thanh toán được xác định theo bảng kê chi tiết bên dưới)
               </p>
             </div>
@@ -933,13 +1074,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </td>
                   <td
                     data-testid="dntt-actual-payment-cell"
-                    className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular text-[14px] ${
-                      postEditedSet.has('actualPaymentAmount')
-                        ? 'bg-amber-200'
-                        : isDraft
-                        ? 'bg-yellow-200'
-                        : ''
-                    }`}
+                    className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular ${fieldHighlight(
+                      'actualPaymentAmount',
+                      true
+                    )}`}
                   >
                     {formatNumberPlain(displayedActualAmount)}
                   </td>

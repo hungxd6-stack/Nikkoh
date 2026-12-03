@@ -42,6 +42,7 @@ import {
   WarrantyIncident,
   WarrantyRecoveryState,
 } from '../types/nikkoh';
+import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
 import {
   createSeedNotifications,
   createSeedProjects,
@@ -364,7 +365,7 @@ function fromDuAnRow(
     ...cleanSampleHeader
   } = rawHeader;
 
-  return normalizeLegacyProject({
+  const normalized = normalizeLegacyProject({
     id: r.id,
     code: r.ma_du_an,
     name: r.ten_du_an,
@@ -441,6 +442,7 @@ function fromDuAnRow(
     expenses,
     contractVariations,
   });
+  return normalizeProjectPOAndContracts(normalized);
 }
 
 interface ChiPhiRow {
