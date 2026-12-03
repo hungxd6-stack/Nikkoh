@@ -22,6 +22,8 @@ import {
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
+  OtherExpenseAttachment,
+  OtherExpenseDnttData,
   PaymentRequest,
   Project,
   ProjectBonusShareItem,
@@ -104,6 +106,24 @@ import {
   buildExpenseNotificationId,
   buildExpenseSyncNotification,
 } from './utils/expenseSync';
+import {
+  CreateThreeFlowExpensePayload,
+  accountantCheckTh3Docs,
+  accountantFinalizeOtherExpense,
+  createThreeFlowExpenseItem,
+  directorReviewTh3Dntt,
+  getOtherExpenseCompletionRecipients,
+  leaderReviewOtherExpense,
+  resubmitTh3DocsByProposer,
+  saveOtherExpenseDnttDraft,
+} from './utils/otherExpenses';
+import {
+  softDeleteKt02Entry,
+  softDeleteOtherExpense,
+  transferKt02EntryToProject,
+  transferOtherExpenseToProject,
+} from './utils/expenseTransfer';
+import { calculateExpenseAfterTax } from './utils/calculations';
 import {
   applyWarehouseDispatch,
   approveWarehousePendingChange,
@@ -2139,6 +2159,198 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleSoftDeleteKt02Entry = async (
+    projectId: string,
+    entryId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = softDeleteKt02Entry(project, entryId, reason, currentUser, state.users);
+    if (!res.ok || !res.updatedProject) {
+      return { ok: false, error: res.error };
+    }
+
+    const reconciledProject = reconcileAndNotifyContractorMilestones(
+      project,
+      res.updatedProject
+    );
+    const dbRes = await updateDuAnDirect(reconciledProject);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? reconciledProject : p
+      ),
+    }));
+
+    if (res.notification) {
+      dispatchAppNotification(res.notification);
+    }
+    return { ok: true };
+  };
+
+  const handleTransferKt02Entry = async (
+    sourceProjectId: string,
+    targetProjectId: string,
+    entryId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const sourceProject = state.projects.find((p) => p.id === sourceProjectId);
+    const targetProject = state.projects.find((p) => p.id === targetProjectId);
+    if (!sourceProject || !targetProject) {
+      return { ok: false, error: 'Không tìm thấy dự án gốc hoặc dự án đích.' };
+    }
+
+    const res = transferKt02EntryToProject(
+      sourceProject,
+      targetProject,
+      entryId,
+      reason,
+      currentUser,
+      state.users
+    );
+    if (!res.ok || !res.updatedSourceProject || !res.updatedTargetProject) {
+      return { ok: false, error: res.error };
+    }
+
+    const reconciledSource = reconcileAndNotifyContractorMilestones(
+      sourceProject,
+      res.updatedSourceProject
+    );
+    const reconciledTarget = reconcileAndNotifyContractorMilestones(
+      targetProject,
+      res.updatedTargetProject
+    );
+
+    const dbSourceRes = await updateDuAnDirect(reconciledSource);
+    if (!dbSourceRes.ok) return { ok: false, error: dbSourceRes.error };
+
+    const dbTargetRes = await updateDuAnDirect(reconciledTarget);
+    if (!dbTargetRes.ok) return { ok: false, error: dbTargetRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => {
+        if (p.id === sourceProjectId) return reconciledSource;
+        if (p.id === targetProjectId) return reconciledTarget;
+        return p;
+      }),
+    }));
+
+    if (res.notification) {
+      dispatchAppNotification(res.notification);
+    }
+    if (res.targetBudgetAlertNotification) {
+      dispatchAppNotification(res.targetBudgetAlertNotification);
+    }
+    return { ok: true };
+  };
+
+  const handleSoftDeleteOtherExpense = async (
+    projectId: string,
+    expenseId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = softDeleteOtherExpense(project, expenseId, reason, currentUser, state.users);
+    if (!res.ok || !res.updatedProject || !res.deletedExpense) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbExpRes = await upsertChiPhiExpenseDirect(projectId, res.deletedExpense);
+    if (!dbExpRes.ok) return { ok: false, error: dbExpRes.error };
+
+    const dbProjRes = await updateDuAnDirect(res.updatedProject);
+    if (!dbProjRes.ok) return { ok: false, error: dbProjRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId ? res.updatedProject! : p
+      ),
+    }));
+
+    if (res.notification) {
+      dispatchAppNotification(res.notification);
+    }
+    return { ok: true };
+  };
+
+  const handleTransferOtherExpense = async (
+    sourceProjectId: string,
+    targetProjectId: string,
+    expenseId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const sourceProject = state.projects.find((p) => p.id === sourceProjectId);
+    const targetProject = state.projects.find((p) => p.id === targetProjectId);
+    if (!sourceProject || !targetProject) {
+      return { ok: false, error: 'Không tìm thấy dự án gốc hoặc dự án đích.' };
+    }
+
+    const res = transferOtherExpenseToProject(
+      sourceProject,
+      targetProject,
+      expenseId,
+      reason,
+      currentUser,
+      state.users
+    );
+    if (
+      !res.ok ||
+      !res.updatedSourceProject ||
+      !res.updatedTargetProject ||
+      !res.sourceExpense ||
+      !res.targetExpense
+    ) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbSrcExpRes = await upsertChiPhiExpenseDirect(
+      sourceProjectId,
+      res.sourceExpense
+    );
+    if (!dbSrcExpRes.ok) return { ok: false, error: dbSrcExpRes.error };
+
+    const dbDstExpRes = await upsertChiPhiExpenseDirect(
+      targetProjectId,
+      res.targetExpense
+    );
+    if (!dbDstExpRes.ok) return { ok: false, error: dbDstExpRes.error };
+
+    const dbSrcProjRes = await updateDuAnDirect(res.updatedSourceProject);
+    if (!dbSrcProjRes.ok) return { ok: false, error: dbSrcProjRes.error };
+
+    const dbDstProjRes = await updateDuAnDirect(res.updatedTargetProject);
+    if (!dbDstProjRes.ok) return { ok: false, error: dbDstProjRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => {
+        if (p.id === sourceProjectId) return res.updatedSourceProject!;
+        if (p.id === targetProjectId) return res.updatedTargetProject!;
+        return p;
+      }),
+    }));
+
+    if (res.notification) {
+      dispatchAppNotification(res.notification);
+    }
+    if (res.targetBudgetAlertNotification) {
+      dispatchAppNotification(res.targetBudgetAlertNotification);
+    }
+    return { ok: true };
+  };
+
   // Purchase Order & Linked Contract Handlers (PO / HĐTC / HĐGKTG)
   const handleUpsertPurchaseOrder = async (
     projectId: string,
@@ -3342,10 +3554,432 @@ export default function App() {
     return { ok: true };
   };
 
+  const persistThreeFlowExpenseChange = async (
+    project: Project,
+    updatedExpense: ExpenseItem,
+    savedDntt?: OtherExpenseDnttData
+  ): Promise<{ ok: boolean; error?: string; updatedProject?: Project }> => {
+    const dbExpRes = await upsertChiPhiExpenseDirect(project.id, updatedExpense);
+    if (!dbExpRes.ok) {
+      return dbExpRes;
+    }
+
+    const exists = project.expenses.some((e) => e.id === updatedExpense.id);
+    const nextExpenses = exists
+      ? project.expenses.map((e) => (e.id === updatedExpense.id ? updatedExpense : e))
+      : [...project.expenses, updatedExpense];
+
+    const effectiveDntt = savedDntt ?? updatedExpense.dntt;
+    const nextOtherDntts = {
+      ...(project.otherExpenseDntts ?? {}),
+      ...(effectiveDntt ? { [updatedExpense.id]: effectiveDntt } : {}),
+    };
+
+    const updatedProj: Project = {
+      ...project,
+      expenses: nextExpenses,
+      otherExpenseDntts: nextOtherDntts,
+    };
+
+    const dbProjRes = await updateDuAnDirect(updatedProj);
+    if (!dbProjRes.ok) {
+      return dbProjRes;
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === project.id ? updatedProj : p)),
+    }));
+    return { ok: true, updatedProject: updatedProj };
+  };
+
+  const handleCreateThreeFlowExpense = async (
+    projectId: string,
+    payload: CreateThreeFlowExpensePayload
+  ): Promise<{ ok: boolean; error?: string; expense?: ExpenseItem }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = createThreeFlowExpenseItem(project, currentUser, payload);
+    if (!res.ok || !res.expense) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    const exp = res.expense;
+    const amountAfterTax = calculateExpenseAfterTax(exp);
+    const activeSuperAdminIds = state.users
+      .filter((u) => u.status === 'ACTIVE' && u.role === 'SUPER_ADMIN')
+      .map((u) => u.id);
+
+    if (exp.workflowStatus === 'PENDING_LEADER_APPROVAL') {
+      const leaderIds = Array.from(
+        new Set([
+          ...activeSuperAdminIds,
+          ...(project.directorId ? [project.directorId] : []),
+        ])
+      );
+      dispatchAppNotification({
+        id: `n-3f-new-${exp.id}`,
+        title:
+          exp.flowType === 'COMPANY_PREPAID'
+            ? `Xác nhận khoản Công ty đã chi trước (TH2) — ${project.code}`
+            : `Đề xuất xin chi mới (TH1) chờ duyệt — ${project.code}`,
+        message: `${currentUser.name} gửi đề xuất "${exp.description}" (${formatVND(amountAfterTax)})${
+          exp.flowType === 'COMPANY_PREPAID'
+            ? ` · Công ty đã chi ngày ${exp.companyPrepaidDate || exp.date}.`
+            : '.'
+        }`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+        targetUserIds: leaderIds.length > 0 ? leaderIds : undefined,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else if (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE') {
+      dispatchAppNotification({
+        id: `n-3f-acct-disb-${exp.id}`,
+        title: `Đã duyệt xin chi (TH1) — Chờ Kế toán lập ĐNTT & Giải ngân (${project.code})`,
+        message: `${currentUser.name} đã duyệt khoản chi "${exp.description}" (${formatVND(amountAfterTax)}). Đề nghị Kế toán lập Phiếu ĐNTT và giải ngân.`,
+        type: 'warning',
+        targetRoles: ['ACCOUNTANT'],
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else if (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD') {
+      dispatchAppNotification({
+        id: `n-3f-acct-rec-${exp.id}`,
+        title: `CHỈ GHI NHẬN HẠCH TOÁN — KHÔNG CHI TIỀN LẠI (${project.code})`,
+        message: `${currentUser.name} đã xác nhận khoản Công ty đã chi trước "${exp.description}" (${formatVND(amountAfterTax)} · Ngày chi ${exp.companyPrepaidDate || exp.date}). Kế toán lập ĐNTT đối chiếu sổ quỹ & ghi nhận dự án.`,
+        type: 'warning',
+        targetRoles: ['ACCOUNTANT'],
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else if (exp.workflowStatus === 'PENDING_ACCOUNTANT_DOC_CHECK') {
+      dispatchAppNotification({
+        id: `n-3f-doc-chk-${exp.id}`,
+        title: `Đề nghị hoàn ứng (TH3) chờ Kế toán kiểm tra chứng từ — ${project.code}`,
+        message: `${currentUser.name} đề nghị hoàn ứng khoản "${exp.description}" (${formatVND(amountAfterTax)}) kèm ${exp.receiptAttachments?.length ?? 1} chứng từ. Kế toán vui lòng kiểm tra & lập ĐNTT.`,
+        type: 'info',
+        targetRoles: ['ACCOUNTANT'],
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+
+    return { ok: true, expense: exp };
+  };
+
+  const handleLeaderReviewOtherExpense = async (
+    projectId: string,
+    expenseId: string,
+    decision: 'APPROVE' | 'REJECT',
+    rejectionReason = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = leaderReviewOtherExpense(
+      project,
+      currentUser,
+      expense,
+      decision,
+      rejectionReason
+    );
+    if (!res.ok || !res.expense) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    const updatedExp = res.expense;
+    const amountAfterTax = calculateExpenseAfterTax(updatedExp);
+
+    if (decision === 'APPROVE') {
+      if (updatedExp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE') {
+        dispatchAppNotification({
+          id: `n-3f-approved-disb-${expenseId}-${Date.now()}`,
+          title: `Đã duyệt xin chi (TH1) — Chờ Kế toán lập ĐNTT & Giải ngân (${project.code})`,
+          message: `${currentUser.name} đã phê duyệt "${updatedExp.description}" (${formatVND(amountAfterTax)}). Chuyển Kế toán lập Phiếu ĐNTT, chuyển khoản và xác nhận giải ngân.`,
+          type: 'warning',
+          targetRoles: ['ACCOUNTANT'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+      } else if (updatedExp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD') {
+        dispatchAppNotification({
+          id: `n-3f-approved-rec-${expenseId}-${Date.now()}`,
+          title: `CHỈ GHI NHẬN HẠCH TOÁN — KHÔNG CHI TIỀN LẠI (${project.code})`,
+          message: `${currentUser.name} đã xác nhận khoản Công ty chi trước "${updatedExp.description}" (${formatVND(amountAfterTax)} · Ngày chi ${updatedExp.companyPrepaidDate || updatedExp.date}). Chuyển Kế toán lập ĐNTT hạch toán.`,
+          type: 'warning',
+          targetRoles: ['ACCOUNTANT'],
+          projectId,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+      }
+    } else {
+      dispatchAppNotification({
+        id: `n-3f-rejected-${expenseId}-${Date.now()}`,
+        title: `Khoản chi bị từ chối — ${project.code}`,
+        message: `${currentUser.name} đã từ chối khoản chi "${updatedExp.description}". Lý do: ${updatedExp.rejectionReason || 'Không đạt yêu cầu'}.`,
+        type: 'danger',
+        targetRoles: ['PM', 'SITE_SUPERVISOR', 'PROJECT_DIRECTOR', 'ACCOUNTANT'],
+        targetUserIds: updatedExp.enteredById ? [updatedExp.enteredById] : undefined,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+
+    return { ok: true };
+  };
+
+  const handleAccountantCheckTh3Docs = async (
+    projectId: string,
+    expenseId: string,
+    decision: 'NEED_MORE_DOCS' | 'SUBMIT_DNTT_TO_DIRECTOR',
+    payload: {
+      reason?: string;
+      dntt?: OtherExpenseDnttData;
+      uncAttachments?: OtherExpenseAttachment[];
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = accountantCheckTh3Docs(
+      project,
+      currentUser,
+      expense,
+      decision,
+      payload,
+      state.users
+    );
+    if (!res.ok || !res.expense) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense, res.dntt);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    if (decision === 'NEED_MORE_DOCS') {
+      dispatchAppNotification({
+        id: `n-3f-need-docs-${expenseId}-${Date.now()}`,
+        title: `Yêu cầu bổ sung chứng từ hoàn ứng — ${project.code}`,
+        message: `Kế toán ${currentUser.name} trả lại đề xuất "${res.expense.description}" để bổ sung chứng từ: ${res.expense.docReturnReason || ''}.`,
+        type: 'danger',
+        targetRoles: ['PM', 'SITE_SUPERVISOR', 'PROJECT_DIRECTOR'],
+        targetUserIds: res.expense.enteredById ? [res.expense.enteredById] : undefined,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else if (res.dntt) {
+      dispatchAppNotification({
+        id: `n-3f-dir-dntt-${expenseId}-${Date.now()}`,
+        title: `Chờ Giám đốc duyệt ĐNTT hoàn ứng (${res.dntt.requestNumber}) — ${project.code}`,
+        message: `Kế toán ${currentUser.name} đã kiểm tra chứng từ đạt & lập Phiếu ĐNTT hoàn ứng ${formatVND(res.dntt.totalAmount)} cho ${res.dntt.recipientName} (${res.expense.description}). Kính trình Giám đốc phê duyệt.`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN'],
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+
+    return { ok: true };
+  };
+
+  const handleResubmitTh3Docs = async (
+    projectId: string,
+    expenseId: string,
+    payload: { attachments: OtherExpenseAttachment[]; note?: string }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = resubmitTh3DocsByProposer(project, currentUser, expense, payload);
+    if (!res.ok || !res.expense) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    dispatchAppNotification({
+      id: `n-3f-resub-${expenseId}-${Date.now()}`,
+      title: `Đã bổ sung chứng từ hoàn ứng (TH3) — ${project.code}`,
+      message: `${currentUser.name} đã tải bổ sung chứng từ cho "${res.expense.description}" và gửi lại Kế toán kiểm tra.`,
+      type: 'info',
+      targetRoles: ['ACCOUNTANT'],
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
+  const handleDirectorReviewTh3Dntt = async (
+    projectId: string,
+    expenseId: string,
+    decision: 'APPROVE' | 'REJECT',
+    rejectionReason = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = directorReviewTh3Dntt(currentUser, expense, decision, rejectionReason);
+    if (!res.ok || !res.expense) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense, res.dntt);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    if (decision === 'APPROVE') {
+      dispatchAppNotification({
+        id: `n-3f-dir-app-${expenseId}-${Date.now()}`,
+        title: `Giám đốc đã duyệt ĐNTT hoàn ứng — ${project.code}`,
+        message: `${currentUser.name} đã phê duyệt chi hoàn ứng cho "${res.expense.description}" (${formatVND(res.dntt?.totalAmount ?? calculateExpenseAfterTax(res.expense))}). Chuyển Kế toán chuyển khoản trả ${res.expense.recipientName || res.expense.enteredBy}.`,
+        type: 'success',
+        targetRoles: ['ACCOUNTANT'],
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else {
+      dispatchAppNotification({
+        id: `n-3f-dir-rej-${expenseId}-${Date.now()}`,
+        title: `Từ chối ĐNTT hoàn ứng — ${project.code}`,
+        message: `${currentUser.name} đã từ chối ĐNTT hoàn ứng "${res.expense.description}". Lý do: ${res.expense.rejectionReason || ''}.`,
+        type: 'danger',
+        targetRoles: ['ACCOUNTANT', 'PM', 'SITE_SUPERVISOR'],
+        targetUserIds: res.expense.enteredById ? [res.expense.enteredById] : undefined,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+
+    return { ok: true };
+  };
+
+  const handleSaveOtherExpenseDntt = async (
+    projectId: string,
+    expenseId: string,
+    dnttInput: OtherExpenseDnttData,
+    uncAttachments: OtherExpenseAttachment[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = saveOtherExpenseDnttDraft(
+      project,
+      currentUser,
+      expense,
+      dnttInput,
+      uncAttachments
+    );
+    if (!res.ok || !res.expense || !res.dntt) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense, res.dntt);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    return { ok: true };
+  };
+
+  const handleFinalizeOtherExpense = async (
+    projectId: string,
+    expenseId: string,
+    payload: {
+      dntt?: OtherExpenseDnttData;
+      uncAttachments?: OtherExpenseAttachment[];
+      voucherNo?: string;
+      completedDate?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = accountantFinalizeOtherExpense(
+      project,
+      currentUser,
+      expense,
+      payload,
+      state.users
+    );
+    if (!res.ok || !res.expense || !res.dntt) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense, res.dntt);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    const recipients = getOtherExpenseCompletionRecipients(
+      project,
+      res.expense,
+      state.users
+    );
+    dispatchAppNotification({
+      id: `n-3f-done-${expenseId}-${Date.now()}`,
+      title: `Hoàn tất xử lý & Ghi nhận chi phí — ${project.code}`,
+      message:
+        res.completionNotificationMessage ??
+        `Khoản chi ${res.expense.description} (${formatVND(res.dntt.totalAmount)} - ${res.dntt.requestNumber}) tại dự án ${project.name} đã được Kế toán ${currentUser.name} hoàn tất xử lý và ghi nhận chính thức vào chi phí dự án.`,
+      type: 'success',
+      targetRoles: recipients.targetRoles,
+      targetUserIds:
+        recipients.targetUserIds.length > 0 ? recipients.targetUserIds : undefined,
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
   const handleApproveExpense = async (
     projectId: string,
     expenseId: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    const project = state.projects.find((p) => p.id === projectId);
+    const expense = project?.expenses.find((e) => e.id === expenseId);
+    if (project && expense && expense.workflowStatus) {
+      return handleLeaderReviewOtherExpense(projectId, expenseId, 'APPROVE');
+    }
+
     const res = await updateChiPhiStatusDirect(expenseId, 'Đã duyệt');
     if (!res.ok) {
       return res;
@@ -3372,6 +4006,17 @@ export default function App() {
     projectId: string,
     expenseId: string
   ): Promise<{ ok: boolean; error?: string }> => {
+    const project = state.projects.find((p) => p.id === projectId);
+    const expense = project?.expenses.find((e) => e.id === expenseId);
+    if (project && expense && expense.workflowStatus) {
+      return handleLeaderReviewOtherExpense(
+        projectId,
+        expenseId,
+        'REJECT',
+        'Không phê duyệt đề xuất chi'
+      );
+    }
+
     const res = await updateChiPhiStatusDirect(expenseId, 'Từ chối');
     if (!res.ok) {
       return res;
@@ -4509,6 +5154,7 @@ export default function App() {
           {selectedProject ? (
             <ProjectDetailWorkspace
               project={selectedProject}
+              allProjects={state.projects}
               currentUser={currentUser}
               users={state.users}
               companyLogoUrl={state.companyLogoUrl}
@@ -4533,6 +5179,10 @@ export default function App() {
               onKt02SubmitForApproval={handleKt02SubmitForApproval}
               onKt02SettleEntry={handleKt02SettleEntry}
               onKt02LeaderApprove={handleKt02LeaderApprove}
+              onSoftDeleteKt02Entry={handleSoftDeleteKt02Entry}
+              onTransferKt02Entry={handleTransferKt02Entry}
+              onSoftDeleteOtherExpense={handleSoftDeleteOtherExpense}
+              onTransferOtherExpense={handleTransferOtherExpense}
               onAddExpense={handleAddExpense}
               onApproveExpense={handleApproveExpense}
               onRejectExpense={handleRejectExpense}
@@ -4601,6 +5251,13 @@ export default function App() {
               onDisburseSiteAdvance={handleDisburseSiteAdvance}
               onSubmitSiteAdvanceSettlement={handleSubmitSiteAdvanceSettlement}
               onReconcileSiteAdvance={handleReconcileSiteAdvance}
+              onCreateThreeFlowExpense={handleCreateThreeFlowExpense}
+              onLeaderReviewOtherExpense={handleLeaderReviewOtherExpense}
+              onAccountantCheckTh3Docs={handleAccountantCheckTh3Docs}
+              onResubmitTh3Docs={handleResubmitTh3Docs}
+              onDirectorReviewTh3Dntt={handleDirectorReviewTh3Dntt}
+              onSaveOtherExpenseDntt={handleSaveOtherExpenseDntt}
+              onFinalizeOtherExpense={handleFinalizeOtherExpense}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
