@@ -72,6 +72,7 @@ import {
   doesQuestSlotAcceptUser,
   getProjectTabStatus,
   isQuestSlot24hExpired,
+  isRestrictedExpensesTabViewer,
   isSiteSupervisor,
 } from '../utils/permissions';
 import { isUserOnProjectTeam } from '../utils/questBoard';
@@ -859,7 +860,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               },
               {
                 id: 'expenses',
-                label: isSupervisor
+                label: isRestrictedExpensesTabViewer(currentUser, project)
                   ? 'Tạm ứng & Hoàn ứng'
                   : 'Chi phí & Công nợ (KT-02)',
               },
@@ -1844,6 +1845,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onFinalizeOtherExpense={onFinalizeOtherExpense}
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
+          onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
+          onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onJumpToPurchaseOrdersTab={(target) => {

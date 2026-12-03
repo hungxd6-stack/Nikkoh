@@ -131,6 +131,8 @@ import {
   restockWarehouseItems,
 } from './utils/warehouse';
 import {
+  canAccountantApproveContractPrint,
+  canCreateSupervisorLimitedPo,
   canDeleteProject,
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
@@ -143,6 +145,8 @@ import {
 import {
   ConfirmPaymentRequestPaidPayload,
   UpsertPaymentRequestPayload,
+  accountantApprovePaymentRequestForPrint,
+  accountantReturnPaymentRequestToPurchasing,
   completePaymentRequest,
   confirmPaymentRequestPaid,
   syncPaymentRequestsWithPurchaseOrders,
@@ -154,6 +158,8 @@ import {
 } from './utils/questBoard';
 import {
   UpsertPurchaseOrderPayload,
+  accountantApproveContractForPrint,
+  accountantReturnContractToPurchasing,
   completeLinkedContract,
   completePurchaseOrder,
   computePoFinancials,
@@ -2412,10 +2418,19 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePurchaseOrders(currentUser, project)) {
+    const canFullPo = canManagePurchaseOrders(currentUser, project);
+    const canSupLimitedPo = canCreateSupervisorLimitedPo(currentUser, project);
+    if (!canFullPo && !canSupLimitedPo) {
       return {
         ok: false,
         error: 'Bạn không có quyền lập hoặc chỉnh sửa Đơn đặt hàng (PO) trong dự án này.',
+      };
+    }
+    if (!canFullPo && canSupLimitedPo && payload.partnerType === 'SUBCONTRACTOR') {
+      return {
+        ok: false,
+        error:
+          'Giám sát chỉ được tạo PO cho Tổ thợ (Nhân công) hoặc Vật tư ngoài (Nhà cung cấp), không được lập PO Nhà thầu phụ.',
       };
     }
 
@@ -2512,7 +2527,7 @@ export default function App() {
             : ' · Đã đồng bộ sang KT-02.'
         }`,
         type: 'info',
-        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PURCHASING'],
         targetUserIds: [project.createdById, linkedProposalCreatorId ?? ''].filter(Boolean),
         projectId,
         createdAt: new Date().toISOString(),
@@ -2923,6 +2938,122 @@ export default function App() {
       ok: true,
       remainderPaymentRequest: res.remainderPaymentRequest,
     };
+  };
+
+  const handleAccountantApprovePaymentRequestPrint = async (
+    projectId: string,
+    requestId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canAccountantApproveContractPrint(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Giám đốc công ty mới có quyền duyệt cho phép in PDF ĐNTT.',
+      };
+    }
+
+    const res = accountantApprovePaymentRequestForPrint(
+      project.paymentRequests ?? [],
+      currentUser,
+      requestId
+    );
+    if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      paymentRequests: res.paymentRequests,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const pr = res.paymentRequest;
+    dispatchAppNotification({
+      id: `n-dntt-print-ok-${requestId}-${Date.now()}`,
+      title: `Kế toán đã duyệt in PDF ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message: `${currentUser.name} đã kiểm tra & xác nhận ĐNTT "${pr.partnerName}" (${pr.installmentLabel}). Đã mở khóa xuất file PDF sạch.`,
+      type: 'success',
+      targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleAccountantReturnPaymentRequest = async (
+    projectId: string,
+    requestId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canAccountantApproveContractPrint(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Giám đốc công ty mới có quyền trả lại ĐNTT cho Purchasing.',
+      };
+    }
+
+    const res = accountantReturnPaymentRequestToPurchasing(
+      project.paymentRequests ?? [],
+      currentUser,
+      requestId,
+      reason
+    );
+    if (!res.ok || !res.paymentRequests || !res.paymentRequest) {
+      return { ok: false, error: res.error };
+    }
+
+    const linkedPo = (project.purchaseOrders ?? []).find(
+      (p) => p.id === res.paymentRequest!.poId
+    );
+    const nextKt02Entries = linkedPo
+      ? syncPurchaseOrderToKt02(
+          linkedPo,
+          project.kt02Entries ?? [],
+          currentUser,
+          undefined,
+          res.paymentRequests
+        ).entries
+      : project.kt02Entries ?? [];
+
+    const updatedProj: Project = {
+      ...project,
+      paymentRequests: res.paymentRequests,
+      kt02Entries: nextKt02Entries,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const pr = res.paymentRequest;
+    dispatchAppNotification({
+      id: `n-dntt-return-${requestId}-${Date.now()}`,
+      title: `Kế toán trả lại ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message: `${currentUser.name} đã trả lại ĐNTT "${pr.partnerName}" (${pr.installmentLabel}) cho Purchasing chỉnh sửa. Lý do: ${reason.trim()}.`,
+      type: 'warning',
+      targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
   };
 
   // Flow 1 & Flow 2 Site Supervisor Handlers (Field PO Proposals & Site Advance Settlement)
@@ -3426,11 +3557,111 @@ export default function App() {
 
     dispatchAppNotification({
       id: `n-ctr-done-${poId}-${Date.now()}`,
-      title: `Hoàn thành Hợp đồng ${res.purchaseOrder.contractNumber || res.purchaseOrder.poNumber} — ${project.code}`,
-      message: `${currentUser.name} đã xác nhận hoàn thiện hợp đồng với "${res.purchaseOrder.partnerName}" và sẵn sàng in PDF / ký kết.`,
-      type: 'success',
-      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
+      title: `Chờ Kế toán duyệt in Hợp đồng ${res.purchaseOrder.contractNumber || res.purchaseOrder.poNumber} — ${project.code}`,
+      message: `${currentUser.name} đã gửi hợp đồng với "${res.purchaseOrder.partnerName}" sang Kế toán rà soát & xác nhận cho phép in PDF.`,
+      type: 'warning',
+      targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
       targetUserIds: [project.createdById].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleAccountantApproveContractPrint = async (
+    projectId: string,
+    poId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canAccountantApproveContractPrint(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Giám đốc công ty mới có quyền duyệt cho phép in PDF Hợp đồng.',
+      };
+    }
+
+    const res = accountantApproveContractForPrint(
+      project.purchaseOrders ?? [],
+      currentUser,
+      poId
+    );
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-ctr-print-ok-${poId}-${Date.now()}`,
+      title: `Kế toán đã duyệt in PDF Hợp đồng ${res.purchaseOrder.contractNumber || res.purchaseOrder.poNumber} — ${project.code}`,
+      message: `${currentUser.name} đã xác nhận duyệt hợp đồng "${res.purchaseOrder.partnerName}". Đã tắt nền vàng và mở khóa xuất file PDF sạch.`,
+      type: 'success',
+      targetRoles: ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+      targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleAccountantReturnContract = async (
+    projectId: string,
+    poId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canAccountantApproveContractPrint(currentUser, project)) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Giám đốc công ty mới có quyền trả lại Hợp đồng cho Purchasing.',
+      };
+    }
+
+    const res = accountantReturnContractToPurchasing(
+      project.purchaseOrders ?? [],
+      currentUser,
+      poId,
+      reason
+    );
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-ctr-return-${poId}-${Date.now()}`,
+      title: `Kế toán trả lại Hợp đồng ${res.purchaseOrder.contractNumber || res.purchaseOrder.poNumber} — ${project.code}`,
+      message: `${currentUser.name} đã trả lại hợp đồng "${res.purchaseOrder.partnerName}" cho Purchasing chỉnh sửa. Lý do: ${reason.trim()}.`,
+      type: 'warning',
+      targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
       projectId,
       createdAt: new Date().toISOString(),
       read: false,
@@ -5376,6 +5607,8 @@ export default function App() {
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
               onCompleteLinkedContract={handleCompleteLinkedContract}
+              onAccountantApproveContractPrint={handleAccountantApproveContractPrint}
+              onAccountantReturnContract={handleAccountantReturnContract}
               initialFocusPoId={workspaceFocusPoId}
               initialFocusPaymentRequestId={workspaceFocusPaymentRequestId}
               onClearPoDeepLink={() => {
@@ -5384,6 +5617,8 @@ export default function App() {
               }}
               onUpsertPaymentRequest={handleUpsertPaymentRequest}
               onCompletePaymentRequest={handleCompletePaymentRequest}
+              onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}
+              onAccountantReturnPaymentRequest={handleAccountantReturnPaymentRequest}
               onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
               onCreateFieldPoProposal={handleCreateFieldPoProposal}
               onRejectFieldPoProposal={handleRejectFieldPoProposal}

@@ -42,6 +42,45 @@
   scroll-margin-top: 108px;
 }
 
+/* Chuẩn phông chữ Hợp đồng & Phụ lục Nikkoh: Times New Roman 12pt (16px), line-height 1.45, hiển thị sắc nét dấu tiếng Việt */
+.nikkoh-contract-doc {
+  font-family: 'Times New Roman', Times, serif !important;
+  font-size: 12pt !important;
+  line-height: 1.45 !important;
+  color: #0f172a;
+}
+
+.nikkoh-contract-doc *,
+.nikkoh-contract-doc table,
+.nikkoh-contract-doc th,
+.nikkoh-contract-doc td,
+.nikkoh-contract-doc p,
+.nikkoh-contract-doc li,
+.nikkoh-contract-doc span,
+.nikkoh-contract-doc div {
+  font-family: 'Times New Roman', Times, serif !important;
+  line-height: 1.45 !important;
+}
+
+.nikkoh-contract-doc .font-mono-tabular {
+  font-family: 'Times New Roman', Times, serif !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.nikkoh-contract-doc p,
+.nikkoh-contract-doc li,
+.nikkoh-contract-doc td,
+.nikkoh-contract-doc th {
+  font-size: 12pt !important;
+}
+
+/* Tô nền vàng #FEF08A để Purchasing & Kế toán đối chiếu — tự động xóa sạch 100% khi xuất PDF */
+.nikkoh-review-highlight {
+  background-color: #FEF08A !important;
+  border-radius: 2px;
+  padding: 0 3px;
+}
+
 @media print {
   @page {
     size: A4 landscape;
@@ -64,6 +103,15 @@
 
   .no-print {
     display: none !important;
+  }
+
+  .nikkoh-review-highlight {
+    background-color: transparent !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    color: inherit !important;
   }
 
   .print-only-sheet {

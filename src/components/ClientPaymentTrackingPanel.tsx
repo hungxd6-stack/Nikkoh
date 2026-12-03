@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   History,
   RotateCcw,
   Save,
@@ -51,6 +53,8 @@ interface ClientPaymentTrackingPanelProps {
     projectId: string,
     payload: ConfirmWarrantyRecoveryPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
 }
 
 export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProps> = ({
@@ -60,6 +64,8 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   onConfirmClientPaymentStage,
   onRevokeClientPaymentStage,
   onConfirmWarrantyRecovery,
+  collapsible = true,
+  defaultCollapsed = false,
 }) => {
   const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
   const canConfirm = canConfirmClientPayment(currentUser);
@@ -67,6 +73,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   const canEditTerms = canEditClientPaymentTerms(currentUser, project);
   const isAccountant = currentUser.role === 'ACCOUNTANT';
 
+  const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showRevocationHistory, setShowRevocationHistory] = useState(false);
 
@@ -244,6 +251,16 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   const getStageActionButtonLabel = (stage: ClientPaymentStageKey) =>
     stage === 'ADVANCE_1' ? 'Đã nhận tạm ứng' : 'Đã nhận thanh toán';
 
+  const receivedPercent =
+    schedule.effectiveContractValue > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (schedule.totalReceivedFromClient / schedule.effectiveContractValue) * 100
+          )
+        )
+      : 0;
+
   return (
     <section
       id="alert-target-client-payments"
@@ -251,52 +268,78 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
       className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-base font-bold text-slate-900">
-            Thanh toán, Tạm ứng từ Chủ đầu tư (CĐT)
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Đối chiếu trực tiếp Dòng tiền Thực thu CĐT với Dòng tiền Thực chi (KT-02) ·{' '}
-            {schedule.isBankGuarantee ? (
-              <strong className="text-slate-800">
-                Có Bảo lãnh bảo hành ngân hàng ({schedule.warrantyRetentionPercent}% gộp vào Quyết toán)
-              </strong>
-            ) : (
-              <strong className="text-slate-800">
-                Giữ lại {schedule.warrantyRow.percent}% tiền bảo hành ({schedule.warrantyDurationMonths} tháng)
-              </strong>
-            )}
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              Dòng tiền Thanh toán &amp; Tạm ứng từ Chủ đầu tư (CĐT)
+            </h3>
+            <span className="text-xs font-mono-tabular font-semibold text-emerald-700">
+              Đã thu {formatVND(schedule.totalReceivedFromClient)} ({receivedPercent}%)
+            </span>
+            <span className="text-xs text-slate-400">·</span>
+            <span className="text-xs font-mono-tabular text-slate-600">
+              Còn lại {formatVND(schedule.totalRemainingFromClient)}
+            </span>
+            <span className="text-xs text-slate-400">·</span>
+            <span className="text-xs text-slate-500">
+              {schedule.isBankGuarantee
+                ? `Bảo lãnh BH ${schedule.warrantyRetentionPercent}%`
+                : `Giữ BH ${schedule.warrantyRow.percent}% (${schedule.warrantyDurationMonths}T)`}
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {schedule.revocationHistory.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isCollapsed && schedule.revocationHistory.length > 0 && (
             <button
               type="button"
               data-testid="toggle-client-payment-revocation-history"
               onClick={() => setShowRevocationHistory((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap cursor-pointer"
             >
               <History className="w-3.5 h-3.5 text-slate-500" />
               <span>Lịch sử thu hồi ({schedule.revocationHistory.length})</span>
             </button>
           )}
 
-          {canEditTerms && onUpdateClientPaymentTerms && (
+          {!isCollapsed && canEditTerms && onUpdateClientPaymentTerms && (
             <button
               type="button"
               data-testid="open-edit-client-payment-terms-btn"
               onClick={openTermsModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-slate-600" />
-              <span>Điều chỉnh điều khoản thanh toán</span>
+              <span>Điều chỉnh điều khoản</span>
+            </button>
+          )}
+
+          {collapsible && (
+            <button
+              type="button"
+              data-testid="toggle-client-payment-collapse-btn"
+              onClick={() => setIsCollapsed((v) => !v)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              {isCollapsed ? (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  <span>Mở rộng</span>
+                </>
+              ) : (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  <span>Thu gọn</span>
+                </>
+              )}
             </button>
           )}
         </div>
       </div>
 
+      {!isCollapsed && (
+      <>
       {/* Feedback Notice */}
       {feedback && (
         <div
@@ -793,6 +836,8 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             ))}
           </div>
         </div>
+      )}
+      </>
       )}
 
       {/* MODAL 1: Anti-Misclick Confirmation Modal */}

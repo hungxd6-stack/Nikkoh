@@ -21,7 +21,7 @@ import {
   canApproveSiteAdvance,
   canCreateSiteAdvanceRequest,
   canDisburseOrReconcileSiteAdvance,
-  isSiteSupervisor,
+  isRestrictedExpensesTabViewer,
 } from '../utils/permissions';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
@@ -79,7 +79,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
   onReconcileSiteAdvance,
   onJumpToPurchaseOrdersTab,
 }) => {
-  const isSupervisor = isSiteSupervisor(currentUser);
+  const isGroup3PersonalView = isRestrictedExpensesTabViewer(currentUser, project);
   const canCreateRequest = canCreateSiteAdvanceRequest(currentUser, project);
   const canApprove = canApproveSiteAdvance(currentUser, project);
   const canDisburseOrReconcile = canDisburseOrReconcileSiteAdvance(
@@ -89,11 +89,11 @@ export const SiteAdvanceSettlementPanel: React.FC<
 
   const visibleAdvances = useMemo(() => {
     const all = project.siteAdvances ?? [];
-    if (isSupervisor) {
+    if (isGroup3PersonalView) {
       return all.filter((a) => a.createdById === currentUser.id);
     }
     return all;
-  }, [project.siteAdvances, isSupervisor, currentUser.id]);
+  }, [project.siteAdvances, isGroup3PersonalView, currentUser.id]);
 
   // Create Advance Modal state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -335,6 +335,8 @@ export const SiteAdvanceSettlementPanel: React.FC<
   const totals = useMemo(() => {
     let totalDisbursed = 0;
     let totalActualSpent = 0;
+    let totalSurplus = 0;
+    let totalOverage = 0;
     let openCount = 0;
     for (const adv of visibleAdvances) {
       if (
@@ -345,12 +347,16 @@ export const SiteAdvanceSettlementPanel: React.FC<
         const s = computeAdvanceReconciliation(adv, project);
         totalDisbursed += s.disbursedAmount;
         totalActualSpent += s.totalActualSpent;
+        if (adv.status !== 'SETTLED') {
+          totalSurplus += s.surplusAmount;
+          totalOverage += s.overageAmount;
+        }
       }
       if (adv.status !== 'SETTLED' && adv.status !== 'REJECTED_BY_PM') {
         openCount += 1;
       }
     }
-    return { totalDisbursed, totalActualSpent, openCount };
+    return { totalDisbursed, totalActualSpent, totalSurplus, totalOverage, openCount };
   }, [visibleAdvances, project]);
 
   return (
@@ -359,19 +365,14 @@ export const SiteAdvanceSettlementPanel: React.FC<
       data-testid="site-advance-settlement-panel"
       className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <Wallet className="w-4 h-4 text-slate-900" />
-            <h3 className="text-base font-bold text-slate-900">
-              Bảng Theo dõi Tạm ứng &amp; Hoàn ứng Công trường ({visibleAdvances.length})
-            </h3>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {isSupervisor
-              ? 'Theo dõi các khoản tạm ứng cá nhân, hóa đơn thực chi và đối trừ các PO đã chi bằng nguồn tạm ứng.'
-              : 'Quản lý đề xuất tạm ứng hiện trường từ Giám sát, giải ngân Kế toán và đối soát hoàn ứng thừa/vượt.'}
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Wallet className="w-4 h-4 text-slate-900" />
+          <h3 className="text-sm font-bold text-slate-900">
+            {isGroup3PersonalView
+              ? `Bảng Theo dõi Tạm ứng & Hoàn ứng Công trường của tôi (${visibleAdvances.length})`
+              : `Theo dõi Tạm ứng & Hoàn ứng Công trường (${visibleAdvances.length})`}
+          </h3>
         </div>
 
         {canCreateRequest && (
@@ -383,33 +384,41 @@ export const SiteAdvanceSettlementPanel: React.FC<
           >
             <Plus className="w-3.5 h-3.5" />
             <span>
-              {showCreateForm
-                ? 'Đóng biểu mẫu'
-                : '+ Đề xuất Tạm ứng / Chi phí khác (Gửi PM duyệt)'}
+              {showCreateForm ? 'Đóng biểu mẫu' : 'Đề xuất Tạm ứng Công trường'}
             </span>
           </button>
         )}
       </div>
 
-      {/* KPI summary strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+      {/* 4-Card Reconciliation Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
         <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-          <span className="text-slate-500 block">Hồ sơ đang mở / chờ hoàn ứng</span>
+          <span className="text-slate-500 block">Đã nhận tạm ứng</span>
           <span className="font-mono-tabular font-bold text-sm text-slate-900 mt-1 block">
-            {totals.openCount} khoản
-          </span>
-        </div>
-        <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-          <span className="text-slate-500 block">Tổng đã giải ngân tạm ứng</span>
-          <span className="font-mono-tabular font-bold text-sm text-blue-900 mt-1 block">
             {formatVND(totals.totalDisbursed)}
           </span>
+          <span className="text-[11px] text-slate-500">{totals.openCount} hồ sơ đang mở</span>
         </div>
         <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-          <span className="text-slate-500 block">Tổng đã chi thực tế (PO tạm ứng + Trực tiếp)</span>
+          <span className="text-slate-500 block">Đã chi thực tế</span>
           <span className="font-mono-tabular font-bold text-sm text-emerald-700 mt-1 block">
             {formatVND(totals.totalActualSpent)}
           </span>
+          <span className="text-[11px] text-slate-500">PO tạm ứng + Hóa đơn trực tiếp</span>
+        </div>
+        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/50">
+          <span className="text-amber-900 block">Dư phải hoàn trả</span>
+          <span className="font-mono-tabular font-bold text-sm text-amber-800 mt-1 block">
+            {formatVND(totals.totalSurplus)}
+          </span>
+          <span className="text-[11px] text-amber-700">Chưa tất toán hoàn trả công ty</span>
+        </div>
+        <div className="p-3 rounded-lg border border-rose-200 bg-rose-50/50">
+          <span className="text-rose-900 block">Chi vượt cần thanh toán bổ sung</span>
+          <span className="font-mono-tabular font-bold text-sm text-rose-700 mt-1 block">
+            {formatVND(totals.totalOverage)}
+          </span>
+          <span className="text-[11px] text-rose-700">Chờ PM duyệt &amp; Kế toán chi thêm</span>
         </div>
       </div>
 
