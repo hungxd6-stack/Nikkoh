@@ -25,6 +25,10 @@ import {
   diffContractorEdits,
   validateContractorForHandover,
 } from './subcontractors';
+import {
+  getOpenAdvanceExpenseIds,
+  getOpenAdvanceKt02Ids,
+} from './siteSupervisorWorkflow';
 
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
@@ -221,16 +225,22 @@ export function isExpenseApproved(
 }
 
 export function getTotalExpensesAfterTax(project: Project): number {
+  const openAdvanceExpenseIds = getOpenAdvanceExpenseIds(project);
+  const openAdvanceKt02Ids = getOpenAdvanceKt02Ids(project);
   const legacyTotal = project.expenses
-    .filter(isExpenseApproved)
+    .filter((e) => isExpenseApproved(e) && !openAdvanceExpenseIds.has(e.id))
     .reduce((sum, e) => sum + calculateExpenseAfterTax(e), 0);
-  const kt02Total = getKt02EffectiveCostTotal(project.kt02Entries);
+  const filteredKt02 = (project.kt02Entries ?? []).filter(
+    (entry) => !openAdvanceKt02Ids.has(entry.id)
+  );
+  const kt02Total = getKt02EffectiveCostTotal(filteredKt02);
   return legacyTotal + kt02Total;
 }
 
 export function getTotalExpensesPreTax(project: Project): number {
+  const openAdvanceExpenseIds = getOpenAdvanceExpenseIds(project);
   return project.expenses
-    .filter(isExpenseApproved)
+    .filter((e) => isExpenseApproved(e) && !openAdvanceExpenseIds.has(e.id))
     .reduce((sum, e) => sum + e.preTaxAmount, 0);
 }
 

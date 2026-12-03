@@ -8,6 +8,7 @@ import {
 } from '../types/nikkoh';
 import { mapPartnerTypeToPoCategory } from './purchaseOrders';
 import { syncPaymentRequestsWithPurchaseOrders } from './paymentRequests';
+import { syncConstructionAdvancesToSiteAdvances } from './siteSupervisorWorkflow';
 
 function normalizePartnerType(raw: unknown): PoPartnerType {
   if (raw === 'SUPPLIER' || raw === 'LABOR' || raw === 'SUBCONTRACTOR') {
@@ -204,7 +205,7 @@ export function normalizeProjectPOAndContracts(project: Project): Project {
       purchasingSentAt: r.purchasingSentAt || r.createdAt,
     }));
 
-  const preSyncedProject: Project = {
+  const baseProject: Project = {
     ...project,
     contractors,
     purchaseOrders: normalizedPos,
@@ -213,6 +214,11 @@ export function normalizeProjectPOAndContracts(project: Project): Project {
     siteAdvances,
     expenses,
     kt02Entries,
+  };
+  const syncedSiteAdvances = syncConstructionAdvancesToSiteAdvances(baseProject);
+  const preSyncedProject: Project = {
+    ...baseProject,
+    siteAdvances: syncedSiteAdvances,
   };
 
   // Run ĐNTT synchronization cleanly so legacy POs automatically expose valid PaymentRequests

@@ -1,6 +1,8 @@
 import {
+  ExpenseItem,
   FieldPoProposal,
   FieldPoProposalTargetType,
+  Kt02Entry,
   Project,
   PurchaseOrder,
   SiteAdvanceAttachment,
@@ -87,11 +89,279 @@ export interface AdvanceReconciliationSummary {
   overageAmount: number;
 }
 
+function normalizeVnToken(text?: string): string {
+  return (text ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .trim();
+}
+
+function calcExpenseGross(exp: Pick<ExpenseItem, 'preTaxAmount' | 'vatPercent' | 'tncnPercent'>): number {
+  const pre = Number(exp.preTaxAmount) || 0;
+  const vat = pre * ((Number(exp.vatPercent) || 0) / 100);
+  const tncn = pre * ((Number(exp.tncnPercent) || 0) / 100);
+  return Math.max(0, Math.round(pre + vat + tncn));
+}
+
+/**
+ * Nhận diện khoản chi trong `project.expenses` mang tính chất "Tạm ứng thi công / Tạm ứng công trường"
+ * (bao gồm cả các bản ghi cũ như "Tạm ứng chi phí thi công") để tự động đồng bộ vào bảng Tạm ứng & Hoàn ứng.
+ */
+export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
+  if (exp.recordState === 'DELETED' || exp.recordState === 'TRANSFERRED_OUT') {
+    return false;
+  }
+  if (exp.approvalStatus === 'Từ chối' || exp.workflowStatus === 'REJECTED') {
+    return false;
+  }
+  const descNorm = normalizeVnToken(exp.description);
+  const noteNorm = normalizeVnToken(exp.note);
+  const combined = `${descNorm} ${noteNorm}`.trim();
+
+  // Khoản đã hoàn ứng tất toán -> đã là chi phí thực tế quyết toán, không phải tạm ứng đang mở
+  if (descNorm.includes('[tam ung da hoan ung]') || descNorm.includes('da hoan ung')) {
+    return false;
+  }
+
+  // Chỉ đồng bộ khoản đã được duyệt / giải ngân (không lấy nháp chờ duyệt)
+  const isApprovedOrCompleted =
+    exp.workflowStatus === 'COMPLETED' ||
+    (!exp.workflowStatus && exp.approvalStatus !== 'Chờ duyệt');
+  if (!isApprovedOrCompleted) {
+    return false;
+  }
+
+  if (
+    combined.includes('tam ung thi cong') ||
+    combined.includes('tam ung chi phi thi cong') ||
+    combined.includes('tam ung cong truong') ||
+    combined.includes('[tam ung cong truong]')
+  ) {
+    return true;
+  }
+
+  // Trường hợp ghi "Tạm ứng..." dưới mục Chi phí khác / Nhân công công trường / Vật tư công trường
+  if (
+    descNorm.startsWith('tam ung') &&
+    (combined.includes('thi cong') ||
+      combined.includes('cong truong') ||
+      combined.includes('chi phi') ||
+      combined.includes('vat tu') ||
+      combined.includes('nhan cong'))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường" đã chi tiền.
+ */
+export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
+  if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
+    return false;
+  }
+  if (entry.purchaseOrderId || entry.contractorId) {
+    return false;
+  }
+  const combined = normalizeVnToken(
+    `${entry.vendorName} ${entry.workScope} ${entry.note}`
+  );
+  if (combined.includes('da hoan ung')) return false;
+  return (
+    combined.includes('tam ung thi cong') ||
+    combined.includes('tam ung chi phi thi cong') ||
+    combined.includes('tam ung cong truong')
+  );
+}
+
+/**
+ * Tự động quét và đồng bộ mọi khoản "Tạm ứng thi công / Tạm ứng công trường" hiện có
+ * (từ `project.expenses` & `project.kt02Entries`) vào `SiteAdvanceRequest[]` một cách idempotent.
+ */
+export function syncConstructionAdvancesToSiteAdvances(
+  project: Project
+): SiteAdvanceRequest[] {
+  const existing = Array.isArray(project.siteAdvances) ? project.siteAdvances : [];
+  const linkedExpenseIds = new Set<string>();
+  const linkedKt02Ids = new Set<string>();
+  const existingIds = new Set<string>();
+
+  for (const adv of existing) {
+    existingIds.add(adv.id);
+    if (adv.linkedExpenseId) linkedExpenseIds.add(adv.linkedExpenseId);
+    if (adv.sourceExpenseId) linkedExpenseIds.add(adv.sourceExpenseId);
+    if (adv.sourceKt02EntryId) linkedKt02Ids.add(adv.sourceKt02EntryId);
+  }
+
+  const syncedExtras: SiteAdvanceRequest[] = [];
+  let seq = existing.length;
+
+  for (const exp of project.expenses ?? []) {
+    if (!isConstructionAdvanceExpense(exp)) continue;
+    const syncId = `adv-sync-exp-${exp.id}`;
+    if (linkedExpenseIds.has(exp.id) || existingIds.has(syncId)) continue;
+
+    const grossAmount = calcExpenseGross(exp);
+    if (grossAmount <= 0) continue;
+
+    seq += 1;
+    const holderName = (exp.recipientName || exp.enteredBy || 'Nhân sự dự án').trim();
+    const dateStr = exp.date || new Date().toISOString().slice(0, 10);
+    const createdAtIso =
+      exp.accountantCompletedAt ||
+      (dateStr.length === 10 ? `${dateStr}T08:00:00.000Z` : dateStr);
+
+    syncedExtras.push({
+      id: syncId,
+      code: `TU-${project.code || 'NK'}-${String(seq).padStart(2, '0')}`,
+      projectId: project.id,
+      description: exp.description.replace(/^\[Tạm ứng công trường\]\s*/i, '').trim() || 'Tạm ứng chi phí thi công',
+      requestedAmount: grossAmount,
+      neededDate: dateStr,
+      note: exp.note || 'Tự động đồng bộ từ khoản chi Tạm ứng thi công',
+      requestAttachments: exp.attachmentUrl
+        ? [
+            {
+              id: `sync-att-${exp.id}`,
+              name: exp.attachmentName || 'Chứng từ tạm ứng',
+              url: exp.attachmentUrl,
+              uploadedAt: createdAtIso,
+              uploadedByName: holderName,
+            },
+          ]
+        : [],
+      status: 'DISBURSED_OPEN',
+      createdById: exp.enteredById || project.leadPmId || project.createdById,
+      createdByName: holderName,
+      holderName,
+      createdByRole: exp.enteredByRole || 'SITE_SUPERVISOR',
+      createdAt: createdAtIso,
+      updatedAt: createdAtIso,
+      disbursedAmount: grossAmount,
+      disbursedDate: dateStr,
+      disbursedVoucherNumber:
+        exp.companyPrepaidVoucher || exp.dntt?.requestNumber || '',
+      disbursedVoucherUrl: exp.uncAttachments?.[0]?.url || exp.attachmentUrl,
+      disbursedVoucherName:
+        exp.uncAttachments?.[0]?.name || exp.attachmentName || undefined,
+      disbursedByName: exp.accountantCompletedByName || 'Kế toán',
+      disbursedAt: createdAtIso,
+      manualSpentAmount: 0,
+      reconciliationAction: 'NONE',
+      linkedExpenseId: exp.id,
+      sourceExpenseId: exp.id,
+      isAutoSyncedFromExpense: true,
+    });
+    linkedExpenseIds.add(exp.id);
+    existingIds.add(syncId);
+  }
+
+  for (const entry of project.kt02Entries ?? []) {
+    if (!isConstructionAdvanceKt02Entry(entry)) continue;
+    const syncId = `adv-sync-kt02-${entry.id}`;
+    if (linkedKt02Ids.has(entry.id) || existingIds.has(syncId)) continue;
+
+    const paidFromInst = (entry.installments ?? []).reduce(
+      (s, i) => s + (Number(i.amount) || 0),
+      0
+    );
+    const amount = Math.round(
+      paidFromInst > 0
+        ? paidFromInst
+        : entry.settledAmount > 0
+        ? entry.settledAmount
+        : entry.preTaxAmount
+    );
+    if (amount <= 0) continue;
+
+    seq += 1;
+    const holderName = (entry.vendorName || entry.createdByName || 'Nhân sự dự án').trim();
+    const dateStr = (entry.createdAt || new Date().toISOString()).slice(0, 10);
+
+    syncedExtras.push({
+      id: syncId,
+      code: `TU-${project.code || 'NK'}-${String(seq).padStart(2, '0')}`,
+      projectId: project.id,
+      description: entry.workScope || entry.vendorName || 'Tạm ứng chi phí thi công',
+      requestedAmount: amount,
+      neededDate: dateStr,
+      note: entry.note || 'Tự động đồng bộ từ KT-02 (Tạm ứng thi công)',
+      status: 'DISBURSED_OPEN',
+      createdById: entry.createdById || project.leadPmId || project.createdById,
+      createdByName: holderName,
+      holderName,
+      createdByRole: entry.createdByRole || 'SITE_SUPERVISOR',
+      createdAt: entry.createdAt || `${dateStr}T08:00:00.000Z`,
+      updatedAt: entry.updatedAt || entry.createdAt || `${dateStr}T08:00:00.000Z`,
+      disbursedAmount: amount,
+      disbursedDate: entry.installments?.[0]?.date || dateStr,
+      manualSpentAmount: 0,
+      reconciliationAction: 'NONE',
+      sourceKt02EntryId: entry.id,
+      isAutoSyncedFromExpense: true,
+    });
+    linkedKt02Ids.add(entry.id);
+    existingIds.add(syncId);
+  }
+
+  return [...existing, ...syncedExtras];
+}
+
+/**
+ * Tập hợp ID các khoản chi trong `project.expenses` đang là Tạm ứng công trường CHƯA hoàn ứng tất toán.
+ * Được tách biệt khỏi Tổng chi thực tế đã quyết toán để tuyệt đối không tính trùng 2 lần.
+ */
+export function getOpenAdvanceExpenseIds(project: Project): Set<string> {
+  const advances = syncConstructionAdvancesToSiteAdvances(project);
+  const openIds = new Set<string>();
+  for (const adv of advances) {
+    if (adv.status === 'SETTLED' || adv.status === 'REJECTED_BY_PM') continue;
+    if (adv.linkedExpenseId) openIds.add(adv.linkedExpenseId);
+    if (adv.sourceExpenseId) openIds.add(adv.sourceExpenseId);
+  }
+  return openIds;
+}
+
+/**
+ * Tập hợp ID các dòng KT-02 đang là Tạm ứng thi công chưa tất toán (đã đồng bộ sang Bảng Tạm ứng).
+ */
+export function getOpenAdvanceKt02Ids(project: Project): Set<string> {
+  const advances = syncConstructionAdvancesToSiteAdvances(project);
+  const openIds = new Set<string>();
+  for (const adv of advances) {
+    if (adv.status === 'SETTLED' || adv.status === 'REJECTED_BY_PM') continue;
+    if (adv.sourceKt02EntryId) openIds.add(adv.sourceKt02EntryId);
+  }
+  return openIds;
+}
+
+/**
+ * Danh sách toàn bộ các khoản Tạm ứng công trường đang mở của dự án (bao gồm cả các khoản tự động đồng bộ).
+ */
+export function getDisbursedOpenAdvancesForProject(
+  project: Project,
+  prioritizeUserId?: string
+): SiteAdvanceRequest[] {
+  const open = syncConstructionAdvancesToSiteAdvances(project).filter(
+    (adv) => adv.status === 'DISBURSED_OPEN' || adv.status === 'SETTLEMENT_SUBMITTED'
+  );
+  if (!prioritizeUserId) return open;
+  return [...open].sort((a, b) => {
+    const aOwn = a.createdById === prioritizeUserId ? 1 : 0;
+    const bOwn = b.createdById === prioritizeUserId ? 1 : 0;
+    return bOwn - aOwn;
+  });
+}
+
 export function getDisbursedOpenAdvancesForUser(
   project: Project,
   userId?: string
 ): SiteAdvanceRequest[] {
-  return (project.siteAdvances ?? []).filter((adv) => {
+  return syncConstructionAdvancesToSiteAdvances(project).filter((adv) => {
     const isDisbursed =
       adv.status === 'DISBURSED_OPEN' || adv.status === 'SETTLEMENT_SUBMITTED';
     if (!isDisbursed) return false;
@@ -112,8 +382,8 @@ export function computeAdvanceReconciliation(
   );
   const linkedPoIds = new Set(linkedPos.map((po) => po.id));
 
-  // Include Case-A field proposals linked to this advance only if PO hasn't been created yet (prevents double counting!)
-  const pendingLinkedProposals = (project.fieldPoProposals ?? []).filter(
+  // Chỉ tính các đề xuất trừ tạm ứng ĐÃ được PM phê duyệt (PENDING_PURCHASING) và chưa lập PO để tránh tính trùng!
+  const approvedLinkedProposals = (project.fieldPoProposals ?? []).filter(
     (p) =>
       p.isPaidFromAdvance === true &&
       p.linkedAdvanceId === advance.id &&
@@ -133,13 +403,13 @@ export function computeAdvanceReconciliation(
         statusLabel: po.status === 'COMPLETED' ? 'PO đã hoàn thành' : 'PO đang xử lý',
       };
     }),
-    ...pendingLinkedProposals.map((p) => ({
+    ...approvedLinkedProposals.map((p) => ({
       id: p.id,
       source: 'PROPOSAL' as const,
-      label: `Đề xuất chờ PO — ${p.workScope}`,
+      label: `PM đã duyệt trừ tạm ứng — ${p.workScope}`,
       partnerName: p.partnerName,
       amount: Math.max(0, Math.round(Number(p.amount) || 0)),
-      statusLabel: 'Chờ Purchasing lập PO',
+      statusLabel: 'Chờ Purchasing lập PO lưu hồ sơ (Không lập ĐNTT)',
     })),
   ];
 
@@ -199,9 +469,8 @@ export function createFieldPoProposal(
     if (!payload.linkedAdvanceId) {
       return { ok: false, error: 'Vui lòng chọn khoản Tạm ứng công trường đã sử dụng để chi trả.' };
     }
-    const targetAdvance = (project.siteAdvances ?? []).find(
-      (a) => a.id === payload.linkedAdvanceId
-    );
+    const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
+    const targetAdvance = allAdvances.find((a) => a.id === payload.linkedAdvanceId);
     if (
       !targetAdvance ||
       (targetAdvance.status !== 'DISBURSED_OPEN' &&
@@ -231,7 +500,10 @@ export function createFieldPoProposal(
     hasInvoice: Boolean(payload.hasInvoice),
     isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
     linkedAdvanceId,
-    status: 'PENDING_PURCHASING',
+    // Nguồn Tạm ứng công trường -> Chờ PM duyệt trừ tạm ứng; Nguồn tiền mới -> đẩy thẳng Purchasing
+    status: payload.isPaidFromAdvance
+      ? 'PENDING_PM_ADVANCE_APPROVAL'
+      : 'PENDING_PURCHASING',
     createdById: actor.id,
     createdByName: actor.name,
     createdByRole: actor.role,
@@ -243,6 +515,71 @@ export function createFieldPoProposal(
     ok: true,
     proposal: created,
     proposals: [created, ...(project.fieldPoProposals ?? [])],
+  };
+}
+
+/**
+ * PM phụ trách chính (hoặc Giám đốc / GĐDA) duyệt trừ quỹ Tạm ứng công trường
+ * hoặc từ chối dùng quỹ tạm ứng để chuyển thẳng sang Purchasing lập PO & ĐNTT (Nguồn mới).
+ */
+export function reviewFieldPoProposalAdvanceByPm(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  proposalId: string,
+  decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+  note = '',
+  nowIso = new Date().toISOString()
+): FieldPoProposalMutationResult {
+  if (!canApproveSiteAdvance(actor as UserAccount, project)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ PM phụ trách chính của dự án hoặc cấp Giám đốc / GĐDA mới được duyệt đề xuất trừ quỹ tạm ứng.',
+    };
+  }
+  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy phiếu đề xuất cần duyệt.' };
+  }
+  if (existing.status !== 'PENDING_PM_ADVANCE_APPROVAL') {
+    return {
+      ok: false,
+      error: 'Phiếu đề xuất này không ở trạng thái chờ PM duyệt trừ tạm ứng.',
+    };
+  }
+
+  const updated: FieldPoProposal =
+    decision === 'APPROVE_ADVANCE'
+      ? {
+          ...existing,
+          status: 'PENDING_PURCHASING',
+          isPaidFromAdvance: true,
+          pmAdvanceDecision: 'APPROVED_ADVANCE',
+          pmAdvanceReviewedById: actor.id,
+          pmAdvanceReviewedByName: actor.name,
+          pmAdvanceReviewedAt: nowIso,
+          pmAdvanceNote: note.trim() || undefined,
+          updatedAt: nowIso,
+        }
+      : {
+          ...existing,
+          status: 'PENDING_PURCHASING',
+          isPaidFromAdvance: false,
+          linkedAdvanceId: undefined,
+          pmAdvanceDecision: 'REDIRECTED_TO_NEW_FUND',
+          pmAdvanceReviewedById: actor.id,
+          pmAdvanceReviewedByName: actor.name,
+          pmAdvanceReviewedAt: nowIso,
+          pmAdvanceNote: note.trim() || undefined,
+          updatedAt: nowIso,
+        };
+
+  return {
+    ok: true,
+    proposal: updated,
+    proposals: (project.fieldPoProposals ?? []).map((p) =>
+      p.id === proposalId ? updated : p
+    ),
   };
 }
 
@@ -450,16 +787,19 @@ export function submitSiteAdvanceSettlement(
   payload: SubmitSiteAdvanceSettlementPayload,
   nowIso = new Date().toISOString()
 ): SiteAdvanceMutationResult {
-  const existing = (project.siteAdvances ?? []).find((a) => a.id === advanceId);
+  const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
+  const existing = allAdvances.find((a) => a.id === advanceId);
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy khoản tạm ứng cần hoàn ứng.' };
   }
-  const isOwner = existing.createdById === actor.id;
+  const isOwner = existing.createdById === actor.id || existing.holderName === actor.name;
   const isManager =
     actor.role === 'SUPER_ADMIN' ||
     actor.role === 'PROJECT_DIRECTOR' ||
     (actor.role === 'PM' && project.leadPmId === actor.id);
-  if (!isOwner && !isManager) {
+  const isSiteSupOnSynced =
+    actor.role === 'SITE_SUPERVISOR' && Boolean(existing.isAutoSyncedFromExpense);
+  if (!isOwner && !isManager && !isSiteSupOnSynced) {
     return { ok: false, error: 'Chỉ Giám sát lập tạm ứng hoặc cấp quản lý mới được gửi hồ sơ hoàn ứng.' };
   }
   if (
@@ -496,7 +836,7 @@ export function submitSiteAdvanceSettlement(
   return {
     ok: true,
     advance: updated,
-    advances: (project.siteAdvances ?? []).map((a) => (a.id === advanceId ? updated : a)),
+    advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
   };
 }
 
@@ -512,7 +852,8 @@ export function reconcileSiteAdvanceDifference(
   note = '',
   nowIso = new Date().toISOString()
 ): SiteAdvanceMutationResult {
-  const existing = (project.siteAdvances ?? []).find((a) => a.id === advanceId);
+  const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
+  const existing = allAdvances.find((a) => a.id === advanceId);
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy khoản tạm ứng.' };
   }
@@ -544,7 +885,7 @@ export function reconcileSiteAdvanceDifference(
     return {
       ok: true,
       advance: updated,
-      advances: (project.siteAdvances ?? []).map((a) => (a.id === advanceId ? updated : a)),
+      advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
     };
   }
 
@@ -569,7 +910,7 @@ export function reconcileSiteAdvanceDifference(
     return {
       ok: true,
       advance: updated,
-      advances: (project.siteAdvances ?? []).map((a) => (a.id === advanceId ? updated : a)),
+      advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
     };
   }
 
@@ -593,7 +934,7 @@ export function reconcileSiteAdvanceDifference(
     return {
       ok: true,
       advance: updated,
-      advances: (project.siteAdvances ?? []).map((a) => (a.id === advanceId ? updated : a)),
+      advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
     };
   }
 
@@ -614,6 +955,6 @@ export function reconcileSiteAdvanceDifference(
   return {
     ok: true,
     advance: updated,
-    advances: (project.siteAdvances ?? []).map((a) => (a.id === advanceId ? updated : a)),
+    advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
   };
 }

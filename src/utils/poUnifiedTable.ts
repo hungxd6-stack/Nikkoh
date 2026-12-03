@@ -559,6 +559,25 @@ export function buildUnifiedPoTableRows(
     const categoryLabel =
       prop.targetType === 'LABOR' ? 'Nhân công / Tổ thợ' : 'Vật tư ngoài';
     const isRejected = prop.status === 'REJECTED';
+    const isWaitingPmAdvance = prop.status === 'PENDING_PM_ADVANCE_APPROVAL';
+    const isRedirectedNewFund =
+      prop.status === 'PENDING_PURCHASING' &&
+      prop.pmAdvanceDecision === 'REDIRECTED_TO_NEW_FUND';
+    const isApprovedAdvance =
+      prop.status === 'PENDING_PURCHASING' &&
+      prop.isPaidFromAdvance === true;
+
+    const paymentConditionText = isWaitingPmAdvance
+      ? 'Chi từ Tạm ứng — Chờ PM duyệt trừ tạm ứng'
+      : isApprovedAdvance
+      ? 'PM đã duyệt trừ Tạm ứng — Purchasing chỉ lập PO lưu hồ sơ (Không lập ĐNTT)'
+      : isRedirectedNewFund
+      ? `PM chuyển nguồn tiền mới — Chờ Purchasing lập PO & ĐNTT (${
+          prop.hasInvoice ? 'Có hóa đơn VAT' : 'Không hóa đơn'
+        })`
+      : prop.hasInvoice
+      ? 'Nguồn tiền mới — Thanh toán 100% (Có hóa đơn VAT)'
+      : 'Nguồn tiền mới — Thanh toán 100% (Không hóa đơn)';
 
     rows.push({
       id: `fpo-${prop.id}`,
@@ -572,39 +591,68 @@ export function buildUnifiedPoTableRows(
       totalAmount: prop.amount || 0,
       paidAmount: 0,
       pendingPayAmount: 0,
-      paymentConditionText: prop.isPaidFromAdvance
-        ? 'Chi từ Tạm ứng — Không lập ĐNTT'
-        : prop.hasInvoice
-        ? 'Thanh toán 100% (Có hóa đơn VAT)'
-        : 'Thanh toán 100% (Không hóa đơn)',
+      paymentConditionText,
       purchasingStep: {
         statusText: isRejected
           ? 'Purchasing đã từ chối đề xuất'
-          : `Gửi Purchasing${
-              sentInfo ? `: ${sentInfo.shortDate} (${sentInfo.relativeText})` : ''
+          : isWaitingPmAdvance
+          ? 'Chờ PM duyệt trừ tạm ứng'
+          : isRedirectedNewFund
+          ? 'Chờ Purchasing lập PO & ĐNTT (Nguồn mới)'
+          : isApprovedAdvance
+          ? 'PM đã duyệt trừ Tạm ứng — Lập PO lưu hồ sơ'
+          : `Chờ Purchasing lập PO & ĐNTT${
+              sentInfo ? ` (${sentInfo.shortDate})` : ''
             }`,
-        tone: isRejected ? 'rose' : 'amber',
-        steps: isRejected
-          ? undefined
-          : [
-              { label: 'PO', state: 'waiting' },
-              { label: prop.amount > 5_000_000 ? 'Hợp đồng' : '≤5tr', state: prop.amount > 5_000_000 ? 'waiting' : 'na' },
-              { label: prop.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT', state: 'waiting' },
-            ],
+        tone: isRejected ? 'rose' : isWaitingPmAdvance ? 'amber' : 'amber',
+        steps:
+          isRejected || isWaitingPmAdvance
+            ? undefined
+            : [
+                { label: 'PO', state: 'waiting' },
+                {
+                  label: prop.amount > 5_000_000 ? 'Hợp đồng' : '≤5tr',
+                  state: prop.amount > 5_000_000 ? 'waiting' : 'na',
+                },
+                {
+                  label: prop.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT',
+                  state: prop.isPaidFromAdvance ? 'done' : 'waiting',
+                },
+              ],
       },
       accountantStep: {
-        statusText: isRejected ? 'Đề xuất bị từ chối' : 'Chưa chuyển Kế toán',
-        subText: isRejected ? prop.rejectionReason : 'Chờ Purchasing lập PO',
-        tone: isRejected ? 'rose' : 'slate',
+        statusText: isRejected
+          ? 'Đề xuất bị từ chối'
+          : isWaitingPmAdvance
+          ? 'Chờ PM duyệt nguồn tạm ứng'
+          : isApprovedAdvance
+          ? 'Đã trừ quỹ Tạm ứng (Không lập ĐNTT)'
+          : 'Chưa chuyển Kế toán',
+        subText: isRejected
+          ? prop.rejectionReason
+          : isWaitingPmAdvance
+          ? 'PM duyệt trừ tạm ứng hoặc chuyển Purchasing đi tiền mới'
+          : isApprovedAdvance
+          ? 'Chỉ lập PO lưu hồ sơ hoàn ứng'
+          : isRedirectedNewFund
+          ? `PM ${prop.pmAdvanceReviewedByName || ''} chuyển nguồn mới -> Chờ Purchasing lập PO & ĐNTT`
+          : 'Chờ Purchasing lập PO & ĐNTT',
+        tone: isRejected
+          ? 'rose'
+          : isWaitingPmAdvance
+          ? 'amber'
+          : isApprovedAdvance
+          ? 'sky'
+          : 'slate',
       },
       filterCategory: partnerType,
       isWaitingAccountantPay: false,
       isAccountantDocCheck: false,
       isPaid: false,
-      isWaitingPurchasing: !isRejected,
+      isWaitingPurchasing: !isRejected && !isWaitingPmAdvance,
       needsAttention: true,
-      hasWarningHighlight: isRejected,
-      sortTimestamp: safeTimestamp(prop.createdAt),
+      hasWarningHighlight: isRejected || isWaitingPmAdvance,
+      sortTimestamp: safeTimestamp(prop.updatedAt || prop.createdAt),
       searchHaystack: normalizeSearchToken(
         [prop.partnerName, prop.workScope, prop.createdByName, prop.phone, categoryLabel]
           .filter(Boolean)

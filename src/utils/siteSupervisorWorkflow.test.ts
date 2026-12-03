@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Project, UserAccount } from '../types/nikkoh';
-import { shouldAutoShowBonusPopup } from './calculations';
+import { getTotalExpensesAfterTax, shouldAutoShowBonusPopup } from './calculations';
 import {
   completePaymentRequest,
   confirmPaymentRequestPaid,
@@ -26,11 +26,14 @@ import {
   computeAdvanceReconciliation,
   createFieldPoProposal,
   createSiteAdvanceRequest,
+  getDisbursedOpenAdvancesForProject,
   getDisbursedOpenAdvancesForUser,
   markFieldPoProposalLinkedToPo,
   reconcileSiteAdvanceDifference,
+  reviewFieldPoProposalAdvanceByPm,
   reviewSiteAdvanceByPm,
   submitSiteAdvanceSettlement,
+  syncConstructionAdvancesToSiteAdvances,
 } from './siteSupervisorWorkflow';
 
 const mkUser = (id: string, role: UserAccount['role'], name = id): UserAccount => ({
@@ -371,9 +374,26 @@ test('Flow 1 & Case A vs Case B: Field PO proposal enforces CCCD, Case A locks �
     linkedAdvanceId: advId,
   });
   assert.equal(caseAProp.ok, true);
+  assert.equal(caseAProp.proposal!.status, 'PENDING_PM_ADVANCE_APPROVAL');
   project = { ...project, fieldPoProposals: caseAProp.proposals! };
 
-  // Before PO is created, pending Case-A proposal is counted once in advance reconciliation
+  // Before PM approves deduction from advance, advance reconciliation has not deducted yet
+  const recBeforePm = computeAdvanceReconciliation(project.siteAdvances![0], project);
+  assert.equal(recBeforePm.linkedPoSpent, 0);
+
+  // PM approves spending from advance -> immediately counted once & sent to Purchasing for archival PO
+  const pmApproveAdvSpend = reviewFieldPoProposalAdvanceByPm(
+    project,
+    pm,
+    caseAProp.proposal!.id,
+    'APPROVE_ADVANCE',
+    'Đồng ý trừ quỹ tạm ứng'
+  );
+  assert.equal(pmApproveAdvSpend.ok, true);
+  assert.equal(pmApproveAdvSpend.proposal!.status, 'PENDING_PURCHASING');
+  assert.equal(pmApproveAdvSpend.proposal!.pmAdvanceDecision, 'APPROVED_ADVANCE');
+  project = { ...project, fieldPoProposals: pmApproveAdvSpend.proposals! };
+
   const recBeforePo = computeAdvanceReconciliation(project.siteAdvances![0], project);
   assert.equal(recBeforePo.linkedPoSpent, 4_000_000);
 
@@ -756,3 +776,103 @@ test('Flow 2: Site Advance surplus return & overage PM-approval + Accountant pay
   assert.equal(acctPayOverage.advance!.status, 'SETTLED');
   assert.equal(acctPayOverage.advance!.reconciliationAction, 'OVERAGE_PAID');
 });
+
+test('Auto-syncs existing construction advance ("Tạm ứng chi phí thi công") with zero double-counting and supports PM redirect to new fund', () => {
+  const pm = mkUser('u-pm', 'PM', 'PM Chính');
+  const supervisor = mkUser('u-sup', 'SITE_SUPERVISOR', 'Trần Tăng Cường');
+
+  const projectWithLegacyAdvance = mkProject({
+    leadPmId: pm.id,
+    expenses: [
+      {
+        id: 'exp-legacy-adv-1',
+        category: 'Chi phí khác',
+        description: 'Tạm ứng chi phí thi công',
+        preTaxAmount: 20_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'Trần Tăng Cường',
+        enteredById: supervisor.id,
+        enteredByRole: 'SITE_SUPERVISOR',
+        attachmentName: 'UNC-20M.pdf',
+        date: '2026-06-05',
+      },
+      {
+        id: 'exp-normal-1',
+        category: 'Chi phí khác',
+        description: 'Vận chuyển thiết bị điện',
+        preTaxAmount: 3_000_000,
+        vatPercent: 10,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'HD-3M.pdf',
+        date: '2026-06-06',
+      },
+    ],
+  });
+
+  // 1. Auto-sync detects "Tạm ứng chi phí thi công" and maps Trần Tăng Cường + 20,000,000 VND
+  const synced = syncConstructionAdvancesToSiteAdvances(projectWithLegacyAdvance);
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0].isAutoSyncedFromExpense, true);
+  assert.equal(synced[0].disbursedAmount, 20_000_000);
+  assert.equal(synced[0].holderName, 'Trần Tăng Cường');
+  assert.equal(synced[0].status, 'DISBURSED_OPEN');
+
+  // 2. Open advance is excluded from actual settled expenses to prevent double-counting
+  assert.equal(getTotalExpensesAfterTax(projectWithLegacyAdvance), 3_300_000);
+
+  // 3. Supervisor sees the auto-synced 20M advance in dropdown and submits proposal
+  const openList = getDisbursedOpenAdvancesForProject(projectWithLegacyAdvance, supervisor.id);
+  assert.equal(openList.length, 1);
+  const propRes = createFieldPoProposal(projectWithLegacyAdvance, supervisor, {
+    targetType: 'SUPPLIER',
+    partnerName: 'Cửa hàng vật tư Minh Phát',
+    workScope: 'Mua ống gen, băng keo, vít thạch cao',
+    amount: 4_500_000,
+    phone: '0988777666',
+    idCardNumber: '001090005555',
+    idCardFrontUrl: 'https://cdn.example/front.jpg',
+    idCardBackUrl: 'https://cdn.example/back.jpg',
+    hasInvoice: true,
+    isPaidFromAdvance: true,
+    linkedAdvanceId: openList[0].id,
+  });
+  assert.equal(propRes.ok, true);
+  assert.equal(propRes.proposal!.status, 'PENDING_PM_ADVANCE_APPROVAL');
+
+  const projPendingPm: Project = {
+    ...projectWithLegacyAdvance,
+    siteAdvances: synced,
+    fieldPoProposals: propRes.proposals!,
+  };
+
+  // 4. PM chooses "Từ chối dùng quỹ tạm ứng (Chuyển Purchasing đi tiền mới)"
+  const redirectRes = reviewFieldPoProposalAdvanceByPm(
+    projPendingPm,
+    pm,
+    propRes.proposal!.id,
+    'REDIRECT_TO_NEW_FUND',
+    'Giữ quỹ tạm ứng cho đội thợ nề, khoản vật tư này chuyển nguồn tiền mới'
+  );
+  assert.equal(redirectRes.ok, true);
+  assert.equal(redirectRes.proposal!.status, 'PENDING_PURCHASING');
+  assert.equal(redirectRes.proposal!.isPaidFromAdvance, false);
+  assert.equal(redirectRes.proposal!.linkedAdvanceId, undefined);
+  assert.equal(redirectRes.proposal!.pmAdvanceDecision, 'REDIRECTED_TO_NEW_FUND');
+  // Original supervisor attachments & inputs remain intact
+  assert.equal(redirectRes.proposal!.idCardFrontUrl, 'https://cdn.example/front.jpg');
+  assert.equal(redirectRes.proposal!.idCardBackUrl, 'https://cdn.example/back.jpg');
+
+  const projAfterRedirect: Project = {
+    ...projPendingPm,
+    fieldPoProposals: redirectRes.proposals!,
+  };
+  const recAfterRedirect = computeAdvanceReconciliation(synced[0], projAfterRedirect);
+  assert.equal(recAfterRedirect.linkedPoSpent, 0);
+  assert.equal(recAfterRedirect.difference, 20_000_000);
+});
+

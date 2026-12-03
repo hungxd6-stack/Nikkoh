@@ -920,6 +920,9 @@ export function evaluateWorkspaceTabPendingCounts(
     (c) => !linkedContractorIds.has(c.id)
   ).length;
   const pendingProposals = proposals.filter((p) => p.status === 'PENDING_PURCHASING');
+  const pendingPmAdvanceProposals = proposals.filter(
+    (p) => p.status === 'PENDING_PM_ADVANCE_APPROVAL'
+  );
 
   if (role === 'PURCHASING') {
     const draftPosOrReturnedContracts = pos.filter((po) => {
@@ -947,9 +950,10 @@ export function evaluateWorkspaceTabPendingCounts(
     const dnttsWaitingAcct = dntts.filter((r) => r.status === 'COMPLETED').length;
     poTabCount = contractsWaitingAcct + dnttsWaitingAcct;
   } else if (role === 'SITE_SUPERVISOR') {
-    const ownPendingProposals = pendingProposals.filter(
-      (p) => p.createdById === viewer.id
-    ).length;
+    const ownPendingProposals = [
+      ...pendingProposals,
+      ...pendingPmAdvanceProposals,
+    ].filter((p) => p.createdById === viewer.id).length;
     const ownNeedDocs = activeExpenses.filter(
       (e) =>
         e.workflowStatus === 'NEED_MORE_DOCS' &&
@@ -977,6 +981,7 @@ export function evaluateWorkspaceTabPendingCounts(
         : 0;
     poTabCount =
       pendingProposals.length +
+      pendingPmAdvanceProposals.length +
       contractsNeedingAttention +
       pendingDntts +
       pendingOtherForLeader;
@@ -1020,7 +1025,7 @@ export function evaluateWorkspaceTabPendingCounts(
     ).length;
     const ownOpenAdv = siteAdvances.filter(
       (a) =>
-        a.createdById === viewer.id &&
+        (a.createdById === viewer.id || a.isAutoSyncedFromExpense) &&
         (a.status === 'DISBURSED_OPEN' || a.status === 'REJECTED_BY_PM')
     ).length;
     expensesCount = ownNeedDocs + ownOpenAdv;
@@ -1028,7 +1033,7 @@ export function evaluateWorkspaceTabPendingCounts(
     const advForPm = siteAdvances.filter((a) => a.status === 'PENDING_PM_APPROVAL').length;
     const kt02EditWarn = kt02.filter((r) => r.hasEditWarning).length;
     const needDocs = activeExpenses.filter((e) => e.workflowStatus === 'NEED_MORE_DOCS').length;
-    expensesCount = advForPm + kt02EditWarn + needDocs;
+    expensesCount = advForPm + pendingPmAdvanceProposals.length + kt02EditWarn + needDocs;
   } else {
     // SUPER_ADMIN / PROJECT_DIRECTOR / QS / ADMIN
     const leaderOther = activeExpenses.filter(
@@ -1043,7 +1048,8 @@ export function evaluateWorkspaceTabPendingCounts(
     const advForLeader = siteAdvances.filter(
       (a) => a.status === 'PENDING_PM_APPROVAL'
     ).length;
-    expensesCount = leaderOther + kt02Attention + advForLeader;
+    expensesCount =
+      leaderOther + kt02Attention + advForLeader + pendingPmAdvanceProposals.length;
   }
 
   // 4. Tab Vật tư & Mẫu
