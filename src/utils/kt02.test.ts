@@ -303,11 +303,13 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   );
   assert.equal(blockedStage1.ok, false);
 
-  // Stage 1 does NOT alert Accountant, but alerts Purchasing
+  // Stage 1 does NOT alert Accountant, does NOT leak KT-02 alerts to Group 3 Purchasing on Expenses tab, and surfaces on Group 1 management view
   const stage1AccAlerts = evaluateExpensesTabAlerts(legacyProject, accountant);
   const stage1PurAlerts = evaluateExpensesTabAlerts(legacyProject, purchasing);
+  const stage1AdminAlerts = evaluateExpensesTabAlerts(legacyProject, superAdmin);
   assert.equal(stage1AccAlerts.some((a) => a.id.includes('exp-kt02-acct-')), false);
-  assert.equal(stage1PurAlerts.some((a) => a.id.includes('exp-kt02-pur-po-')), true);
+  assert.equal(stage1PurAlerts.some((a) => a.id.includes('exp-kt02-pur-po-')), false);
+  assert.equal(stage1AdminAlerts.some((a) => a.id.includes('exp-kt02-pur-po-')), true);
 
   // 2. Stage 2: Purchasing saves PO (no ĐNTT sent yet)
   const poRes = upsertPurchaseOrder([], purchasing, {

@@ -379,7 +379,7 @@ export function canCreateFieldPoProposal(
 }
 
 /**
- * Luồng 2 - Bước 1: Giám sát (hoặc PM thuộc dự án) đề xuất Tạm ứng / Chi phí khác gửi PM duyệt.
+ * Luồng 2 - Bước 1: Giám sát, Purchasing hoặc PM thuộc dự án đề xuất Tạm ứng / Hoàn ứng gửi PM duyệt.
  */
 export function canCreateSiteAdvanceRequest(
   user: UserAccount,
@@ -387,7 +387,34 @@ export function canCreateSiteAdvanceRequest(
 ): boolean {
   if (user.role === 'SUPER_ADMIN') return true;
   if (!isUserMemberOrWarrantyOnProject(user, project)) return false;
-  return user.role === 'SITE_SUPERVISOR' || user.role === 'PM';
+  return (
+    user.role === 'SITE_SUPERVISOR' ||
+    user.role === 'PURCHASING' ||
+    user.role === 'PM'
+  );
+}
+
+/**
+ * Quyền ghi nhận Chi phí nội bộ (Không qua PO) tại Tab Chi phí & Công nợ:
+ * Chỉ dành riêng cho Kế toán (ACCOUNTANT) và Giám đốc công ty (SUPER_ADMIN).
+ */
+export function canRecordInternalNonPoExpense(user: UserAccount): boolean {
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
+}
+
+/**
+ * Phân quyền Nhóm 3 trên Tab Chi phí & Công nợ (KT-02):
+ * Giám sát (SITE_SUPERVISOR) và Purchasing (trừ khi là Người khởi tạo dự án)
+ * bị ẩn hoàn toàn giá trị HĐ CĐT, lợi nhuận, dự toán tổng và bảng công nợ nhà thầu chung —
+ * chỉ hiển thị Bảng Theo dõi Tạm ứng & Hoàn ứng Công trường của chính mình.
+ */
+export function isRestrictedExpensesTabViewer(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SITE_SUPERVISOR') return true;
+  if (user.role === 'PURCHASING' && project.createdById !== user.id) return true;
+  return false;
 }
 
 /**

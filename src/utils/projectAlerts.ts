@@ -12,6 +12,7 @@ import {
 import { formatVND } from './formatters';
 import { isQuestSlot24hExpired } from './permissions';
 import { calculateClientPaymentSchedule } from './clientPayments';
+import { isRestrictedExpensesTabViewer } from './permissions';
 import { evaluateProjectWarranty } from './warranty';
 import { computeAdvanceReconciliation } from './siteSupervisorWorkflow';
 
@@ -309,10 +310,12 @@ export function evaluateExpensesTabAlerts(
   viewer?: UserAccount
 ): TabAlertItem[] {
   const alerts: TabAlertItem[] = [];
-  const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
+  const isGroup3Restricted = viewer
+    ? isRestrictedExpensesTabViewer(viewer, project)
+    : false;
 
-  if (isSupervisor && viewer) {
-    // Giám sát chỉ thấy cảnh báo liên quan trực tiếp đến tạm ứng / hoàn ứng & phiếu chi của chính mình
+  if (isGroup3Restricted && viewer) {
+    // Nhóm 3 (Giám sát & Purchasing): chỉ thấy cảnh báo liên quan đến Tạm ứng & Hoàn ứng của chính mình
     for (const adv of project.siteAdvances ?? []) {
       if (adv.createdById !== viewer.id) continue;
       const rec = computeAdvanceReconciliation(adv, project);
@@ -981,7 +984,13 @@ export function evaluateWorkspaceTabPendingCounts(
 
   // 3. Tab Chi phí & Công nợ (KT-02)
   let expensesCount = 0;
-  if (role === 'PURCHASING') {
+  if (role === 'PURCHASING' && project.createdById !== viewer.id) {
+    expensesCount = siteAdvances.filter(
+      (a) =>
+        a.createdById === viewer.id &&
+        (a.status === 'DISBURSED_OPEN' || a.status === 'REJECTED_BY_PM')
+    ).length;
+  } else if (role === 'PURCHASING') {
     expensesCount = kt02.filter((row) => {
       const st = resolveKt02PipelineState(row, project).stage;
       return st === 'WAITING_PURCHASING_PO' || st === 'PO_READY_WAITING_DNTT';

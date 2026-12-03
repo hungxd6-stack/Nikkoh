@@ -213,3 +213,79 @@ test('Per-tab alert evaluators generate targeted alerts with exact DOM IDs acros
   assert.ok(hoAlerts.some((a) => a.targetDomId === 'alert-target-acceptance-acc-fix'));
   assert.ok(hoAlerts.some((a) => a.targetDomId === 'alert-target-settlement'));
 });
+
+test('Group 3 viewers (Site Supervisor & non-creator Purchasing) only see own advance alerts on Expenses tab', async () => {
+  const { evaluateWorkspaceTabPendingCounts } = await import('./projectAlerts');
+  const purUser = {
+    id: 'u-pur',
+    name: 'Purchasing A',
+    email: 'pur@nikkoh.vn',
+    passwordHash: 'x',
+    role: 'PURCHASING' as const,
+    status: 'ACTIVE' as const,
+    createdBy: 'u-admin',
+    createdAt: '2026-01-01',
+    phone: '0900',
+    salary: 15_000_000,
+    onTimeRate: 95,
+    qaScore: 95,
+    completedCount: 1,
+    specialty: 'Purchasing',
+  };
+  const supUser = { ...purUser, id: 'u-gs', name: 'GS A', role: 'SITE_SUPERVISOR' as const };
+
+  const projectWithAdvances: Project = {
+    ...alertProject,
+    siteAdvances: [
+      {
+        id: 'adv-pur-1',
+        code: 'TU-01',
+        projectId: alertProject.id,
+        description: 'Tạm ứng mua vật tư phụ',
+        requestedAmount: 5_000_000,
+        neededDate: '2026-05-12',
+        status: 'DISBURSED_OPEN',
+        disbursedAmount: 5_000_000,
+        createdById: 'u-pur',
+        createdByName: 'Purchasing A',
+        createdByRole: 'PURCHASING',
+        createdAt: '2026-05-10T00:00:00Z',
+        updatedAt: '2026-05-10T00:00:00Z',
+      },
+      {
+        id: 'adv-other-1',
+        code: 'TU-02',
+        projectId: alertProject.id,
+        description: 'Tạm ứng của GS khác',
+        requestedAmount: 8_000_000,
+        neededDate: '2026-05-12',
+        status: 'REJECTED_BY_PM',
+        createdById: 'u-gs',
+        createdByName: 'GS A',
+        createdByRole: 'SITE_SUPERVISOR',
+        createdAt: '2026-05-10T00:00:00Z',
+        updatedAt: '2026-05-10T00:00:00Z',
+      },
+    ],
+  };
+
+  // Purchasing must NOT see budget/KT-02 alerts (exp-warn-67, kt-1), ONLY their own advance alert
+  const purAlerts = evaluateExpensesTabAlerts(projectWithAdvances, purUser);
+  assert.equal(purAlerts.some((a) => a.id === 'exp-warn-67'), false);
+  assert.equal(purAlerts.some((a) => a.targetDomId === 'alert-target-kt02-kt-1'), false);
+  assert.equal(purAlerts.some((a) => a.targetDomId === 'alert-target-adv-adv-pur-1'), true);
+  assert.equal(purAlerts.some((a) => a.targetDomId === 'alert-target-adv-adv-other-1'), false);
+
+  // Site Supervisor only sees their own rejected advance alert
+  const supAlerts = evaluateExpensesTabAlerts(projectWithAdvances, supUser);
+  assert.equal(supAlerts.some((a) => a.id === 'exp-warn-67'), false);
+  assert.equal(supAlerts.some((a) => a.targetDomId === 'alert-target-adv-adv-other-1'), true);
+  assert.equal(supAlerts.some((a) => a.targetDomId === 'alert-target-adv-adv-pur-1'), false);
+
+  // Tab badge counts isolate Purchasing and Site Supervisor to their own advances on expenses tab
+  const purCounts = evaluateWorkspaceTabPendingCounts(projectWithAdvances, purUser);
+  assert.equal(purCounts.expenses, 1);
+  const supCounts = evaluateWorkspaceTabPendingCounts(projectWithAdvances, supUser);
+  assert.equal(supCounts.expenses, 1);
+});
+

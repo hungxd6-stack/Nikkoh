@@ -307,3 +307,48 @@ test('Explicit PM subcontractor delegation & Accountant full permissions + KT-02
   assert.equal(syncedFromAcc[0].vendorName, 'Công ty Cơ điện M&E Việt');
   assert.equal(syncedFromAcc[0].preTaxAmount, 380000000);
 });
+
+test('Expenses tab 3-group RBAC: internal non-PO expense & Group 3 restricted view for Site Supervisor and Purchasing', async () => {
+  const {
+    canCreateSiteAdvanceRequest,
+    canRecordInternalNonPoExpense,
+    isRestrictedExpensesTabViewer,
+  } = await import('./permissions');
+
+  const sa = mkUser('u-sa', 'SUPER_ADMIN');
+  const gd = mkUser('u-gd1', 'PROJECT_DIRECTOR');
+  const pm = mkUser('u-pm1', 'PM');
+  const acc = mkUser('u-acc', 'ACCOUNTANT');
+  const sup = mkUser('u-gs1', 'SITE_SUPERVISOR');
+  const purTeam = mkUser('u-pur1', 'PURCHASING');
+  const purCreator = mkUser('u-pur-creator', 'PURCHASING');
+
+  const proj = mkProject({
+    directorId: 'u-gd1',
+    leadPmId: 'u-pm1',
+    createdById: 'u-pur-creator',
+    teamMemberIds: ['u-pm1', 'u-gs1', 'u-pur1'],
+  });
+
+  // Only Accountant and Super Admin can record internal non-PO expenses
+  assert.equal(canRecordInternalNonPoExpense(sa), true);
+  assert.equal(canRecordInternalNonPoExpense(acc), true);
+  assert.equal(canRecordInternalNonPoExpense(gd), false);
+  assert.equal(canRecordInternalNonPoExpense(pm), false);
+  assert.equal(canRecordInternalNonPoExpense(sup), false);
+  assert.equal(canRecordInternalNonPoExpense(purTeam), false);
+
+  // Group 3 restricted view: Site Supervisor always, Purchasing unless project creator
+  assert.equal(isRestrictedExpensesTabViewer(sup, proj), true);
+  assert.equal(isRestrictedExpensesTabViewer(purTeam, proj), true);
+  assert.equal(isRestrictedExpensesTabViewer(purCreator, proj), false);
+  assert.equal(isRestrictedExpensesTabViewer(sa, proj), false);
+  assert.equal(isRestrictedExpensesTabViewer(gd, proj), false);
+  assert.equal(isRestrictedExpensesTabViewer(pm, proj), false);
+  assert.equal(isRestrictedExpensesTabViewer(acc, proj), false);
+
+  // Both Site Supervisor and Purchasing on project can submit personal site advances
+  assert.equal(canCreateSiteAdvanceRequest(sup, proj), true);
+  assert.equal(canCreateSiteAdvanceRequest(purTeam, proj), true);
+});
+
