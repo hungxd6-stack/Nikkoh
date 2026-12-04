@@ -19,6 +19,7 @@ export interface PartnerMetaPayload {
   partnerLockedAt?: string;
   partnerWarrantyUnlockedAt?: string;
   partnerWarrantyUnlockedByName?: string;
+  createdById?: string;
 }
 
 export function encodePartnerMetaToBoPhan(user: UserAccount): string | null {
@@ -36,6 +37,7 @@ export function encodePartnerMetaToBoPhan(user: UserAccount): string | null {
     ...(user.partnerWarrantyUnlockedByName
       ? { partnerWarrantyUnlockedByName: user.partnerWarrantyUnlockedByName }
       : {}),
+    ...(user.createdById ? { createdById: user.createdById } : {}),
   };
   return `${PARTNER_META_PREFIX}${JSON.stringify(payload)}`;
 }
@@ -70,6 +72,8 @@ export function decodePartnerMetaFromBoPhan(
             typeof parsed.partnerWarrantyUnlockedByName === 'string'
               ? parsed.partnerWarrantyUnlockedByName
               : undefined,
+          createdById:
+            typeof parsed.createdById === 'string' ? parsed.createdById : undefined,
         },
       };
     } catch {
@@ -219,6 +223,7 @@ export function createPartnerAccountForProject(
       status: 'ACTIVE',
       assignedProjectIds: mergedProjects,
       partnerAccessStage: 'ACTIVE_CONSTRUCTION',
+      createdById: existing.createdById ?? actor.id,
     };
     return {
       ok: true,
@@ -239,6 +244,7 @@ export function createPartnerAccountForProject(
     partnerCompany: partnerCompany || getRoleLabel(payload.role),
     status: 'ACTIVE',
     createdBy: actor.name,
+    createdById: actor.id,
     createdAt: new Date().toISOString().slice(0, 10),
     salary: 0,
     onTimeRate: 100,
@@ -421,3 +427,25 @@ export function resetPartnerPinInList(
     users: users.map((u) => (u.id === targetUserId ? updated : u)),
   };
 }
+
+/**
+ * Kiểm tra quyền bật/tắt Tab Defect cho Khách hàng review:
+ * - Giám đốc công ty (SUPER_ADMIN)
+ * - Người tạo tài khoản khách hàng / đối tác của dự án (createdById / createdBy)
+ * - GĐDA phụ trách hoặc người khởi tạo dự án (canManageProjectPartners)
+ */
+export function canToggleClientDefectTab(
+  user?: UserAccount | null,
+  project?: Project | null,
+  partners: UserAccount[] = []
+): boolean {
+  if (!user || !project || isExternalPartner(user)) return false;
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (canManageProjectPartners(user, project)) return true;
+  return partners.some(
+    (p) =>
+      (p.createdById && p.createdById === user.id) ||
+      (p.createdBy && p.createdBy === user.name)
+  );
+}
+

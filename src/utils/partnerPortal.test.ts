@@ -5,6 +5,7 @@ import {
   buildPartnerPortalUrl,
   buildZaloInviteMessage,
   canPermanentlyDeletePartnerForProject,
+  canToggleClientDefectTab,
   createPartnerAccountForProject,
   decodePartnerMetaFromBoPhan,
   encodePartnerMetaToBoPhan,
@@ -347,4 +348,84 @@ describe('partnerPortal — Strict Isolation & 3-Stage Security Lifecycle', () =
       false
     );
   });
+
+  it('hides Defect & Warranty tabs by default for clients, reveals them conditionally, and tracks createdById for Defect toggle', () => {
+    const owner = makeUser({
+      id: 'u-owner-cond',
+      role: 'CLIENT_OWNER',
+      assignedProjectIds: ['p-1'],
+      partnerAccessStage: 'ACTIVE_CONSTRUCTION',
+      createdById: 'u-creator-pm',
+    });
+    const designer = makeUser({
+      id: 'u-des-cond',
+      role: 'CLIENT_DESIGNER',
+      assignedProjectIds: ['p-1'],
+      partnerAccessStage: 'ACTIVE_CONSTRUCTION',
+    });
+
+    // 1) Default project during construction: ONLY overview, materials, schedule, dailyReports (NO handover, NO warranty)
+    const activeProject = makeBaseProject({
+      allowClientDefectTab: false,
+      handoverAccepted: false,
+      stage: 'IN_EXECUTION',
+    });
+    assert.deepEqual(getPartnerVisibleTabs(owner, activeProject), [
+      'overview',
+      'materials',
+      'schedule',
+      'dailyReports',
+    ]);
+    assert.deepEqual(getPartnerVisibleTabs(designer, activeProject), [
+      'overview',
+      'materials',
+      'schedule',
+      'dailyReports',
+    ]);
+
+    // 2) Toggling allowClientDefectTab: true reveals 'handover' (Defect tab) ONLY
+    const defectOpenProject = makeBaseProject({
+      allowClientDefectTab: true,
+      handoverAccepted: false,
+      stage: 'IN_EXECUTION',
+    });
+    assert.deepEqual(getPartnerVisibleTabs(owner, defectOpenProject), [
+      'overview',
+      'materials',
+      'schedule',
+      'dailyReports',
+      'handover',
+    ]);
+
+    // 3) Handover accepted reveals 'warranty' automatically
+    const handedOverProject = makeBaseProject({
+      allowClientDefectTab: true,
+      handoverAccepted: true,
+      stage: 'COMPLETED',
+    });
+    assert.deepEqual(getPartnerVisibleTabs(owner, handedOverProject), [
+      'overview',
+      'materials',
+      'schedule',
+      'dailyReports',
+      'handover',
+      'warranty',
+    ]);
+
+    // 4) Internal roles still keep ALL 7 tabs regardless of allowClientDefectTab
+    assert.deepEqual(getVisibleWorkspaceTabsForUser(pm, activeProject), ALL_INTERNAL_WORKSPACE_TABS);
+    assert.deepEqual(getVisibleWorkspaceTabsForUser(director, defectOpenProject), ALL_INTERNAL_WORKSPACE_TABS);
+
+    // 5) createdById encodes/decodes cleanly and authorizes Defect toggle
+    const encoded = encodePartnerMetaToBoPhan(owner);
+    const decoded = decodePartnerMetaFromBoPhan(encoded);
+    assert.equal(decoded.partnerMeta?.createdById, 'u-creator-pm');
+
+    const otherQs = makeUser({ id: 'u-qs-other', role: 'QS' });
+    const creatorUser = makeUser({ id: 'u-creator-pm', role: 'QS' });
+    assert.equal(canToggleClientDefectTab(director, activeProject, [owner]), true);
+    assert.equal(canToggleClientDefectTab(creatorUser, activeProject, [owner]), true);
+    assert.equal(canToggleClientDefectTab(otherQs, activeProject, [owner]), false);
+  });
 });
+

@@ -93,12 +93,25 @@ export const ALL_INTERNAL_WORKSPACE_TABS: readonly WorkspaceTabId[] = [
 
 export type PartnerWorkspaceTabId =
   | 'overview'
-  | 'schedule'
   | 'materials'
+  | 'schedule'
+  | 'dailyReports'
   | 'handover'
   | 'warranty';
 
-export function getPartnerVisibleTabs(user?: UserAccount | null): PartnerWorkspaceTabId[] {
+export function isProjectHandedOver(project?: Project | null): boolean {
+  if (!project) return false;
+  return Boolean(
+    project.handoverAccepted ||
+      project.stage === 'COMPLETED' ||
+      (typeof project.completedDate === 'string' && project.completedDate.trim().length > 0)
+  );
+}
+
+export function getPartnerVisibleTabs(
+  user?: UserAccount | null,
+  project?: Project | null
+): PartnerWorkspaceTabId[] {
   if (!user || !isExternalPartner(user)) return [];
   if (user.partnerAccessStage === 'LOCKED_SETTLED') return [];
   if (user.partnerAccessStage === 'WARRANTY_ONLY') {
@@ -106,23 +119,30 @@ export function getPartnerVisibleTabs(user?: UserAccount | null): PartnerWorkspa
   }
   switch (user.role) {
     case 'CLIENT_OWNER':
-      return ['overview', 'schedule', 'materials', 'handover', 'warranty'];
     case 'CLIENT_DESIGNER':
-      return ['overview', 'schedule', 'materials', 'handover'];
-    case 'CLIENT_CONSULTANT':
-      return ['overview', 'schedule', 'handover', 'warranty'];
+    case 'CLIENT_CONSULTANT': {
+      const tabs: PartnerWorkspaceTabId[] = ['overview', 'materials', 'schedule', 'dailyReports'];
+      if (project?.allowClientDefectTab === true) {
+        tabs.push('handover');
+      }
+      if (isProjectHandedOver(project)) {
+        tabs.push('warranty');
+      }
+      return tabs;
+    }
     default:
       return [];
   }
 }
 
 export function getVisibleWorkspaceTabsForUser(
-  user?: UserAccount | null
-): readonly WorkspaceTabId[] {
+  user?: UserAccount | null,
+  project?: Project | null
+): readonly (WorkspaceTabId | PartnerWorkspaceTabId)[] {
   if (!user || !isExternalClientRole(user.role)) {
     return ALL_INTERNAL_WORKSPACE_TABS;
   }
-  return getPartnerVisibleTabs(user);
+  return getPartnerVisibleTabs(user, project);
 }
 
 export function canPartnerViewClientContractMoney(user?: UserAccount | null): boolean {

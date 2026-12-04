@@ -1,4 +1,5 @@
 import {
+  LaborWorkItem,
   PaymentRequest,
   PaymentRequestEditLog,
   PoPaymentInstallment,
@@ -15,6 +16,7 @@ import {
   computePoFinancials,
   formatPoDisplayNumber,
   needsFormalContract,
+  suggestContractNumber,
   syncPurchaseOrderToKt02,
 } from './purchaseOrders';
 
@@ -89,12 +91,13 @@ export function getPoBasisInfo(po: PurchaseOrder): {
 } {
   const fin = computePoFinancials(po);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
-  const needsContract = needsFormalContract(fin.totalAmount);
+  const needsContract = needsFormalContract(fin.totalAmount, po.partnerType);
   const contractDate = needsContract
     ? po.hdtcData?.contractDate || po.hdgktgData?.contractDate || po.poDate
     : po.poDate;
   const contractNumber = needsContract
-    ? po.contractNumber || poDisplay
+    ? po.contractNumber ||
+      suggestContractNumber(po.poDate, po.partnerType, po.partnerCode || 'NC', 1)
     : poDisplay;
 
   return {
@@ -103,6 +106,46 @@ export function getPoBasisInfo(po: PurchaseOrder): {
     contractDate,
     contractTotalAmount: fin.totalAmount,
     poDisplay,
+  };
+}
+
+export function computeLaborInstallmentPaymentBreakdown(
+  po: PurchaseOrder,
+  installmentGross: number,
+  finTotalGross: number
+): {
+  isLaborTncnContract: boolean;
+  laborGrossAmount: number;
+  laborTncnTaxAmount: number;
+  laborNetAmount: number;
+  laborWorkItems?: LaborWorkItem[];
+} | null {
+  if (po.partnerType !== 'LABOR') return null;
+  const gross = Math.max(0, Math.round(installmentGross));
+  let net: number;
+  if (
+    typeof po.laborTotalNet === 'number' &&
+    po.laborTotalNet > 0 &&
+    finTotalGross > 0
+  ) {
+    net =
+      gross === finTotalGross
+        ? Math.round(po.laborTotalNet)
+        : Math.round((po.laborTotalNet * gross) / finTotalGross);
+  } else {
+    const tncnRate = Math.max(
+      0,
+      Math.min(50, Number(po.hdgktgData?.liquidationTncnRate ?? 10))
+    );
+    net = Math.round((gross * (100 - tncnRate)) / 100);
+  }
+  const tncn = Math.max(0, gross - net);
+  return {
+    isLaborTncnContract: true,
+    laborGrossAmount: gross,
+    laborTncnTaxAmount: tncn,
+    laborNetAmount: net,
+    laborWorkItems: po.laborWorkItems,
   };
 }
 
@@ -123,9 +166,17 @@ export function buildDefaultPaymentRequestForInstallment(
   const instFin = fin.installments[installmentIndex];
   const basis = getPoBasisInfo(po);
   const installmentOrder = installmentIndex + 1;
-  const requestedAmount = instFin
+  const grossOrStandardAmount = instFin
     ? instFin.computedAmount
     : Math.max(0, Math.round(Number(inst.amount) || 0));
+  const laborBreakdown = computeLaborInstallmentPaymentBreakdown(
+    po,
+    grossOrStandardAmount,
+    fin.totalAmount
+  );
+  const requestedAmount = laborBreakdown
+    ? laborBreakdown.laborNetAmount
+    : grossOrStandardAmount;
   const requestDate =
     po.poDate || (nowIso ? nowIso.slice(0, 10) : new Date().toISOString().slice(0, 10));
   const timestamp = nowIso || po.updatedAt || po.createdAt || `${requestDate}T00:00:00.000Z`;
@@ -158,6 +209,7 @@ export function buildDefaultPaymentRequestForInstallment(
     installmentPercent: instFin ? instFin.percent : Number(inst.percent) || 0,
     requestedAmount,
     actualPaymentAmount: requestedAmount,
+    ...(laborBreakdown ?? {}),
     note: inst.dueCondition || '',
     bankAccountNumber: po.bankAccountNumber || '',
     beneficiaryName: po.bankAccountHolder || po.partnerName || '',
@@ -230,9 +282,17 @@ export function syncPaymentRequestsWithPurchaseOrders(
       validPairKeys.add(pairKey);
 
       const instFin = fin.installments[idx];
-      const computedAmt = instFin
+      const computedGrossOrStandardAmt = instFin
         ? instFin.computedAmount
         : Math.max(0, Math.round(Number(inst.amount) || 0));
+      const laborBreakdown = computeLaborInstallmentPaymentBreakdown(
+        po,
+        computedGrossOrStandardAmt,
+        fin.totalAmount
+      );
+      const computedAmt = laborBreakdown
+        ? laborBreakdown.laborNetAmount
+        : computedGrossOrStandardAmt;
       const instPercent = instFin ? instFin.percent : Number(inst.percent) || 0;
 
       const existing =
@@ -283,6 +343,11 @@ export function syncPaymentRequestsWithPurchaseOrders(
           installmentPercent: instPercent,
           requestedAmount: computedAmt,
           actualPaymentAmount: computedAmt,
+          isLaborTncnContract: laborBreakdown?.isLaborTncnContract ?? false,
+          laborGrossAmount: laborBreakdown?.laborGrossAmount,
+          laborTncnTaxAmount: laborBreakdown?.laborTncnTaxAmount,
+          laborNetAmount: laborBreakdown?.laborNetAmount,
+          laborWorkItems: laborBreakdown?.laborWorkItems,
           bankAccountNumber: po.bankAccountNumber || existing.bankAccountNumber,
           beneficiaryName:
             po.bankAccountHolder || po.partnerName || existing.beneficiaryName,
@@ -319,6 +384,11 @@ export function syncPaymentRequestsWithPurchaseOrders(
           voucherNumber: inst.voucherNumber ?? existing.voucherNumber,
           paidByName: inst.paidByName || existing.paidByName,
           actualPaymentAmount: computedAmt,
+          isLaborTncnContract: laborBreakdown?.isLaborTncnContract ?? existing.isLaborTncnContract,
+          laborGrossAmount: laborBreakdown?.laborGrossAmount ?? existing.laborGrossAmount,
+          laborTncnTaxAmount: laborBreakdown?.laborTncnTaxAmount ?? existing.laborTncnTaxAmount,
+          laborNetAmount: laborBreakdown?.laborNetAmount ?? existing.laborNetAmount,
+          laborWorkItems: laborBreakdown?.laborWorkItems ?? existing.laborWorkItems,
           purchasingSentAt: poSentAt,
           accountantSentAt: existing.accountantSentAt || existing.completedAt,
           postCompletionEditedFields: [],
@@ -369,6 +439,11 @@ export function syncPaymentRequestsWithPurchaseOrders(
           actualPaymentAmount: financialOrPartnerChanged
             ? computedAmt
             : existing.actualPaymentAmount,
+          isLaborTncnContract: laborBreakdown?.isLaborTncnContract ?? false,
+          laborGrossAmount: laborBreakdown?.laborGrossAmount,
+          laborTncnTaxAmount: laborBreakdown?.laborTncnTaxAmount,
+          laborNetAmount: laborBreakdown?.laborNetAmount,
+          laborWorkItems: laborBreakdown?.laborWorkItems,
           bankAccountNumber: nextBankAcc,
           beneficiaryName: nextBeneficiary,
           bankName: nextBankName,
@@ -815,16 +890,36 @@ export function confirmPaymentRequestPaid(
       continue;
     }
 
+    const instOriginalGross = Math.max(0, Math.round(Number(inst.amount) || 0));
+    const settledGrossForInst =
+      targetPo.partnerType === 'LABOR'
+        ? remainingAmount === 0
+          ? instOriginalGross > 0
+            ? instOriginalGross
+            : Math.round(paidAmount / 0.9)
+          : maxAllowed > 0
+          ? Math.min(
+              instOriginalGross || Math.round(paidAmount / 0.9),
+              Math.round(((instOriginalGross || Math.round(maxAllowed / 0.9)) * paidAmount) / maxAllowed)
+            )
+          : Math.round(paidAmount / 0.9)
+        : paidAmount;
+    const remGrossForInst =
+      targetPo.partnerType === 'LABOR'
+        ? Math.max(0, instOriginalGross - settledGrossForInst)
+        : remainingAmount;
+
     const paidPercent =
       poTotal > 0
-        ? Math.round((paidAmount / poTotal) * 1000) / 10
+        ? Math.round((settledGrossForInst / poTotal) * 1000) / 10
         : inst.percent;
 
     const updatedPaidInst: PoPaymentInstallment = {
       ...inst,
-      amount: paidAmount,
+      amount: settledGrossForInst,
       percent: paidPercent,
-      originalRequestedAmount: inst.originalRequestedAmount ?? maxAllowed,
+      originalRequestedAmount:
+        inst.originalRequestedAmount ?? (targetPo.partnerType === 'LABOR' ? instOriginalGross : maxAllowed),
       isPaid: true,
       paidDate,
       voucherNumber,
@@ -845,13 +940,13 @@ export function confirmPaymentRequestPaid(
       }
 
       const remPercent =
-        poTotal > 0 ? Math.round((remainingAmount / poTotal) * 1000) / 10 : 0;
+        poTotal > 0 ? Math.round((remGrossForInst / poTotal) * 1000) / 10 : 0;
 
       remainderInstallment = {
         id: remId,
         label: `${baseLabel} (Bổ sung phần còn lại)`,
         percent: remPercent,
-        amount: remainingAmount,
+        amount: remGrossForInst,
         dueCondition: inst.dueCondition
           ? `Phần còn lại (${formatVND(remainingAmount)}) — ${inst.dueCondition}`
           : `Thanh toán phần còn lại của ${baseLabel}`,

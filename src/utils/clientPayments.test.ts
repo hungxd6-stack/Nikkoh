@@ -8,6 +8,7 @@ import {
   calculateClientPaymentSchedule,
   canConfirmClientPayment,
   canRevokeClientPayment,
+  evaluateClientPaymentTimelineBar,
   validateClientPaymentTerms,
 } from './clientPayments';
 
@@ -371,4 +372,83 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
       undefined
     );
   });
+
+  it('evaluates single horizontal payment timeline bar with expected dates, progressive overdue gradient, and instant green reset on payment confirmation', () => {
+    const admin = makeUser({ id: 'u-admin', name: 'Nguyễn Minh Quân', role: 'SUPER_ADMIN' });
+    const accountant = makeUser({ id: 'u-acc', name: 'Trần Thị Kế Toán', role: 'ACCOUNTANT' });
+
+    const baseProj = makeProject({
+      contractValue: 1_000_000_000,
+      warrantyRetentionPercent: 5,
+    });
+
+    const withDates = applyUpdateClientPaymentTerms(baseProj, admin, {
+      terms: {
+        advance1Percent: 30,
+        payment2Percent: 40,
+        warrantyMode: 'CASH_RETENTION',
+        expectedAdvance1Date: '2026-02-01',
+        expectedPayment2Date: '2026-04-01',
+        expectedSettlementDate: '2026-06-15',
+      },
+      warrantyDurationMonths: 12,
+      warrantyRetentionPercent: 5,
+    });
+    assert.equal(withDates.ok, true);
+    if (!withDates.ok) return;
+
+    // Confirm Advance 1 is paid
+    const afterAdv1 = applyConfirmClientPaymentStage(withDates.project, accountant, {
+      stage: 'ADVANCE_1',
+      actualAmount: 300_000_000,
+      receivedDate: '2026-02-01',
+      voucherNumber: 'UNC-101',
+    });
+    assert.equal(afterAdv1.ok, true);
+    if (!afterAdv1.ok) return;
+
+    // 1) Before Payment 2 expected date (2026-03-20): Adv1 green (#10B981), Pay2 & Settlement upcoming (#E2E8F0)
+    const beforeDue = evaluateClientPaymentTimelineBar(afterAdv1.project, '2026-03-20');
+    assert.equal(beforeDue.segments.length, 4);
+    assert.equal(beforeDue.segments[0].status, 'PAID');
+    assert.equal(beforeDue.segments[0].fillBackground, '#10B981');
+    assert.equal(beforeDue.segments[1].status, 'UPCOMING');
+    assert.equal(beforeDue.segments[1].fillBackground, '#E2E8F0');
+    assert.equal(beforeDue.segments[1].expectedDate, '2026-04-01');
+    assert.equal(beforeDue.hasAnyOverdue, false);
+
+    // 2) 5 days overdue on Payment 2 (2026-04-06) -> starts transitioning toward yellow/orange
+    const overdue5 = evaluateClientPaymentTimelineBar(afterAdv1.project, '2026-04-06');
+    assert.equal(overdue5.segments[1].status, 'OVERDUE');
+    assert.equal(overdue5.segments[1].daysOverdue, 5);
+    assert.equal(overdue5.segments[1].overdueLabel, 'Trễ 5 ngày so với lịch dự kiến');
+    assert.ok(overdue5.segments[1].fillBackground.startsWith('linear-gradient('));
+    assert.equal(overdue5.hasAnyOverdue, true);
+
+    // 3) 35 days overdue (2026-05-06) -> reaches deep red (#EF4444)
+    const overdue35 = evaluateClientPaymentTimelineBar(afterAdv1.project, '2026-05-06');
+    assert.equal(overdue35.segments[1].status, 'OVERDUE');
+    assert.equal(overdue35.segments[1].daysOverdue, 35);
+    assert.equal(overdue35.segments[1].colorHex, '#EF4444');
+    assert.ok(overdue35.segments[1].fillBackground.includes('#EF4444'));
+    assert.equal(overdue35.segments[1].overdueLabel, 'Trễ 35 ngày so với lịch dự kiến');
+
+    // 4) Accountant confirms Payment 2 -> bar segment IMMEDIATELY turns back to solid #10B981 green
+    const afterPay2 = applyConfirmClientPaymentStage(afterAdv1.project, accountant, {
+      stage: 'PAYMENT_2',
+      actualAmount: 400_000_000,
+      receivedDate: '2026-05-06',
+      voucherNumber: 'UNC-102',
+    });
+    assert.equal(afterPay2.ok, true);
+    if (!afterPay2.ok) return;
+
+    const resetGreen = evaluateClientPaymentTimelineBar(afterPay2.project, '2026-05-06');
+    assert.equal(resetGreen.segments[1].status, 'PAID');
+    assert.equal(resetGreen.segments[1].daysOverdue, 0);
+    assert.equal(resetGreen.segments[1].fillBackground, '#10B981');
+    assert.equal(resetGreen.segments[1].overdueLabel, undefined);
+    assert.equal(resetGreen.hasAnyOverdue, false);
+  });
 });
+

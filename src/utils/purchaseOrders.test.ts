@@ -1,21 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateLaborNetToGross,
   completeLinkedContract,
   completePurchaseOrder,
   computeHdgktgLiquidation,
   computePoFinancials,
+  createDefaultHdgktgData,
   formatPoDisplayNumber,
   getContractTemplateType,
   markPoInstallmentPaid,
   needsFormalContract,
+  suggestAcceptanceCriteria,
   suggestContractNumber,
   suggestPoNumber,
   syncPurchaseOrderToKt02,
   updateLinkedContract,
   upsertPurchaseOrder,
   UpsertPurchaseOrderPayload,
+  validateLaborPoFields,
 } from './purchaseOrders';
+import {
+  confirmPaymentRequestPaid,
+  syncPaymentRequestsWithPurchaseOrders,
+} from './paymentRequests';
+import { computeKt02RowMetrics } from './kt02';
 import {
   canCreateOtherExpense,
   canManagePurchaseOrders,
@@ -112,8 +121,11 @@ const basePayload = (
   ...overrides,
 });
 
-test('needsFormalContract & getContractTemplateType apply >5,000,000đ threshold and partner routing', () => {
+test('needsFormalContract & getContractTemplateType apply >5,000,000đ threshold except LABOR (always HDGKTG)', () => {
   assert.equal(needsFormalContract(5_000_000), false);
+  assert.equal(needsFormalContract(4_000_000, 'SUPPLIER'), false);
+  assert.equal(needsFormalContract(4_000_000, 'SUBCONTRACTOR'), false);
+  assert.equal(needsFormalContract(4_000_000, 'LABOR'), true);
   assert.equal(needsFormalContract(5_000_001), true);
   assert.equal(getContractTemplateType('SUBCONTRACTOR'), 'HDTC');
   assert.equal(getContractTemplateType('SUPPLIER'), 'HDTC');
@@ -131,7 +143,7 @@ test('suggestPoNumber and suggestContractNumber follow Nikkoh conventions', () =
   );
   assert.equal(
     suggestContractNumber('2025-06-10', 'LABOR', 'NAM', 2),
-    '02/HĐGKTG/NIKKOH - NAM'
+    '10062025/HĐGKTG/NIKKOH-NAM'
   );
 });
 
@@ -430,4 +442,261 @@ test('PO and Other Expense permissions respect role boundaries', () => {
   assert.equal(canCreateOtherExpense(actorPm, project), true);
   assert.equal(canCreateOtherExpense(actorSupervisor, project), true);
   assert.equal(canCreateOtherExpense(actorAccountant, project), true);
+});
+
+test('calculateLaborNetToGross reconciles 4,000,000đ Net -> 444,444đ TNCN -> 4,444,444đ Gross across multi-items', () => {
+  const res = calculateLaborNetToGross([
+    { name: 'Phá dỡ, chuyển trạc', quantity: 20, unit: 'm2', netAmount: 1_000_000 },
+    { name: 'Xây tường', quantity: 15, unit: 'm2', netAmount: 1_200_000 },
+    { name: 'Trát tường', quantity: 15, unit: 'm2', netAmount: 800_000 },
+    { name: 'Lát gạch', quantity: 20, unit: 'm2', netAmount: 1_000_000 },
+  ]);
+
+  assert.equal(res.totalNet, 4_000_000);
+  assert.equal(res.tncnTax, 444_444);
+  assert.equal(res.totalGross, 4_444_444);
+  assert.equal(res.items.length, 4);
+  assert.equal(
+    res.items.reduce((sum, it) => sum + it.grossAmount, 0),
+    4_444_444
+  );
+  assert.match(suggestAcceptanceCriteria('Phá dỡ tường'), /Phá dỡ/);
+  assert.match(res.items[0].acceptanceCriteria, /Phá dỡ/);
+});
+
+test('validateLaborPoFields enforces DOB, address, 12-digit CCCD, 2-sided photos, bank info, and work items', () => {
+  const missing = validateLaborPoFields({
+    partnerName: 'Nguyễn Văn Thợ',
+    partnerIdCard: '00109000',
+  });
+  assert.equal(missing.ok, false);
+
+  const badCccd = validateLaborPoFields({
+    partnerName: 'Nguyễn Văn Thợ',
+    partnerDob: '15/08/1988',
+    partnerAddress: 'Hà Nội',
+    partnerMobile: '0909123456',
+    partnerIdCard: '12345',
+    partnerIdCardDate: '01/05/2021',
+    partnerIdCardPlace: 'Cục Cảnh sát QLHC về TTXH',
+    partnerIdCardFrontUrl: 'https://cdn.example/front.jpg',
+    partnerIdCardBackUrl: 'https://cdn.example/back.jpg',
+    bankAccountNumber: '1900112233',
+    bankAccountHolder: 'NGUYEN VAN THO',
+    bankName: 'Techcombank',
+  });
+  assert.equal(badCccd.ok, false);
+  assert.match(badCccd.error || '', /12 chữ số/);
+
+  const valid = validateLaborPoFields(
+    {
+      partnerName: 'Nguyễn Văn Thợ',
+      partnerDob: '15/08/1988',
+      partnerAddress: '125 Hoàng Văn Thái, Hà Nội',
+      partnerMobile: '0909123456',
+      partnerIdCard: '001088001234',
+      partnerIdCardDate: '01/05/2021',
+      partnerIdCardPlace: 'Cục Cảnh sát QLHC về TTXH',
+      partnerIdCardFrontUrl: 'https://cdn.example/front.jpg',
+      partnerIdCardBackUrl: 'https://cdn.example/back.jpg',
+      bankAccountNumber: '1900112233',
+      bankAccountHolder: 'NGUYEN VAN THO',
+      bankName: 'Techcombank',
+      laborWorkItems: [
+        { name: 'Phá dỡ', quantity: 20, unit: 'm2', netAmount: 4_000_000 },
+      ],
+    },
+    { requireWorkItems: true }
+  );
+  assert.equal(valid.ok, true);
+});
+
+test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT (Net/TNCN/Gross), KT-02, and BBTL', () => {
+  const poRes = upsertPurchaseOrder(
+    [],
+    actorPm,
+    basePayload({
+      poNumber: '2026.12.04. NK - RMIT - THO - 00',
+      poDate: '2026-12-04',
+      partnerType: 'LABOR',
+      partnerCode: 'THO',
+      partnerName: 'Nguyễn Văn Thợ',
+      partnerDob: '15/08/1988',
+      partnerAddress: '125 Hoàng Văn Thái, Hà Nội',
+      partnerMobile: '0909888777',
+      partnerIdCard: '001088001234',
+      partnerIdCardDate: '01/05/2021',
+      partnerIdCardPlace: 'Cục Cảnh sát QLHC về TTXH',
+      partnerIdCardFrontUrl: 'https://cdn.example/front.jpg',
+      partnerIdCardBackUrl: 'https://cdn.example/back.jpg',
+      partnerTaxCode: '',
+      bankAccountHolder: '',
+      contractNumber: '',
+      laborWorkItems: [
+        { name: 'Phá dỡ, chuyển trạc', quantity: 20, unit: 'm2', netAmount: 1_500_000 },
+        { name: 'Xây tường', quantity: 10, unit: 'm2', netAmount: 2_500_000 },
+      ],
+      preTaxAmount: 0,
+      vatPercent: 0,
+      warrantyMode: 'NONE',
+      warrantyRetentionPercent: 0,
+      warrantyMonths: 0,
+      installments: [
+        {
+          id: 'inst-tho-1',
+          label: 'Đợt 1 - Thanh toán sau nghiệm thu',
+          percent: 100,
+          amount: 4_444_444,
+          dueCondition: 'Nghiệm thu hoàn thành',
+          paymentDays: 7,
+          isPaid: false,
+        },
+      ],
+    }),
+    '2026-12-04T08:00:00.000Z'
+  );
+  assert.equal(poRes.ok, true);
+  const createdPo = poRes.purchaseOrder!;
+  // Auto MST = CCCD & bankAccountHolder = partnerName
+  assert.equal(createdPo.partnerTaxCode, '001088001234');
+  assert.equal(createdPo.bankAccountHolder, 'Nguyễn Văn Thợ');
+  assert.equal(createdPo.contractNumber, '04122026/HĐGKTG/NIKKOH-THO');
+  assert.equal(createdPo.laborTotalNet, 4_000_000);
+  assert.equal(createdPo.laborTncnTax, 444_444);
+  assert.equal(createdPo.laborTotalGross, 4_444_444);
+  assert.equal(createdPo.preTaxAmount, 4_444_444);
+
+  const compRes = completePurchaseOrder(poRes.purchaseOrders!, actorPm, createdPo.id);
+  assert.equal(compRes.ok, true);
+
+  const hdgktg = createDefaultHdgktgData(compRes.purchaseOrder!, 'Hà Nội');
+  assert.equal(hdgktg.partyBDob, '15/08/1988');
+  assert.equal(hdgktg.boqItems.length, 2);
+  assert.equal(
+    hdgktg.boqItems.reduce((s, b) => s + b.amount, 0),
+    4_444_444
+  );
+
+  // Save hdgktgData onto PO then edit work items -> verify Single Source of Truth auto-sync
+  const withContract: PurchaseOrder = { ...compRes.purchaseOrder!, hdgktgData: hdgktg };
+  const editedRes = upsertPurchaseOrder(
+    [withContract],
+    actorPm,
+    basePayload({
+      id: withContract.id,
+      poNumber: withContract.poNumber,
+      poDate: withContract.poDate,
+      partnerType: 'LABOR',
+      partnerCode: 'THO',
+      partnerName: 'Nguyễn Văn Thợ',
+      partnerDob: '15/08/1988',
+      partnerAddress: '125 Hoàng Văn Thái, Hà Nội',
+      partnerMobile: '0909888777',
+      partnerIdCard: '001088001234',
+      partnerIdCardDate: '01/05/2021',
+      partnerIdCardPlace: 'Cục Cảnh sát QLHC về TTXH',
+      laborWorkItems: [
+        { name: 'Phá dỡ, chuyển trạc', quantity: 20, unit: 'm2', netAmount: 1_500_000 },
+        { name: 'Xây tường', quantity: 10, unit: 'm2', netAmount: 1_500_000 },
+        { name: 'Trát tường', quantity: 10, unit: 'm2', netAmount: 1_500_000 },
+      ],
+      preTaxAmount: 0,
+      vatPercent: 0,
+      warrantyMode: 'NONE',
+      warrantyRetentionPercent: 0,
+      warrantyMonths: 0,
+      installments: [
+        {
+          id: 'inst-tho-1',
+          label: 'Đợt 1 - Thanh toán sau nghiệm thu',
+          percent: 100,
+          amount: 5_000_000,
+          dueCondition: 'Nghiệm thu hoàn thành',
+          paymentDays: 7,
+          isPaid: false,
+        },
+      ],
+    })
+  );
+  assert.equal(editedRes.ok, true);
+  const editedPo = editedRes.purchaseOrder!;
+  assert.equal(editedPo.laborTotalNet, 4_500_000);
+  assert.equal(editedPo.laborTncnTax, 500_000);
+  assert.equal(editedPo.laborTotalGross, 5_000_000);
+  assert.equal(editedPo.hdgktgData?.boqItems.length, 3);
+
+  // Sync to ĐNTT and KT-02
+  const baseProj: Project = {
+    id: 'p-tho',
+    code: 'RMIT',
+    name: 'RMIT Floor 8',
+    client: 'RMIT',
+    location: 'Hà Nội',
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+    contractValue: 500_000_000,
+    estimatedSubcontractorCost: 100_000_000,
+    suppliers: [],
+    estimatedMaterialCost: 50_000_000,
+    managementCost: 10_000_000,
+    diplomaticCost: 0,
+    expectedProfitMargin: 20,
+    bonusPoolRate: 10,
+    stage: 'IN_EXECUTION',
+    isAutoSmallProject: false,
+    isDirectPM: false,
+    directPMNote: '',
+    createdById: 'u-sa',
+    createdByRole: 'SUPER_ADMIN',
+    directorId: null,
+    rejectedDirectorIds: [],
+    leadPmId: 'u-pm',
+    teamMemberIds: ['u-pm'],
+    questSlots: [],
+    materials: [],
+    samples: [],
+    sampleHeader: {
+      docCode: 'M-01',
+      revision: '0',
+      issueDate: '2026-12-01',
+      designer: 'Nikkoh',
+      drawingBasis: 'TK',
+      contactPerson: 'PM',
+    },
+    expenses: [],
+    contractVariations: [],
+    scheduleTasks: [],
+    handoverAccepted: false,
+    purchaseOrders: [editedPo],
+  };
+
+  const syncedDntt = syncPaymentRequestsWithPurchaseOrders(baseProj, actorPm);
+  const req = syncedDntt.paymentRequests[0];
+  assert.equal(req.basisType, 'CONTRACT');
+  assert.equal(req.isLaborTncnContract, true);
+  assert.equal(req.laborGrossAmount, 5_000_000);
+  assert.equal(req.laborTncnTaxAmount, 500_000);
+  assert.equal(req.laborNetAmount, 4_500_000);
+  assert.equal(req.requestedAmount, 4_500_000);
+
+  // Confirm Net payment of 4,500,000đ -> settles full 5,000,000đ Gross in KT-02 (no phantom 500k debt) & 0 remaining in BBTL
+  const paidRes = confirmPaymentRequestPaid(
+    { ...baseProj, purchaseOrders: syncedDntt.purchaseOrders, paymentRequests: syncedDntt.paymentRequests },
+    actorAccountant,
+    req.id,
+    { paidAmount: 4_500_000, paidDate: '2026-12-10', voucherNumber: 'UNC-THO-01' }
+  );
+  assert.equal(paidRes.ok, true);
+  assert.equal(paidRes.paidRequest!.actualPaymentAmount, 4_500_000);
+  const kt02Entry = paidRes.project!.kt02Entries!.find((e) => e.purchaseOrderId === editedPo.id)!;
+  const kt02Metrics = computeKt02RowMetrics(kt02Entry);
+  assert.equal(kt02Metrics.paidTotal, 5_000_000);
+  assert.equal(kt02Metrics.remainingTotal, 0);
+
+  const finalLiq = computeHdgktgLiquidation(
+    paidRes.project!.purchaseOrders![0],
+    paidRes.project!.purchaseOrders![0].hdgktgData
+  );
+  assert.equal(finalLiq.alreadyPaid, 4_500_000);
+  assert.equal(finalLiq.remainingPayable, 0);
 });

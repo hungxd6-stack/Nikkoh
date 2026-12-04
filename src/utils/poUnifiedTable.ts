@@ -611,8 +611,8 @@ export function buildUnifiedPoTableRows(
             : [
                 { label: 'PO', state: 'waiting' },
                 {
-                  label: prop.amount > 5_000_000 ? 'Hợp đồng' : '≤5tr',
-                  state: prop.amount > 5_000_000 ? 'waiting' : 'na',
+                  label: prop.targetType === 'LABOR' || prop.amount > 5_000_000 ? 'Hợp đồng' : '≤5tr',
+                  state: prop.targetType === 'LABOR' || prop.amount > 5_000_000 ? 'waiting' : 'na',
                 },
                 {
                   label: prop.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT',

@@ -166,7 +166,7 @@ export function resolveKt02PipelineState(
   const poTotal = linkedPo
     ? Math.round(linkedPo.preTaxAmount + (linkedPo.preTaxAmount * linkedPo.vatPercent) / 100)
     : 0;
-  const needsContract = linkedPo ? poTotal > 5_000_000 : false;
+  const needsContract = linkedPo ? linkedPo.partnerType === 'LABOR' || poTotal > 5_000_000 : false;
   const isContractCompleted = linkedPo
     ? !needsContract || linkedPo.contractStatus === 'COMPLETED'
     : false;

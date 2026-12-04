@@ -104,6 +104,9 @@ export function normalizeClientPaymentTerms(
     warrantyMode,
     warrantyGuaranteeStartDate: raw?.warrantyGuaranteeStartDate?.trim() || undefined,
     warrantyGuaranteeEndDate: raw?.warrantyGuaranteeEndDate?.trim() || undefined,
+    expectedAdvance1Date: raw?.expectedAdvance1Date?.trim() || undefined,
+    expectedPayment2Date: raw?.expectedPayment2Date?.trim() || undefined,
+    expectedSettlementDate: raw?.expectedSettlementDate?.trim() || undefined,
   };
 }
 
@@ -245,6 +248,7 @@ export interface ClientPaymentStageScheduleRow {
   label: string;
   percent: number;
   expectedAmount: number;
+  expectedDate?: string;
   received: boolean;
   actualAmount: number;
   receivedDate?: string;
@@ -323,6 +327,7 @@ export function calculateClientPaymentSchedule(
       label: getClientPaymentStageLabel('ADVANCE_1'),
       percent: validation.advance1Percent,
       expectedAmount: advance1Expected,
+      expectedDate: terms.expectedAdvance1Date,
       received: s1.received,
       actualAmount: s1.received ? s1.actualAmount : 0,
       receivedDate: s1.receivedDate,
@@ -335,6 +340,7 @@ export function calculateClientPaymentSchedule(
       label: getClientPaymentStageLabel('PAYMENT_2'),
       percent: validation.payment2Percent,
       expectedAmount: payment2Expected,
+      expectedDate: terms.expectedPayment2Date,
       received: s2.received,
       actualAmount: s2.received ? s2.actualAmount : 0,
       receivedDate: s2.receivedDate,
@@ -347,6 +353,7 @@ export function calculateClientPaymentSchedule(
       label: getClientPaymentStageLabel('SETTLEMENT'),
       percent: Math.max(0, validation.settlementPercent),
       expectedAmount: settlementExpected,
+      expectedDate: terms.expectedSettlementDate,
       received: s3.received,
       actualAmount: s3.received ? s3.actualAmount : 0,
       receivedDate: s3.receivedDate,
@@ -531,6 +538,9 @@ export function applyUpdateClientPaymentTerms(
       payload.terms.warrantyMode === 'BANK_GUARANTEE'
         ? payload.terms.warrantyGuaranteeEndDate?.trim() || undefined
         : undefined,
+    expectedAdvance1Date: payload.terms.expectedAdvance1Date?.trim() || undefined,
+    expectedPayment2Date: payload.terms.expectedPayment2Date?.trim() || undefined,
+    expectedSettlementDate: payload.terms.expectedSettlementDate?.trim() || undefined,
   };
 
   const validation = validateClientPaymentTerms(cleanedTerms, nextRetention);
@@ -687,3 +697,200 @@ export function applyRevokeClientPaymentStage(
     },
   };
 }
+
+// ============================================================
+// CLIENT OWNER SINGLE HORIZONTAL DYNAMIC PAYMENT TIMELINE BAR
+// ============================================================
+
+export type ClientPaymentTimelineSegmentKey = ClientPaymentStageKey | 'WARRANTY';
+export type ClientPaymentTimelineSegmentStatus = 'PAID' | 'UPCOMING' | 'OVERDUE';
+
+export interface ClientPaymentTimelineSegment {
+  key: ClientPaymentTimelineSegmentKey;
+  label: string;
+  shortLabel: string;
+  percent: number;
+  expectedAmount: number;
+  expectedDate?: string;
+  received: boolean;
+  actualAmount: number;
+  receivedDate?: string;
+  status: ClientPaymentTimelineSegmentStatus;
+  daysOverdue: number;
+  /** Hex color at current severity (#10B981 paid, #E2E8F0 upcoming, progressive green->yellow->orange->#EF4444 overdue) */
+  colorHex: string;
+  /** CSS background (solid hex for paid/upcoming, progressive linear-gradient for overdue milestones) */
+  fillBackground: string;
+  statusLabel: string;
+  overdueLabel?: string;
+}
+
+export interface ClientPaymentTimelineBarEvaluation {
+  effectiveContractValue: number;
+  totalReceivedFromClient: number;
+  totalRemainingFromClient: number;
+  isBankGuarantee: boolean;
+  warrantyRetentionPercent: number;
+  hasAnyOverdue: boolean;
+  maxDaysOverdue: number;
+  segments: ClientPaymentTimelineSegment[];
+}
+
+function interpolateRgbHex(from: [number, number, number], to: [number, number, number], t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const r = Math.round(from[0] + (to[0] - from[0]) * clamped);
+  const g = Math.round(from[1] + (to[1] - from[1]) * clamped);
+  const b = Math.round(from[2] + (to[2] - from[2]) * clamped);
+  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0').toUpperCase()).join('')}`;
+}
+
+export function computeOverdueProgressionStyle(daysOverdue: number): {
+  colorHex: string;
+  fillBackground: string;
+} {
+  const safeDays = Math.max(0, Math.round(daysOverdue));
+  const GREEN: [number, number, number] = [16, 185, 129]; // #10B981
+  const YELLOW: [number, number, number] = [234, 179, 8]; // #EAB308
+  const ORANGE: [number, number, number] = [249, 115, 22]; // #F97316
+  const RED: [number, number, number] = [239, 68, 68]; // #EF4444
+
+  if (safeDays === 0) {
+    const c = interpolateRgbHex(GREEN, YELLOW, 0.5);
+    return {
+      colorHex: c,
+      fillBackground: `linear-gradient(90deg, #10B981 0%, ${c} 100%)`,
+    };
+  }
+  if (safeDays <= 7) {
+    const t = safeDays / 7;
+    const endHex = interpolateRgbHex(GREEN, YELLOW, 0.45 + 0.55 * t);
+    return {
+      colorHex: endHex,
+      fillBackground: `linear-gradient(90deg, #10B981 0%, ${endHex} 100%)`,
+    };
+  }
+  if (safeDays <= 18) {
+    const t = (safeDays - 7) / 11;
+    const endHex = interpolateRgbHex(YELLOW, ORANGE, t);
+    return {
+      colorHex: endHex,
+      fillBackground: `linear-gradient(90deg, #10B981 0%, #EAB308 45%, ${endHex} 100%)`,
+    };
+  }
+  const t = Math.min(1, (safeDays - 18) / 12);
+  const endHex = interpolateRgbHex(ORANGE, RED, t);
+  return {
+    colorHex: endHex,
+    fillBackground: `linear-gradient(90deg, #10B981 0%, #EAB308 28%, #F97316 62%, ${endHex} 100%)`,
+  };
+}
+
+export function evaluateClientPaymentTimelineBar(
+  project: Project,
+  todayStr: string = new Date().toISOString().slice(0, 10)
+): ClientPaymentTimelineBarEvaluation {
+  const schedule = calculateClientPaymentSchedule(project, todayStr);
+
+  const buildSegment = (params: {
+    key: ClientPaymentTimelineSegmentKey;
+    label: string;
+    shortLabel: string;
+    percent: number;
+    expectedAmount: number;
+    expectedDate?: string;
+    received: boolean;
+    actualAmount: number;
+    receivedDate?: string;
+  }): ClientPaymentTimelineSegment => {
+    if (params.received) {
+      return {
+        ...params,
+        status: 'PAID',
+        daysOverdue: 0,
+        colorHex: '#10B981',
+        fillBackground: '#10B981',
+        statusLabel: 'Đã thanh toán',
+      };
+    }
+
+    const diff = params.expectedDate ? diffDaysUtc(params.expectedDate, todayStr) : null;
+    if (diff !== null && diff >= 0) {
+      const style = computeOverdueProgressionStyle(diff);
+      return {
+        ...params,
+        status: 'OVERDUE',
+        daysOverdue: diff,
+        colorHex: style.colorHex,
+        fillBackground: style.fillBackground,
+        statusLabel: diff === 0 ? 'Đến hạn hôm nay' : `Trễ ${diff} ngày`,
+        overdueLabel:
+          diff === 0
+            ? 'Đến hạn thanh toán hôm nay'
+            : `Trễ ${diff} ngày so với lịch dự kiến`,
+      };
+    }
+
+    return {
+      ...params,
+      status: 'UPCOMING',
+      daysOverdue: 0,
+      colorHex: '#E2E8F0',
+      fillBackground: '#E2E8F0',
+      statusLabel: params.expectedDate ? 'Chưa tới hạn' : 'Chưa đặt lịch dự kiến',
+    };
+  };
+
+  const stageShortLabels: Record<ClientPaymentStageKey, string> = {
+    ADVANCE_1: 'Tạm ứng lần 1',
+    PAYMENT_2: 'Thanh toán lần 2',
+    SETTLEMENT: 'Quyết toán',
+  };
+
+  const segments: ClientPaymentTimelineSegment[] = schedule.stages.map((row) =>
+    buildSegment({
+      key: row.stage,
+      label: row.label,
+      shortLabel: stageShortLabels[row.stage],
+      percent: row.percent,
+      expectedAmount: row.expectedAmount,
+      expectedDate: row.expectedDate,
+      received: row.received,
+      actualAmount: row.actualAmount,
+      receivedDate: row.receivedDate,
+    })
+  );
+
+  if (!schedule.isBankGuarantee && schedule.warrantyRow.percent > 0) {
+    segments.push(
+      buildSegment({
+        key: 'WARRANTY',
+        label: `Bảo hành (${schedule.warrantyRow.percent}%)`,
+        shortLabel: 'Bảo hành',
+        percent: schedule.warrantyRow.percent,
+        expectedAmount: schedule.warrantyRow.expectedRetentionAmount,
+        expectedDate: schedule.warrantyRow.expectedRecoveryDate,
+        received: schedule.warrantyRow.recovered,
+        actualAmount: schedule.warrantyRow.recoveredAmount,
+        receivedDate: schedule.warrantyRow.recoveredDate,
+      })
+    );
+  }
+
+  const overdueSegments = segments.filter((s) => s.status === 'OVERDUE');
+  const maxDaysOverdue = overdueSegments.reduce(
+    (max, s) => Math.max(max, s.daysOverdue),
+    0
+  );
+
+  return {
+    effectiveContractValue: schedule.effectiveContractValue,
+    totalReceivedFromClient: schedule.totalReceivedFromClient,
+    totalRemainingFromClient: schedule.totalRemainingFromClient,
+    isBankGuarantee: schedule.isBankGuarantee,
+    warrantyRetentionPercent: schedule.warrantyRetentionPercent,
+    hasAnyOverdue: overdueSegments.length > 0,
+    maxDaysOverdue,
+    segments,
+  };
+}
+

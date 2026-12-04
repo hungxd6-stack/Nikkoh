@@ -930,7 +930,7 @@ export function evaluateWorkspaceTabPendingCounts(
       const revStatus = getEffectiveContractReviewStatus(po);
       if (po.status === 'DRAFT') return true;
       if (revStatus === 'RETURNED_TO_PURCHASING') return true;
-      if (needsFormalContract(fin.totalAmount) && revStatus === 'DRAFT') return true;
+      if (needsFormalContract(fin.totalAmount, po.partnerType) && revStatus === 'DRAFT') return true;
       return false;
     }).length;
     const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
@@ -943,7 +943,7 @@ export function evaluateWorkspaceTabPendingCounts(
     const contractsWaitingAcct = pos.filter((po) => {
       const fin = computePoFinancials(po);
       return (
-        needsFormalContract(fin.totalAmount) &&
+        needsFormalContract(fin.totalAmount, po.partnerType) &&
         getEffectiveContractReviewStatus(po) === 'PENDING_ACCOUNTANT'
       );
     }).length;
@@ -966,7 +966,7 @@ export function evaluateWorkspaceTabPendingCounts(
       const fin = computePoFinancials(po);
       const revStatus = getEffectiveContractReviewStatus(po);
       return (
-        needsFormalContract(fin.totalAmount) &&
+        needsFormalContract(fin.totalAmount, po.partnerType) &&
         (revStatus === 'PENDING_ACCOUNTANT' || revStatus === 'RETURNED_TO_PURCHASING')
       );
     }).length;

@@ -262,9 +262,10 @@ export async function generateDailyReportPdfFile(
   pageElements: HTMLElement[],
   fileName: string
 ): Promise<File> {
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+  const [{ default: html2canvas }, { jsPDF }, { sanitizeCloneForHtml2Canvas }] = await Promise.all([
     import('html2canvas'),
     import('jspdf'),
+    import('./clientPdfExport'),
   ]);
 
   if (pageElements.length === 0) {
@@ -285,14 +286,23 @@ export async function generateDailyReportPdfFile(
     const el = pageElements[i];
     await waitForImagesInElement(el);
 
-    const canvas = await html2canvas(el, {
-      scale: 1.75,
-      useCORS: true,
-      allowTaint: false,
-      backgroundColor: '#ffffff',
-      logging: false,
-      imageTimeout: 8000,
-    });
+    el.setAttribute('data-pdf-capture-root', 'true');
+    let canvas: HTMLCanvasElement;
+    try {
+      canvas = await html2canvas(el, {
+        scale: 1.4,
+        useCORS: true,
+        allowTaint: false,
+        backgroundColor: '#ffffff',
+        logging: false,
+        imageTimeout: 8000,
+        onclone: (clonedDoc) => {
+          sanitizeCloneForHtml2Canvas(clonedDoc, { inlineOnly: true });
+        },
+      });
+    } finally {
+      el.removeAttribute('data-pdf-capture-root');
+    }
 
     const imgData = canvas.toDataURL('image/jpeg', 0.88);
     if (i > 0) {

@@ -7,6 +7,7 @@ import {
   Kt02Entry,
   Kt02Installment,
   Kt02WorkflowStatus,
+  LaborWorkItem,
   PaymentRequest,
   PoCategoryLabel,
   PoContractType,
@@ -22,9 +23,242 @@ import { formatVND } from './formatters';
 import { numberToVietnameseWords } from './vietnameseNumberWords';
 
 export const PO_CONTRACT_THRESHOLD_VND = 5_000_000;
+export const DEFAULT_CCCD_ISSUE_PLACE = 'Cục Cảnh sát QLHC về TTXH';
 
-export function needsFormalContract(totalAfterVat: number): boolean {
+export function needsFormalContract(
+  totalAfterVat: number,
+  partnerType?: PoPartnerType
+): boolean {
+  if (partnerType === 'LABOR') return true;
   return Math.round(totalAfterVat) > PO_CONTRACT_THRESHOLD_VND;
+}
+
+export interface LaborWorkItemInput {
+  id?: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  acceptanceCriteria?: string;
+  netAmount: number;
+  deadline?: string;
+}
+
+export interface LaborNetToGrossResult {
+  items: LaborWorkItem[];
+  totalNet: number;
+  tncnTax: number;
+  totalGross: number;
+}
+
+export function suggestAcceptanceCriteria(taskName: string): string {
+  const norm = (taskName || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+
+  if (norm.includes('pha do') || norm.includes('dap') || norm.includes('chuyen trac')) {
+    return 'Phá dỡ đúng phạm vi bản vẽ, không ảnh hưởng kết cấu lân cận, thu gom và vận chuyển sạch trạc thải';
+  }
+  if (norm.includes('xay')) {
+    return 'Xây thẳng hàng, đúng tim trục, mạch vữa đầy đặn, đúng kích thước theo bản vẽ';
+  }
+  if (norm.includes('trat') || norm.includes('to')) {
+    return 'Bề mặt phẳng mịn, vuông góc ke cạnh, không rộp nứt theo TCVN';
+  }
+  if (norm.includes('lat') || norm.includes('op') || norm.includes('gach') || norm.includes('da')) {
+    return 'Phẳng mặt, đều ron mạch, không rỗng bộp, độ dốc thoát nước đạt chuẩn';
+  }
+  if (norm.includes('son') || norm.includes('ba') || norm.includes('matit')) {
+    return 'Bả phẳng mịn, sơn đều màu tối thiểu 2 lớp lót + phủ, không loang vệt';
+  }
+  if (norm.includes('thach cao') || norm.includes('tran') || norm.includes('vach')) {
+    return 'Khung xương chắc chắn đúng khoảng cách, mặt phẳng đều, xử lý mối nối không nứt';
+  }
+  if (norm.includes('chong tham')) {
+    return 'Xử lý sạch bề mặt, quét đủ định mức lớp, ngâm thử nước 24h không thấm dột';
+  }
+  if (norm.includes('dien') || norm.includes('nuoc') || norm.includes('mep') || norm.includes('ong')) {
+    return 'Đi dây/ống gọn gàng đúng tuyến, thử áp/thông mạch đạt an toàn kỹ thuật';
+  }
+  if (norm.includes('moc') || norm.includes('noi that') || norm.includes('lap dat') || norm.includes('go')) {
+    return 'Lắp đặt cân chỉnh khít khe, phụ kiện vận hành êm, bề mặt sạch không trầy xước';
+  }
+  return 'Hoàn thành đúng bản vẽ kỹ thuật, đảm bảo chất lượng mỹ thuật và vệ sinh công nghiệp';
+}
+
+export function calculateLaborNetToGross(
+  rawItems: LaborWorkItemInput[]
+): LaborNetToGrossResult {
+  const sanitized = rawItems.map((item, idx) => {
+    const qty = Math.max(0, Number(item.quantity) || 0);
+    const netAmount = Math.max(0, Math.round(Number(item.netAmount) || 0));
+    const trimmedName = (item.name || '').trim();
+    const criteria =
+      (item.acceptanceCriteria || '').trim() ||
+      (trimmedName ? suggestAcceptanceCriteria(trimmedName) : '');
+    return {
+      id: item.id || `labor-item-${idx + 1}`,
+      name: trimmedName,
+      quantity: qty > 0 ? qty : 1,
+      unit: (item.unit || '').trim() || 'm2',
+      acceptanceCriteria: criteria,
+      netAmount,
+      deadline: item.deadline?.trim() || undefined,
+    };
+  });
+
+  const totalNet = sanitized.reduce((sum, item) => sum + item.netAmount, 0);
+  if (totalNet <= 0) {
+    return {
+      items: sanitized.map((item) => ({
+        ...item,
+        grossAmount: 0,
+        unitPriceGross: 0,
+      })),
+      totalNet: 0,
+      tncnTax: 0,
+      totalGross: 0,
+    };
+  }
+
+  const tncnTax = Math.round(totalNet / 0.9 - totalNet);
+  const totalGross = Math.round(totalNet / 0.9);
+
+  const itemsWithRawGross: LaborWorkItem[] = sanitized.map((item) => {
+    const grossAmount = item.netAmount > 0 ? Math.round(item.netAmount / 0.9) : 0;
+    const unitPriceGross =
+      item.quantity > 0 ? Math.round(grossAmount / item.quantity) : grossAmount;
+    return {
+      ...item,
+      grossAmount,
+      unitPriceGross,
+    };
+  });
+
+  const rawGrossSum = itemsWithRawGross.reduce((sum, item) => sum + item.grossAmount, 0);
+  const diff = totalGross - rawGrossSum;
+  if (diff !== 0) {
+    let targetIdx = -1;
+    let maxNet = -1;
+    itemsWithRawGross.forEach((item, idx) => {
+      if (item.netAmount > maxNet) {
+        maxNet = item.netAmount;
+        targetIdx = idx;
+      }
+    });
+    if (targetIdx >= 0) {
+      const adjustedGross = Math.max(0, itemsWithRawGross[targetIdx].grossAmount + diff);
+      const qty = itemsWithRawGross[targetIdx].quantity;
+      itemsWithRawGross[targetIdx] = {
+        ...itemsWithRawGross[targetIdx],
+        grossAmount: adjustedGross,
+        unitPriceGross: qty > 0 ? Math.round(adjustedGross / qty) : adjustedGross,
+      };
+    }
+  }
+
+  return {
+    items: itemsWithRawGross,
+    totalNet,
+    tncnTax,
+    totalGross,
+  };
+}
+
+export function buildWorkScopeSummaryFromLaborItems(items: LaborWorkItem[]): string {
+  const names = items.map((i) => i.name.trim()).filter(Boolean);
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  return names.map((n, idx) => `${idx + 1}. ${n}`).join('; ');
+}
+
+export interface LaborValidationInput {
+  partnerName?: string;
+  partnerDob?: string;
+  partnerAddress?: string;
+  partnerMobile?: string;
+  partnerIdCard?: string;
+  partnerIdCardDate?: string;
+  partnerIdCardPlace?: string;
+  partnerIdCardFrontUrl?: string;
+  partnerIdCardBackUrl?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
+  bankName?: string;
+  laborWorkItems?: LaborWorkItemInput[];
+  preTaxAmount?: number;
+}
+
+export function validateLaborPoFields(
+  input: LaborValidationInput,
+  options: { requireWorkItems?: boolean } = {}
+): { ok: boolean; error?: string; missingFields: string[] } {
+  const missingFields: string[] = [];
+  if (!(input.partnerName || '').trim()) missingFields.push('Họ và tên người nhận khoán');
+  if (!(input.partnerDob || '').trim()) missingFields.push('Ngày sinh');
+  if (!(input.partnerAddress || '').trim()) missingFields.push('Địa chỉ thường trú');
+  if (!(input.partnerMobile || '').trim()) missingFields.push('Số điện thoại liên hệ');
+
+  const cccd = (input.partnerIdCard || '').replace(/\s+/g, '');
+  if (!cccd) {
+    missingFields.push('Số CCCD (12 số)');
+  } else if (!/^\d{12}$/.test(cccd)) {
+    return {
+      ok: false,
+      error: 'Số CCCD của người nhận khoán phải gồm đúng 12 chữ số.',
+      missingFields: ['Số CCCD (12 số)'],
+    };
+  }
+
+  if (!(input.partnerIdCardDate || '').trim()) missingFields.push('Ngày cấp CCCD');
+  if (!(input.partnerIdCardPlace || '').trim()) missingFields.push('Nơi cấp CCCD');
+  if (!(input.partnerIdCardFrontUrl || '').trim()) missingFields.push('Ảnh CCCD mặt trước');
+  if (!(input.partnerIdCardBackUrl || '').trim()) missingFields.push('Ảnh CCCD mặt sau');
+  if (!(input.bankAccountNumber || '').trim()) missingFields.push('Số tài khoản ngân hàng');
+  if (!(input.bankAccountHolder || '').trim()) missingFields.push('Tên chủ tài khoản');
+  if (!(input.bankName || '').trim()) missingFields.push('Tên Ngân hàng');
+
+  if (missingFields.length > 0) {
+    return {
+      ok: false,
+      error: `PO Nhân công bắt buộc nhập đầy đủ: ${missingFields.join(', ')}.`,
+      missingFields,
+    };
+  }
+
+  if (options.requireWorkItems || (input.laborWorkItems && input.laborWorkItems.length > 0)) {
+    const items = input.laborWorkItems ?? [];
+    if (items.length === 0) {
+      return {
+        ok: false,
+        error: 'Vui lòng thêm ít nhất 1 hạng mục công việc cho PO Nhân công.',
+        missingFields: ['Bảng hạng mục công việc'],
+      };
+    }
+    const invalidItemIdx = items.findIndex(
+      (it) =>
+        !(it.name || '').trim() ||
+        !(Number(it.quantity) > 0) ||
+        !(it.unit || '').trim() ||
+        !(Number(it.netAmount) > 0)
+    );
+    if (invalidItemIdx >= 0) {
+      return {
+        ok: false,
+        error: `Hạng mục công việc #${invalidItemIdx + 1} chưa đủ Tên công việc, Khối lượng, Đơn vị tính hoặc Thành tiền thực trả (Net > 0).`,
+        missingFields: [`Hạng mục #${invalidItemIdx + 1}`],
+      };
+    }
+  } else if (!(Number(input.preTaxAmount) > 0)) {
+    return {
+      ok: false,
+      error: 'Giá trị công việc Nhân công phải lớn hơn 0 VNĐ.',
+      missingFields: ['Giá trị công việc'],
+    };
+  }
+
+  return { ok: true, missingFields: [] };
 }
 
 export function getContractTemplateType(partnerType: PoPartnerType): PoContractType {
@@ -171,19 +405,20 @@ export function suggestContractNumber(
   poDateIso: string,
   partnerType: PoPartnerType,
   partnerCode: string,
-  seqIndex = 1
+  _seqIndex = 1
 ): string {
   const cleanDate = (poDateIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
   const [y, m, d] = cleanDate.split('-');
   const yearPart = y || String(new Date().getFullYear());
-  const ddmm = d && m ? `${d}${m}` : '0101';
+  const dd = d ? d.padStart(2, '0') : '01';
+  const mm = m ? m.padStart(2, '0') : '01';
+  const ddmm = `${dd}${mm}`;
   const partnerToken = (partnerCode || (partnerType === 'LABOR' ? 'NC' : 'NCC'))
     .trim()
     .toUpperCase();
 
   if (partnerType === 'LABOR') {
-    const seq = String(Math.max(1, seqIndex)).padStart(2, '0');
-    return `${seq}/HĐGKTG/NIKKOH - ${partnerToken}`;
+    return `${ddmm}${yearPart}/HĐGKTG/NIKKOH-${partnerToken}`;
   }
   return `${ddmm}/${yearPart}/HĐTC/NIKKOH - ${partnerToken}`;
 }
@@ -281,7 +516,7 @@ export function computePoFinancials(po: Pick<
     vatAmount,
     totalAmount,
     totalInWords,
-    needsContract: needsFormalContract(totalAmount),
+    needsContract: needsFormalContract(totalAmount, po.partnerType),
     contractTemplateType: getContractTemplateType(po.partnerType),
     installments,
     plannedInstallmentsTotal,
@@ -337,7 +572,12 @@ export function computeHdgktgLiquidation(
   const taxableBase = Math.max(0, acceptanceApprovedGross - deductionAmount);
   const tncnWithheld = Math.round((taxableBase * tncnRate) / 100);
   const netPayable = Math.max(0, taxableBase - tncnWithheld);
-  const alreadyPaid = fin.paidTotal;
+  const alreadyPaid =
+    typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0 && contractGross > 0
+      ? fin.paidTotal === contractGross
+        ? Math.round(po.laborTotalNet)
+        : Math.round((fin.paidTotal * po.laborTotalNet) / contractGross)
+      : fin.paidTotal;
   const remainingPayable = netPayable - alreadyPaid;
 
   return {
@@ -391,13 +631,48 @@ export function createDefaultHdtcData(po: PurchaseOrder): HdtcContractData {
   };
 }
 
+export function buildBoqItemsFromLaborWorkItems(
+  items: LaborWorkItem[],
+  endDate: string,
+  existingBoq?: ContractBoqItem[]
+): ContractBoqItem[] {
+  const prevById = new Map((existingBoq ?? []).map((b) => [b.id, b]));
+  return items.map((item, idx) => {
+    const prev = prevById.get(item.id) || existingBoq?.[idx];
+    return {
+      id: item.id || `gktg-boq-${idx + 1}`,
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+      unitPrice: item.unitPriceGross,
+      amount: item.grossAmount,
+      acceptanceCriteria:
+        item.acceptanceCriteria || suggestAcceptanceCriteria(item.name),
+      deadline: item.deadline || prev?.deadline || endDate,
+      inspectionResult: prev?.inspectionResult || 'Hoàn thành đúng yêu cầu',
+      conclusion: prev?.conclusion || 'ĐẠT',
+    };
+  });
+}
+
 export function createDefaultHdgktgData(
   po: PurchaseOrder,
   projectLocation: string
 ): HdgktgContractData {
   const fin = computePoFinancials(po);
+  const laborBoq =
+    po.laborWorkItems && po.laborWorkItems.length > 0
+      ? buildBoqItemsFromLaborWorkItems(
+          po.laborWorkItems,
+          po.endDate,
+          po.hdgktgData?.boqItems
+        )
+      : null;
+
   const defaultItems: ContractBoqItem[] =
-    po.hdgktgData?.boqItems && po.hdgktgData.boqItems.length > 0
+    laborBoq && laborBoq.length > 0
+      ? laborBoq
+      : po.hdgktgData?.boqItems && po.hdgktgData.boqItems.length > 0
       ? po.hdgktgData.boqItems
       : [
           {
@@ -407,7 +682,7 @@ export function createDefaultHdgktgData(
             unit: 'Gói',
             unitPrice: fin.totalAmount,
             amount: fin.totalAmount,
-            acceptanceCriteria: 'Đúng kỹ thuật, mỹ thuật, tiến độ theo yêu cầu Nikkoh',
+            acceptanceCriteria: suggestAcceptanceCriteria(po.workScope || ''),
             deadline: po.endDate,
             inspectionResult: 'Hoàn thành đúng yêu cầu',
             conclusion: 'ĐẠT',
@@ -418,7 +693,7 @@ export function createDefaultHdgktgData(
   return {
     contractDate: po.hdgktgData?.contractDate ?? po.poDate,
     powerOfAttorney: po.hdgktgData?.powerOfAttorney ?? '',
-    partyBDob: po.hdgktgData?.partyBDob ?? '',
+    partyBDob: po.hdgktgData?.partyBDob || po.partnerDob || '',
     partyBNationality: po.hdgktgData?.partyBNationality ?? 'Việt Nam',
     isResident: po.hdgktgData?.isResident ?? true,
     isNonBusinessIndividual: po.hdgktgData?.isNonBusinessIndividual ?? true,
@@ -491,6 +766,7 @@ export interface UpsertPurchaseOrderPayload {
   partnerTaxCode: string;
   partnerRepName?: string;
   partnerRepTitle?: string;
+  partnerDob?: string;
   partnerIdCard?: string;
   partnerIdCardDate?: string;
   partnerIdCardPlace?: string;
@@ -500,6 +776,10 @@ export interface UpsertPurchaseOrderPayload {
   refAttachmentUrl?: string;
   refAttachmentName?: string;
   workScope: string;
+  laborWorkItems?: LaborWorkItemInput[];
+  laborTotalNet?: number;
+  laborTncnTax?: number;
+  laborTotalGross?: number;
   preTaxAmount: number;
   vatPercent: number;
   clientQuotedAmount?: number;
@@ -543,6 +823,7 @@ function partnerDetailsChanged(
     existing.partnerEmail.trim() !== payload.partnerEmail.trim() ||
     existing.partnerMobile.trim() !== payload.partnerMobile.trim() ||
     existing.partnerTaxCode.trim() !== payload.partnerTaxCode.trim() ||
+    (existing.partnerDob ?? '').trim() !== (payload.partnerDob ?? '').trim() ||
     (existing.partnerRepName ?? '').trim() !== (payload.partnerRepName ?? '').trim() ||
     (existing.partnerRepTitle ?? '').trim() !== (payload.partnerRepTitle ?? '').trim() ||
     (existing.partnerIdCard ?? '').trim() !== (payload.partnerIdCard ?? '').trim() ||
@@ -567,7 +848,22 @@ export function upsertPurchaseOrder(
   if (!payload.partnerName.trim()) {
     return { ok: false, error: 'Vui lòng nhập Tên nhà cung cấp / Nhà thầu / Tổ trưởng nhân công.' };
   }
-  if (!payload.workScope.trim()) {
+
+  let computedLabor: LaborNetToGrossResult | undefined;
+  const hasLaborItems =
+    payload.partnerType === 'LABOR' &&
+    Array.isArray(payload.laborWorkItems) &&
+    payload.laborWorkItems.length > 0;
+
+  if (hasLaborItems) {
+    computedLabor = calculateLaborNetToGross(payload.laborWorkItems!);
+  }
+
+  const effectiveWorkScope =
+    payload.workScope.trim() ||
+    (computedLabor ? buildWorkScopeSummaryFromLaborItems(computedLabor.items) : '');
+
+  if (!effectiveWorkScope) {
     return { ok: false, error: 'Vui lòng nhập Phạm vi công việc / Nội dung đặt hàng.' };
   }
   if (payload.partnerType === 'LABOR' && !(payload.partnerIdCard ?? '').trim()) {
@@ -577,12 +873,52 @@ export function upsertPurchaseOrder(
     };
   }
 
-  const preTax = Math.max(0, Math.round(Number(payload.preTaxAmount) || 0));
+  const preTax =
+    computedLabor && computedLabor.totalGross > 0
+      ? computedLabor.totalGross
+      : Math.max(0, Math.round(Number(payload.preTaxAmount) || 0));
   if (preTax <= 0) {
     return { ok: false, error: 'Giá trị hợp đồng (trước thuế) phải lớn hơn 0 VNĐ.' };
   }
-  const vatPct = Math.max(0, Math.min(50, Number(payload.vatPercent) || 0));
+  const vatPct =
+    payload.partnerType === 'LABOR' && hasLaborItems
+      ? 0
+      : Math.max(0, Math.min(50, Number(payload.vatPercent) || 0));
   const totalAmount = preTax + Math.round((preTax * vatPct) / 100);
+
+  const effectiveLaborTotalNet =
+    payload.partnerType === 'LABOR'
+      ? computedLabor && computedLabor.totalNet > 0
+        ? computedLabor.totalNet
+        : typeof payload.laborTotalNet === 'number' && payload.laborTotalNet > 0
+        ? Math.round(payload.laborTotalNet)
+        : undefined
+      : undefined;
+  const effectiveLaborTncnTax =
+    payload.partnerType === 'LABOR' && effectiveLaborTotalNet
+      ? computedLabor && computedLabor.totalNet > 0
+        ? computedLabor.tncnTax
+        : typeof payload.laborTncnTax === 'number' && payload.laborTncnTax >= 0
+        ? Math.round(payload.laborTncnTax)
+        : totalAmount - effectiveLaborTotalNet
+      : undefined;
+  const effectiveLaborTotalGross =
+    payload.partnerType === 'LABOR' && effectiveLaborTotalNet
+      ? totalAmount
+      : undefined;
+
+  const effectiveTaxCode =
+    payload.partnerType === 'LABOR'
+      ? payload.partnerTaxCode.trim() || (payload.partnerIdCard ?? '').trim()
+      : payload.partnerTaxCode.trim();
+  const effectiveBankHolder =
+    payload.partnerType === 'LABOR'
+      ? payload.bankAccountHolder.trim() || payload.partnerName.trim()
+      : payload.bankAccountHolder.trim();
+  const effectiveIdCardPlace =
+    payload.partnerType === 'LABOR'
+      ? (payload.partnerIdCardPlace ?? '').trim()
+      : payload.partnerIdCardPlace?.trim();
 
   const normalizedInstallments: PoPaymentInstallment[] = (payload.installments ?? []).map(
     (inst, idx) => {
@@ -616,18 +952,23 @@ export function upsertPurchaseOrder(
       partnerAddress: payload.partnerAddress.trim(),
       partnerEmail: payload.partnerEmail.trim(),
       partnerMobile: payload.partnerMobile.trim(),
-      partnerTaxCode: payload.partnerTaxCode.trim(),
+      partnerTaxCode: effectiveTaxCode,
       partnerRepName: payload.partnerRepName?.trim(),
       partnerRepTitle: payload.partnerRepTitle?.trim(),
+      partnerDob: payload.partnerDob?.trim(),
       partnerIdCard: payload.partnerIdCard?.trim(),
       partnerIdCardDate: payload.partnerIdCardDate?.trim(),
-      partnerIdCardPlace: payload.partnerIdCardPlace?.trim(),
+      partnerIdCardPlace: effectiveIdCardPlace,
       partnerIdCardFrontUrl: payload.partnerIdCardFrontUrl,
       partnerIdCardBackUrl: payload.partnerIdCardBackUrl,
       refText: payload.refText.trim(),
       refAttachmentUrl: payload.refAttachmentUrl,
       refAttachmentName: payload.refAttachmentName,
-      workScope: payload.workScope.trim(),
+      workScope: effectiveWorkScope,
+      laborWorkItems: computedLabor?.items,
+      laborTotalNet: effectiveLaborTotalNet,
+      laborTncnTax: effectiveLaborTncnTax,
+      laborTotalGross: effectiveLaborTotalGross,
       preTaxAmount: preTax,
       vatPercent: vatPct,
       clientQuotedAmount:
@@ -636,7 +977,7 @@ export function upsertPurchaseOrder(
           : undefined,
       contractNumber:
         payload.contractNumber.trim() ||
-        (needsFormalContract(totalAmount)
+        (needsFormalContract(totalAmount, payload.partnerType)
           ? suggestContractNumber(payload.poDate, payload.partnerType, cleanCode, existingPos.length + 1)
           : ''),
       installments: normalizedInstallments,
@@ -646,7 +987,7 @@ export function upsertPurchaseOrder(
           : undefined,
       bankAccountNumber: payload.bankAccountNumber.trim(),
       bankName: payload.bankName.trim(),
-      bankAccountHolder: payload.bankAccountHolder.trim(),
+      bankAccountHolder: effectiveBankHolder,
       startDate: payload.startDate,
       endDate: payload.endDate,
       warrantyMode: payload.warrantyMode,
@@ -754,9 +1095,10 @@ export function upsertPurchaseOrder(
   checkDiff('partnerAddress', 'Địa chỉ đối tác', existing.partnerAddress, payload.partnerAddress.trim());
   checkDiff('partnerEmail', 'Email đối tác', existing.partnerEmail, payload.partnerEmail.trim());
   checkDiff('partnerMobile', 'SĐT đối tác', existing.partnerMobile, payload.partnerMobile.trim());
-  checkDiff('partnerTaxCode', 'MST / ĐKDN', existing.partnerTaxCode, payload.partnerTaxCode.trim());
+  checkDiff('partnerTaxCode', 'MST / ĐKDN', existing.partnerTaxCode, effectiveTaxCode);
+  checkDiff('partnerDob', 'Ngày sinh', existing.partnerDob ?? '', (payload.partnerDob ?? '').trim());
   checkDiff('partnerIdCard', 'Số CCCD', existing.partnerIdCard ?? '', (payload.partnerIdCard ?? '').trim());
-  checkDiff('workScope', 'Phạm vi công việc', existing.workScope, payload.workScope.trim());
+  checkDiff('workScope', 'Phạm vi công việc', existing.workScope, effectiveWorkScope);
   checkDiff('preTaxAmount', 'Giá trị trước thuế', formatVND(existing.preTaxAmount), formatVND(preTax));
   checkDiff('vatPercent', 'VAT (%)', `${existing.vatPercent}%`, `${vatPct}%`);
   checkDiff('contractNumber', 'Số hợp đồng', existing.contractNumber, payload.contractNumber.trim());
@@ -772,7 +1114,7 @@ export function upsertPurchaseOrder(
   );
   checkDiff('bankAccountNumber', 'Số TK ngân hàng', existing.bankAccountNumber, payload.bankAccountNumber.trim());
   checkDiff('bankName', 'Ngân hàng', existing.bankName, payload.bankName.trim());
-  checkDiff('bankAccountHolder', 'Chủ TK ngân hàng', existing.bankAccountHolder, payload.bankAccountHolder.trim());
+  checkDiff('bankAccountHolder', 'Chủ TK ngân hàng', existing.bankAccountHolder, effectiveBankHolder);
   checkDiff('startDate', 'Ngày bắt đầu', existing.startDate, payload.startDate);
   checkDiff('endDate', 'Ngày kết thúc', existing.endDate, payload.endDate);
   checkDiff(
@@ -797,18 +1139,23 @@ export function upsertPurchaseOrder(
   const cleanCode =
     payload.partnerCode.trim().toUpperCase() || existing.partnerCode;
 
+  const laborSignatureChanged =
+    JSON.stringify(existing.laborWorkItems ?? []) !==
+    JSON.stringify(computedLabor?.items ?? existing.laborWorkItems ?? []);
+
   // Sync PO changes into linked contract review highlights while preserving custom edits in hdtcData / hdgktgData
   const syncedContractEditedKeys = new Set<string>(
     existing.contractPostCompletionEditedFields ?? []
   );
   const poChangedForContract =
     isPartnerModified ||
-    existing.workScope !== payload.workScope.trim() ||
+    laborSignatureChanged ||
+    existing.workScope !== effectiveWorkScope ||
     existing.preTaxAmount !== preTax ||
     existing.vatPercent !== vatPct ||
     existing.bankAccountNumber !== payload.bankAccountNumber.trim() ||
     existing.bankName !== payload.bankName.trim() ||
-    existing.bankAccountHolder !== payload.bankAccountHolder.trim() ||
+    existing.bankAccountHolder !== effectiveBankHolder ||
     existing.startDate !== payload.startDate ||
     existing.endDate !== payload.endDate ||
     oldInstSignature !== newInstSignature;
@@ -816,10 +1163,12 @@ export function upsertPurchaseOrder(
   if (poChangedForContract) {
     for (const k of editedFieldKeys) syncedContractEditedKeys.add(k);
     if (existing.partnerName !== payload.partnerName.trim()) syncedContractEditedKeys.add('partnerName');
+    if ((existing.partnerDob ?? '') !== (payload.partnerDob ?? '').trim()) syncedContractEditedKeys.add('partyBDob');
     if (existing.partnerAddress !== payload.partnerAddress.trim()) syncedContractEditedKeys.add('partnerAddress');
     if (existing.partnerMobile !== payload.partnerMobile.trim()) syncedContractEditedKeys.add('partnerMobile');
-    if (existing.partnerTaxCode !== payload.partnerTaxCode.trim()) syncedContractEditedKeys.add('partnerTaxCode');
-    if (existing.workScope !== payload.workScope.trim()) syncedContractEditedKeys.add('workScope');
+    if (existing.partnerTaxCode !== effectiveTaxCode) syncedContractEditedKeys.add('partnerTaxCode');
+    if (existing.workScope !== effectiveWorkScope) syncedContractEditedKeys.add('workScope');
+    if (laborSignatureChanged) syncedContractEditedKeys.add('boqItems');
     if (existing.preTaxAmount !== preTax || existing.vatPercent !== vatPct) {
       syncedContractEditedKeys.add('preTaxAmount');
       syncedContractEditedKeys.add('vatPercent');
@@ -827,7 +1176,7 @@ export function upsertPurchaseOrder(
     if (
       existing.bankAccountNumber !== payload.bankAccountNumber.trim() ||
       existing.bankName !== payload.bankName.trim() ||
-      existing.bankAccountHolder !== payload.bankAccountHolder.trim()
+      existing.bankAccountHolder !== effectiveBankHolder
     ) {
       syncedContractEditedKeys.add('bankAccountNumber');
       syncedContractEditedKeys.add('bankName');
@@ -848,7 +1197,7 @@ export function upsertPurchaseOrder(
             ? [
                 {
                   ...existing.hdtcData.boqItems[0],
-                  name: payload.workScope.trim() || existing.hdtcData.boqItems[0].name,
+                  name: effectiveWorkScope || existing.hdtcData.boqItems[0].name,
                   unitPrice: preTax,
                   amount: preTax,
                 },
@@ -857,23 +1206,43 @@ export function upsertPurchaseOrder(
       }
     : undefined;
 
+  const syncedHdgktgBoq =
+    computedLabor && computedLabor.items.length > 0
+      ? buildBoqItemsFromLaborWorkItems(
+          computedLabor.items,
+          payload.endDate,
+          existing.hdgktgData?.boqItems
+        )
+      : existing.hdgktgData &&
+        existing.hdgktgData.boqItems.length === 1 &&
+        existing.hdgktgData.boqItems[0].name === existing.workScope &&
+        existing.hdgktgData.boqItems[0].amount === existing.preTaxAmount
+      ? [
+          {
+            ...existing.hdgktgData.boqItems[0],
+            name: effectiveWorkScope || existing.hdgktgData.boqItems[0].name,
+            unitPrice: preTax,
+            amount: preTax,
+          },
+        ]
+      : existing.hdgktgData?.boqItems;
+
+  const prevExistingGross = existing.preTaxAmount + Math.round((existing.preTaxAmount * existing.vatPercent) / 100);
   const preservedHdgktgData: HdgktgContractData | undefined = existing.hdgktgData
     ? {
         ...existing.hdgktgData,
-        boqItems:
-          existing.hdgktgData.boqItems.length === 1 &&
-          existing.hdgktgData.boqItems[0].id === 'boq-1' &&
-          existing.hdgktgData.boqItems[0].name === existing.workScope &&
-          existing.hdgktgData.boqItems[0].amount === existing.preTaxAmount
-            ? [
-                {
-                  ...existing.hdgktgData.boqItems[0],
-                  name: payload.workScope.trim() || existing.hdgktgData.boqItems[0].name,
-                  unitPrice: preTax,
-                  amount: preTax,
-                },
-              ]
-            : existing.hdgktgData.boqItems,
+        partyBDob: payload.partnerDob?.trim() || existing.hdgktgData.partyBDob || '',
+        acceptanceProposedGross:
+          existing.hdgktgData.acceptanceProposedGross === undefined ||
+          existing.hdgktgData.acceptanceProposedGross === prevExistingGross
+            ? totalAmount
+            : existing.hdgktgData.acceptanceProposedGross,
+        acceptanceApprovedGross:
+          existing.hdgktgData.acceptanceApprovedGross === undefined ||
+          existing.hdgktgData.acceptanceApprovedGross === prevExistingGross
+            ? totalAmount
+            : existing.hdgktgData.acceptanceApprovedGross,
+        boqItems: syncedHdgktgBoq ?? existing.hdgktgData.boqItems,
       }
     : undefined;
 
@@ -891,18 +1260,23 @@ export function upsertPurchaseOrder(
     partnerAddress: payload.partnerAddress.trim(),
     partnerEmail: payload.partnerEmail.trim(),
     partnerMobile: payload.partnerMobile.trim(),
-    partnerTaxCode: payload.partnerTaxCode.trim(),
+    partnerTaxCode: effectiveTaxCode,
     partnerRepName: payload.partnerRepName?.trim(),
     partnerRepTitle: payload.partnerRepTitle?.trim(),
+    partnerDob: payload.partnerDob?.trim() ?? existing.partnerDob,
     partnerIdCard: payload.partnerIdCard?.trim(),
     partnerIdCardDate: payload.partnerIdCardDate?.trim(),
-    partnerIdCardPlace: payload.partnerIdCardPlace?.trim(),
+    partnerIdCardPlace: effectiveIdCardPlace,
     partnerIdCardFrontUrl: payload.partnerIdCardFrontUrl ?? existing.partnerIdCardFrontUrl,
     partnerIdCardBackUrl: payload.partnerIdCardBackUrl ?? existing.partnerIdCardBackUrl,
     refText: payload.refText.trim(),
     refAttachmentUrl: payload.refAttachmentUrl ?? existing.refAttachmentUrl,
     refAttachmentName: payload.refAttachmentName ?? existing.refAttachmentName,
-    workScope: payload.workScope.trim(),
+    workScope: effectiveWorkScope,
+    laborWorkItems: computedLabor?.items ?? (payload.partnerType === 'LABOR' ? existing.laborWorkItems : undefined),
+    laborTotalNet: effectiveLaborTotalNet ?? (payload.partnerType === 'LABOR' ? existing.laborTotalNet : undefined),
+    laborTncnTax: effectiveLaborTncnTax ?? (payload.partnerType === 'LABOR' ? existing.laborTncnTax : undefined),
+    laborTotalGross: effectiveLaborTotalGross ?? (payload.partnerType === 'LABOR' ? existing.laborTotalGross : undefined),
     preTaxAmount: preTax,
     vatPercent: vatPct,
     clientQuotedAmount:
@@ -913,7 +1287,7 @@ export function upsertPurchaseOrder(
         : existing.clientQuotedAmount,
     contractNumber:
       payload.contractNumber.trim() ||
-      (needsFormalContract(totalAmount)
+      (needsFormalContract(totalAmount, payload.partnerType)
         ? existing.contractNumber ||
           suggestContractNumber(payload.poDate, payload.partnerType, cleanCode, 1)
         : ''),
@@ -925,7 +1299,7 @@ export function upsertPurchaseOrder(
         : undefined,
     bankAccountNumber: payload.bankAccountNumber.trim(),
     bankName: payload.bankName.trim(),
-    bankAccountHolder: payload.bankAccountHolder.trim(),
+    bankAccountHolder: effectiveBankHolder,
     startDate: payload.startDate,
     endDate: payload.endDate,
     warrantyMode: payload.warrantyMode,
@@ -980,6 +1354,27 @@ export function completePurchaseOrder(
   const target = existingPos.find((p) => p.id === poId);
   if (!target) {
     return { ok: false, error: 'Không tìm thấy PO.' };
+  }
+  if (target.partnerType === 'LABOR') {
+    const check = validateLaborPoFields({
+      partnerName: target.partnerName,
+      partnerDob: target.partnerDob || target.hdgktgData?.partyBDob,
+      partnerAddress: target.partnerAddress,
+      partnerMobile: target.partnerMobile,
+      partnerIdCard: target.partnerIdCard,
+      partnerIdCardDate: target.partnerIdCardDate,
+      partnerIdCardPlace: target.partnerIdCardPlace,
+      partnerIdCardFrontUrl: target.partnerIdCardFrontUrl,
+      partnerIdCardBackUrl: target.partnerIdCardBackUrl,
+      bankAccountNumber: target.bankAccountNumber,
+      bankAccountHolder: target.bankAccountHolder,
+      bankName: target.bankName,
+      laborWorkItems: target.laborWorkItems,
+      preTaxAmount: target.preTaxAmount,
+    });
+    if (!check.ok) {
+      return { ok: false, error: check.error };
+    }
   }
   const updated: PurchaseOrder = {
     ...target,

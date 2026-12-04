@@ -163,6 +163,12 @@ export function applyProjectInfoBudgetUpdate(
           updates.clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
             ? updates.clientPaymentTerms.warrantyGuaranteeEndDate?.trim() || undefined
             : undefined,
+        expectedAdvance1Date:
+          updates.clientPaymentTerms.expectedAdvance1Date?.trim() || undefined,
+        expectedPayment2Date:
+          updates.clientPaymentTerms.expectedPayment2Date?.trim() || undefined,
+        expectedSettlementDate:
+          updates.clientPaymentTerms.expectedSettlementDate?.trim() || undefined,
       }
     : project.clientPaymentTerms;
 

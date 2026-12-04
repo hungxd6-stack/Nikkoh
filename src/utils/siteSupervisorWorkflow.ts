@@ -3,6 +3,7 @@ import {
   FieldPoProposal,
   FieldPoProposalTargetType,
   Kt02Entry,
+  LaborWorkItem,
   Project,
   PurchaseOrder,
   SiteAdvanceAttachment,
@@ -16,19 +17,33 @@ import {
   canDisburseOrReconcileSiteAdvance,
   canManagePurchaseOrders,
 } from './permissions';
-import { computePoFinancials, formatPoDisplayNumber } from './purchaseOrders';
+import {
+  buildWorkScopeSummaryFromLaborItems,
+  calculateLaborNetToGross,
+  computePoFinancials,
+  formatPoDisplayNumber,
+  LaborWorkItemInput,
+} from './purchaseOrders';
 
 export interface CreateFieldPoProposalPayload {
   targetType: FieldPoProposalTargetType;
   partnerName: string;
+  partnerDob?: string;
+  partnerAddress?: string;
   workScope: string;
   amount: number;
   phone: string;
   idCardNumber: string;
+  idCardDate?: string;
+  idCardPlace?: string;
   idCardFrontUrl: string;
   idCardFrontName?: string;
   idCardBackUrl: string;
   idCardBackName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
+  bankName?: string;
+  laborWorkItems?: LaborWorkItemInput[];
   hasInvoice: boolean;
   isPaidFromAdvance: boolean;
   linkedAdvanceId?: string;
@@ -447,10 +462,28 @@ export function createFieldPoProposal(
   if (!payload.partnerName.trim()) {
     return { ok: false, error: 'Vui lòng nhập Tên tổ thợ hoặc Tên cửa hàng bán vật tư.' };
   }
-  if (!payload.workScope.trim()) {
+
+  let computedLabor:
+    | { items: LaborWorkItem[]; totalNet: number; tncnTax: number; totalGross: number }
+    | undefined;
+  if (
+    payload.targetType === 'LABOR' &&
+    Array.isArray(payload.laborWorkItems) &&
+    payload.laborWorkItems.length > 0
+  ) {
+    computedLabor = calculateLaborNetToGross(payload.laborWorkItems);
+  }
+
+  const effectiveWorkScope =
+    payload.workScope.trim() ||
+    (computedLabor ? buildWorkScopeSummaryFromLaborItems(computedLabor.items) : '');
+  if (!effectiveWorkScope) {
     return { ok: false, error: 'Vui lòng nhập Nội dung công việc / Hạng mục vật tư.' };
   }
-  const cleanAmount = Math.max(0, Math.round(Number(payload.amount) || 0));
+  const cleanAmount =
+    computedLabor && computedLabor.totalGross > 0
+      ? computedLabor.totalGross
+      : Math.max(0, Math.round(Number(payload.amount) || 0));
   if (cleanAmount <= 0) {
     return { ok: false, error: 'Giá trị thầu / Giá trị mua phải lớn hơn 0 VNĐ.' };
   }
@@ -489,15 +522,28 @@ export function createFieldPoProposal(
     projectId: project.id,
     targetType: payload.targetType,
     partnerName: payload.partnerName.trim(),
-    workScope: payload.workScope.trim(),
+    partnerDob: payload.partnerDob?.trim() || undefined,
+    partnerAddress: payload.partnerAddress?.trim() || undefined,
+    workScope: effectiveWorkScope,
     amount: cleanAmount,
     phone: payload.phone.trim(),
     idCardNumber: payload.idCardNumber.trim(),
+    idCardDate: payload.idCardDate?.trim() || undefined,
+    idCardPlace: payload.idCardPlace?.trim() || undefined,
     idCardFrontUrl: payload.idCardFrontUrl.trim(),
     idCardFrontName: payload.idCardFrontName,
     idCardBackUrl: payload.idCardBackUrl.trim(),
     idCardBackName: payload.idCardBackName,
-    hasInvoice: Boolean(payload.hasInvoice),
+    bankAccountNumber: payload.bankAccountNumber?.trim() || undefined,
+    bankAccountHolder:
+      payload.bankAccountHolder?.trim() ||
+      (payload.targetType === 'LABOR' ? payload.partnerName.trim() : undefined),
+    bankName: payload.bankName?.trim() || undefined,
+    laborWorkItems: computedLabor?.items,
+    laborTotalNet: computedLabor?.totalNet,
+    laborTncnTax: computedLabor?.tncnTax,
+    laborTotalGross: computedLabor?.totalGross,
+    hasInvoice: payload.targetType === 'LABOR' ? false : Boolean(payload.hasInvoice),
     isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
     linkedAdvanceId,
     // Nguồn Tạm ứng công trường -> Chờ PM duyệt trừ tạm ứng; Nguồn tiền mới -> đẩy thẳng Purchasing
