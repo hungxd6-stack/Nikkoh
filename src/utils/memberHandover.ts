@@ -72,6 +72,9 @@ const ROLE_ASSIGNEE_ALIASES: Record<RoleId, string[]> = {
   PURCHASING: ['thu mua', 'purchasing', 'vật tư'],
   QS: ['qs', 'khối lượng', 'dự toán'],
   DESIGN_MARKETING: ['thiết kế', 'design', 'marketing'],
+  CLIENT_OWNER: ['chủ đầu tư', 'cđt', 'client_owner'],
+  CLIENT_DESIGNER: ['đơn vị thiết kế', 'tvtk', 'client_designer'],
+  CLIENT_CONSULTANT: ['tư vấn giám sát', 'tvgs', 'bql', 'client_consultant'],
 };
 
 /**

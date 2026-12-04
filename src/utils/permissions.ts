@@ -38,7 +38,98 @@ export function doesQuestSlotAcceptUser(
  *   - Tab 2: Chỉ thấy dự án có tên mình trong danh sách team (teamMemberIds hoặc leadPmId).
  *   - Tab 3: Chỉ thấy dự án có tên mình trong team (Riêng Kế toán được mở quyền xem toàn bộ Tab 3 để quyết toán/thuế).
  */
+export function isExternalPartnerRole(role: RoleId): boolean {
+  return (
+    role === 'CLIENT_OWNER' ||
+    role === 'CLIENT_DESIGNER' ||
+    role === 'CLIENT_CONSULTANT'
+  );
+}
+
+export function isExternalPartner(user: Pick<UserAccount, 'role'>): boolean {
+  return isExternalPartnerRole(user.role);
+}
+
+export function canManageProjectPartners(user: UserAccount, project: Project): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function canPartnerViewProject(user: UserAccount, project: Project): boolean {
+  if (!isExternalPartner(user)) return false;
+  if (user.partnerAccessStage === 'LOCKED_SETTLED') return false;
+  return (user.assignedProjectIds ?? []).includes(project.id);
+}
+
+export type PartnerWorkspaceTabId =
+  | 'overview'
+  | 'schedule'
+  | 'materials'
+  | 'handover'
+  | 'warranty';
+
+export function getPartnerVisibleTabs(user: UserAccount): PartnerWorkspaceTabId[] {
+  if (!isExternalPartner(user)) return [];
+  if (user.partnerAccessStage === 'LOCKED_SETTLED') return [];
+  if (user.partnerAccessStage === 'WARRANTY_ONLY') {
+    return ['warranty'];
+  }
+  switch (user.role) {
+    case 'CLIENT_OWNER':
+      return ['overview', 'schedule', 'materials', 'handover', 'warranty'];
+    case 'CLIENT_DESIGNER':
+      return ['overview', 'schedule', 'materials', 'handover'];
+    case 'CLIENT_CONSULTANT':
+      return ['overview', 'schedule', 'handover', 'warranty'];
+    default:
+      return [];
+  }
+}
+
+export function canPartnerViewClientContractMoney(user: UserAccount): boolean {
+  return (
+    user.role === 'CLIENT_OWNER' &&
+    user.partnerAccessStage !== 'LOCKED_SETTLED' &&
+    user.partnerAccessStage !== 'WARRANTY_ONLY'
+  );
+}
+
+export function canPartnerReviewSamples(user: UserAccount): boolean {
+  return (
+    (user.role === 'CLIENT_OWNER' || user.role === 'CLIENT_DESIGNER') &&
+    user.partnerAccessStage !== 'LOCKED_SETTLED' &&
+    user.partnerAccessStage !== 'WARRANTY_ONLY'
+  );
+}
+
+export function canPartnerReviewDefects(user: UserAccount): boolean {
+  return (
+    (user.role === 'CLIENT_OWNER' || user.role === 'CLIENT_CONSULTANT') &&
+    user.partnerAccessStage !== 'LOCKED_SETTLED' &&
+    user.partnerAccessStage !== 'WARRANTY_ONLY'
+  );
+}
+
+export function canPartnerCreateDefect(user: UserAccount): boolean {
+  return (
+    isExternalPartner(user) &&
+    user.partnerAccessStage !== 'LOCKED_SETTLED' &&
+    user.partnerAccessStage !== 'WARRANTY_ONLY'
+  );
+}
+
 export function canViewProject(project: Project, user: UserAccount): boolean {
+  // Đối tác bên ngoài CHỈ được truy cập đúng dự án được gán và chưa bị khóa quyết toán
+  if (isExternalPartner(user)) {
+    return canPartnerViewProject(user, project);
+  }
+
   if (user.role === 'SUPER_ADMIN') {
     return true;
   }
@@ -311,6 +402,7 @@ export function canMarkPoInstallmentPaid(user: UserAccount, project: Project): b
 }
 
 export function canCreateOtherExpense(user: UserAccount, project: Project): boolean {
+  if (isExternalPartner(user)) return false;
   if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
@@ -345,7 +437,7 @@ export function canViewFinancialProjectTotals(
   user: UserAccount,
   _project?: Project
 ): boolean {
-  return user.role !== 'SITE_SUPERVISOR';
+  return user.role !== 'SITE_SUPERVISOR' && !isExternalPartner(user);
 }
 
 function isUserMemberOrWarrantyOnProject(

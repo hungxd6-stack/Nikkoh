@@ -102,6 +102,13 @@ export function authenticateUser(
         'Tài khoản đã nghỉ việc và đang được lưu trữ bảo mật 1 năm. Không thể đăng nhập hệ thống.',
     };
   }
+  if (matched.partnerAccessStage === 'LOCKED_SETTLED') {
+    return {
+      ok: false,
+      error:
+        'Dự án đã hoàn tất quyết toán nên cổng truy cập đã tự động khóa bảo mật. Nếu Quý khách cần mở lại chế độ theo dõi Bảo hành, vui lòng liên hệ Nikkoh — Hotline: 0936 056 339.',
+    };
+  }
 
   return { ok: true, user: matched };
 }

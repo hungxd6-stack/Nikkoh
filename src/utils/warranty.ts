@@ -316,7 +316,12 @@ export function applyCreateWarrantyIncident(
   payload: CreateWarrantyIncidentPayload,
   nowIso: string = new Date().toISOString()
 ): WarrantyMutationResult {
-  if (!canManageProjectWarranty(actor, project)) {
+  const isClientReporter =
+    (actor.role === 'CLIENT_OWNER' || actor.role === 'CLIENT_CONSULTANT') &&
+    (actor.assignedProjectIds ?? []).includes(project.id) &&
+    actor.partnerAccessStage !== 'LOCKED_SETTLED';
+
+  if (!canManageProjectWarranty(actor, project) && !isClientReporter) {
     return {
       ok: false,
       error: 'Bạn chưa được cấp quyền tạo phiếu bảo hành cho dự án này.',
@@ -326,7 +331,7 @@ export function applyCreateWarrantyIncident(
   if (!title) {
     return { ok: false, error: 'Vui lòng nhập Tiêu đề / Hạng mục cần bảo hành.' };
   }
-  if (!payload.assignedSupervisorId) {
+  if (!isClientReporter && !payload.assignedSupervisorId) {
     return { ok: false, error: 'Vui lòng chọn Giám sát công trình thực hiện bảo hành.' };
   }
   if (payload.startDate && payload.committedEndDate && payload.committedEndDate < payload.startDate) {
@@ -347,8 +352,8 @@ export function applyCreateWarrantyIncident(
     reportedAt: nowIso.slice(0, 10),
     startDate: payload.startDate || nowIso.slice(0, 10),
     committedEndDate: payload.committedEndDate || payload.startDate || nowIso.slice(0, 10),
-    assignedSupervisorId: payload.assignedSupervisorId,
-    assignedSupervisorName: payload.assignedSupervisorName.trim(),
+    assignedSupervisorId: payload.assignedSupervisorId || '',
+    assignedSupervisorName: payload.assignedSupervisorName.trim() || 'Đội bảo hành Nikkoh',
     photoUrls: payload.photoUrls.filter(Boolean),
     completionPhotoUrls: [],
     repairCost: 0,
@@ -360,6 +365,49 @@ export function applyCreateWarrantyIncident(
     project: {
       ...project,
       warrantyIncidents: [incident, ...(project.warrantyIncidents ?? [])],
+    },
+  };
+}
+
+export function applyClientConfirmWarrantyIncident(
+  project: Project,
+  actor: UserAccount,
+  incidentId: string,
+  nowIso: string = new Date().toISOString()
+): WarrantyMutationResult {
+  if (
+    actor.role !== 'CLIENT_OWNER' ||
+    !(actor.assignedProjectIds ?? []).includes(project.id) ||
+    actor.partnerAccessStage === 'LOCKED_SETTLED'
+  ) {
+    return {
+      ok: false,
+      error: 'Chỉ Chủ đầu tư (CLIENT_OWNER) của dự án mới được xác nhận hoàn thành bảo hành.',
+    };
+  }
+  const incidents = project.warrantyIncidents ?? [];
+  const target = incidents.find((i) => i.id === incidentId);
+  if (!target) {
+    return { ok: false, error: 'Không tìm thấy phiếu bảo hành.' };
+  }
+  if (!isWarrantyIncidentCompleted(target)) {
+    return {
+      ok: false,
+      error: 'Phiếu bảo hành chưa được Nikkoh báo cáo hoàn thành sửa chữa.',
+    };
+  }
+  const updated: WarrantyIncident = {
+    ...target,
+    clientConfirmedAt: nowIso,
+    clientConfirmedById: actor.id,
+    clientConfirmedByName: actor.name,
+  };
+  return {
+    ok: true,
+    incident: updated,
+    project: {
+      ...project,
+      warrantyIncidents: incidents.map((i) => (i.id === incidentId ? updated : i)),
     },
   };
 }

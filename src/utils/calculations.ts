@@ -636,6 +636,9 @@ export function calculateBonusDistribution(
     ACCOUNTANT: 'Kế toán dự án',
     ADMIN: 'Admin dự án',
     DESIGN_MARKETING: 'Thiết kế / Marketing',
+    CLIENT_OWNER: 'Chủ đầu tư',
+    CLIENT_DESIGNER: 'Đơn vị Thiết kế',
+    CLIENT_CONSULTANT: 'Tư vấn Giám sát',
   };
 
   let defs: RoleSplitDef[];

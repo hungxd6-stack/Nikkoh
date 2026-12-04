@@ -64,12 +64,49 @@ export const ALL_ROLES: RoleMeta[] = [
   },
 ];
 
+export const EXTERNAL_PARTNER_ROLES: {
+  id: 'CLIENT_OWNER' | 'CLIENT_DESIGNER' | 'CLIENT_CONSULTANT';
+  name: string;
+  shortName: string;
+  description: string;
+}[] = [
+  {
+    id: 'CLIENT_OWNER',
+    name: 'Chủ đầu tư',
+    shortName: 'Chủ đầu tư',
+    description:
+      'Xem tiến độ, Daily Report PDF, duyệt mẫu vật tư, xác nhận nghiệm thu/defect, bảo hành và tiến độ thanh toán hợp đồng CĐT.',
+  },
+  {
+    id: 'CLIENT_DESIGNER',
+    name: 'Đơn vị Thiết kế',
+    shortName: 'Đơn vị Thiết kế',
+    description:
+      'Xem tiến độ, Daily Report PDF và phê duyệt / yêu cầu chỉnh sửa Mẫu vật tư & Shopdrawing.',
+  },
+  {
+    id: 'CLIENT_CONSULTANT',
+    name: 'Tư vấn Giám sát',
+    shortName: 'Tư vấn Giám sát',
+    description:
+      'Xem tiến độ, Daily Report PDF, xác nhận nghiệm thu kỹ thuật, review Defect & theo dõi bảo hành.',
+  },
+];
+
 export function getRoleLabel(role: RoleId): string {
-  return ALL_ROLES.find((r) => r.id === role)?.name ?? role;
+  return (
+    ALL_ROLES.find((r) => r.id === role)?.name ??
+    EXTERNAL_PARTNER_ROLES.find((r) => r.id === role)?.name ??
+    role
+  );
 }
 
 export function getRoleShortLabel(role: RoleId): string {
-  return ALL_ROLES.find((r) => r.id === role)?.shortName ?? role;
+  return (
+    ALL_ROLES.find((r) => r.id === role)?.shortName ??
+    EXTERNAL_PARTNER_ROLES.find((r) => r.id === role)?.shortName ??
+    role
+  );
 }
 
 export function formatVND(amount: number): string {
