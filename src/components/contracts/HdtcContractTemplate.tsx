@@ -8,6 +8,7 @@ import {
 } from '../../types/nikkoh';
 import { formatDateVN } from '../../utils/formatters';
 import { computePoFinancials, getWarrantyModeLabel } from '../../utils/purchaseOrders';
+import { NikkohLogo } from '../NikkohLogo';
 
 interface HdtcContractTemplateProps {
   project: Project;
@@ -102,6 +103,9 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
     >
       {/* TRANG BÌA (PAGE 1) */}
       <div className="min-h-[680px] flex flex-col justify-center items-center text-center py-16 border-b border-dashed border-slate-300 print:border-none break-after-page">
+        <div className="mb-10">
+          <NikkohLogo variant="dark" size="lg" />
+        </div>
         <div className="space-y-2">
           <h1 className="text-2xl font-bold uppercase tracking-wide">HỢP ĐỒNG</h1>
           <p className={`text-sm font-bold ${slotClass('contractNumber')}`}>

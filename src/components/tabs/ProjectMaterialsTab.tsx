@@ -32,6 +32,7 @@ import {
   validateRequisitionQuantity,
 } from '../../utils/warehouse';
 import { evaluateMaterialsTabAlerts } from '../../utils/projectAlerts';
+import { canPartnerReviewSamples, isExternalPartner } from '../../utils/permissions';
 import { uploadFileToNikkohStorage, StorageFolder } from '../../services/storageService';
 import { SamplePrintModal } from '../SamplePrintModal';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
@@ -93,11 +94,16 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
   onApproveRequisition,
   onRejectRequisition,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'materials' | 'samples' | 'kct'>('materials');
+  const isPartner = isExternalPartner(currentUser);
+  const canClientReviewSamples = canPartnerReviewSamples(currentUser);
+  const [activeSubTab, setActiveSubTab] = useState<'materials' | 'samples' | 'kct'>(
+    isPartner ? 'samples' : 'materials'
+  );
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('ALL');
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [sampleFeedbackDrafts, setSampleFeedbackDrafts] = useState<Record<string, string>>({});
 
   const visibleKctItems = getVisibleWarehouseItems(warehouseItems, currentUser).filter(
     (w) => w.approvalStatus !== 'Chờ Giám đốc phê duyệt'
@@ -244,33 +250,24 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
 
   return (
     <div className="space-y-6">
-      <TabAlertBanner
-        alerts={tabAlerts}
-        onJumpToAlert={(alert) => {
-          if (alert.subTab === 'materials' || alert.subTab === 'samples') {
-            setActiveSubTab(alert.subTab);
-            if (alert.subTab === 'materials') {
-              setSelectedCategoryFilter('ALL');
+      {!isPartner && (
+        <TabAlertBanner
+          alerts={tabAlerts}
+          onJumpToAlert={(alert) => {
+            if (alert.subTab === 'materials' || alert.subTab === 'samples') {
+              setActiveSubTab(alert.subTab);
+              if (alert.subTab === 'materials') {
+                setSelectedCategoryFilter('ALL');
+              }
             }
-          }
-          scrollToAndHighlightDomId(alert.targetDomId);
-        }}
-      />
+            scrollToAndHighlightDomId(alert.targetDomId);
+          }}
+        />
+      )}
 
-      {/* Sub-navigation between the 3 specialized modules */}
+      {/* Sub-navigation between the specialized modules */}
       <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('materials')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              activeSubTab === 'materials'
-                ? 'bg-slate-900 text-white'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            Phân hệ 1: Bảng Vật liệu Hoàn thiện ({project.materials.length})
-          </button>
           <button
             type="button"
             onClick={() => setActiveSubTab('samples')}
@@ -280,31 +277,50 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            Phân hệ 2: Danh sách Trình duyệt Mẫu ({project.samples.length})
+            {isPartner
+              ? `Danh sách Trình duyệt Mẫu & Shopdrawing (${project.samples.length})`
+              : `Phân hệ 2: Danh sách Trình duyệt Mẫu (${project.samples.length})`}
           </button>
           <button
             type="button"
-            onClick={() => setActiveSubTab('kct')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              activeSubTab === 'kct'
+            onClick={() => setActiveSubTab('materials')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              activeSubTab === 'materials'
                 ? 'bg-slate-900 text-white'
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            <Warehouse className="w-3.5 h-3.5" />
-            <span>Phân hệ 3: Kho Công Ty (KCT) &amp; Yêu cầu Xuất vật tư ({projectRequisitions.length})</span>
+            {isPartner
+              ? `Bảng Vật liệu Hoàn thiện (${project.materials.length})`
+              : `Phân hệ 1: Bảng Vật liệu Hoàn thiện (${project.materials.length})`}
           </button>
+          {!isPartner && (
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('kct')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                activeSubTab === 'kct'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <Warehouse className="w-3.5 h-3.5" />
+              <span>Phân hệ 3: Kho Công Ty (KCT) &amp; Yêu cầu Xuất vật tư ({projectRequisitions.length})</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleExportMaterialsExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Xuất Bảng Vật Liệu Hoàn Thiện (Excel/CSV)</span>
-          </button>
+          {!isPartner && (
+            <button
+              type="button"
+              onClick={handleExportMaterialsExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              <span>Xuất Bảng Vật Liệu Hoàn Thiện (Excel/CSV)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowPrintModal(true)}
@@ -365,14 +381,16 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowMaterialForm((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Thêm vật liệu hoàn thiện</span>
-              </button>
+              {!isPartner && (
+                <button
+                  type="button"
+                  onClick={() => setShowMaterialForm((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm vật liệu hoàn thiện</span>
+                </button>
+              )}
             </div>
 
             {showMaterialForm && (
@@ -574,24 +592,30 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                           {timing.statusLabel} (Dự kiến về {formatDateVN(timing.estimatedArrivalDate)})
                         </p>
                       )}
-                      <select
-                        aria-label={`Trạng thái cung ứng ${m.code}`}
-                        value={m.status}
-                        onChange={(e) =>
-                          onUpdateMaterialStatus(
-                            project.id,
-                            m.id,
-                            e.target.value as MaterialOrderStatus
-                          )
-                        }
-                        className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
-                      >
-                        {ORDER_STATUSES.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
+                      {isPartner ? (
+                        <span className="inline-block px-2.5 py-1 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]">
+                          {m.status}
+                        </span>
+                      ) : (
+                        <select
+                          aria-label={`Trạng thái cung ứng ${m.code}`}
+                          value={m.status}
+                          onChange={(e) =>
+                            onUpdateMaterialStatus(
+                              project.id,
+                              m.id,
+                              e.target.value as MaterialOrderStatus
+                            )
+                          }
+                          className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
+                        >
+                          {ORDER_STATUSES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                   );
                 })
@@ -678,24 +702,30 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                                 {timing.statusLabel} (Dự kiến về {formatDateVN(timing.estimatedArrivalDate)})
                               </p>
                             )}
-                            <select
-                              aria-label={`Trạng thái cung ứng ${m.code}`}
-                              value={m.status}
-                              onChange={(e) =>
-                                onUpdateMaterialStatus(
-                                  project.id,
-                                  m.id,
-                                  e.target.value as MaterialOrderStatus
-                                )
-                              }
-                              className="w-full px-2 py-1 text-[11px] font-semibold border border-slate-300 rounded bg-white"
-                            >
-                              {ORDER_STATUSES.map((st) => (
-                                <option key={st} value={st}>
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
+                            {isPartner ? (
+                              <span className="inline-block px-2 py-1 rounded bg-slate-100 text-slate-800 font-semibold text-[11px]">
+                                {m.status}
+                              </span>
+                            ) : (
+                              <select
+                                aria-label={`Trạng thái cung ứng ${m.code}`}
+                                value={m.status}
+                                onChange={(e) =>
+                                  onUpdateMaterialStatus(
+                                    project.id,
+                                    m.id,
+                                    e.target.value as MaterialOrderStatus
+                                  )
+                                }
+                                className="w-full px-2 py-1 text-[11px] font-semibold border border-slate-300 rounded bg-white"
+                              >
+                                {ORDER_STATUSES.map((st) => (
+                                  <option key={st} value={st}>
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </td>
                         </tr>
                       );
@@ -724,14 +754,16 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowSampleForm((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm mẫu trình duyệt</span>
-                </button>
+                {!isPartner && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSampleForm((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm mẫu trình duyệt</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowPrintModal(true)}
@@ -899,24 +931,92 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                     <div className="text-[11px] font-mono-tabular text-slate-600">
                       Trình: {formatDateVN(s.submittedDate)} · Hạn: {formatDateVN(s.responseDueDate)}
                     </div>
-                    <select
-                      aria-label={`Trạng thái duyệt mẫu ${s.sampleCode}`}
-                      value={s.status}
-                      onChange={(e) =>
-                        onUpdateSampleStatus(
-                          project.id,
-                          s.id,
-                          e.target.value as SampleApprovalStatus
-                        )
-                      }
-                      className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
-                    >
-                      {SAMPLE_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {st}
-                        </option>
-                      ))}
-                    </select>
+                    {isPartner ? (
+                      <div className="space-y-2 pt-1">
+                        <span
+                          className={`inline-block px-2.5 py-1 rounded font-semibold text-[11px] ${
+                            s.status === 'Đã duyệt - Approved'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : s.status === 'Yêu cầu trình lại - Revise & Resubmit'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {s.status}
+                        </span>
+                        {canClientReviewSamples && (
+                          <div className="space-y-2">
+                            <input
+                              type="text"
+                              value={sampleFeedbackDrafts[s.id] ?? s.clientFeedback ?? ''}
+                              onChange={(e) =>
+                                setSampleFeedbackDrafts((prev) => ({
+                                  ...prev,
+                                  [s.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Ý kiến duyệt / yêu cầu chỉnh sửa mẫu..."
+                              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                            />
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSampleStatus(
+                                    project.id,
+                                    s.id,
+                                    'Đã duyệt - Approved',
+                                    (sampleFeedbackDrafts[s.id] ?? s.clientFeedback ?? '').trim() ||
+                                      'Đã phê duyệt mẫu',
+                                    currentUser.name
+                                  )
+                                }
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Phê duyệt mẫu</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateSampleStatus(
+                                    project.id,
+                                    s.id,
+                                    'Yêu cầu trình lại - Revise & Resubmit',
+                                    (sampleFeedbackDrafts[s.id] ?? s.clientFeedback ?? '').trim() ||
+                                      'Yêu cầu chỉnh sửa & trình lại mẫu',
+                                    currentUser.name
+                                  )
+                                }
+                                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>Yêu cầu sửa</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <select
+                        aria-label={`Trạng thái duyệt mẫu ${s.sampleCode}`}
+                        value={s.status}
+                        onChange={(e) =>
+                          onUpdateSampleStatus(
+                            project.id,
+                            s.id,
+                            e.target.value as SampleApprovalStatus
+                          )
+                        }
+                        className="w-full min-h-[44px] px-3 py-2 text-xs font-semibold border border-slate-300 rounded-lg bg-white"
+                      >
+                        {SAMPLE_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 );
               })
@@ -1000,29 +1100,98 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-3">
-                          <select
-                            aria-label={`Trạng thái duyệt mẫu ${s.sampleCode}`}
-                            value={s.status}
-                            onChange={(e) =>
-                              onUpdateSampleStatus(
-                                project.id,
-                                s.id,
-                                e.target.value as SampleApprovalStatus
-                              )
-                            }
-                            className="px-2.5 py-1.5 text-[11px] font-semibold border border-slate-300 rounded bg-white"
-                          >
-                            {SAMPLE_STATUSES.map((st) => (
-                              <option key={st} value={st}>
-                                {st}
-                              </option>
-                            ))}
-                          </select>
+                          {isPartner ? (
+                            <div className="space-y-1.5">
+                              <span
+                                className={`inline-block px-2 py-1 rounded font-semibold text-[11px] ${
+                                  s.status === 'Đã duyệt - Approved'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : s.status === 'Yêu cầu trình lại - Revise & Resubmit'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-900'
+                                }`}
+                              >
+                                {s.status}
+                              </span>
+                              {canClientReviewSamples && (
+                                <div className="flex flex-wrap gap-1.5 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateSampleStatus(
+                                        project.id,
+                                        s.id,
+                                        'Đã duyệt - Approved',
+                                        (sampleFeedbackDrafts[s.id] ?? s.clientFeedback ?? '').trim() ||
+                                          'Đã phê duyệt mẫu',
+                                        currentUser.name
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Duyệt</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateSampleStatus(
+                                        project.id,
+                                        s.id,
+                                        'Yêu cầu trình lại - Revise & Resubmit',
+                                        (sampleFeedbackDrafts[s.id] ?? s.clientFeedback ?? '').trim() ||
+                                          'Yêu cầu chỉnh sửa & trình lại mẫu',
+                                        currentUser.name
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <XCircle className="w-3 h-3" />
+                                    <span>Chỉnh sửa</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <select
+                              aria-label={`Trạng thái duyệt mẫu ${s.sampleCode}`}
+                              value={s.status}
+                              onChange={(e) =>
+                                onUpdateSampleStatus(
+                                  project.id,
+                                  s.id,
+                                  e.target.value as SampleApprovalStatus
+                                )
+                              }
+                              className="px-2.5 py-1.5 text-[11px] font-semibold border border-slate-300 rounded bg-white"
+                            >
+                              {SAMPLE_STATUSES.map((st) => (
+                                <option key={st} value={st}>
+                                  {st}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </td>
-                        <td className="py-3 px-3 max-w-[200px]">
-                          <p className="text-slate-700">{s.clientFeedback || '—'}</p>
+                        <td className="py-3 px-3 max-w-[220px] space-y-1">
+                          {isPartner && canClientReviewSamples ? (
+                            <input
+                              type="text"
+                              value={sampleFeedbackDrafts[s.id] ?? s.clientFeedback ?? ''}
+                              onChange={(e) =>
+                                setSampleFeedbackDrafts((prev) => ({
+                                  ...prev,
+                                  [s.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Nhập ghi chú / ý kiến duyệt..."
+                              className="w-full px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
+                            />
+                          ) : (
+                            <p className="text-slate-700">{s.clientFeedback || '—'}</p>
+                          )}
                           {s.approverName && (
-                            <p className="text-[11px] text-slate-500 mt-0.5">
+                            <p className="text-[11px] text-slate-500">
                               {s.approverName} · {formatDateVN(s.approvedDate)}
                             </p>
                           )}
@@ -1037,8 +1206,8 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
         </div>
       )}
 
-      {/* SUBSYSTEM 3: KHO CÔNG TY (KCT) & YÊU CẦU XUẤT VẬT TƯ DỰ ÁN */}
-      {activeSubTab === 'kct' && (() => {
+      {/* SUBSYSTEM 3: KHO CÔNG TY (KCT) & YÊU CẦU XUẤT VẬT TƯ DỰ ÁN (Chỉ nội bộ) */}
+      {!isPartner && activeSubTab === 'kct' && (() => {
         const selectedItem = visibleKctItems.find((w) => w.id === selectedKctItemId) ?? visibleKctItems[0];
         const filteredKct = visibleKctItems.filter((w) => {
           const q = kctSearch.trim().toLowerCase();

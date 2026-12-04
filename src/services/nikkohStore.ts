@@ -25,6 +25,7 @@ import {
   ProjectBonusShareItem,
   ProjectBudgetMode,
   ProjectContractor,
+  ProjectDefectItem,
   ProjectMemberHandoverRecord,
   ProjectWorkflowStage,
   PurchaseOrder,
@@ -42,6 +43,10 @@ import {
   WarrantyIncident,
   WarrantyRecoveryState,
 } from '../types/nikkoh';
+import {
+  decodePartnerMetaFromBoPhan,
+  encodePartnerMetaToBoPhan,
+} from '../utils/partnerPortal';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
 import {
   createSeedNotifications,
@@ -141,8 +146,8 @@ export function toNhanSuRow(u: UserAccount): NhanSuRow {
     mat_khau: u.passwordHash,
     doi_mat_khau_lan_dau: Boolean(u.isFirstLogin),
     vai_tro: u.role,
-    bo_phan_chuyen_mon: u.subRoleLabel ?? null,
-    chuc_vu: u.position ?? null,
+    bo_phan_chuyen_mon: encodePartnerMetaToBoPhan(u),
+    chuc_vu: u.partnerCompany ?? u.position ?? null,
     trang_thai: mapAccountStatusToVN(u.status),
     ngay_nghi_viec: u.archivedAt ?? null,
     ly_do_nghi_viec: u.archivedReason ?? null,
@@ -158,6 +163,8 @@ export function toNhanSuRow(u: UserAccount): NhanSuRow {
 }
 
 export function fromNhanSuRow(r: NhanSuRow): UserAccount {
+  const decoded = decodePartnerMetaFromBoPhan(r.bo_phan_chuyen_mon);
+  const pm = decoded.partnerMeta;
   return {
     id: r.id,
     name: r.ho_ten,
@@ -166,8 +173,15 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
     passwordHash: r.mat_khau,
     isFirstLogin: Boolean(r.doi_mat_khau_lan_dau),
     role: r.vai_tro as RoleId,
-    subRoleLabel: r.bo_phan_chuyen_mon ?? undefined,
+    subRoleLabel: decoded.subRoleLabel,
     position: r.chuc_vu ?? undefined,
+    partnerCompany: pm ? r.chuc_vu ?? undefined : undefined,
+    assignedProjectIds: pm?.assignedProjectIds,
+    partnerAccessStage: pm?.partnerAccessStage,
+    partnerAccessPin: pm?.partnerAccessPin,
+    partnerLockedAt: pm?.partnerLockedAt,
+    partnerWarrantyUnlockedAt: pm?.partnerWarrantyUnlockedAt,
+    partnerWarrantyUnlockedByName: pm?.partnerWarrantyUnlockedByName,
     status: mapVNToAccountStatus(r.trang_thai),
     archivedAt: r.ngay_nghi_viec ?? undefined,
     archivedReason: r.ly_do_nghi_viec ?? undefined,
@@ -208,6 +222,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _siteAdvances?: SiteAdvanceRequest[];
   _otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
   _dailyReportLayoutUrl?: string;
+  _defectItems?: ProjectDefectItem[];
 };
 
 interface DuAnRow {
@@ -324,6 +339,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.siteAdvances ? { _siteAdvances: p.siteAdvances } : {}),
       ...(p.otherExpenseDntts ? { _otherExpenseDntts: p.otherExpenseDntts } : {}),
       ...(p.dailyReportLayoutUrl ? { _dailyReportLayoutUrl: p.dailyReportLayoutUrl } : {}),
+      ...(p.defectItems ? { _defectItems: p.defectItems } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -365,6 +381,7 @@ function fromDuAnRow(
     _siteAdvances,
     _otherExpenseDntts,
     _dailyReportLayoutUrl,
+    _defectItems,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -452,6 +469,7 @@ function fromDuAnRow(
       _otherExpenseDntts && typeof _otherExpenseDntts === 'object'
         ? _otherExpenseDntts
         : undefined,
+    defectItems: Array.isArray(_defectItems) ? _defectItems : undefined,
     expenses,
     contractVariations,
   });
@@ -726,6 +744,7 @@ export async function authenticateWithNhanSu(
       if (!error && Array.isArray(data)) {
         matchedRow =
           (data as NhanSuRow[]).find((r) => {
+            if (r.id === identifier.trim()) return true;
             const p = normalizePhone(r.so_dien_thoai ?? '');
             return p.length >= 6 && p === normId;
           }) ?? null;
@@ -782,7 +801,16 @@ export async function authenticateWithNhanSu(
       matchedRow = { ...matchedRow, mat_khau: upgradedHash };
     }
 
-    return { ok: true, user: fromNhanSuRow(matchedRow) };
+    const hydratedUser = fromNhanSuRow(matchedRow);
+    if (hydratedUser.partnerAccessStage === 'LOCKED_SETTLED') {
+      return {
+        ok: false,
+        error:
+          'Dự án đã hoàn tất quyết toán nên cổng truy cập đã tự động khóa bảo mật. Nếu Quý khách cần mở lại chế độ theo dõi Bảo hành, vui lòng liên hệ Nikkoh — Hotline: 0936 056 339.',
+      };
+    }
+
+    return { ok: true, user: hydratedUser };
   } catch {
     return authenticateUser(localUsers, identifier, rawPassword);
   }
@@ -1176,6 +1204,13 @@ export async function verifyNhanSuSessionUser(
             : 'Tài khoản hiện không ở trạng thái Đã kích hoạt.',
       };
     }
+    if (found.partnerAccessStage === 'LOCKED_SETTLED') {
+      return {
+        ok: false,
+        reason:
+          'Dự án đã hoàn tất quyết toán nên tài khoản cổng khách hàng đã tự động khóa. Liên hệ Hotline Nikkoh: 0936 056 339 nếu cần mở chế độ Bảo hành.',
+      };
+    }
     return { ok: true, user: found };
   };
 
@@ -1223,7 +1258,15 @@ export async function verifyNhanSuSessionUser(
       };
     }
 
-    return { ok: true, user: fromNhanSuRow(matchedRow) };
+    const hydratedSessionUser = fromNhanSuRow(matchedRow);
+    if (hydratedSessionUser.partnerAccessStage === 'LOCKED_SETTLED') {
+      return {
+        ok: false,
+        reason:
+          'Dự án đã hoàn tất quyết toán nên tài khoản cổng khách hàng đã tự động khóa. Liên hệ Hotline Nikkoh: 0936 056 339 nếu cần mở chế độ Bảo hành.',
+      };
+    }
+    return { ok: true, user: hydratedSessionUser };
   } catch {
     return verifyLocal();
   }

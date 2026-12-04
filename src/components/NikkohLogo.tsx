@@ -1,6 +1,6 @@
 import React from 'react';
 
-interface NikkohLogoProps {
+export interface NikkohLogoProps {
   variant?: 'dark' | 'light';
   size?: 'xs' | 'sm' | 'md' | 'lg';
   layout?: 'stacked' | 'inline';
@@ -8,10 +8,96 @@ interface NikkohLogoProps {
 }
 
 /**
- * Logo chính thức CÔNG TY CỔ PHẦN XÂY DỰNG & THƯƠNG MẠI NIKKOH:
- * Khối tòa nhà góc nhọn màu xanh Navy (#0D224D / #183B7A) kết hợp chữ NIKKOH màu đỏ đô (#8E1B22) bên dưới.
- * Có thể ghi đè bằng URL logo chính thức đã tải lên Supabase Storage `nikkoh_files`.
+ * Pure inline SVG mark for Công ty Cổ phần Xây dựng & Thương mại NIKKOH:
+ * - Khối biểu tượng tòa tháp chữ N 3D màu xanh tím than đậm (#2C334A)
+ * - 4 thanh ngang kiến trúc bên cánh trái + nét chữ N 3D góc cạnh bên cánh phải
+ * - Khối đế tam giác màu xám (#767A89) ở đáy
+ * - Dòng chữ NIKKOH in hoa nét rộng vuông vức màu đỏ đô đậm (#8B2626)
+ * Safe for both Tailwind UI AND html2canvas PDF capture (zero oklch CSS dependencies).
  */
+export const NikkohTowerSvg: React.FC<{ width: number; height: number }> = ({ width, height }) => (
+  <svg
+    width={width}
+    height={height}
+    viewBox="0 0 200 154"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    style={{ display: 'block', flexShrink: 0 }}
+  >
+    {/* Main 3D architectural tower silhouette (#2C334A) */}
+    <polygon points="100,4 61,39 22,144 100,120 178,144 139,39" fill="#2C334A" />
+    {/* Left wing white horizontal architectural perspective bands (4 tiers) */}
+    <polygon points="97,13 65,42 59,57 97,31" fill="#FFFFFF" />
+    <polygon points="97,41 56,65 50,84 97,62" fill="#FFFFFF" />
+    <polygon points="97,72 47,92 40,113 97,94" fill="#FFFFFF" />
+    <polygon points="97,102 37,120 30,137 97,116" fill="#FFFFFF" />
+    {/* Right wing crisp 3D negative-space 'N' */}
+    <polygon
+      points="103,13 103,116 121,122 116,60 151,132 170,138 136,42 126,34 135,83 111,19"
+      fill="#FFFFFF"
+    />
+    {/* Grey triangular base (#767A89) */}
+    <polygon points="24,148 100,126 176,148" fill="#767A89" />
+  </svg>
+);
+
+/**
+ * Pure inline-styled stacked logo block safe for html2canvas PDF templates (zero Tailwind classes).
+ */
+export const NikkohPrintableLogo: React.FC<{
+  width?: number;
+  customLogoUrl?: string;
+}> = ({ width = 88, customLogoUrl }) => {
+  if (customLogoUrl) {
+    return (
+      <img
+        src={customLogoUrl}
+        alt="NIKKOH Logo"
+        crossOrigin="anonymous"
+        referrerPolicy="no-referrer"
+        style={{
+          height: `${Math.round(width * 0.72)}px`,
+          maxWidth: `${Math.round(width * 1.8)}px`,
+          objectFit: 'contain',
+          display: 'block',
+        }}
+      />
+    );
+  }
+  const towerH = Math.round(width * 0.77);
+  const fontSize = Math.max(10, Math.round(width * 0.19));
+  return (
+    <div
+      style={{
+        display: 'inline-flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#ffffff',
+        padding: '2px 4px',
+      }}
+    >
+      <NikkohTowerSvg width={width} height={towerH} />
+      <div
+        style={{
+          marginTop: '3px',
+          fontFamily: 'Georgia, "Times New Roman", serif',
+          fontWeight: 900,
+          fontSize: `${fontSize}px`,
+          lineHeight: 1,
+          letterSpacing: `${Math.max(1.5, width * 0.03)}px`,
+          color: '#8B2626',
+          transform: 'scaleX(1.12)',
+          transformOrigin: 'center',
+        }}
+      >
+        NIKKOH
+      </div>
+    </div>
+  );
+};
+
 export const NikkohLogo: React.FC<NikkohLogoProps> = ({
   variant = 'dark',
   size = 'md',
@@ -22,40 +108,45 @@ export const NikkohLogo: React.FC<NikkohLogoProps> = ({
 
   const markDims =
     size === 'xs'
-      ? { w: 28, h: 24 }
+      ? { w: 30, h: 23 }
       : size === 'sm'
-      ? { w: 38, h: 30 }
+      ? { w: 46, h: 35 }
       : size === 'lg'
-      ? { w: 68, h: 52 }
-      : { w: 48, h: 38 };
+      ? { w: 84, h: 65 }
+      : { w: 58, h: 45 };
 
-  const textSizeClass =
+  const textSizePx =
     size === 'xs'
-      ? 'text-[10px] tracking-[0.18em]'
+      ? '10px'
       : size === 'sm'
-      ? 'text-[11px] tracking-[0.2em]'
+      ? '12px'
       : size === 'lg'
-      ? 'text-lg tracking-[0.24em]'
-      : 'text-xs tracking-[0.22em]';
+      ? '21px'
+      : '14px';
 
-  const wrapperClass = isLightContainer
-    ? 'inline-flex flex-col items-center justify-center bg-white rounded-lg px-2.5 py-1.5 shadow-sm border border-slate-200/80 select-none shrink-0'
-    : 'inline-flex flex-col items-center justify-center select-none shrink-0';
+  const letterSpacing =
+    size === 'xs'
+      ? '0.16em'
+      : size === 'sm'
+      ? '0.2em'
+      : size === 'lg'
+      ? '0.22em'
+      : '0.2em';
 
   if (customLogoUrl) {
     const imgHeightClass =
       size === 'xs'
-        ? 'h-6 max-w-[90px]'
+        ? 'h-6 max-w-[96px]'
         : size === 'sm'
-        ? 'h-8 max-w-[110px]'
+        ? 'h-9 max-w-[120px]'
         : size === 'lg'
-        ? 'h-14 max-w-[180px]'
-        : 'h-10 max-w-[140px]';
+        ? 'h-16 max-w-[200px]'
+        : 'h-11 max-w-[150px]';
     return (
       <span
         className={
           isLightContainer
-            ? 'inline-flex items-center justify-center bg-white rounded-lg px-2.5 py-1 shadow-sm border border-slate-200/80 select-none shrink-0'
+            ? 'inline-flex items-center justify-center bg-white rounded-xl px-3 py-1.5 shadow-sm border border-slate-200/90 select-none shrink-0'
             : 'inline-flex items-center justify-center select-none shrink-0'
         }
         aria-label="Logo Công ty Cổ phần Xây dựng & Thương mại NIKKOH"
@@ -75,37 +166,21 @@ export const NikkohLogo: React.FC<NikkohLogoProps> = ({
       <span
         className={
           isLightContainer
-            ? 'inline-flex items-center gap-2 bg-white rounded-lg px-2.5 py-1 shadow-sm border border-slate-200/80 select-none shrink-0'
+            ? 'inline-flex items-center gap-2 bg-white rounded-xl px-2.5 py-1.5 shadow-sm border border-slate-200/90 select-none shrink-0'
             : 'inline-flex items-center gap-2 select-none shrink-0'
         }
+        aria-label="Logo Công ty Cổ phần Xây dựng & Thương mại NIKKOH"
       >
-        <svg
-          width={markDims.w}
-          height={markDims.h}
-          viewBox="0 0 80 62"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          aria-hidden="true"
-        >
-          {/* Left sharp angled tower facade */}
-          <polygon points="40,4 14,18 14,56 40,56" fill="#0D224D" />
-          {/* Right lighter navy perspective facade */}
-          <polygon points="40,4 66,20 66,56 40,56" fill="#1D4080" />
-          {/* Sharp architectural ridge highlight */}
-          <line x1="40" y1="4" x2="40" y2="56" stroke="#FFFFFF" strokeWidth="1.5" />
-          {/* Structural window/floor lines */}
-          <line x1="19" y1="26" x2="36" y2="20" stroke="#FFFFFF" strokeWidth="1.8" strokeOpacity="0.85" />
-          <line x1="19" y1="35" x2="36" y2="30" stroke="#FFFFFF" strokeWidth="1.8" strokeOpacity="0.85" />
-          <line x1="19" y1="44" x2="36" y2="40" stroke="#FFFFFF" strokeWidth="1.8" strokeOpacity="0.85" />
-          <line x1="44" y1="21" x2="61" y2="27" stroke="#FFFFFF" strokeWidth="1.6" strokeOpacity="0.7" />
-          <line x1="44" y1="31" x2="61" y2="36" stroke="#FFFFFF" strokeWidth="1.6" strokeOpacity="0.7" />
-          <line x1="44" y1="41" x2="61" y2="45" stroke="#FFFFFF" strokeWidth="1.6" strokeOpacity="0.7" />
-          {/* Base ground line */}
-          <rect x="8" y="55" width="64" height="3" fill="#0D224D" />
-        </svg>
+        <NikkohTowerSvg width={markDims.w} height={markDims.h} />
         <span
-          className={`font-extrabold leading-none ${textSizeClass}`}
-          style={{ color: '#8E1B22' }}
+          style={{
+            color: '#8B2626',
+            fontFamily: 'Georgia, "Times New Roman", serif',
+            fontWeight: 900,
+            fontSize: textSizePx,
+            letterSpacing,
+            lineHeight: 1,
+          }}
         >
           NIKKOH
         </span>
@@ -114,32 +189,27 @@ export const NikkohLogo: React.FC<NikkohLogoProps> = ({
   }
 
   return (
-    <span className={wrapperClass} aria-label="Logo Công ty Cổ phần Xây dựng & Thương mại NIKKOH">
-      <svg
-        width={markDims.w}
-        height={markDims.h}
-        viewBox="0 0 80 60"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-      >
-        {/* Sharp-angled navy architectural building mark */}
-        <polygon points="40,3 14,17 14,53 40,53" fill="#0D224D" />
-        <polygon points="40,3 66,19 66,53 40,53" fill="#1D4080" />
-        <polygon points="40,3 28,10 40,53" fill="#091838" opacity="0.45" />
-        <line x1="40" y1="3" x2="40" y2="53" stroke="#FFFFFF" strokeWidth="1.6" />
-        {/* Architectural floor louvers */}
-        <line x1="19" y1="24" x2="36" y2="18" stroke="#FFFFFF" strokeWidth="1.8" strokeOpacity="0.9" />
-        <line x1="19" y1="33" x2="36" y2="28" stroke="#FFFFFF" strokeWidth="1.8" strokeOpacity="0.9" />
-        <line x1="19" y1="42" x2="36" y2="38" stroke="#FFFFFF" strokeWidth="1.8" strokeOpacity="0.9" />
-        <line x1="44" y1="19" x2="61" y2="25" stroke="#FFFFFF" strokeWidth="1.6" strokeOpacity="0.75" />
-        <line x1="44" y1="29" x2="61" y2="34" stroke="#FFFFFF" strokeWidth="1.6" strokeOpacity="0.75" />
-        <line x1="44" y1="39" x2="61" y2="43" stroke="#FFFFFF" strokeWidth="1.6" strokeOpacity="0.75" />
-        <rect x="8" y="52" width="64" height="3" fill="#0D224D" />
-      </svg>
+    <span
+      className={
+        isLightContainer
+          ? 'inline-flex flex-col items-center justify-center bg-white rounded-xl px-3.5 py-2.5 shadow-sm border border-slate-200/90 select-none shrink-0'
+          : 'inline-flex flex-col items-center justify-center select-none shrink-0'
+      }
+      aria-label="Logo Công ty Cổ phần Xây dựng & Thương mại NIKKOH"
+    >
+      <NikkohTowerSvg width={markDims.w} height={markDims.h} />
       <span
-        className={`mt-0.5 font-extrabold leading-none ${textSizeClass}`}
-        style={{ color: '#8E1B22' }}
+        style={{
+          marginTop: size === 'lg' ? '5px' : '2px',
+          color: '#8B2626',
+          fontFamily: 'Georgia, "Times New Roman", serif',
+          fontWeight: 900,
+          fontSize: textSizePx,
+          letterSpacing,
+          lineHeight: 1,
+          transform: 'scaleX(1.08)',
+          display: 'inline-block',
+        }}
       >
         NIKKOH
       </span>

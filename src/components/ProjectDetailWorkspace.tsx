@@ -31,6 +31,7 @@ import {
   MaterialRequisition,
   OtherExpenseAttachment,
   OtherExpenseDnttData,
+  PartnerAccessStage,
   PaymentRequest,
   Project,
   ProjectBonusShareItem,
@@ -69,14 +70,22 @@ import {
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
   canManageProjectTeam,
+  canPartnerViewClientContractMoney,
   canViewFinancialProjectTotals,
   canViewSensitiveFinancials,
   doesQuestSlotAcceptUser,
+  getPartnerVisibleTabs,
   getProjectTabStatus,
+  isExternalPartner,
   isQuestSlot24hExpired,
   isRestrictedExpensesTabViewer,
   isSiteSupervisor,
 } from '../utils/permissions';
+import {
+  CreatePartnerAccountPayload,
+  NIKKOH_HOTLINE_DISPLAY,
+} from '../utils/partnerPortal';
+import { computeDefectStats, CreateDefectPayload } from '../utils/defectList';
 import { isUserOnProjectTeam } from '../utils/questBoard';
 import {
   ConfirmPaymentRequestPaidPayload,
@@ -119,6 +128,7 @@ import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ClientPaymentTrackingPanel } from './ClientPaymentTrackingPanel';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
+import { ProjectPartnersPanel } from './ProjectPartnersPanel';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectPurchaseOrdersTab } from './tabs/ProjectPurchaseOrdersTab';
@@ -249,7 +259,9 @@ interface ProjectDetailWorkspaceProps {
   onUpdateSampleStatus: (
     projectId: string,
     sampleId: string,
-    status: SampleApprovalStatus
+    status: SampleApprovalStatus,
+    feedback?: string,
+    approver?: string
   ) => void;
   onReplaceScheduleTasks: (projectId: string, tasks: ScheduleTask[]) => void;
   onUpdateTaskActualProgress: (
@@ -536,6 +548,46 @@ interface ProjectDetailWorkspaceProps {
       completedDate?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreatePartnerAccount?: (
+    projectId: string,
+    payload: CreatePartnerAccountPayload
+  ) =>
+    | Promise<{ ok: boolean; partner?: UserAccount; error?: string }>
+    | { ok: boolean; partner?: UserAccount; error?: string };
+  onUpdatePartnerAccessStage?: (
+    projectId: string,
+    targetUserId: string,
+    nextStage: PartnerAccessStage
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onResetPartnerPin?: (
+    projectId: string,
+    targetUserId: string,
+    newPin: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDeletePartnerAccount?: (
+    projectId: string,
+    targetUserId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateDefect?: (
+    projectId: string,
+    payload: CreateDefectPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkDefectFixed?: (
+    projectId: string,
+    defectId: string,
+    payload: { afterPhotoUrls: string[]; fixNote: string }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewDefect?: (
+    projectId: string,
+    defectId: string,
+    decision: 'APPROVE' | 'REJECT_REWORK',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onClientConfirmWarrantyIncident?: (
+    projectId: string,
+    incidentId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  hideBackButton?: boolean;
 }
 
 export type DetailTab =
@@ -651,13 +703,32 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
   onFinalizeOtherExpense,
+  onCreatePartnerAccount,
+  onUpdatePartnerAccessStage,
+  onResetPartnerPin,
+  onDeletePartnerAccount,
+  onCreateDefect,
+  onMarkDefectFixed,
+  onReviewDefect,
+  onClientConfirmWarrantyIncident,
+  hideBackButton = false,
 }) => {
   // PHẦN 0: Tự động chuẩn hóa dữ liệu PO / Hợp đồng / ĐNTT cho mọi dự án đang chạy
   const project = useMemo(
     () => normalizeProjectPOAndContracts(rawProject),
     [rawProject]
   );
-  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab ?? 'overview');
+  const isPartner = isExternalPartner(currentUser);
+  const partnerVisibleTabs = useMemo(
+    () => (isPartner ? getPartnerVisibleTabs(currentUser) : null),
+    [isPartner, currentUser]
+  );
+  const partnerCanSeeClientMoney = canPartnerViewClientContractMoney(currentUser);
+  const defaultTabForUser: DetailTab = isPartner
+    ? (partnerVisibleTabs?.[0] as DetailTab) ?? 'warranty'
+    : initialTab ?? 'overview';
+
+  const [activeTab, setActiveTab] = useState<DetailTab>(defaultTabForUser);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showBonusShareModal, setShowBonusShareModal] = useState(false);
@@ -672,47 +743,77 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     initialFocusPaymentRequestId ?? null
   );
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
-    initialTab === 'warranty' ? false : shouldAutoShowBonusPopup(project, currentUser)
+    isPartner || initialTab === 'warranty'
+      ? false
+      : shouldAutoShowBonusPopup(project, currentUser)
   );
 
   useEffect(() => {
     setShowBonusPopup(
-      initialTab === 'warranty' ? false : shouldAutoShowBonusPopup(project, currentUser)
+      isPartner || initialTab === 'warranty'
+        ? false
+        : shouldAutoShowBonusPopup(project, currentUser)
     );
     setRebalanceNotice('');
     setHandoverTargetMember(null);
     setPendingContractorForPo(null);
     setFocusPoId(initialFocusPoId ?? null);
     setFocusPaymentRequestId(initialFocusPaymentRequestId ?? null);
-  }, [project.id, currentUser.id, initialTab, initialFocusPoId, initialFocusPaymentRequestId]);
+  }, [project.id, currentUser.id, initialTab, initialFocusPoId, initialFocusPaymentRequestId, isPartner]);
 
   useEffect(() => {
+    if (isPartner && partnerVisibleTabs) {
+      if (!(partnerVisibleTabs as readonly string[]).includes(activeTab)) {
+        setActiveTab((partnerVisibleTabs[0] as DetailTab) ?? 'warranty');
+      }
+      return;
+    }
     if (initialTab) {
       setActiveTab(initialTab);
     }
-  }, [initialTab, project.id]);
+  }, [initialTab, project.id, isPartner, partnerVisibleTabs, activeTab]);
 
   useEffect(() => {
-    if (activeTab === 'expenses') {
+    if (!isPartner && activeTab === 'expenses') {
       void onRefreshProjectExpenses?.(project.id);
     }
-  }, [activeTab, project.id]);
+  }, [activeTab, project.id, isPartner]);
 
   const isSupervisor = isSiteSupervisor(currentUser);
   const isPurchasingOnly =
     currentUser.role === 'PURCHASING' && project.createdById !== currentUser.id;
-  const canSeeClientPaymentBlock = !isSupervisor && !isPurchasingOnly;
-  const showFinancialTotals =
-    canViewFinancialProjectTotals(currentUser, project) && !isPurchasingOnly;
-  const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
-  const canManageTeam = canManageProjectTeam(currentUser, project);
-  const canEditProjectInfo = canEditProjectInfoAndBudget(currentUser, project);
-  const canEditBonusShares = canEditProjectBonusShares(currentUser, project);
-  const canHandoverMembers = canRemoveAndHandoverMember(currentUser, project);
-  const allowDelete = Boolean(onDeleteProject && canDeleteProject(currentUser, project));
+  const canSeeClientPaymentBlock = isPartner
+    ? partnerCanSeeClientMoney
+    : !isSupervisor && !isPurchasingOnly;
+  const showFinancialTotals = isPartner
+    ? partnerCanSeeClientMoney
+    : canViewFinancialProjectTotals(currentUser, project) && !isPurchasingOnly;
+  const canSeeSensitive = !isPartner && canViewSensitiveFinancials(currentUser, project);
+  const canManageTeam = !isPartner && canManageProjectTeam(currentUser, project);
+  const canEditProjectInfo = !isPartner && canEditProjectInfoAndBudget(currentUser, project);
+  const canEditBonusShares = !isPartner && canEditProjectBonusShares(currentUser, project);
+  const canHandoverMembers = !isPartner && canRemoveAndHandoverMember(currentUser, project);
+  const allowDelete = Boolean(
+    !isPartner && onDeleteProject && canDeleteProject(currentUser, project)
+  );
+  const defectStats = useMemo(
+    () => computeDefectStats(project.defectItems ?? []),
+    [project.defectItems]
+  );
   const tabPendingCounts = useMemo(
-    () => evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords),
-    [project, currentUser, acceptanceRecords]
+    () =>
+      isPartner
+        ? {
+            overview: 0,
+            purchaseOrders: 0,
+            expenses: 0,
+            materials: 0,
+            schedule: 0,
+            handover: defectStats.pendingReview,
+            warranty: 0,
+          }
+        : evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords),
+    [project, currentUser, acceptanceRecords, isPartner, defectStats.pendingReview]
   );
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
@@ -833,6 +934,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       users.filter(
         (u) =>
           u.status === 'ACTIVE' &&
+          !isExternalPartner(u) &&
           u.role !== 'SUPER_ADMIN' &&
           !project.teamMemberIds.includes(u.id) &&
           u.id !== project.directorId
@@ -852,14 +954,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 mb-1 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Quay lại Danh sách dự án</span>
-            </button>
+            {!hideBackButton && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 mb-1 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Quay lại Danh sách dự án</span>
+              </button>
+            )}
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="font-mono-tabular font-bold text-slate-800">
@@ -869,7 +973,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               <span>{project.client}</span>
               <span>·</span>
               <span>{project.location}</span>
-              {project.isAutoSmallProject && (
+              {!isPartner && project.isAutoSmallProject && (
                 <>
                   <span>·</span>
                   <span className="font-semibold text-amber-700">
@@ -877,11 +981,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   </span>
                 </>
               )}
-              {project.isDirectPM && (
+              {!isPartner && project.isDirectPM && (
                 <>
                   <span>·</span>
                   <span className="font-semibold text-amber-700">
                     Giao thẳng PM (Không cần GĐDA)
+                  </span>
+                </>
+              )}
+              {isPartner && currentUser.partnerAccessStage === 'WARRANTY_ONLY' && (
+                <>
+                  <span>·</span>
+                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
+                    Chế độ Bảo hành Công trình
                   </span>
                 </>
               )}
@@ -907,40 +1019,42 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 {formatDateVN(project.endDate)}
               </p>
             </div>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {!isSupervisor &&
-                !isPurchasingOnly &&
-                (project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
+            {!isPartner && (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {!isSupervisor &&
+                  !isPurchasingOnly &&
+                  (project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
+                    <button
+                      type="button"
+                      onClick={() => setShowBonusPopup(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
+                    >
+                      <Wallet className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Dòng tiền thưởng dự kiến</span>
+                    </button>
+                  )}
+                {canEditProjectInfo && (
                   <button
                     type="button"
-                    onClick={() => setShowBonusPopup(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
+                    onClick={() => setShowEditModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
                   >
-                    <Wallet className="w-3.5 h-3.5 text-amber-700" />
-                    <span>Dòng tiền thưởng dự kiến</span>
+                    <Pencil className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Sửa dự án</span>
                   </button>
                 )}
-              {canEditProjectInfo && (
-                <button
-                  type="button"
-                  onClick={() => setShowEditModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Sửa dự án</span>
-                </button>
-              )}
-              {allowDelete && (
-                <button
-                  type="button"
-                  onClick={() => setShowDeleteConfirm(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Xóa dự án</span>
-                </button>
-              )}
-            </div>
+                {allowDelete && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xóa dự án</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -948,61 +1062,196 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: 'overview', label: 'Tổng quan & Đội ngũ' },
               {
-                id: 'purchaseOrders',
+                id: 'overview' as const,
+                label: isPartner ? 'Tổng quan Dự án' : 'Tổng quan & Đội ngũ',
+              },
+              {
+                id: 'purchaseOrders' as const,
                 label: isSupervisor
                   ? 'Đặt hàng (PO) & Đề xuất'
                   : 'Đặt hàng (PO) & Hợp đồng',
               },
               {
-                id: 'expenses',
+                id: 'expenses' as const,
                 label: isRestrictedExpensesTabViewer(currentUser, project)
                   ? 'Tạm ứng & Hoàn ứng'
                   : 'Chi phí & Công nợ (KT-02)',
               },
-              { id: 'materials', label: 'Vật tư & Trình duyệt Mẫu' },
-              { id: 'schedule', label: 'Tiến độ thi công' },
               {
-                id: 'handover',
-                label: isSupervisor
+                id: 'materials' as const,
+                label: isPartner ? 'Vật tư & Duyệt Mẫu' : 'Vật tư & Trình duyệt Mẫu',
+              },
+              {
+                id: 'schedule' as const,
+                label: isPartner ? 'Tiến độ & Daily Report' : 'Tiến độ thi công',
+              },
+              {
+                id: 'handover' as const,
+                label: isPartner
+                  ? 'Nghiệm thu & Defect List'
+                  : isSupervisor
                   ? 'Nghiệm thu & Bàn giao'
                   : 'Nghiệm thu & Chia thưởng',
               },
-              { id: 'warranty', label: 'Bảo hành' },
+              {
+                id: 'warranty' as const,
+                label: isPartner ? 'Bảo hành Công trình' : 'Bảo hành',
+              },
             ] as const
-          ).map((t) => {
-            const pendingCount = tabPendingCounts[t.id] ?? 0;
-            const isActive = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                data-testid={`workspace-tab-${t.id}`}
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <span>{t.label}</span>
-                {pendingCount > 0 && (
-                  <span
-                    data-testid={`workspace-tab-badge-${t.id}`}
-                    className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
-                  >
-                    {pendingCount > 99 ? '99+' : pendingCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          )
+            .filter((t) =>
+              !partnerVisibleTabs
+                ? true
+                : (partnerVisibleTabs as readonly string[]).includes(t.id)
+            )
+            .map((t) => {
+              const pendingCount = tabPendingCounts[t.id] ?? 0;
+              const isActive = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-testid={`workspace-tab-${t.id}`}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  {pendingCount > 0 && (
+                    <span
+                      data-testid={`workspace-tab-badge-${t.id}`}
+                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
+                    >
+                      {pendingCount > 99 ? '99+' : pendingCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
         </div>
       </div>
 
       {/* TAB 1: OVERVIEW & TEAM */}
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && isPartner && (
+        <div data-testid="client-portal-overview" className="space-y-5">
+          {/* Client-Safe Project Summary */}
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Tổng quan Tiến độ &amp; Phối hợp Dự án
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Chào Anh/Chị <strong>{currentUser.name}</strong> ({getRoleLabel(currentUser.role)}) · Liên hệ điều phối:{' '}
+                  <strong>
+                    {leadPmUser
+                      ? `PM ${leadPmUser.name}${leadPmUser.phone ? ` (${leadPmUser.phone})` : ''}`
+                      : 'Ban Quản lý Dự án Nikkoh'}
+                  </strong>{' '}
+                  · Hotline Nikkoh: <strong className="font-mono-tabular">{NIKKOH_HOTLINE_DISPLAY}</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <span className="font-semibold text-slate-500">Tiến độ thi công</span>
+                <p className="text-2xl font-bold font-mono-tabular text-slate-900">
+                  {supervisorOverviewStats.avgProgress}%
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {(project.dailyReports ?? []).length} báo cáo ngày (Daily Report PDF)
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('schedule')}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                >
+                  <span>Xem Tiến độ &amp; Daily Report</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+
+              {partnerVisibleTabs?.includes('materials') && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <span className="font-semibold text-slate-500">Trình duyệt Mẫu vật tư</span>
+                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
+                    {project.samples.filter((s) => s.status === 'Đã duyệt - Approved').length}/
+                    {project.samples.length}
+                  </p>
+                  <p className="text-[11px] text-slate-500">Mẫu đã được phê duyệt</p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('materials')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                  >
+                    <span>Mở Danh sách Duyệt Mẫu</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <span className="font-semibold text-slate-500">Nghiệm thu &amp; Defect List</span>
+                <p className="text-2xl font-bold font-mono-tabular text-slate-900">
+                  {defectStats.closedApproved}/{defectStats.total}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {defectStats.pendingReview > 0
+                    ? `${defectStats.pendingReview} mục đã sửa — chờ duyệt`
+                    : 'Lỗi tồn đọng đã nghiệm thu đạt'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('handover')}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                >
+                  <span>Xem Defect List &amp; So sánh ảnh</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+
+              {partnerVisibleTabs?.includes('warranty') && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <span className="font-semibold text-slate-500">Bảo hành công trình</span>
+                  <p className="text-base font-bold text-slate-900 mt-1">
+                    {warrantyEval.statusLabel}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {warrantyEval.totalIncidentsCount} phiếu bảo hành
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('warranty')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                  >
+                    <span>Mở Bảo hành Công trình</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* ONLY CLIENT_OWNER sees Client Contract Payment Progress (Read-Only) */}
+          {partnerCanSeeClientMoney && (
+            <div data-testid="client-owner-payment-section">
+              <ClientPaymentTrackingPanel
+                project={project}
+                currentUser={currentUser}
+                collapsible={false}
+                defaultCollapsed={false}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'overview' && !isPartner && (
         <div className="space-y-5">
           {/* 70% Payment Workflow Card inside Overview (hidden for SITE_SUPERVISOR & PURCHASING) */}
           {canSeeClientPaymentBlock && payment70.isUrgentOpen && (
@@ -1982,11 +2231,22 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               )}
             </div>
           </div>
+
+          {/* PHẦN 1: QUẢN LÝ TÀI KHOẢN KHÁCH HÀNG & ĐỐI TÁC DỰ ÁN (SUPER_ADMIN & GĐDA) */}
+          <ProjectPartnersPanel
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            onCreatePartnerAccount={onCreatePartnerAccount}
+            onUpdatePartnerAccessStage={onUpdatePartnerAccessStage}
+            onResetPartnerPin={onResetPartnerPin}
+            onDeletePartnerAccount={onDeletePartnerAccount}
+          />
         </div>
       )}
 
-      {/* TAB 2: PURCHASE ORDERS & LINKED CONTRACTS */}
-      {activeTab === 'purchaseOrders' && (
+      {/* TAB 2: PURCHASE ORDERS & LINKED CONTRACTS (Tuyệt đối ẩn với Khách hàng / Đối tác) */}
+      {!isPartner && activeTab === 'purchaseOrders' && (
         <ProjectPurchaseOrdersTab
           project={project}
           allProjects={allProjects ?? [project]}
@@ -2029,8 +2289,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
-      {/* TAB 3: EXPENSES & FORM KT-02 */}
-      {activeTab === 'expenses' && (
+      {/* TAB 3: EXPENSES & FORM KT-02 (Tuyệt đối ẩn với Khách hàng / Đối tác) */}
+      {!isPartner && activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
           allProjects={allProjects ?? [project]}
@@ -2142,6 +2402,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           project={project}
           currentUser={currentUser}
           users={users}
+          companyLogoUrl={companyLogoUrl}
           acceptanceRecords={acceptanceRecords}
           canManageTeam={canManageTeam}
           tabStatus={tabStatus}
@@ -2171,6 +2432,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             }
             return res;
           }}
+          onCreateDefect={onCreateDefect}
+          onMarkDefectFixed={onMarkDefectFixed}
+          onReviewDefect={onReviewDefect}
         />
       )}
 
@@ -2193,10 +2457,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           }
           onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
           onUpdateHandoverDate={onUpdateHandoverDate}
+          onClientConfirmWarrantyIncident={onClientConfirmWarrantyIncident}
         />
       )}
 
-      {!isSupervisor && showBonusPopup && (
+      {!isSupervisor && !isPartner && showBonusPopup && (
         <BonusCashflowModal
           project={project}
           currentUser={currentUser}

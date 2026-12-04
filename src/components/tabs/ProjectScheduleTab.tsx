@@ -39,6 +39,7 @@ import {
 import { parseScheduleFile } from '../../utils/scheduleParser';
 import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
 import { computeManpowerTotals } from '../../utils/dailyReportPdf';
+import { isExternalPartner } from '../../utils/permissions';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { SchedulePdfPrintModal } from '../SchedulePdfPrintModal';
 import {
@@ -197,23 +198,27 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
     };
   });
 
+  const isPartner = isExternalPartner(currentUser);
   const canUpdateProgress =
-    currentUser.role === 'SUPER_ADMIN' ||
-    currentUser.role === 'PROJECT_DIRECTOR' ||
-    currentUser.role === 'PM' ||
-    currentUser.role === 'SITE_SUPERVISOR';
+    !isPartner &&
+    (currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'PROJECT_DIRECTOR' ||
+      currentUser.role === 'PM' ||
+      currentUser.role === 'SITE_SUPERVISOR');
 
   const tabAlerts = evaluateScheduleTabAlerts(project, todayStr);
 
   return (
     <div className="space-y-6">
-      <TabAlertBanner
-        alerts={tabAlerts}
-        onJumpToAlert={(alert) => {
-          setViewMode('gantt');
-          scrollToAndHighlightDomId(alert.targetDomId);
-        }}
-      />
+      {!isPartner && (
+        <TabAlertBanner
+          alerts={tabAlerts}
+          onJumpToAlert={(alert) => {
+            setViewMode('gantt');
+            scrollToAndHighlightDomId(alert.targetDomId);
+          }}
+        />
+      )}
 
       {/* Upload Bar & View Mode Switcher */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -228,34 +233,38 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleDownloadSampleCsv}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Tải file mẫu CSV</span>
-            </button>
+            {!isPartner && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleDownloadSampleCsv}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Tải file mẫu CSV</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleExportUpdatedScheduleExcel}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Xuất Tiến độ (.xlsx)</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleExportUpdatedScheduleExcel}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Xuất Tiến độ (.xlsx)</span>
+                </button>
 
-            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">
-              <Upload className="w-3.5 h-3.5" />
-              <span>Tải lên Tiến độ (.xlsx / .csv / .xml)</span>
-              <input
-                type="file"
-                accept=".xlsx,.xls,.csv,.xml"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
-            </label>
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Tải lên Tiến độ (.xlsx / .csv / .xml)</span>
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv,.xml"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </>
+            )}
 
             <button
               type="button"
@@ -631,14 +640,16 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                 </button>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setShowDailyReportForm(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shadow-xs"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Lập Báo cáo ngày (PDF Nikkoh)</span>
-            </button>
+            {!isPartner && (
+              <button
+                type="button"
+                onClick={() => setShowDailyReportForm(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shadow-xs"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Lập Báo cáo ngày (PDF Nikkoh)</span>
+              </button>
+            )}
           </div>
         </div>
 

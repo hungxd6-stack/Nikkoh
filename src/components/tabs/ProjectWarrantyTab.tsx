@@ -36,6 +36,7 @@ import {
   evaluateProjectWarranty,
   isWarrantyIncidentCompleted,
 } from '../../utils/warranty';
+import { isExternalPartner } from '../../utils/permissions';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
 
@@ -58,6 +59,10 @@ interface ProjectWarrantyTabProps {
     payload: ConfirmWarrantyRecoveryPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onUpdateHandoverDate?: (projectId: string, handoverDate: string) => void;
+  onClientConfirmWarrantyIncident?: (
+    projectId: string,
+    incidentId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
@@ -69,18 +74,25 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
   onCompleteWarrantyIncident,
   onConfirmWarrantyRecovery,
   onUpdateHandoverDate,
+  onClientConfirmWarrantyIncident,
 }) => {
   const evaluation = useMemo(() => evaluateProjectWarranty(project), [project]);
   const cpSchedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
+  const isPartner = isExternalPartner(currentUser);
+  const canClientSubmitWarranty =
+    isPartner &&
+    (currentUser.role === 'CLIENT_OWNER' || currentUser.role === 'CLIENT_CONSULTANT') &&
+    currentUser.partnerAccessStage !== 'LOCKED_SETTLED';
   const tabAlerts = useMemo(
     () => evaluateWarrantyTabAlerts(project, undefined, currentUser),
     [project, currentUser]
   );
 
-  const canDelegate = canDelegateWarrantyToPm(currentUser, project);
-  const canCreate = canManageProjectWarranty(currentUser, project);
+  const canDelegate = !isPartner && canDelegateWarrantyToPm(currentUser, project);
+  const canCreate = !isPartner && canManageProjectWarranty(currentUser, project);
   const canAdjustHandoverDate =
+    !isPartner &&
     evaluation.isActivated &&
     Boolean(onUpdateHandoverDate) &&
     (currentUser.role === 'SUPER_ADMIN' ||
@@ -168,17 +180,21 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError('');
-    const supId = assignedSupervisorId || supervisors[0]?.id || '';
-    const supUser = supervisors.find((u) => u.id === supId);
+    const fallbackSup = supervisors[0] ?? leadPmUser ?? users.find((u) => u.role === 'SUPER_ADMIN');
+    const supId = isPartner ? fallbackSup?.id || '' : assignedSupervisorId || supervisors[0]?.id || '';
+    const supUser =
+      supervisors.find((u) => u.id === supId) ??
+      users.find((u) => u.id === supId) ??
+      fallbackSup;
     if (!title.trim()) {
       setCreateError('Vui lòng nhập Tiêu đề / Hạng mục cần bảo hành.');
       return;
     }
-    if (!supId || !supUser) {
+    if (!isPartner && (!supId || !supUser)) {
       setCreateError('Vui lòng chọn Giám sát công trình thực hiện bảo hành.');
       return;
     }
-    if (startDate && committedEndDate && committedEndDate < startDate) {
+    if (!isPartner && startDate && committedEndDate && committedEndDate < startDate) {
       setCreateError('Thời gian cam kết kết thúc phải sau hoặc bằng Thời gian bắt đầu xử lý.');
       return;
     }
@@ -187,10 +203,10 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
       title: title.trim(),
       description: description.trim(),
       severity,
-      startDate,
-      committedEndDate,
-      assignedSupervisorId: supUser.id,
-      assignedSupervisorName: supUser.name,
+      startDate: isPartner ? todayStr : startDate,
+      committedEndDate: isPartner ? committedEndDate : committedEndDate,
+      assignedSupervisorId: supUser?.id ?? '',
+      assignedSupervisorName: supUser?.name ?? 'Đội bảo hành Nikkoh',
       photoUrls: defectPhotos,
     });
     if (res && res.ok === false) {
@@ -279,14 +295,17 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Direct Alerts */}
-      <TabAlertBanner
-        alerts={tabAlerts}
-        onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
-      />
+      {/* Direct Alerts (Nội bộ) */}
+      {!isPartner && (
+        <TabAlertBanner
+          alerts={tabAlerts}
+          onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
+        />
+      )}
 
-      {/* Bank Guarantee Expiry Alert inside Warranty Tab */}
+      {/* Bank Guarantee Expiry Alert inside Warranty Tab (Nội bộ) */}
       {!isSupervisor &&
+        !isPartner &&
         cpSchedule.isBankGuarantee &&
         cpSchedule.warrantyRow.shouldShowGuaranteeExpiryAlert && (
           <div
@@ -317,8 +336,8 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
           </div>
         )}
 
-      {/* Urgent 15-Day Expiry Banner & Accountant Recovery Closure (Cash Retention mode) */}
-      {!isSupervisor && (
+      {/* Urgent 15-Day Expiry Banner & Accountant Recovery Closure (Nội bộ) */}
+      {!isSupervisor && !isPartner && (
         <WarrantyExpiryAlertBanner
           project={project}
           currentUser={currentUser}
@@ -327,8 +346,8 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
         />
       )}
 
-      {/* Recovered Confirmation Banner */}
-      {!isSupervisor && evaluation.recovered && evaluation.recovery && (
+      {/* Recovered Confirmation Banner (Nội bộ) */}
+      {!isSupervisor && !isPartner && evaluation.recovered && evaluation.recovery && (
         <div
           data-testid="warranty-recovered-card"
           className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
@@ -369,7 +388,7 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
       {/* Summary KPI Cards */}
       <div
         className={`grid grid-cols-1 sm:grid-cols-2 ${
-          isSupervisor ? 'xl:grid-cols-2' : 'xl:grid-cols-4'
+          isSupervisor || isPartner ? 'xl:grid-cols-2' : 'xl:grid-cols-4'
         } gap-4`}
       >
         {/* Card 1: Thời hạn bảo hành */}
@@ -454,7 +473,7 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
           )}
         </div>
 
-        {!isSupervisor && (
+        {!isSupervisor && !isPartner && (
           <>
             {/* Card 2: Giá trị tiền bảo hành hợp đồng */}
             <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
@@ -559,10 +578,14 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Quản lý Phiếu Bảo hành &amp; Phân công Giám sát hiện trường
+              {isPartner
+                ? 'Theo dõi & Yêu cầu Bảo hành Công trình'
+                : 'Quản lý Phiếu Bảo hành & Phân công Giám sát hiện trường'}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Quy trình 2 bước: Lập phiếu kèm ảnh hiện trạng lỗi &amp; giao Giám sát → Giám sát xử lý, tải ảnh nghiệm thu &amp; cập nhật chi phí sửa chữa (tự động đồng bộ KT-02).
+              {isPartner
+                ? 'Gửi yêu cầu xử lý sự cố bảo hành kèm ảnh hiện trạng, theo dõi ảnh sửa chữa và xác nhận hoàn thành trực tiếp cùng Nikkoh.'
+                : 'Quy trình 2 bước: Lập phiếu kèm ảnh hiện trạng lỗi & giao Giám sát → Giám sát xử lý, tải ảnh nghiệm thu & cập nhật chi phí sửa chữa (tự động đồng bộ KT-02).'}
             </p>
           </div>
 
@@ -603,7 +626,7 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
             )}
 
             {/* Create Warranty Ticket Button */}
-            {canCreate && (
+            {(canCreate || canClientSubmitWarranty) && (
               <button
                 type="button"
                 data-testid="create-warranty-btn"
@@ -624,7 +647,7 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
                 ) : (
                   <>
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Tạo phiếu bảo hành</span>
+                    <span>{isPartner ? 'Gửi yêu cầu bảo hành' : 'Tạo phiếu bảo hành'}</span>
                   </>
                 )}
               </button>
@@ -646,7 +669,7 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
           )}
 
         {/* STEP 1: CREATE WARRANTY TICKET FORM */}
-        {canCreate && showCreateForm && (
+        {(canCreate || canClientSubmitWarranty) && showCreateForm && (
           <form
             onSubmit={handleCreateSubmit}
             data-testid="warranty-create-form"
@@ -717,56 +740,58 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-              <div>
-                <label htmlFor="wt-start" className="block font-semibold text-slate-700 mb-1">
-                  Thời gian bắt đầu xử lý *
-                </label>
-                <input
-                  id="wt-start"
-                  type="date"
-                  required
-                  value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
-                />
-              </div>
+            {!isPartner && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label htmlFor="wt-start" className="block font-semibold text-slate-700 mb-1">
+                    Thời gian bắt đầu xử lý *
+                  </label>
+                  <input
+                    id="wt-start"
+                    type="date"
+                    required
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
 
-              <div>
-                <label htmlFor="wt-end" className="block font-semibold text-slate-700 mb-1">
-                  Thời gian cam kết kết thúc *
-                </label>
-                <input
-                  id="wt-end"
-                  type="date"
-                  required
-                  value={committedEndDate}
-                  onChange={(e) => setCommittedEndDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
-                />
-              </div>
+                <div>
+                  <label htmlFor="wt-end" className="block font-semibold text-slate-700 mb-1">
+                    Thời gian cam kết kết thúc *
+                  </label>
+                  <input
+                    id="wt-end"
+                    type="date"
+                    required
+                    value={committedEndDate}
+                    onChange={(e) => setCommittedEndDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
 
-              <div>
-                <label htmlFor="wt-supervisor" className="block font-semibold text-slate-700 mb-1">
-                  Giám sát công trình thực hiện *
-                </label>
-                <select
-                  id="wt-supervisor"
-                  required
-                  value={assignedSupervisorId}
-                  onChange={(e) => setAssignedSupervisorId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-slate-900"
-                >
-                  <option value="">-- Chọn Giám sát công trình --</option>
-                  {supervisors.map((sup) => (
-                    <option key={sup.id} value={sup.id}>
-                      {sup.name}
-                      {project.teamMemberIds.includes(sup.id) ? ' (Trong đội dự án)' : ''}
-                    </option>
-                  ))}
-                </select>
+                <div>
+                  <label htmlFor="wt-supervisor" className="block font-semibold text-slate-700 mb-1">
+                    Giám sát công trình thực hiện *
+                  </label>
+                  <select
+                    id="wt-supervisor"
+                    required
+                    value={assignedSupervisorId}
+                    onChange={(e) => setAssignedSupervisorId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-slate-900"
+                  >
+                    <option value="">-- Chọn Giám sát công trình --</option>
+                    {supervisors.map((sup) => (
+                      <option key={sup.id} value={sup.id}>
+                        {sup.name}
+                        {project.teamMemberIds.includes(sup.id) ? ' (Trong đội dự án)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Defect Photo Upload */}
             <div className="space-y-2">
@@ -858,9 +883,11 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
               </button>
             ))}
           </div>
-          <span className="text-xs text-slate-500">
-            Mọi chi phí phát sinh sửa chữa bảo hành được tự động trừ vào số tiền bảo hành thực thu &amp; đồng bộ KT-02
-          </span>
+          {!isPartner && (
+            <span className="text-xs text-slate-500">
+              Mọi chi phí phát sinh sửa chữa bảo hành được tự động trừ vào số tiền bảo hành thực thu &amp; đồng bộ KT-02
+            </span>
+          )}
         </div>
 
         {/* Incidents List */}
@@ -929,7 +956,7 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
                       )}
                     </div>
 
-                    {canComplete && !isCompletingThis && (
+                    {canComplete && !isPartner && !isCompletingThis && (
                       <button
                         type="button"
                         data-testid={`open-complete-warranty-btn-${inc.id}`}
@@ -940,16 +967,44 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
                         <span>Báo cáo hoàn thành bảo hành</span>
                       </button>
                     )}
+
+                    {completed &&
+                      currentUser.role === 'CLIENT_OWNER' &&
+                      !inc.clientConfirmedAt &&
+                      onClientConfirmWarrantyIncident && (
+                        <button
+                          type="button"
+                          data-testid={`client-confirm-warranty-btn-${inc.id}`}
+                          onClick={() => void onClientConfirmWarrantyIncident(project.id, inc.id)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Xác nhận đã hoàn thành bảo hành</span>
+                        </button>
+                      )}
                   </div>
 
+                  {inc.clientConfirmedAt && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100/80 border border-emerald-200 text-emerald-900 font-semibold text-[11px]">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span>
+                        Chủ đầu tư đã xác nhận hoàn thành bảo hành ({inc.clientConfirmedByName || 'Chủ đầu tư'} · {formatDateVN(inc.clientConfirmedAt.slice(0, 10))})
+                      </span>
+                    </div>
+                  )}
+
                   {/* Metadata Grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg border border-slate-100 bg-slate-50/70 p-3">
+                  <div
+                    className={`grid grid-cols-1 sm:grid-cols-2 ${
+                      isPartner ? 'lg:grid-cols-3' : 'lg:grid-cols-4'
+                    } gap-3 rounded-lg border border-slate-100 bg-slate-50/70 p-3`}
+                  >
                     <div>
                       <span className="text-[11px] text-slate-500 block">
                         Giám sát công trình phụ trách
                       </span>
                       <span className="font-semibold text-slate-900">
-                        {inc.assignedSupervisorName || 'Chưa phân công'}
+                        {inc.assignedSupervisorName || 'Đội bảo hành Nikkoh'}
                       </span>
                     </div>
                     <div>
@@ -961,18 +1016,20 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
                         {inc.committedEndDate ? formatDateVN(inc.committedEndDate) : '—'}
                       </span>
                     </div>
-                    <div>
-                      <span className="text-[11px] text-slate-500 block">
-                        Chi phí phát sinh bảo hành
-                      </span>
-                      <span
-                        className={`font-mono-tabular font-bold ${
-                          (inc.repairCost ?? 0) > 0 ? 'text-rose-700' : 'text-slate-700'
-                        }`}
-                      >
-                        {formatVND(inc.repairCost ?? 0)}
-                      </span>
-                    </div>
+                    {!isPartner && (
+                      <div>
+                        <span className="text-[11px] text-slate-500 block">
+                          Chi phí phát sinh bảo hành
+                        </span>
+                        <span
+                          className={`font-mono-tabular font-bold ${
+                            (inc.repairCost ?? 0) > 0 ? 'text-rose-700' : 'text-slate-700'
+                          }`}
+                        >
+                          {formatVND(inc.repairCost ?? 0)}
+                        </span>
+                      </div>
+                    )}
                     <div>
                       <span className="text-[11px] text-slate-500 block">
                         Ngày hoàn thành thực tế

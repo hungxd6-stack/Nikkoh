@@ -1,3 +1,8 @@
+export type ExternalPartnerRoleId =
+  | 'CLIENT_OWNER'
+  | 'CLIENT_DESIGNER'
+  | 'CLIENT_CONSULTANT';
+
 export type RoleId =
   | 'SUPER_ADMIN'
   | 'PROJECT_DIRECTOR'
@@ -7,7 +12,13 @@ export type RoleId =
   | 'ADMIN'
   | 'PURCHASING'
   | 'QS'
-  | 'DESIGN_MARKETING';
+  | 'DESIGN_MARKETING'
+  | ExternalPartnerRoleId;
+
+export type PartnerAccessStage =
+  | 'ACTIVE_CONSTRUCTION'
+  | 'LOCKED_SETTLED'
+  | 'WARRANTY_ONLY';
 
 export type AccountStatus = 'ACTIVE' | 'PENDING_APPROVAL' | 'REJECTED' | 'ARCHIVED';
 
@@ -38,6 +49,19 @@ export interface UserAccount {
   completedCount: number;
   specialty: string;
   personalTaxRate?: number;
+  /** Danh sách ID dự án được cấp quyền truy cập (dành cho Đối tác bên ngoài) */
+  assignedProjectIds?: string[];
+  /** Đơn vị công tác / Tên tổ chức của Đối tác */
+  partnerCompany?: string;
+  /** Vòng đời bảo mật 3 giai đoạn của tài khoản Khách hàng / Đối tác */
+  partnerAccessStage?: PartnerAccessStage;
+  /** Mã PIN 6 số đơn giản để copy nhanh vào mẫu tin nhắn Zalo */
+  partnerAccessPin?: string;
+  /** Thời điểm tự động khóa khi hoàn tất quyết toán */
+  partnerLockedAt?: string;
+  /** Thời điểm mở khóa chế độ Bảo hành */
+  partnerWarrantyUnlockedAt?: string;
+  partnerWarrantyUnlockedByName?: string;
 }
 
 export type ProjectTabStatus = 'PENDING' | 'ACTIVE' | 'COMPLETED';
@@ -348,6 +372,80 @@ export interface WarrantyIncident {
   resolvedAt?: string;
   completedById?: string;
   completedByName?: string;
+  /** Chủ đầu tư xác nhận đã hoàn thành bảo hành */
+  clientConfirmedAt?: string;
+  clientConfirmedById?: string;
+  clientConfirmedByName?: string;
+}
+
+export type DefectCategory =
+  | 'Trần - Vách'
+  | 'Sơn bả'
+  | 'Sàn'
+  | 'Đồ gỗ nội thất'
+  | 'Điện - Chiếu sáng'
+  | 'Cấp thoát nước'
+  | 'Điều hòa MEP'
+  | 'Kính - Kim loại'
+  | 'Khác';
+
+export type DefectPriority = 'Khẩn cấp' | 'Trung bình' | 'Nhẹ';
+
+export type DefectStatus =
+  | 'OPEN'
+  | 'IN_PROGRESS'
+  | 'FIXED_PENDING_REVIEW'
+  | 'CLOSED_APPROVED';
+
+export interface DefectReviewLog {
+  id: string;
+  action: 'CREATED' | 'MARKED_FIXED' | 'APPROVED' | 'REJECTED_REWORK';
+  actorId: string;
+  actorName: string;
+  actorRole: RoleId;
+  note?: string;
+  createdAt: string;
+}
+
+export interface ProjectDefectItem {
+  id: string;
+  /** Mã lỗi tự sinh: DEF-01, DEF-02... */
+  code: string;
+  /** Khu vực / vị trí cụ thể */
+  area: string;
+  priority: DefectPriority;
+  category: DefectCategory;
+  description: string;
+  /** Ảnh hiện trạng ban đầu (Before) */
+  beforePhotoUrls: string[];
+  /** Ảnh thực tế sau khi khắc phục (After) */
+  afterPhotoUrls: string[];
+  /** Giám sát Nikkoh phụ trách */
+  assignedSupervisorId?: string;
+  assignedSupervisorName?: string;
+  /** Nhà thầu phụ / Tổ thợ liên quan */
+  subcontractorName?: string;
+  /** Hạn cam kết khắc phục (YYYY-MM-DD) */
+  dueDate?: string;
+  status: DefectStatus;
+  /** Ghi chú xử lý của Giám sát / PM khi báo đã sửa */
+  fixNote?: string;
+  fixedById?: string;
+  fixedByName?: string;
+  fixedAt?: string;
+  /** Phản hồi / Duyệt của CĐT hoặc TVGS */
+  reviewedById?: string;
+  reviewedByName?: string;
+  reviewedByRole?: RoleId;
+  reviewedAt?: string;
+  reviewNote?: string;
+  /** Người tạo lỗi (Nikkoh hoặc Khách hàng) */
+  createdById: string;
+  createdByName: string;
+  createdByRole: RoleId;
+  createdAt: string;
+  updatedAt: string;
+  history?: DefectReviewLog[];
 }
 
 export interface WarrantyRecoveryState {
@@ -813,7 +911,10 @@ export interface Project {
   /** Bảng theo dõi Tạm ứng & Hoàn ứng Chi phí khác công trường */
   siteAdvances?: SiteAdvanceRequest[];
   /** Bản đồ lưu trữ Phiếu ĐNTT của Chi phí khác & Hoàn ứng đồng bộ cùng bảng chi_phi */
+  /** Các khoản Chi phí khác kèm ĐNTT lưu trong sample_header */
   otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
+  /** Danh sách Defect Nghiệm thu Bàn giao (Snagging List) lưu trong du_an */
+  defectItems?: ProjectDefectItem[];
 }
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';

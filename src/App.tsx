@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Phone,
   Users,
   Warehouse,
   X,
@@ -24,6 +25,7 @@ import {
   MaterialRequisition,
   OtherExpenseAttachment,
   OtherExpenseDnttData,
+  PartnerAccessStage,
   PaymentRequest,
   Project,
   ProjectBonusShareItem,
@@ -141,7 +143,24 @@ import {
   canMarkPoInstallmentPaid,
   canViewProject,
   getProjectTabStatus,
+  isExternalPartner,
 } from './utils/permissions';
+import {
+  CreatePartnerAccountPayload,
+  NIKKOH_HOTLINE_DISPLAY,
+  createPartnerAccountForProject,
+  lockPartnersForSettledProject,
+  parsePortalQueryFromUrl,
+  permanentlyDeletePartnerAccount,
+  resetPartnerPinInList,
+  updatePartnerAccessStage,
+} from './utils/partnerPortal';
+import {
+  CreateDefectPayload,
+  createDefectItem,
+  markDefectFixedByNikkoh,
+  reviewDefectByClient,
+} from './utils/defectList';
 import {
   ConfirmPaymentRequestPaidPayload,
   UpsertPaymentRequestPayload,
@@ -190,6 +209,7 @@ import {
   CompleteWarrantyIncidentPayload,
   ConfirmWarrantyRecoveryPayload,
   CreateWarrantyIncidentPayload,
+  applyClientConfirmWarrantyIncident,
   applyCompleteWarrantyIncident,
   applyConfirmWarrantyRecovery,
   applyCreateWarrantyIncident,
@@ -255,6 +275,9 @@ export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
   const [isHydrating, setIsHydrating] = useState(true);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [portalToken, setPortalToken] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? parsePortalQueryFromUrl(window.location.search) : null
+  );
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [navSection, setNavSection] = useState<NavSection>('overview');
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
@@ -480,6 +503,35 @@ export default function App() {
       );
     }
   }, [currentUserId, currentUser]);
+
+  // External Client/Partner strict project isolation & auto-lock guard
+  useEffect(() => {
+    if (!currentUser || !isExternalPartner(currentUser)) return;
+    if (currentUser.partnerAccessStage === 'LOCKED_SETTLED') {
+      clearStoredAuthSession();
+      setCurrentUserId(null);
+      setSelectedProjectId(null);
+      setSessionNotice(
+        `Dự án đã hoàn tất quyết toán và tài khoản tạm khóa bảo mật. Khi cần hỗ trợ bảo hành, vui lòng liên hệ Hotline Nikkoh: ${NIKKOH_HOTLINE_DISPLAY}.`
+      );
+      return;
+    }
+    const assigned = (currentUser.assignedProjectIds ?? []).filter((pid) =>
+      state.projects.some((p) => p.id === pid)
+    );
+    if (assigned.length > 0 && (!selectedProjectId || !assigned.includes(selectedProjectId))) {
+      setSelectedProjectId(assigned[0]);
+    }
+    if (currentUser.partnerAccessStage === 'WARRANTY_ONLY') {
+      setWorkspaceInitialTab('warranty');
+    }
+  }, [
+    currentUser?.id,
+    currentUser?.partnerAccessStage,
+    currentUser?.assignedProjectIds?.join(','),
+    selectedProjectId,
+    state.projects,
+  ]);
 
   // Automatic 15-day pre-expiry warranty alert -> fires ONCE per project (bell + Web Push + Email) to ACCOUNTANT
   useEffect(() => {
@@ -1657,6 +1709,36 @@ export default function App() {
     return { ok: true, summary: res.summary };
   };
 
+  const autoLockPartnersOnProjectSettled = (projectId: string) => {
+    const nowIso = new Date().toISOString();
+    const lockRes = lockPartnersForSettledProject(state.users, projectId, nowIso);
+    if (lockRes.lockedUsers.length === 0) return;
+    lockRes.lockedUsers.forEach((u) => {
+      void updateNhanSuDirect(u);
+    });
+    updateState((prev) => {
+      const nextLock = lockPartnersForSettledProject(prev.users, projectId, nowIso);
+      return {
+        ...prev,
+        users: nextLock.users,
+      };
+    });
+    const proj = state.projects.find((p) => p.id === projectId);
+    dispatchAppNotification(
+      {
+        id: `n-partner-autolock-${projectId}-${Date.now()}`,
+        title: `Đã tự động khóa ${lockRes.lockedUsers.length} tài khoản Đối tác — ${proj?.code ?? projectId}`,
+        message: `Dự án ${proj?.name ?? ''} đã hoàn tất bàn giao/quyết toán. Hệ thống đã tự động khóa tài khoản khách/đối tác (Giám đốc/GĐDA có thể mở chế độ Bảo hành khi cần).`,
+        type: 'info',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+  };
+
   const handleCompleteProjectHandover = (projectId: string) => {
     const todayStr = new Date().toISOString().slice(0, 10);
     updateState((prev) => ({
@@ -1672,6 +1754,7 @@ export default function App() {
           : p
       ),
     }));
+    autoLockPartnersOnProjectSettled(projectId);
   };
 
   const handleUpdateProjectInfo = async (
@@ -4607,9 +4690,67 @@ export default function App() {
   const handleUpdateSampleStatus = (
     projectId: string,
     sampleId: string,
-    status: SampleApprovalStatus
+    status: SampleApprovalStatus,
+    feedback?: string,
+    approver?: string
   ) => {
     const todayStr = new Date().toISOString().slice(0, 10);
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    const nextApprover =
+      approver?.trim() ||
+      (currentUser && isExternalPartner(currentUser) ? currentUser.name : undefined);
+
+    if (targetProject) {
+      const updatedProj: Project = {
+        ...targetProject,
+        samples: targetProject.samples.map((s) =>
+          s.id === sampleId
+            ? {
+                ...s,
+                status,
+                submittedDate:
+                  status !== 'Chưa trình' && !s.submittedDate ? todayStr : s.submittedDate,
+                approvedDate: status === 'Đã duyệt - Approved' ? todayStr : s.approvedDate,
+                approverName:
+                  nextApprover ||
+                  (status === 'Đã duyệt - Approved' && !s.approverName
+                    ? 'Đại diện Chủ đầu tư'
+                    : s.approverName),
+                clientFeedback: feedback !== undefined ? feedback : s.clientFeedback,
+              }
+            : s
+        ),
+      };
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+
+      if (currentUser && isExternalPartner(currentUser)) {
+        const sampleItem = targetProject.samples.find((s) => s.id === sampleId);
+        dispatchAppNotification(
+          {
+            id: `n-sample-client-${sampleId}-${Date.now()}`,
+            title: `Đối tác phản hồi mẫu vật tư — ${targetProject.code}`,
+            message: `${currentUser.name} (${getRoleLabel(currentUser.role)}) đã chuyển mẫu "${sampleItem?.materialAndSpec ?? sampleItem?.sampleCode ?? sampleId}" sang "${status}"${feedback ? `. Ghi chú: ${feedback}` : ''}.`,
+            type: status === 'Đã duyệt - Approved' ? 'success' : 'warning',
+            targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
+            targetUserIds: [
+              targetProject.leadPmId,
+              targetProject.directorId,
+              ...(targetProject.teamMemberIds ?? []),
+            ].filter((id): id is string => Boolean(id)),
+            projectId,
+            createdAt: new Date().toISOString(),
+            read: false,
+          },
+          state.users
+        );
+      }
+      return;
+    }
+
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -4625,9 +4766,11 @@ export default function App() {
                         status !== 'Chưa trình' && !s.submittedDate ? todayStr : s.submittedDate,
                       approvedDate: status === 'Đã duyệt - Approved' ? todayStr : s.approvedDate,
                       approverName:
-                        status === 'Đã duyệt - Approved' && !s.approverName
+                        nextApprover ||
+                        (status === 'Đã duyệt - Approved' && !s.approverName
                           ? 'Đại diện Chủ đầu tư'
-                          : s.approverName,
+                          : s.approverName),
+                      clientFeedback: feedback !== undefined ? feedback : s.clientFeedback,
                     }
                   : s
               ),
@@ -4909,14 +5052,345 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
+    const isClientSubmitted = isExternalPartner(currentUser);
     dispatchAppNotification(
       {
         id: `n-war-create-${incident.id}`,
-        title: `Phân công xử lý bảo hành (${incident.severity}) — ${updatedProj.code}`,
-        message: `${currentUser.name} giao phiếu bảo hành "${incident.title}" cho Giám sát ${incident.assignedSupervisorName}. Cam kết xong trước ${incident.committedEndDate}.`,
+        title: isClientSubmitted
+          ? `Khách hàng gửi yêu cầu bảo hành (${incident.severity}) — ${updatedProj.code}`
+          : `Phân công xử lý bảo hành (${incident.severity}) — ${updatedProj.code}`,
+        message: isClientSubmitted
+          ? `${currentUser.name} (${getRoleLabel(currentUser.role)}) vừa gửi phiếu yêu cầu bảo hành "${incident.title}". Nikkoh cần tiếp nhận và xử lý trước ${incident.committedEndDate}.`
+          : `${currentUser.name} giao phiếu bảo hành "${incident.title}" cho Giám sát ${incident.assignedSupervisorName}. Cam kết xong trước ${incident.committedEndDate}.`,
         type: 'danger',
-        targetRoles: ['SITE_SUPERVISOR'],
-        targetUserIds: incident.assignedSupervisorId ? [incident.assignedSupervisorId] : undefined,
+        targetRoles: isClientSubmitted
+          ? ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR']
+          : ['SITE_SUPERVISOR'],
+        targetUserIds: isClientSubmitted
+          ? [
+              updatedProj.directorId,
+              updatedProj.leadPmId,
+              ...(updatedProj.teamMemberIds ?? []),
+            ].filter((id): id is string => Boolean(id))
+          : incident.assignedSupervisorId
+          ? [incident.assignedSupervisorId]
+          : undefined,
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleClientConfirmWarrantyIncident = async (
+    projectId: string,
+    incidentId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const res = applyClientConfirmWarrantyIncident(target, currentUser, incidentId, nowIso);
+    if (!res.ok || !res.project || !res.incident) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj = res.project;
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu xác nhận bảo hành lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-war-client-confirm-${incidentId}-${Date.now()}`,
+        title: `Chủ đầu tư xác nhận hoàn thành bảo hành — ${updatedProj.code}`,
+        message: `${currentUser.name} đã xác nhận hoàn thành phiếu bảo hành "${res.incident.title}".`,
+        type: 'success',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
+        targetUserIds: [
+          updatedProj.directorId,
+          updatedProj.leadPmId,
+          ...(updatedProj.teamMemberIds ?? []),
+        ].filter((id): id is string => Boolean(id)),
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  // External Partner Account Management Handlers
+  const handleCreatePartnerAccount = async (
+    projectId: string,
+    payload: CreatePartnerAccountPayload
+  ): Promise<{ ok: boolean; partner?: UserAccount; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const existedBefore = state.users.some(
+      (u) => u.email.trim().toLowerCase() === payload.email.trim().toLowerCase()
+    );
+    const res = createPartnerAccountForProject(state.users, currentUser, targetProject, payload);
+    if (!res.ok || !res.partner || !res.users) {
+      return { ok: false, error: res.error };
+    }
+
+    if (existedBefore) {
+      await updateNhanSuDirect(res.partner);
+    } else {
+      await insertNhanSuDirect(res.partner);
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      users: res.users!,
+    }));
+    return { ok: true, partner: res.partner };
+  };
+
+  const handleUpdatePartnerAccessStage = async (
+    projectId: string,
+    targetUserId: string,
+    nextStage: PartnerAccessStage
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = updatePartnerAccessStage(
+      state.users,
+      currentUser,
+      targetProject,
+      targetUserId,
+      nextStage
+    );
+    if (!res.ok || !res.partner || !res.users) {
+      return { ok: false, error: res.error };
+    }
+
+    await updateNhanSuDirect(res.partner);
+
+    updateState((prev) => ({
+      ...prev,
+      users: res.users!,
+    }));
+    return { ok: true };
+  };
+
+  const handleResetPartnerPin = async (
+    projectId: string,
+    targetUserId: string,
+    newPin: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = resetPartnerPinInList(state.users, currentUser, targetProject, targetUserId, newPin);
+    if (!res.ok || !res.partner || !res.users) {
+      return { ok: false, error: res.error };
+    }
+
+    await updateNhanSuDirect(res.partner);
+
+    updateState((prev) => ({
+      ...prev,
+      users: res.users!,
+    }));
+    return { ok: true };
+  };
+
+  const handleDeletePartnerAccount = async (
+    projectId: string,
+    targetUserId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = permanentlyDeletePartnerAccount(
+      state.users,
+      currentUser,
+      targetProject,
+      targetUserId
+    );
+    if (!res.ok || !res.users) {
+      return { ok: false, error: res.error };
+    }
+
+    await deleteNhanSuDirect(targetUserId);
+
+    updateState((prev) => ({
+      ...prev,
+      users: res.users!,
+    }));
+    return { ok: true };
+  };
+
+  // Handover Defect List (Snagging List) Handlers
+  const handleCreateDefect = async (
+    projectId: string,
+    payload: CreateDefectPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const res = createDefectItem(targetProject, currentUser, payload, nowIso);
+    if (!res.ok || !res.defect || !res.defects) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = { ...targetProject, defectItems: res.defects };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu mục Defect lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-defect-create-${res.defect.id}`,
+        title: `Defect mới ${res.defect.code} (${res.defect.priority}) — ${updatedProj.code}`,
+        message: `${currentUser.name} đã tạo lỗi ${res.defect.code} tại "${res.defect.area}": ${res.defect.description}.`,
+        type: res.defect.priority === 'Khẩn cấp' ? 'danger' : 'warning',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
+        targetUserIds: [
+          updatedProj.leadPmId,
+          updatedProj.directorId,
+          ...(updatedProj.teamMemberIds ?? []),
+          res.defect.assignedSupervisorId,
+        ].filter((id): id is string => Boolean(id)),
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleMarkDefectFixed = async (
+    projectId: string,
+    defectId: string,
+    payload: { afterPhotoUrls: string[]; fixNote: string }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const res = markDefectFixedByNikkoh(targetProject, currentUser, defectId, payload, nowIso);
+    if (!res.ok || !res.defect || !res.defects) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = { ...targetProject, defectItems: res.defects };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể cập nhật trạng thái sửa Defect lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const projectPartnerIds = state.users
+      .filter(
+        (u) =>
+          (u.role === 'CLIENT_OWNER' || u.role === 'CLIENT_CONSULTANT') &&
+          (u.assignedProjectIds ?? []).includes(projectId)
+      )
+      .map((u) => u.id);
+
+    dispatchAppNotification(
+      {
+        id: `n-defect-fixed-${defectId}-${Date.now()}`,
+        title: `Nikkoh đã sửa ${res.defect.code} — Chờ Khách duyệt (${updatedProj.code})`,
+        message: `${currentUser.name} đã khắc phục lỗi ${res.defect.code} (${res.defect.area}) kèm ảnh sau sửa. Kính mời Chủ đầu tư/TVGS kiểm tra và xác nhận.`,
+        type: 'info',
+        targetRoles: ['CLIENT_OWNER', 'CLIENT_CONSULTANT', 'PROJECT_DIRECTOR', 'PM'],
+        targetUserIds: [
+          ...projectPartnerIds,
+          updatedProj.leadPmId,
+          updatedProj.directorId,
+        ].filter((id): id is string => Boolean(id)),
+        projectId,
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+
+    return { ok: true };
+  };
+
+  const handleReviewDefect = async (
+    projectId: string,
+    defectId: string,
+    decision: 'APPROVE' | 'REJECT_REWORK',
+    note: string = ''
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nowIso = new Date().toISOString();
+    const res = reviewDefectByClient(targetProject, currentUser, defectId, decision, note, nowIso);
+    if (!res.ok || !res.defect || !res.defects) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = { ...targetProject, defectItems: res.defects };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu kết quả nghiệm thu Defect lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification(
+      {
+        id: `n-defect-review-${defectId}-${Date.now()}`,
+        title:
+          decision === 'APPROVE'
+            ? `Khách đã duyệt đạt ${res.defect.code} — ${updatedProj.code}`
+            : `Khách yêu cầu sửa lại ${res.defect.code} — ${updatedProj.code}`,
+        message: `${currentUser.name} (${getRoleLabel(currentUser.role)}) ${
+          decision === 'APPROVE' ? 'đã xác nhận đạt & đóng' : 'yêu cầu khắc phục lại'
+        } lỗi ${res.defect.code} (${res.defect.area})${note ? `. Ghi chú: ${note}` : ''}.`,
+        type: decision === 'APPROVE' ? 'success' : 'danger',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
+        targetUserIds: [
+          updatedProj.leadPmId,
+          updatedProj.directorId,
+          ...(updatedProj.teamMemberIds ?? []),
+          res.defect.assignedSupervisorId,
+        ].filter((id): id is string => Boolean(id)),
         projectId,
         createdAt: nowIso,
         read: false,
@@ -5111,6 +5585,10 @@ export default function App() {
       state.users
     );
 
+    if (payload.stage === 'SETTLEMENT') {
+      autoLockPartnersOnProjectSettled(projectId);
+    }
+
     return { ok: true };
   };
 
@@ -5169,6 +5647,9 @@ export default function App() {
           : p
       ),
     }));
+    if (settlementCompletedDate.trim()) {
+      autoLockPartnersOnProjectSettled(projectId);
+    }
   };
 
   const handleMarkNotificationRead = (id: string) => {
@@ -5361,6 +5842,15 @@ export default function App() {
         companyLogoUrl={state.companyLogoUrl}
         sessionNotice={sessionNotice}
         onDismissSessionNotice={() => setSessionNotice(null)}
+        portalToken={portalToken}
+        users={state.users}
+        projects={state.projects}
+        onClearPortalMode={() => {
+          setPortalToken(null);
+          if (typeof window !== 'undefined' && window.location.search.includes('portal=')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
         onAuthenticate={(identifier, password) =>
           authenticateWithNhanSu(identifier, password, state.users)
         }
@@ -5370,8 +5860,19 @@ export default function App() {
           setCurrentUserId(user.id);
           touchStoredAuthSession(user);
           lastTouchMsRef.current = Date.now();
-          setNavSection('overview');
-          setSelectedProjectId(null);
+          if (isExternalPartner(user)) {
+            const assigned = (user.assignedProjectIds ?? []).filter((pid) =>
+              state.projects.some((p) => p.id === pid)
+            );
+            setSelectedProjectId(assigned[0] ?? null);
+            setWorkspaceInitialTab(
+              user.partnerAccessStage === 'WARRANTY_ONLY' ? 'warranty' : 'overview'
+            );
+            setNavSection('projects');
+          } else {
+            setNavSection('overview');
+            setSelectedProjectId(null);
+          }
         }}
       />
     );
@@ -5424,6 +5925,157 @@ export default function App() {
     setSelectedProjectId(null);
     setMobileMenuOpen(false);
   };
+
+  // Dedicated External Client & Partner Portal Shell (100% isolated from internal ERP sidebar/finance)
+  if (isExternalPartner(currentUser)) {
+    const assignedProjects = state.projects.filter((p) =>
+      (currentUser.assignedProjectIds ?? []).includes(p.id)
+    );
+    const activePartnerProject =
+      assignedProjects.find((p) => p.id === selectedProjectId) ?? assignedProjects[0] ?? null;
+
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col">
+        <header className="no-print sticky top-0 z-30 bg-[#2C334A] text-white border-b border-slate-700/80 shadow-sm">
+          <div className="max-w-[1380px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <NikkohLogo
+                variant="light"
+                size="xs"
+                layout="inline"
+                customLogoUrl={state.companyLogoUrl}
+              />
+              <span className="hidden sm:inline-block h-5 w-px bg-white/20" />
+              <div className="hidden sm:block min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300 leading-none">
+                  Cổng Thông Tin Dự Án Trực Tuyến
+                </p>
+                {activePartnerProject && (
+                  <p className="text-xs font-semibold text-white truncate max-w-[320px] mt-0.5">
+                    {activePartnerProject.code} — {activePartnerProject.name}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              {assignedProjects.length > 1 && (
+                <select
+                  aria-label="Chọn dự án được phân quyền"
+                  value={activePartnerProject?.id ?? ''}
+                  onChange={(e) => setSelectedProjectId(e.target.value)}
+                  className="bg-slate-800 border border-slate-600 text-white text-xs font-semibold rounded-lg px-2.5 py-1.5 max-w-[180px] sm:max-w-[240px]"
+                >
+                  {assignedProjects.map((proj) => (
+                    <option key={proj.id} value={proj.id}>
+                      {proj.code} — {proj.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <a
+                href={`tel:${NIKKOH_HOTLINE_DISPLAY.replace(/\s+/g, '')}`}
+                className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-amber-200 text-xs font-semibold transition-colors"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                Hotline: {NIKKOH_HOTLINE_DISPLAY}
+              </a>
+
+              <div className="text-right hidden sm:block">
+                <p className="text-xs font-bold text-white leading-tight">{currentUser.name}</p>
+                <p className="text-[10px] text-amber-300 font-semibold leading-tight">
+                  {getRoleLabel(currentUser.role)}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearStoredAuthSession();
+                  setCurrentUserId(null);
+                  setSelectedProjectId(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-rose-600 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 p-3.5 sm:p-6 max-w-[1380px] w-full mx-auto">
+          {activePartnerProject ? (
+            <ProjectDetailWorkspace
+              project={activePartnerProject}
+              allProjects={assignedProjects}
+              currentUser={currentUser}
+              users={state.users}
+              companyLogoUrl={state.companyLogoUrl}
+              acceptanceRecords={state.acceptanceRecords.filter(
+                (r) => r.projectId === activePartnerProject.id
+              )}
+              hideBackButton={true}
+              onBack={() => {}}
+              onOpenStaffProfile={() => {}}
+              onReplaceTeamRole={() => {}}
+              onCompleteProjectHandover={() => {}}
+              onAddExpense={() => {}}
+              onApproveExpense={() => {}}
+              onRejectExpense={() => {}}
+              onUpdateTaxRates={() => {}}
+              onAddVariation={() => {}}
+              onAddMaterial={() => {}}
+              onUpdateMaterialStatus={() => {}}
+              onAddSample={() => {}}
+              onUpdateSampleStatus={handleUpdateSampleStatus}
+              onReplaceScheduleTasks={() => {}}
+              onUpdateTaskActualProgress={() => {}}
+              onUpdateTaskDates={() => {}}
+              onAddDailyReport={() => {}}
+              onUpdateSettlementDates={() => {}}
+              onAddAcceptanceRecord={handleAddAcceptanceRecord}
+              onUpdateAcceptanceRecord={handleUpdateAcceptanceRecord}
+              onAddWarrantyIncident={handleAddWarrantyIncident}
+              onToggleWarrantyStatus={() => {}}
+              warehouseItems={[]}
+              projectRequisitions={[]}
+              onCreateRequisition={() => {}}
+              onApproveRequisition={() => ({ ok: false })}
+              onRejectRequisition={() => {}}
+              onUpdateProjectInfo={async () => ({ ok: false })}
+              initialTab={
+                currentUser.partnerAccessStage === 'WARRANTY_ONLY' ? 'warranty' : workspaceInitialTab
+              }
+              onCreateWarrantyIncident={handleCreateWarrantyIncident}
+              onClientConfirmWarrantyIncident={handleClientConfirmWarrantyIncident}
+              onCreateDefect={handleCreateDefect}
+              onReviewDefect={handleReviewDefect}
+            />
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center max-w-lg mx-auto mt-10">
+              <p className="text-base font-bold text-slate-900">
+                Chưa có dự án nào được phân quyền cho tài khoản này
+              </p>
+              <p className="text-xs text-slate-500 mt-2">
+                Vui lòng liên hệ Ban Quản lý dự án Nikkoh qua Hotline{' '}
+                <strong className="text-[#8B1E12]">{NIKKOH_HOTLINE_DISPLAY}</strong> để được hỗ trợ.
+              </p>
+            </div>
+          )}
+        </main>
+
+        <footer className="no-print border-t border-slate-200 bg-white px-4 sm:px-6 py-3 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-slate-700">{COMPANY_LEGAL_NAME}</span>
+          <span>
+            Hotline hỗ trợ Chủ đầu tư & Bảo hành:{' '}
+            <strong className="text-[#8B1E12]">{NIKKOH_HOTLINE_DISPLAY}</strong>
+          </span>
+        </footer>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex overflow-x-hidden">
@@ -5780,6 +6432,14 @@ export default function App() {
               onDirectorReviewTh3Dntt={handleDirectorReviewTh3Dntt}
               onSaveOtherExpenseDntt={handleSaveOtherExpenseDntt}
               onFinalizeOtherExpense={handleFinalizeOtherExpense}
+              onCreatePartnerAccount={handleCreatePartnerAccount}
+              onUpdatePartnerAccessStage={handleUpdatePartnerAccessStage}
+              onResetPartnerPin={handleResetPartnerPin}
+              onDeletePartnerAccount={handleDeletePartnerAccount}
+              onCreateDefect={handleCreateDefect}
+              onMarkDefectFixed={handleMarkDefectFixed}
+              onReviewDefect={handleReviewDefect}
+              onClientConfirmWarrantyIncident={handleClientConfirmWarrantyIncident}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
@@ -5922,8 +6582,8 @@ export default function App() {
         })}
       </nav>
 
-      {/* Mandatory First-Login Password Change Pop-up */}
-      {currentUser.isFirstLogin && (
+      {/* Mandatory First-Login Password Change Pop-up (Internal Staff Only — never force Client PIN change) */}
+      {currentUser.isFirstLogin && !isExternalPartner(currentUser) && (
         <ChangePasswordModal
           user={currentUser}
           mode="first-login"
@@ -5932,7 +6592,7 @@ export default function App() {
       )}
 
       {/* Self-Service Voluntary Password Change Pop-up */}
-      {!currentUser.isFirstLogin && showChangePasswordModal && (
+      {!currentUser.isFirstLogin && !isExternalPartner(currentUser) && showChangePasswordModal && (
         <ChangePasswordModal
           user={currentUser}
           mode="voluntary"

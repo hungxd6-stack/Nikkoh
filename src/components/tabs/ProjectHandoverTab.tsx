@@ -28,10 +28,12 @@ import {
   calculateBonusDistribution,
   getPersonalBonusForUser,
 } from '../../utils/calculations';
-import { canViewSensitiveFinancials } from '../../utils/permissions';
+import { canViewSensitiveFinancials, isExternalPartner } from '../../utils/permissions';
 import { canManageProjectWarranty } from '../../utils/warranty';
 import { evaluateHandoverTabAlerts } from '../../utils/projectAlerts';
+import { CreateDefectPayload } from '../../utils/defectList';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { DefectListSection } from '../DefectListSection';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
 import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 
@@ -153,6 +155,22 @@ interface ProjectHandoverTabProps {
     decision: DepartedBonusDecision,
     note?: string
   ) => { ok: boolean; error?: string; summary?: string } | void;
+  companyLogoUrl?: string;
+  onCreateDefect?: (
+    projectId: string,
+    payload: CreateDefectPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkDefectFixed?: (
+    projectId: string,
+    defectId: string,
+    payload: { afterPhotoUrls: string[]; fixNote: string }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewDefect?: (
+    projectId: string,
+    defectId: string,
+    decision: 'APPROVE' | 'REJECT_REWORK',
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -177,7 +195,12 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onOpenWarrantyTab,
   canEditDepartedBonus = false,
   onUpdateDepartedBonusDecision,
+  companyLogoUrl,
+  onCreateDefect,
+  onMarkDefectFixed,
+  onReviewDefect,
 }) => {
+  const isPartner = isExternalPartner(currentUser);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const bonusSummary = calculateBonusDistribution(project, users);
   const personalBonus = getPersonalBonusForUser(bonusSummary, project, currentUser);
@@ -335,14 +358,27 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
 
   return (
     <div className="space-y-6">
-      <TabAlertBanner
-        alerts={tabAlerts}
-        onJumpToAlert={(alert) => {
-          if (alert.targetDomId.startsWith('alert-target-acceptance-')) {
-            setAcceptFilter('ALL');
-          }
-          scrollToAndHighlightDomId(alert.targetDomId);
-        }}
+      {!isPartner && (
+        <TabAlertBanner
+          alerts={tabAlerts}
+          onJumpToAlert={(alert) => {
+            if (alert.targetDomId.startsWith('alert-target-acceptance-')) {
+              setAcceptFilter('ALL');
+            }
+            scrollToAndHighlightDomId(alert.targetDomId);
+          }}
+        />
+      )}
+
+      {/* PHẦN 2: DANH SÁCH LỖI TỒN ĐỌNG NGHIỆM THU (DEFECT LIST / SNAGGING LIST) */}
+      <DefectListSection
+        project={project}
+        currentUser={currentUser}
+        users={users}
+        companyLogoUrl={companyLogoUrl}
+        onCreateDefect={onCreateDefect}
+        onMarkDefectFixed={onMarkDefectFixed}
+        onReviewDefect={onReviewDefect}
       />
 
       {uploadError && (
@@ -830,7 +866,8 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
         )}
       </div>
 
-      {/* SECTION 2: SỰ CỐ & BẢO HÀNH CÔNG TRÌNH */}
+      {/* SECTION 2: SỰ CỐ & BẢO HÀNH CÔNG TRÌNH (Nội bộ) */}
+      {!isPartner && (
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
@@ -1043,8 +1080,10 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           </div>
         )}
       </div>
+      )}
 
-      {/* SECTION 3: NGHIỆM THU BÀN GIAO & QUỸ THƯỞNG DỰ ÁN */}
+      {/* SECTION 3: NGHIỆM THU BÀN GIAO & QUỸ THƯỞNG DỰ ÁN (Chỉ nội bộ Nikkoh) */}
+      {!isPartner && (
       <div
         id="alert-target-settlement"
         className="bg-white border border-slate-200 rounded-xl p-6 space-y-6"
@@ -1410,6 +1449,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           </>
         )}
       </div>
+      )}
     </div>
   );
 };

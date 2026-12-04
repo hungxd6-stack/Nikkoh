@@ -17,7 +17,11 @@ import {
 } from 'lucide-react';
 import { RoleId, UserAccount } from '../types/nikkoh';
 import { ALL_ROLES, formatDateVN, formatVND, getRoleLabel } from '../utils/formatters';
-import { canCreateAccountForRole, canViewStaffSalaryAndEvaluation } from '../utils/permissions';
+import {
+  canCreateAccountForRole,
+  canViewStaffSalaryAndEvaluation,
+  isExternalPartner,
+} from '../utils/permissions';
 import { hashPassword, validatePasswordStrength } from '../utils/authCrypto';
 import { getArchiveRetentionInfo, normalizePhone } from '../utils/accounts';
 import { uploadFileToNikkohStorage } from '../services/storageService';
@@ -113,9 +117,10 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const canSeeSalary = canViewStaffSalaryAndEvaluation(currentUser);
   const canConfigureTncn = isSuperAdmin || currentUser.role === 'ACCOUNTANT';
 
-  const pendingUsers = users.filter((u) => u.status === 'PENDING_APPROVAL');
-  const activeUsers = users.filter((u) => u.status === 'ACTIVE');
-  const archivedUsers = users.filter((u) => u.status === 'ARCHIVED');
+  const internalUsers = users.filter((u) => !isExternalPartner(u));
+  const pendingUsers = internalUsers.filter((u) => u.status === 'PENDING_APPROVAL');
+  const activeUsers = internalUsers.filter((u) => u.status === 'ACTIVE');
+  const archivedUsers = internalUsers.filter((u) => u.status === 'ARCHIVED');
 
   const handleSubmitCreate = (e: React.FormEvent) => {
     e.preventDefault();

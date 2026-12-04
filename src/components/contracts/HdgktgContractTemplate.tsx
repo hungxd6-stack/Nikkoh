@@ -10,6 +10,7 @@ import {
   computeHdgktgLiquidation,
   computePoFinancials,
 } from '../../utils/purchaseOrders';
+import { NikkohLogo } from '../NikkohLogo';
 
 interface HdgktgContractTemplateProps {
   project: Project;
@@ -106,13 +107,19 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
       data-testid="hdgktg-contract-document"
       className="nikkoh-contract-doc text-slate-950 space-y-5"
     >
-      {/* HEADER QUỐC HIỆU */}
+      {/* HEADER LOGO & QUỐC HIỆU */}
+      <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-200">
+        <NikkohLogo variant="dark" size="sm" />
+        <div className="flex-1 text-center space-y-1">
+          <p className="font-bold uppercase text-[13px]">
+            CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
+          </p>
+          <p className="font-bold text-[12.5px]">Độc lập - Tự do - Hạnh phúc</p>
+          <p className="text-xs">________________________</p>
+        </div>
+        <div className="w-[72px] shrink-0" />
+      </div>
       <div className="text-center space-y-1">
-        <p className="font-bold uppercase text-[13px]">
-          CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
-        </p>
-        <p className="font-bold text-[12.5px]">Độc lập - Tự do - Hạnh phúc</p>
-        <p className="text-xs">________________________</p>
         <h1 className="text-lg font-extrabold uppercase pt-2">
           HỢP ĐỒNG GIAO KHOÁN TRỌN GÓI
         </h1>

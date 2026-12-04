@@ -10,6 +10,8 @@ import {
   normalizeLegacyDailyReport,
 } from '../utils/dailyReportPdf';
 
+import { NikkohPrintableLogo } from './NikkohLogo';
+
 interface DailyReportPrintableSheetProps {
   project: Project;
   report: DailyProgressReport;
@@ -26,63 +28,12 @@ const CompanyHeader: React.FC<{ companyLogoUrl?: string }> = ({ companyLogoUrl }
       alignItems: 'center',
       justifyContent: 'space-between',
       paddingBottom: '8px',
-      borderBottom: '1.5px solid #991b1b',
+      borderBottom: '1.5px solid #8B2626',
       marginBottom: '8px',
     }}
   >
     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-      {companyLogoUrl ? (
-        <img
-          src={companyLogoUrl}
-          alt="Nikkoh Logo"
-          crossOrigin="anonymous"
-          referrerPolicy="no-referrer"
-          style={{
-            height: '52px',
-            maxWidth: '150px',
-            objectFit: 'contain',
-          }}
-        />
-      ) : (
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <svg
-            width="46"
-            height="42"
-            viewBox="0 0 60 54"
-            xmlns="http://www.w3.org/2000/svg"
-            style={{ display: 'block' }}
-          >
-            <polygon points="30,3 57,50 43,50 30,27 17,50 3,50" fill="#b91c1c" />
-            <polygon points="30,19 41,39 19,39" fill="#1e293b" />
-          </svg>
-          <div>
-            <div
-              style={{
-                fontSize: '20px',
-                fontWeight: 800,
-                letterSpacing: '2px',
-                color: '#b91c1c',
-                lineHeight: 1,
-                fontFamily: 'Arial, Helvetica, sans-serif',
-              }}
-            >
-              NIKKOH
-            </div>
-            <div
-              style={{
-                fontSize: '8.5px',
-                fontWeight: 700,
-                letterSpacing: '1.2px',
-                color: '#334155',
-                marginTop: '2px',
-                fontFamily: 'Arial, Helvetica, sans-serif',
-              }}
-            >
-              CONSTRUCTION &amp; TRADE
-            </div>
-          </div>
-        </div>
-      )}
+      <NikkohPrintableLogo width={74} customLogoUrl={companyLogoUrl} />
     </div>
 
     <div
