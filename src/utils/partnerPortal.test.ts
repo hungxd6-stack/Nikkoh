@@ -18,11 +18,14 @@ import {
   updatePartnerAccessStage,
 } from './partnerPortal';
 import {
+  ALL_INTERNAL_WORKSPACE_TABS,
   canPartnerReviewSamples,
   canPartnerViewClientContractMoney,
   canViewProject,
   canViewSensitiveFinancials,
   getPartnerVisibleTabs,
+  getVisibleWorkspaceTabsForUser,
+  isExternalClientRole,
   isExternalPartner,
 } from './permissions';
 
@@ -171,6 +174,33 @@ describe('partnerPortal — Strict Isolation & 3-Stage Security Lifecycle', () =
   const otherProject = makeBaseProject({ id: 'p-2', code: 'NK-2026-02', name: 'Dự án khác' });
   const director = makeUser({ id: 'u-admin', name: 'Giám đốc', role: 'SUPER_ADMIN' });
   const pm = makeUser({ id: 'u-pm', name: 'PM Nam', role: 'PM' });
+
+  it('returns false from isExternalClientRole for ALL 9 internal Nikkoh roles and exposes all 7 workspace tabs', () => {
+    const internalRoles: UserAccount['role'][] = [
+      'SUPER_ADMIN',
+      'PROJECT_DIRECTOR',
+      'PM',
+      'ACCOUNTANT',
+      'PURCHASING',
+      'SITE_SUPERVISOR',
+      'QS',
+      'DESIGN_MARKETING',
+      'ADMIN',
+    ];
+    for (const role of internalRoles) {
+      assert.equal(isExternalClientRole(role), false, `Expected internal role ${role} to be false`);
+      const staff = makeUser({ id: `u-${role}`, role });
+      assert.equal(isExternalPartner(staff), false);
+      assert.deepEqual(getVisibleWorkspaceTabsForUser(staff), ALL_INTERNAL_WORKSPACE_TABS);
+    }
+    assert.equal(isExternalClientRole('DESIGN'), false);
+    assert.equal(isExternalClientRole('ADMIN_HR'), false);
+    assert.equal(isExternalClientRole(undefined), false);
+    assert.equal(isExternalClientRole(null), false);
+    assert.equal(isExternalClientRole('CLIENT_OWNER'), true);
+    assert.equal(isExternalClientRole('CLIENT_DESIGNER'), true);
+    assert.equal(isExternalClientRole('CLIENT_CONSULTANT'), true);
+  });
 
   it('enforces strict role & project isolation for CLIENT_OWNER, CLIENT_DESIGNER, CLIENT_CONSULTANT', () => {
     const owner = makeUser({

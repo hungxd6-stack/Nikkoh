@@ -38,7 +38,7 @@ export function doesQuestSlotAcceptUser(
  *   - Tab 2: Chỉ thấy dự án có tên mình trong danh sách team (teamMemberIds hoặc leadPmId).
  *   - Tab 3: Chỉ thấy dự án có tên mình trong team (Riêng Kế toán được mở quyền xem toàn bộ Tab 3 để quyết toán/thuế).
  */
-export function isExternalPartnerRole(role: RoleId): boolean {
+export function isExternalClientRole(role?: RoleId | string | null): boolean {
   return (
     role === 'CLIENT_OWNER' ||
     role === 'CLIENT_DESIGNER' ||
@@ -46,11 +46,16 @@ export function isExternalPartnerRole(role: RoleId): boolean {
   );
 }
 
-export function isExternalPartner(user: Pick<UserAccount, 'role'>): boolean {
-  return isExternalPartnerRole(user.role);
+export function isExternalPartnerRole(role?: RoleId | string | null): boolean {
+  return isExternalClientRole(role);
+}
+
+export function isExternalPartner(user?: Pick<UserAccount, 'role'> | null): boolean {
+  return Boolean(user) && isExternalClientRole(user?.role);
 }
 
 export function canManageProjectPartners(user: UserAccount, project: Project): boolean {
+  if (!user || isExternalClientRole(user.role)) return false;
   if (user.role === 'SUPER_ADMIN') return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
@@ -67,6 +72,25 @@ export function canPartnerViewProject(user: UserAccount, project: Project): bool
   return (user.assignedProjectIds ?? []).includes(project.id);
 }
 
+export type WorkspaceTabId =
+  | 'overview'
+  | 'purchaseOrders'
+  | 'expenses'
+  | 'materials'
+  | 'schedule'
+  | 'handover'
+  | 'warranty';
+
+export const ALL_INTERNAL_WORKSPACE_TABS: readonly WorkspaceTabId[] = [
+  'overview',
+  'purchaseOrders',
+  'expenses',
+  'materials',
+  'schedule',
+  'handover',
+  'warranty',
+] as const;
+
 export type PartnerWorkspaceTabId =
   | 'overview'
   | 'schedule'
@@ -74,8 +98,8 @@ export type PartnerWorkspaceTabId =
   | 'handover'
   | 'warranty';
 
-export function getPartnerVisibleTabs(user: UserAccount): PartnerWorkspaceTabId[] {
-  if (!isExternalPartner(user)) return [];
+export function getPartnerVisibleTabs(user?: UserAccount | null): PartnerWorkspaceTabId[] {
+  if (!user || !isExternalPartner(user)) return [];
   if (user.partnerAccessStage === 'LOCKED_SETTLED') return [];
   if (user.partnerAccessStage === 'WARRANTY_ONLY') {
     return ['warranty'];
@@ -92,7 +116,17 @@ export function getPartnerVisibleTabs(user: UserAccount): PartnerWorkspaceTabId[
   }
 }
 
-export function canPartnerViewClientContractMoney(user: UserAccount): boolean {
+export function getVisibleWorkspaceTabsForUser(
+  user?: UserAccount | null
+): readonly WorkspaceTabId[] {
+  if (!user || !isExternalClientRole(user.role)) {
+    return ALL_INTERNAL_WORKSPACE_TABS;
+  }
+  return getPartnerVisibleTabs(user);
+}
+
+export function canPartnerViewClientContractMoney(user?: UserAccount | null): boolean {
+  if (!user) return false;
   return (
     user.role === 'CLIENT_OWNER' &&
     user.partnerAccessStage !== 'LOCKED_SETTLED' &&
