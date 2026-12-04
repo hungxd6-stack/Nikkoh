@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="none">
+  <rect width="200" height="200" rx="24" fill="#FFFFFF" />
+  <!-- 3D Architectural Tower N Mark -->
+  <g transform="translate(0, 2)">
+    <!-- Outer Tower Silhouette (#2C334A) -->
+    <polygon points="100,10 62,43 26,148 100,124 174,148 138,43" fill="#2C334A" />
+    <!-- Left Wing White Architectural Perspective Bands (4 tiers) -->
+    <polygon points="97,19 66,46 61,60 97,36" fill="#FFFFFF" />
+    <polygon points="97,45 59,68 53,86 97,66" fill="#FFFFFF" />
+    <polygon points="97,75 50,94 43,114 97,96" fill="#FFFFFF" />
+    <polygon points="97,104 40,122 33,140 97,120" fill="#FFFFFF" />
+    <!-- Right Wing White Negative-Space 3D 'N' -->
+    <polygon points="103,19 103,120 120,126 115,64 150,136 167,142 135,46 125,38 134,86 110,25" fill="#FFFFFF" />
+    <!-- Grey Triangular Base (#767A89) -->
+    <polygon points="28,151 100,129 172,151" fill="#767A89" />
+  </g>
+  <!-- Wide Bold Maroon NIKKOH Wordmark (#8B2626) -->
+  <text
+    x="100"
+    y="186"
+    text-anchor="middle"
+    fill="#8B2626"
+    font-family="Georgia, 'Times New Roman', serif"
+    font-weight="900"
+    font-size="31"
+    letter-spacing="4"
+    textLength="176"
+    lengthAdjust="spacingAndGlyphs"
+  >NIKKOH</text>
+</svg>

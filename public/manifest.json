@@ -1,0 +1,22 @@
+{
+  "name": "NIKKOH — Cổng Thông Tin Dự Án Trực Tuyến",
+  "short_name": "NIKKOH",
+  "description": "Theo dõi tiến độ thi công, Daily Report, trình duyệt mẫu & nghiệm thu trực tuyến — Công ty Cổ phần Xây dựng & Thương mại Nikkoh.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2C334A",
+  "icons": [
+    {
+      "src": "/logo-nikkoh.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
