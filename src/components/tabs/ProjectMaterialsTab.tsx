@@ -145,11 +145,12 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
 
   const todayRef = new Date().toISOString().slice(0, 10);
 
-  const lateMaterials = project.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk);
+  const safeMaterials = project.materials ?? [];
+  const lateMaterials = safeMaterials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk);
   const filteredMaterials =
     selectedCategoryFilter === 'ALL'
-      ? project.materials
-      : project.materials.filter((m) => m.category === selectedCategoryFilter);
+      ? safeMaterials
+      : safeMaterials.filter((m) => m.category === selectedCategoryFilter);
 
   const handleImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,

@@ -76,6 +76,8 @@ import {
   doesQuestSlotAcceptUser,
   getPartnerVisibleTabs,
   getProjectTabStatus,
+  getVisibleWorkspaceTabsForUser,
+  isExternalClientRole,
   isExternalPartner,
   isQuestSlot24hExpired,
   isRestrictedExpensesTabViewer,
@@ -718,12 +720,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     () => normalizeProjectPOAndContracts(rawProject),
     [rawProject]
   );
-  const isPartner = isExternalPartner(currentUser);
+  const isPartner = isExternalClientRole(currentUser?.role);
+  const visibleWorkspaceTabs = useMemo(
+    () => getVisibleWorkspaceTabsForUser(currentUser),
+    [currentUser?.role, currentUser?.partnerAccessStage]
+  );
   const partnerVisibleTabs = useMemo(
     () => (isPartner ? getPartnerVisibleTabs(currentUser) : null),
-    [isPartner, currentUser]
+    [isPartner, currentUser?.role, currentUser?.partnerAccessStage]
   );
-  const partnerCanSeeClientMoney = canPartnerViewClientContractMoney(currentUser);
+  const partnerCanSeeClientMoney = isPartner && canPartnerViewClientContractMoney(currentUser);
   const defaultTabForUser: DetailTab = isPartner
     ? (partnerVisibleTabs?.[0] as DetailTab) ?? 'warranty'
     : initialTab ?? 'overview';
@@ -761,17 +767,28 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     setFocusPaymentRequestId(initialFocusPaymentRequestId ?? null);
   }, [project.id, currentUser.id, initialTab, initialFocusPoId, initialFocusPaymentRequestId, isPartner]);
 
+  // Sync activeTab ONLY when switching project, changing user/role, or explicit deep-link initialTab changes
+  // (NEVER include activeTab here — otherwise clicking any tab would snap back to initialTab!)
   useEffect(() => {
-    if (isPartner && partnerVisibleTabs) {
-      if (!(partnerVisibleTabs as readonly string[]).includes(activeTab)) {
-        setActiveTab((partnerVisibleTabs[0] as DetailTab) ?? 'warranty');
+    if (isPartner) {
+      const allowed = getPartnerVisibleTabs(currentUser);
+      if (initialTab && (allowed as readonly string[]).includes(initialTab)) {
+        setActiveTab(initialTab);
+      } else {
+        setActiveTab((allowed[0] as DetailTab) ?? 'warranty');
       }
       return;
     }
-    if (initialTab) {
-      setActiveTab(initialTab);
+    setActiveTab(initialTab ?? 'overview');
+  }, [project.id, initialTab, isPartner, currentUser.id, currentUser.partnerAccessStage]);
+
+  // External partner tab-isolation guard ONLY (never affects internal Nikkoh staff)
+  useEffect(() => {
+    if (!isPartner || !partnerVisibleTabs) return;
+    if (!(partnerVisibleTabs as readonly string[]).includes(activeTab)) {
+      setActiveTab((partnerVisibleTabs[0] as DetailTab) ?? 'warranty');
     }
-  }, [initialTab, project.id, isPartner, partnerVisibleTabs, activeTab]);
+  }, [isPartner, partnerVisibleTabs, activeTab]);
 
   useEffect(() => {
     if (!isPartner && activeTab === 'expenses') {
@@ -926,20 +943,22 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     [project]
   );
 
-  const directorUser = users.find((u) => u.id === project.directorId);
-  const leadPmUser = users.find((u) => u.id === project.leadPmId);
-  const teamUsers = users.filter((u) => project.teamMemberIds.includes(u.id));
+  const safeUsers = users ?? [];
+  const safeTeamMemberIds = project.teamMemberIds ?? [];
+  const directorUser = safeUsers.find((u) => u.id === project.directorId);
+  const leadPmUser = safeUsers.find((u) => u.id === project.leadPmId);
+  const teamUsers = safeUsers.filter((u) => safeTeamMemberIds.includes(u.id));
   const availableUsersToAdd = useMemo(
     () =>
-      users.filter(
+      safeUsers.filter(
         (u) =>
           u.status === 'ACTIVE' &&
           !isExternalPartner(u) &&
           u.role !== 'SUPER_ADMIN' &&
-          !project.teamMemberIds.includes(u.id) &&
+          !safeTeamMemberIds.includes(u.id) &&
           u.id !== project.directorId
       ),
-    [users, project.teamMemberIds, project.directorId]
+    [safeUsers, safeTeamMemberIds, project.directorId]
   );
 
   const activePMs = users.filter((u) => u.role === 'PM' && u.status === 'ACTIVE');
@@ -1101,9 +1120,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             ] as const
           )
             .filter((t) =>
-              !partnerVisibleTabs
+              !isPartner
                 ? true
-                : (partnerVisibleTabs as readonly string[]).includes(t.id)
+                : (visibleWorkspaceTabs as readonly string[]).includes(t.id)
             )
             .map((t) => {
               const pendingCount = tabPendingCounts[t.id] ?? 0;
@@ -1180,8 +1199,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
                   <span className="font-semibold text-slate-500">Trình duyệt Mẫu vật tư</span>
                   <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                    {project.samples.filter((s) => s.status === 'Đã duyệt - Approved').length}/
-                    {project.samples.length}
+                    {(project.samples ?? []).filter((s) => s.status === 'Đã duyệt - Approved').length}/
+                    {(project.samples ?? []).length}
                   </p>
                   <p className="text-[11px] text-slate-500">Mẫu đã được phê duyệt</p>
                   <button

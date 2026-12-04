@@ -99,15 +99,16 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
       (currentUser.role === 'PROJECT_DIRECTOR' && project.directorId === currentUser.id));
 
   const supervisors = useMemo(() => {
-    const active = users.filter(
+    const safeTeam = project.teamMemberIds ?? [];
+    const active = (users ?? []).filter(
       (u) => u.status === 'ACTIVE' && u.role === 'SITE_SUPERVISOR'
     );
-    const inTeam = active.filter((u) => project.teamMemberIds.includes(u.id));
-    const others = active.filter((u) => !project.teamMemberIds.includes(u.id));
+    const inTeam = active.filter((u) => safeTeam.includes(u.id));
+    const others = active.filter((u) => !safeTeam.includes(u.id));
     return [...inTeam, ...others];
   }, [users, project.teamMemberIds]);
 
-  const leadPmUser = users.find((u) => u.id === project.leadPmId);
+  const leadPmUser = (users ?? []).find((u) => u.id === project.leadPmId);
   const todayStr = new Date().toISOString().slice(0, 10);
 
   // Filter state
