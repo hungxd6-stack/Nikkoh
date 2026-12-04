@@ -6,9 +6,11 @@ import {
   Project,
   PurchaseOrder,
 } from '../../types/nikkoh';
+import { formatDateVN } from '../../utils/formatters';
 import {
   computeHdgktgLiquidation,
   computePoFinancials,
+  suggestContractNumber,
 } from '../../utils/purchaseOrders';
 import { NikkohLogo } from '../NikkohLogo';
 
@@ -56,9 +58,15 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
   };
 
   const displayNo =
-    contractNumber || `01/HĐGKTG/NIKKOH-${po.partnerCode || 'B'}`;
+    contractNumber ||
+    suggestContractNumber(
+      data.contractDate || po.poDate,
+      'LABOR',
+      po.partnerCode || 'B'
+    );
   const workLocation = data.workLocation?.trim() || project.location;
   const boqItems = data.boqItems ?? [];
+  const resolvedPartyBDob = data.partyBDob?.trim() || po.partnerDob?.trim() || '';
 
   const updateBoqItem = (id: string, patch: Partial<ContractBoqItem>) => {
     const next = boqItems.map((item) => {
@@ -221,7 +229,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5 w-[28%]">Họ và tên</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-bold uppercase">
-                <span className={slotClass()}>{po.partnerName}</span>
+                <span className={slotClass('partnerName')}>{po.partnerName}</span>
               </td>
             </tr>
             <tr>
@@ -230,13 +238,15 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
                 {editMode ? (
                   <input
                     type="text"
-                    value={data.partyBDob ?? ''}
+                    value={resolvedPartyBDob}
                     placeholder="DD/MM/YYYY"
                     onChange={(e) => onChangeData({ ...data, partyBDob: e.target.value })}
                     className="no-print border border-slate-300 rounded px-1.5 py-0.5 text-xs bg-white w-36 mr-3"
                   />
                 ) : (
-                  <span className="mr-4">{data.partyBDob || '......................'}</span>
+                  <span className={`mr-4 font-mono-tabular ${slotClass('partyBDob')}`}>
+                    {resolvedPartyBDob || '......................'}
+                  </span>
                 )}
                 Quốc tịch: {data.partyBNationality || 'Việt Nam'}
               </td>
@@ -244,15 +254,15 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Số định danh cá nhân/CCCD</td>
               <td className="border border-slate-900 px-2.5 py-1.5">
-                <strong className={`font-mono-tabular ${slotClass()}`}>
+                <strong className={`font-mono-tabular ${slotClass('partnerIdCard')}`}>
                   {po.partnerIdCard || '....................'}
                 </strong>{' '}
                 Ngày cấp:{' '}
-                <span className={`font-mono-tabular ${slotClass()}`}>
+                <span className={`font-mono-tabular ${slotClass('partnerIdCardDate')}`}>
                   {po.partnerIdCardDate || '................'}
                 </span>{' '}
                 Nơi cấp:{' '}
-                <span className={slotClass()}>
+                <span className={slotClass('partnerIdCardPlace')}>
                   {po.partnerIdCardPlace || '..........................'}
                 </span>
               </td>
@@ -260,30 +270,45 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Mã số thuế cá nhân</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular">
-                <span className={slotClass()}>{po.partnerTaxCode || '........................'}</span>
+                <span className={slotClass('partnerTaxCode')}>
+                  {po.partnerTaxCode || po.partnerIdCard || '........................'}
+                </span>
               </td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Địa chỉ cư trú</td>
               <td className="border border-slate-900 px-2.5 py-1.5">
-                <span className={slotClass()}>{po.partnerAddress || '........................'}</span>
+                <span className={slotClass('partnerAddress')}>
+                  {po.partnerAddress || '........................'}
+                </span>
               </td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Điện thoại/Email</td>
               <td className="border border-slate-900 px-2.5 py-1.5">
-                <span className={`font-mono-tabular ${slotClass()}`}>{po.partnerMobile || '—'}</span>
+                <span className={`font-mono-tabular ${slotClass('partnerMobile')}`}>
+                  {po.partnerMobile || '—'}
+                </span>
                 {po.partnerEmail ? ` / ${po.partnerEmail}` : ''}
               </td>
             </tr>
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Tài khoản nhận tiền</td>
               <td className="border border-slate-900 px-2.5 py-1.5">
-                Tên tài khoản: <strong className={slotClass()}>{po.bankAccountHolder || po.partnerName}</strong>
+                Tên tài khoản:{' '}
+                <strong className={slotClass('bankAccountHolder')}>
+                  {po.bankAccountHolder || po.partnerName}
+                </strong>
                 <br />
-                Số tài khoản: <strong className={`font-mono-tabular ${slotClass()}`}>{po.bankAccountNumber || '...............'}</strong>
+                Số tài khoản:{' '}
+                <strong className={`font-mono-tabular ${slotClass('bankAccountNumber')}`}>
+                  {po.bankAccountNumber || '...............'}
+                </strong>
                 <br />
-                Ngân hàng: <span className={slotClass()}>{po.bankName || '...................'}</span>
+                Ngân hàng:{' '}
+                <span className={slotClass('bankName')}>
+                  {po.bankName || '...................'}
+                </span>
               </td>
             </tr>
           </tbody>
@@ -635,7 +660,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
                   {item.acceptanceCriteria || 'Đúng kỹ thuật, mỹ thuật'}
                 </td>
                 <td className="border border-slate-900 px-1.5 py-1 text-center font-mono-tabular">
-                  {item.deadline || po.endDate}
+                  {formatDateVN(item.deadline || po.endDate)}
                 </td>
                 {editMode && (
                   <td className="no-print border border-slate-900 px-1 text-center">
@@ -651,6 +676,23 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               </tr>
             ))}
           </tbody>
+          <tfoot>
+            <tr className="bg-slate-50 font-bold">
+              <td className="border border-slate-900 px-2 py-1.5 text-right" colSpan={5}>
+                Tổng giá trị Hợp đồng giao khoán (Gross)
+              </td>
+              <td className={`border border-slate-900 px-1.5 py-1.5 text-right font-mono-tabular ${slotClass('preTaxAmount')}`}>
+                {fin.totalAmount.toLocaleString('vi-VN')}
+              </td>
+              <td className="border border-slate-900 px-2 py-1.5 text-[10.5px] font-normal" colSpan={editMode ? 3 : 2}>
+                {typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0
+                  ? `Thực trả (Net): ${po.laborTotalNet.toLocaleString('vi-VN')} VNĐ · Thuế TNCN 10%: ${(
+                      po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet
+                    ).toLocaleString('vi-VN')} VNĐ`
+                  : 'Đã bao gồm Thuế TNCN 10% khấu trừ tại nguồn'}
+              </td>
+            </tr>
+          </tfoot>
         </table>
 
         <p><strong>Thời hạn Bên A kiểm tra nghiệm thu:</strong> 01 ngày làm việc.</p>
@@ -700,7 +742,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr>
               <td className="border border-slate-900 px-2.5 py-1.5">Thời gian nghiệm thu</td>
               <td className="border border-slate-900 px-2.5 py-1.5 font-mono-tabular">
-                {data.acceptanceDate || po.endDate}
+                {formatDateVN(data.acceptanceDate || po.endDate)}
               </td>
             </tr>
             <tr>
@@ -792,6 +834,21 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
+
+        <div className="print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
+          <div>
+            <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên)</p>
+            <div className="h-16" />
+            <p className="font-bold">{data.acceptancePartyARep || 'NGUYỄN DUY HƯNG'}</p>
+          </div>
+          <div>
+            <p className="font-bold uppercase">BÊN B</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên)</p>
+            <div className="h-16" />
+            <p className="font-bold uppercase">{po.partnerName}</p>
+          </div>
+        </div>
       </div>
 
       {/* BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
@@ -912,7 +969,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
                 {liq.remainingPayable.toLocaleString('vi-VN')} VNĐ
               </td>
               <td className="border border-slate-900 px-2 py-1.5 font-mono-tabular">
-                {data.liquidationPaymentDeadline || po.endDate}
+                {formatDateVN(data.liquidationPaymentDeadline || po.endDate)}
               </td>
             </tr>
           </tbody>
@@ -927,7 +984,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           <strong className="font-mono-tabular">
             {liq.remainingPayable.toLocaleString('vi-VN')} VND
           </strong>{' '}
-          chậm nhất ngày {data.liquidationPaymentDeadline || po.endDate} sau khi thực hiện khấu trừ thuế theo quy định.
+          chậm nhất ngày {formatDateVN(data.liquidationPaymentDeadline || po.endDate)} sau khi thực hiện khấu trừ thuế theo quy định.
         </p>
         <p>
           2.3. Sau khi hoàn tất khoản 2.2, các bên xác nhận đã quyết toán nghĩa vụ thông thường. Nghĩa vụ thuế, bảo mật, dữ liệu, sở hữu trí tuệ, lỗi ẩn và trách nhiệm do vi phạm xảy ra trước thanh lý vẫn tiếp tục theo Hợp đồng và pháp luật.
@@ -949,40 +1006,56 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </div>
       </div>
 
-      {/* ĐÍNH KÈM ẢNH CCCD 2 MẶT BÊN B */}
-      {(po.partnerIdCardFrontUrl || po.partnerIdCardBackUrl) && (
-        <div className="break-before-page print-avoid-break space-y-3 pt-4 border-t border-slate-300">
-          <p className="font-bold uppercase text-center text-sm">
-            PHỤ LỤC ĐÍNH KÈM: GIẤY TỜ NHẬN DIỆN CÁ NHÂN (CCCD) CỦA BÊN B
+      {/* TRANG 11: BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
+      <div
+        data-testid="hdgktg-page-11-cccd"
+        className="break-before-page print-avoid-break space-y-4 pt-4 border-t border-slate-300"
+      >
+        <div className="text-center space-y-1">
+          <h2 className="text-base font-extrabold uppercase">
+            BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT
+          </h2>
+          <p className="italic text-[11.5px]">
+            Đính kèm Hợp đồng giao khoán số <strong className="not-italic">{displayNo}</strong>
           </p>
-          <p className="text-center text-[11px]">
-            Họ và tên: <strong>{po.partnerName}</strong> · Số CCCD:{' '}
-            <strong className="font-mono-tabular">{po.partnerIdCard}</strong>
+          <p className="text-[11.5px]">
+            Họ và tên: <strong className="uppercase">{po.partnerName}</strong> · Ngày sinh:{' '}
+            <strong className="font-mono-tabular">{resolvedPartyBDob || '—'}</strong> · Số CCCD:{' '}
+            <strong className="font-mono-tabular">{po.partnerIdCard || '—'}</strong>
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {po.partnerIdCardFrontUrl && (
-              <div className="border border-slate-300 rounded-lg p-3 text-center space-y-1.5">
-                <p className="text-[11px] font-bold">MẶT TRƯỚC CCCD</p>
-                <img
-                  src={po.partnerIdCardFrontUrl}
-                  alt="CCCD Mặt trước Bên B"
-                  className="max-h-56 w-full object-contain mx-auto"
-                />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-4 pt-2">
+          <div className="border border-slate-400 rounded-lg p-3 text-center space-y-2">
+            <p className="text-[11.5px] font-bold uppercase">MẶT TRƯỚC CCCD</p>
+            {po.partnerIdCardFrontUrl ? (
+              <img
+                src={po.partnerIdCardFrontUrl}
+                alt="CCCD Mặt trước Bên B"
+                className="max-h-72 w-full object-contain mx-auto"
+              />
+            ) : (
+              <div className="h-44 flex items-center justify-center border border-dashed border-slate-300 text-[11px] italic text-slate-500">
+                Chưa đính kèm ảnh CCCD mặt trước
               </div>
             )}
-            {po.partnerIdCardBackUrl && (
-              <div className="border border-slate-300 rounded-lg p-3 text-center space-y-1.5">
-                <p className="text-[11px] font-bold">MẶT SAU CCCD</p>
-                <img
-                  src={po.partnerIdCardBackUrl}
-                  alt="CCCD Mặt sau Bên B"
-                  className="max-h-56 w-full object-contain mx-auto"
-                />
+          </div>
+          <div className="border border-slate-400 rounded-lg p-3 text-center space-y-2">
+            <p className="text-[11.5px] font-bold uppercase">MẶT SAU CCCD</p>
+            {po.partnerIdCardBackUrl ? (
+              <img
+                src={po.partnerIdCardBackUrl}
+                alt="CCCD Mặt sau Bên B"
+                className="max-h-72 w-full object-contain mx-auto"
+              />
+            ) : (
+              <div className="h-44 flex items-center justify-center border border-dashed border-slate-300 text-[11px] italic text-slate-500">
+                Chưa đính kèm ảnh CCCD mặt sau
               </div>
             )}
           </div>
         </div>
-      )}
+      </div>
     </div>
   );
 };

@@ -192,6 +192,7 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
     qaScore: Number(r.diem_qa ?? 100),
     completedCount: Number(r.so_du_an_hoan_thanh ?? 0),
     createdBy: r.nguoi_tao ?? 'SYSTEM',
+    createdById: pm?.createdById,
     createdAt: r.ngay_tao ?? new Date().toISOString().slice(0, 10),
   };
 }
@@ -223,6 +224,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
   _dailyReportLayoutUrl?: string;
   _defectItems?: ProjectDefectItem[];
+  _allowClientDefectTab?: boolean;
 };
 
 interface DuAnRow {
@@ -340,6 +342,9 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.otherExpenseDntts ? { _otherExpenseDntts: p.otherExpenseDntts } : {}),
       ...(p.dailyReportLayoutUrl ? { _dailyReportLayoutUrl: p.dailyReportLayoutUrl } : {}),
       ...(p.defectItems ? { _defectItems: p.defectItems } : {}),
+      ...(typeof p.allowClientDefectTab === 'boolean'
+        ? { _allowClientDefectTab: p.allowClientDefectTab }
+        : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -382,6 +387,7 @@ function fromDuAnRow(
     _otherExpenseDntts,
     _dailyReportLayoutUrl,
     _defectItems,
+    _allowClientDefectTab,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -470,6 +476,7 @@ function fromDuAnRow(
         ? _otherExpenseDntts
         : undefined,
     defectItems: Array.isArray(_defectItems) ? _defectItems : undefined,
+    allowClientDefectTab: Boolean(_allowClientDefectTab),
     expenses,
     contractVariations,
   });

@@ -231,14 +231,24 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </span>
                   </p>
                   {po.partnerType === 'LABOR' ? (
-                    <p>
-                      <span className="font-semibold">CCCD:</span>{' '}
-                      <span className={`font-mono-tabular ${highlightClass('partnerIdCard')}`}>
-                        {po.partnerIdCard || '—'}
-                        {po.partnerIdCardDate ? ` (Cấp ${po.partnerIdCardDate}` : ''}
-                        {po.partnerIdCardPlace ? ` tại ${po.partnerIdCardPlace})` : po.partnerIdCardDate ? ')' : ''}
-                      </span>
-                    </p>
+                    <>
+                      {po.partnerDob && (
+                        <p>
+                          <span className="font-semibold">Ngày sinh:</span>{' '}
+                          <span className={`font-mono-tabular ${highlightClass('partnerDob')}`}>
+                            {po.partnerDob}
+                          </span>
+                        </p>
+                      )}
+                      <p>
+                        <span className="font-semibold">CCCD / MST cá nhân:</span>{' '}
+                        <span className={`font-mono-tabular ${highlightClass('partnerIdCard')}`}>
+                          {po.partnerIdCard || '—'}
+                          {po.partnerIdCardDate ? ` (Cấp ${po.partnerIdCardDate}` : ''}
+                          {po.partnerIdCardPlace ? ` tại ${po.partnerIdCardPlace})` : po.partnerIdCardDate ? ')' : ''}
+                        </span>
+                      </p>
+                    </>
                   ) : (
                     po.partnerTaxCode && (
                       <p>
@@ -312,33 +322,93 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-12 gap-2 items-baseline">
-                <span className="col-span-5 font-bold uppercase">
-                  GIÁ TRỊ HỢP ĐỒNG (TRƯỚC THUẾ):
-                </span>
-                <span className="col-span-2 text-slate-600">VND</span>
-                <span
-                  className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('preTaxAmount')}`}
-                >
-                  {fin.preTaxAmount.toLocaleString('en-US')}
-                </span>
-              </div>
+              {po.partnerType === 'LABOR' && po.laborWorkItems && po.laborWorkItems.length > 0 && (
+                <div className="my-2">
+                  <table className="w-full border-collapse border border-slate-400 text-[10.5px]">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th className="border border-slate-400 px-1.5 py-1 text-center w-8">STT</th>
+                        <th className="border border-slate-400 px-2 py-1 text-left">Hạng mục công việc</th>
+                        <th className="border border-slate-400 px-1.5 py-1 text-center w-12">KL</th>
+                        <th className="border border-slate-400 px-1.5 py-1 text-center w-12">ĐVT</th>
+                        <th className="border border-slate-400 px-2 py-1 text-right w-24">Thực trả (Net)</th>
+                        <th className="border border-slate-400 px-2 py-1 text-right w-24">Giá trị Gross</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {po.laborWorkItems.map((item, idx) => (
+                        <tr key={item.id}>
+                          <td className="border border-slate-400 px-1.5 py-1 text-center">{idx + 1}</td>
+                          <td className="border border-slate-400 px-2 py-1 font-medium">{item.name}</td>
+                          <td className="border border-slate-400 px-1.5 py-1 text-center font-mono-tabular">{item.quantity}</td>
+                          <td className="border border-slate-400 px-1.5 py-1 text-center">{item.unit}</td>
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular">
+                            {item.netAmount.toLocaleString('en-US')}
+                          </td>
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold">
+                            {item.grossAmount.toLocaleString('en-US')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
-              <div className="grid grid-cols-12 gap-2 items-baseline">
-                <span className="col-span-5 font-bold uppercase">
-                  VAT ({fin.vatPercent}%):
-                </span>
-                <span className="col-span-2 text-slate-600">VND</span>
-                <span
-                  className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('vatPercent')}`}
-                >
-                  {fin.vatAmount.toLocaleString('en-US')}
-                </span>
-              </div>
+              {po.partnerType === 'LABOR' && po.laborTotalNet ? (
+                <>
+                  <div className="grid grid-cols-12 gap-2 items-baseline">
+                    <span className="col-span-5 font-bold uppercase">
+                      TỔNG TIỀN THỰC TRẢ CHO THỢ (NET):
+                    </span>
+                    <span className="col-span-2 text-slate-600">VND</span>
+                    <span className="col-span-5 text-right font-mono-tabular font-bold">
+                      {po.laborTotalNet.toLocaleString('en-US')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-12 gap-2 items-baseline">
+                    <span className="col-span-5 font-bold uppercase">
+                      THUẾ TNCN 10% KHẤU TRỪ TẠI NGUỒN:
+                    </span>
+                    <span className="col-span-2 text-slate-600">VND</span>
+                    <span className="col-span-5 text-right font-mono-tabular font-bold">
+                      {(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet).toLocaleString('en-US')}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-12 gap-2 items-baseline">
+                    <span className="col-span-5 font-bold uppercase">
+                      GIÁ TRỊ HỢP ĐỒNG (TRƯỚC THUẾ):
+                    </span>
+                    <span className="col-span-2 text-slate-600">VND</span>
+                    <span
+                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('preTaxAmount')}`}
+                    >
+                      {fin.preTaxAmount.toLocaleString('en-US')}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-12 gap-2 items-baseline">
+                    <span className="col-span-5 font-bold uppercase">
+                      VAT ({fin.vatPercent}%):
+                    </span>
+                    <span className="col-span-2 text-slate-600">VND</span>
+                    <span
+                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('vatPercent')}`}
+                    >
+                      {fin.vatAmount.toLocaleString('en-US')}
+                    </span>
+                  </div>
+                </>
+              )}
 
               <div className="grid grid-cols-12 gap-2 items-baseline border-t border-slate-200 pt-1">
                 <span className="col-span-5 font-extrabold uppercase">
-                  TỔNG GIÁ TRỊ HỢP ĐỒNG:
+                  {po.partnerType === 'LABOR'
+                    ? 'TỔNG GIÁ TRỊ HỢP ĐỒNG GIAO KHOÁN (GROSS):'
+                    : 'TỔNG GIÁ TRỊ HỢP ĐỒNG:'}
                 </span>
                 <span className="col-span-2 font-bold">VND</span>
                 <span

@@ -40,6 +40,90 @@ function sanitizeFilename(name: string): string {
   return base || 'nikkoh_file';
 }
 
+const COMPRESSIBLE_IMAGE_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+/**
+ * Tự động nén nhẹ hình ảnh (như ảnh CCCD 2 mặt) phía client trước khi đẩy lên Supabase Storage `nikkoh_files`.
+ */
+export async function compressImageFileForUpload(
+  file: File,
+  maxDimension = 1400,
+  quality = 0.78
+): Promise<File> {
+  if (
+    !COMPRESSIBLE_IMAGE_TYPES.has(file.type) ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return file;
+  }
+
+  return new Promise<File>((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const width = img.naturalWidth || img.width;
+        const height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          URL.revokeObjectURL(objectUrl);
+          resolve(file);
+          return;
+        }
+        const scale = Math.min(1, maxDimension / Math.max(width, height));
+        const targetW = Math.max(1, Math.round(width * scale));
+        const targetH = Math.max(1, Math.round(height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve(file);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const targetMime = file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (!blob || blob.size >= file.size) {
+              resolve(file);
+              return;
+            }
+            const ext = targetMime === 'image/webp' ? 'webp' : 'jpg';
+            const renamed = file.name.replace(/\.[^.]+$/, '') + `.${ext}`;
+            resolve(
+              new File([blob], renamed, {
+                type: targetMime,
+                lastModified: Date.now(),
+              })
+            );
+          },
+          targetMime,
+          quality
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve(file);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(file);
+    };
+    img.src = objectUrl;
+  });
+}
+
 /**
  * Uploads an image or PDF document directly to Supabase Storage bucket `nikkoh_files`
  * and returns its public URL (never stores heavy base64 strings in PostgreSQL).
@@ -55,34 +139,37 @@ export async function uploadFileToNikkohStorage(
       error: 'Định dạng tệp không được hỗ trợ. Vui lòng chọn ảnh (.jpg, .png, .webp) hoặc .pdf.',
     };
   }
-  if (file.size > MAX_FILE_SIZE_BYTES) {
+
+  const processedFile = await compressImageFileForUpload(file);
+
+  if (processedFile.size > MAX_FILE_SIZE_BYTES) {
     return {
       ok: false,
       error: 'Dung lượng tệp vượt quá giới hạn 10 MB.',
     };
   }
 
-  const safeName = sanitizeFilename(file.name);
+  const safeName = sanitizeFilename(processedFile.name);
   const scopePrefix = projectId ? `${folder}/${projectId}` : folder;
   const objectPath = `${scopePrefix}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
 
   if (!isSupabaseConfigured || !supabase) {
     // Local preview fallback without storing base64 in state/DB
-    const previewUrl = URL.createObjectURL(file);
+    const previewUrl = URL.createObjectURL(processedFile);
     return {
       ok: true,
       publicUrl: previewUrl,
-      fileName: file.name,
+      fileName: processedFile.name,
     };
   }
 
   try {
     const { error: uploadError } = await supabase.storage
       .from(NIKKOH_STORAGE_BUCKET)
-      .upload(objectPath, file, {
+      .upload(objectPath, processedFile, {
         cacheControl: '3600',
         upsert: false,
-        contentType: file.type,
+        contentType: processedFile.type,
       });
 
     if (uploadError) {

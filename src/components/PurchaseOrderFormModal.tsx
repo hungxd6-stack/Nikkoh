@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -26,15 +26,21 @@ import {
 } from '../types/nikkoh';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
+  buildWorkScopeSummaryFromLaborItems,
+  calculateLaborNetToGross,
   computePoFinancials,
+  DEFAULT_CCCD_ISSUE_PLACE,
   formatPoDisplayNumber,
   getContractTemplateLabel,
   getPartnerTypeLabel,
+  LaborWorkItemInput,
   needsFormalContract,
+  suggestAcceptanceCriteria,
   suggestContractNumber,
   suggestPartnerCode,
   suggestPoNumber,
   UpsertPurchaseOrderPayload,
+  validateLaborPoFields,
 } from '../utils/purchaseOrders';
 import { canMarkPoInstallmentPaid } from '../utils/permissions';
 import { uploadFileToNikkohStorage } from '../services/storageService';
@@ -103,6 +109,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     [project]
   );
 
+  interface DraftLaborRow extends LaborWorkItemInput {
+    id: string;
+    criteriaTouched?: boolean;
+  }
+
   const isNewBlankPo = !editingPo && !prefillContractor && !prefillFieldProposal;
   const draftKey = buildProjectDraftKey('po_form', project.id);
   const savedDraft = useMemo(
@@ -112,6 +123,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             partnerType?: PoPartnerType;
             partnerCode?: string;
             partnerName?: string;
+            partnerDob?: string;
             partnerAttention?: string;
             partnerAddress?: string;
             partnerEmail?: string;
@@ -124,6 +136,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             partnerIdCardPlace?: string;
             refText?: string;
             workScope?: string;
+            laborRows?: DraftLaborRow[];
             preTaxAmount?: number;
             vatPercent?: number;
             clientQuotedAmount?: number;
@@ -139,7 +152,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [draftRestored, setDraftRestored] = useState<boolean>(() =>
     Boolean(
       savedDraft &&
-        (savedDraft.partnerName || savedDraft.workScope || savedDraft.preTaxAmount)
+        (savedDraft.partnerName ||
+          savedDraft.workScope ||
+          savedDraft.preTaxAmount ||
+          (savedDraft.laborRows && savedDraft.laborRows.some((r) => r.name || r.netAmount > 0)))
     )
   );
   const canEditClientQuote =
@@ -170,7 +186,92 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     savedDraft?.partnerCode ??
     (initialPartnerName
       ? suggestPartnerCode(initialPartnerName, initialPartnerType)
+      : initialPartnerType === 'LABOR'
+      ? 'NC'
       : 'NCC');
+
+  const createEmptyLaborRow = (idx = 1): DraftLaborRow => ({
+    id: `labor-row-${Date.now()}-${idx}`,
+    name: '',
+    quantity: 1,
+    unit: 'm2',
+    acceptanceCriteria: '',
+    netAmount: 0,
+    criteriaTouched: false,
+  });
+
+  const buildInitialLaborRows = (): DraftLaborRow[] => {
+    if (editingPo?.laborWorkItems && editingPo.laborWorkItems.length > 0) {
+      return editingPo.laborWorkItems.map((it, idx) => ({
+        id: it.id || `labor-row-${idx + 1}`,
+        name: it.name,
+        quantity: it.quantity,
+        unit: it.unit,
+        acceptanceCriteria: it.acceptanceCriteria || suggestAcceptanceCriteria(it.name),
+        netAmount: it.netAmount,
+        criteriaTouched: true,
+      }));
+    }
+    if (prefillFieldProposal?.laborWorkItems && prefillFieldProposal.laborWorkItems.length > 0) {
+      return prefillFieldProposal.laborWorkItems.map((it, idx) => ({
+        id: it.id || `labor-row-${idx + 1}`,
+        name: it.name,
+        quantity: it.quantity,
+        unit: it.unit,
+        acceptanceCriteria: it.acceptanceCriteria || suggestAcceptanceCriteria(it.name),
+        netAmount: it.netAmount,
+        criteriaTouched: true,
+      }));
+    }
+    if (savedDraft?.laborRows && savedDraft.laborRows.length > 0) {
+      return savedDraft.laborRows;
+    }
+    if (editingPo?.partnerType === 'LABOR') {
+      if (editingPo.hdgktgData?.boqItems && editingPo.hdgktgData.boqItems.length > 0) {
+        return editingPo.hdgktgData.boqItems.map((b, idx) => ({
+          id: b.id || `labor-row-${idx + 1}`,
+          name: b.name || editingPo.workScope || '',
+          quantity: b.quantity || 1,
+          unit: b.unit || 'Gói',
+          acceptanceCriteria: b.acceptanceCriteria || suggestAcceptanceCriteria(b.name || ''),
+          netAmount: Math.round((b.amount || 0) * 0.9),
+          criteriaTouched: true,
+        }));
+      }
+      return [
+        {
+          id: 'labor-row-1',
+          name: editingPo.workScope || '',
+          quantity: 1,
+          unit: 'Gói',
+          acceptanceCriteria: suggestAcceptanceCriteria(editingPo.workScope || ''),
+          netAmount:
+            typeof editingPo.laborTotalNet === 'number' && editingPo.laborTotalNet > 0
+              ? editingPo.laborTotalNet
+              : Math.round((editingPo.preTaxAmount || 0) * 0.9),
+          criteriaTouched: false,
+        },
+      ];
+    }
+    if (prefillFieldProposal?.targetType === 'LABOR') {
+      return [
+        {
+          id: 'labor-row-1',
+          name: prefillFieldProposal.workScope || '',
+          quantity: 1,
+          unit: 'Gói',
+          acceptanceCriteria: suggestAcceptanceCriteria(prefillFieldProposal.workScope || ''),
+          netAmount:
+            typeof prefillFieldProposal.laborTotalNet === 'number' &&
+            prefillFieldProposal.laborTotalNet > 0
+              ? prefillFieldProposal.laborTotalNet
+              : Math.round((prefillFieldProposal.amount || 0) * 0.9),
+          criteriaTouched: false,
+        },
+      ];
+    }
+    return [createEmptyLaborRow(1)];
+  };
 
   const [partnerType, setPartnerType] = useState<PoPartnerType>(initialPartnerType);
   const [partnerCode, setPartnerCode] = useState<string>(initialPartnerCode);
@@ -178,6 +279,13 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     Boolean(editingPo || savedDraft?.partnerCode)
   );
   const [partnerName, setPartnerName] = useState<string>(initialPartnerName);
+  const [partnerDob, setPartnerDob] = useState<string>(
+    editingPo?.partnerDob ??
+      editingPo?.hdgktgData?.partyBDob ??
+      prefillFieldProposal?.partnerDob ??
+      savedDraft?.partnerDob ??
+      ''
+  );
   const [partnerAttention, setPartnerAttention] = useState<string>(
     editingPo?.partnerAttention ??
       prefillContractor?.contactPerson ??
@@ -185,7 +293,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       ''
   );
   const [partnerAddress, setPartnerAddress] = useState<string>(
-    editingPo?.partnerAddress ?? savedDraft?.partnerAddress ?? ''
+    editingPo?.partnerAddress ??
+      prefillFieldProposal?.partnerAddress ??
+      savedDraft?.partnerAddress ??
+      ''
   );
   const [partnerEmail, setPartnerEmail] = useState<string>(
     editingPo?.partnerEmail ?? savedDraft?.partnerEmail ?? ''
@@ -197,8 +308,20 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       savedDraft?.partnerMobile ??
       ''
   );
+  const [partnerIdCard, setPartnerIdCard] = useState<string>(
+    editingPo?.partnerIdCard ??
+      prefillFieldProposal?.idCardNumber ??
+      savedDraft?.partnerIdCard ??
+      ''
+  );
   const [partnerTaxCode, setPartnerTaxCode] = useState<string>(
-    editingPo?.partnerTaxCode ?? savedDraft?.partnerTaxCode ?? ''
+    editingPo?.partnerTaxCode ||
+      (initialPartnerType === 'LABOR' ? prefillFieldProposal?.idCardNumber || '' : '') ||
+      savedDraft?.partnerTaxCode ||
+      ''
+  );
+  const [taxCodeTouched, setTaxCodeTouched] = useState<boolean>(
+    Boolean(editingPo?.partnerTaxCode && editingPo.partnerTaxCode !== editingPo.partnerIdCard)
   );
   const [partnerRepName, setPartnerRepName] = useState<string>(
     editingPo?.partnerRepName ?? savedDraft?.partnerRepName ?? ''
@@ -206,17 +329,17 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [partnerRepTitle, setPartnerRepTitle] = useState<string>(
     editingPo?.partnerRepTitle ?? savedDraft?.partnerRepTitle ?? 'Giám đốc'
   );
-  const [partnerIdCard, setPartnerIdCard] = useState<string>(
-    editingPo?.partnerIdCard ??
-      prefillFieldProposal?.idCardNumber ??
-      savedDraft?.partnerIdCard ??
+  const [partnerIdCardDate, setPartnerIdCardDate] = useState<string>(
+    editingPo?.partnerIdCardDate ??
+      prefillFieldProposal?.idCardDate ??
+      savedDraft?.partnerIdCardDate ??
       ''
   );
-  const [partnerIdCardDate, setPartnerIdCardDate] = useState<string>(
-    editingPo?.partnerIdCardDate ?? savedDraft?.partnerIdCardDate ?? ''
-  );
   const [partnerIdCardPlace, setPartnerIdCardPlace] = useState<string>(
-    editingPo?.partnerIdCardPlace ?? savedDraft?.partnerIdCardPlace ?? ''
+    editingPo?.partnerIdCardPlace ??
+      prefillFieldProposal?.idCardPlace ??
+      savedDraft?.partnerIdCardPlace ??
+      (initialPartnerType === 'LABOR' ? DEFAULT_CCCD_ISSUE_PLACE : '')
   );
   const [partnerIdCardFrontUrl, setPartnerIdCardFrontUrl] = useState<string | undefined>(
     editingPo?.partnerIdCardFrontUrl ?? prefillFieldProposal?.idCardFrontUrl
@@ -239,6 +362,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.refAttachmentName
   );
 
+  const [laborRows, setLaborRows] = useState<DraftLaborRow[]>(buildInitialLaborRows);
   const [workScope, setWorkScope] = useState<string>(
     editingPo?.workScope ??
       prefillFieldProposal?.workScope ??
@@ -246,8 +370,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       savedDraft?.workScope ??
       ''
   );
+  const [workScopeTouched, setWorkScopeTouched] = useState<boolean>(
+    Boolean(editingPo?.workScope && !editingPo.laborWorkItems?.length)
+  );
   const [preTaxAmount, setPreTaxAmount] = useState<number>(
     editingPo?.preTaxAmount ??
+      prefillFieldProposal?.laborTotalGross ??
       prefillFieldProposal?.amount ??
       prefillContractor?.quotedAmount ??
       savedDraft?.preTaxAmount ??
@@ -255,7 +383,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
   const [vatPercent, setVatPercent] = useState<number>(
     editingPo?.vatPercent ??
-      (prefillFieldProposal
+      (initialPartnerType === 'LABOR'
+        ? 0
+        : prefillFieldProposal
         ? prefillFieldProposal.hasInvoice
           ? 8
           : 0
@@ -301,6 +431,21 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       );
       return buildInstallmentsFromContractor(prefillContractor, initialTotalWithVat);
     }
+    if (initialPartnerType === 'LABOR') {
+      const laborInitTotal =
+        prefillFieldProposal?.laborTotalGross ?? prefillFieldProposal?.amount ?? 0;
+      return [
+        {
+          id: `po-inst-${Date.now()}-1`,
+          label: 'Đợt 1 - Thanh toán sau nghiệm thu',
+          percent: 100,
+          amount: laborInitTotal,
+          dueCondition: 'Sau khi nghiệm thu hoàn thành và ký Biên bản thanh lý',
+          paymentDays: 7,
+          isPaid: false,
+        },
+      ];
+    }
     return [
       {
         id: `po-inst-${Date.now()}-1`,
@@ -331,13 +476,31 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
 
   const [bankAccountNumber, setBankAccountNumber] = useState<string>(
-    editingPo?.bankAccountNumber ?? savedDraft?.bankAccountNumber ?? ''
+    editingPo?.bankAccountNumber ??
+      prefillFieldProposal?.bankAccountNumber ??
+      savedDraft?.bankAccountNumber ??
+      ''
   );
   const [bankName, setBankName] = useState<string>(
-    editingPo?.bankName ?? savedDraft?.bankName ?? ''
+    editingPo?.bankName ??
+      prefillFieldProposal?.bankName ??
+      savedDraft?.bankName ??
+      ''
   );
   const [bankAccountHolder, setBankAccountHolder] = useState<string>(
-    editingPo?.bankAccountHolder ?? savedDraft?.bankAccountHolder ?? ''
+    editingPo?.bankAccountHolder ??
+      prefillFieldProposal?.bankAccountHolder ??
+      (initialPartnerType === 'LABOR' && initialPartnerName
+        ? initialPartnerName.toUpperCase()
+        : '') ??
+      savedDraft?.bankAccountHolder ??
+      ''
+  );
+  const [bankHolderTouched, setBankHolderTouched] = useState<boolean>(
+    Boolean(
+      editingPo?.bankAccountHolder &&
+        editingPo.bankAccountHolder.toUpperCase() !== editingPo.partnerName.toUpperCase()
+    )
   );
   const [startDate, setStartDate] = useState<string>(
     editingPo?.startDate ?? project.startDate ?? todayIso
@@ -346,18 +509,19 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.endDate ?? project.endDate ?? todayIso
   );
   const [warrantyMode, setWarrantyMode] = useState<PoWarrantyMode>(
-    editingPo?.warrantyMode ?? 'RETENTION'
+    editingPo?.warrantyMode ?? (initialPartnerType === 'LABOR' ? 'NONE' : 'RETENTION')
   );
   const [warrantyRetentionPercent, setWarrantyRetentionPercent] = useState<number>(
-    editingPo?.warrantyRetentionPercent ?? 5
+    editingPo?.warrantyRetentionPercent ?? (initialPartnerType === 'LABOR' ? 0 : 5)
   );
   const [warrantyMonths, setWarrantyMonths] = useState<number>(
-    editingPo?.warrantyMonths ?? 12
+    editingPo?.warrantyMonths ?? (initialPartnerType === 'LABOR' ? 0 : 12)
   );
   const [termsNote, setTermsNote] = useState<string>(
     editingPo?.termsNote ?? savedDraft?.termsNote ?? ''
   );
 
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
   const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -375,7 +539,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       !workScope &&
       !preTaxAmount &&
       !partnerMobile &&
-      !bankAccountNumber
+      !bankAccountNumber &&
+      !laborRows.some((r) => r.name || r.netAmount > 0)
     ) {
       return;
     }
@@ -383,6 +548,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       partnerType,
       partnerCode,
       partnerName,
+      partnerDob,
       partnerAttention,
       partnerAddress,
       partnerEmail,
@@ -395,6 +561,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       partnerIdCardPlace,
       refText,
       workScope,
+      laborRows,
       preTaxAmount,
       vatPercent,
       clientQuotedAmount,
@@ -409,6 +576,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     partnerType,
     partnerCode,
     partnerName,
+    partnerDob,
     partnerAttention,
     partnerAddress,
     partnerEmail,
@@ -421,6 +589,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     partnerIdCardPlace,
     refText,
     workScope,
+    laborRows,
     preTaxAmount,
     vatPercent,
     clientQuotedAmount,
@@ -432,28 +601,34 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
 
   const handleClearPoDraft = () => {
     clearProjectFormDraft(draftKey);
-    setPartnerType(allowedTypes[0]);
-    setPartnerCode('NCC');
+    const defaultType = allowedTypes[0];
+    setPartnerType(defaultType);
+    setPartnerCode(defaultType === 'LABOR' ? 'NC' : 'NCC');
     setPartnerCodeTouched(false);
     setPartnerName('');
+    setPartnerDob('');
     setPartnerAttention('');
     setPartnerAddress('');
     setPartnerEmail('');
     setPartnerMobile('');
     setPartnerTaxCode('');
+    setTaxCodeTouched(false);
     setPartnerRepName('');
     setPartnerRepTitle('Giám đốc');
     setPartnerIdCard('');
     setPartnerIdCardDate('');
-    setPartnerIdCardPlace('');
+    setPartnerIdCardPlace(defaultType === 'LABOR' ? DEFAULT_CCCD_ISSUE_PLACE : '');
     setRefText('');
     setWorkScope('');
+    setWorkScopeTouched(false);
+    setLaborRows([createEmptyLaborRow(1)]);
     setPreTaxAmount(0);
-    setVatPercent(8);
+    setVatPercent(defaultType === 'LABOR' ? 0 : 8);
     setClientQuotedAmount(0);
     setBankAccountNumber('');
     setBankName('');
     setBankAccountHolder('');
+    setBankHolderTouched(false);
     setTermsNote('');
     setDraftRestored(false);
   };
@@ -469,11 +644,114 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     );
   }, [editingPo, poDate, project.code, partnerCode, existingPos, poSeqOverride]);
 
+  const laborSummary = useMemo(() => {
+    if (partnerType !== 'LABOR') return null;
+    return calculateLaborNetToGross(laborRows);
+  }, [partnerType, laborRows]);
+
+  const syncInstallmentsForTotal = (
+    prev: PoPaymentInstallment[],
+    nextTotal: number
+  ): PoPaymentInstallment[] => {
+    const unpaid = prev.filter((i) => !i.isPaid);
+    if (unpaid.length === 0) return prev;
+    return prev.map((inst) => {
+      if (inst.isPaid) return inst;
+      const pct = Math.max(0, Math.min(100, Number(inst.percent) || 0));
+      const nextAmt =
+        unpaid.length === 1 && pct === 100
+          ? nextTotal
+          : Math.round((nextTotal * pct) / 100);
+      return { ...inst, amount: nextAmt };
+    });
+  };
+
+  const applyLaborRowsUpdate = (nextRows: DraftLaborRow[]) => {
+    setLaborRows(nextRows);
+    const summary = calculateLaborNetToGross(nextRows);
+    setVatPercent(0);
+    setPreTaxAmount(summary.totalGross);
+    if (!workScopeTouched) {
+      setWorkScope(buildWorkScopeSummaryFromLaborItems(summary.items));
+    }
+    setInstallments((prev) => syncInstallmentsForTotal(prev, summary.totalGross));
+  };
+
+  const handleLaborRowChange = (id: string, patch: Partial<DraftLaborRow>) => {
+    const nextRows = laborRows.map((row) => {
+      if (row.id !== id) return row;
+      const merged: DraftLaborRow = { ...row, ...patch };
+      if (patch.acceptanceCriteria !== undefined) {
+        merged.criteriaTouched = true;
+      } else if (patch.name !== undefined && !merged.criteriaTouched) {
+        merged.acceptanceCriteria = patch.name.trim()
+          ? suggestAcceptanceCriteria(patch.name)
+          : '';
+      }
+      return merged;
+    });
+    applyLaborRowsUpdate(nextRows);
+  };
+
+  const handleAddLaborRow = () => {
+    applyLaborRowsUpdate([...laborRows, createEmptyLaborRow(laborRows.length + 1)]);
+  };
+
+  const handleRemoveLaborRow = (id: string) => {
+    if (laborRows.length <= 1) return;
+    applyLaborRowsUpdate(laborRows.filter((row) => row.id !== id));
+  };
+
+  const laborValidationStatus = useMemo(() => {
+    if (partnerType !== 'LABOR') return { ok: true, missingFields: [] as string[] };
+    return validateLaborPoFields(
+      {
+        partnerName,
+        partnerDob,
+        partnerAddress,
+        partnerMobile,
+        partnerIdCard,
+        partnerIdCardDate,
+        partnerIdCardPlace,
+        partnerIdCardFrontUrl,
+        partnerIdCardBackUrl,
+        bankAccountNumber,
+        bankAccountHolder,
+        bankName,
+        laborWorkItems: laborRows,
+        preTaxAmount,
+      },
+      { requireWorkItems: true }
+    );
+  }, [
+    partnerType,
+    partnerName,
+    partnerDob,
+    partnerAddress,
+    partnerMobile,
+    partnerIdCard,
+    partnerIdCardDate,
+    partnerIdCardPlace,
+    partnerIdCardFrontUrl,
+    partnerIdCardBackUrl,
+    bankAccountNumber,
+    bankAccountHolder,
+    bankName,
+    laborRows,
+    preTaxAmount,
+  ]);
+
+  const effectivePreTax =
+    partnerType === 'LABOR' && laborSummary
+      ? laborSummary.totalGross
+      : preTaxAmount;
+  const effectiveVatPercent = partnerType === 'LABOR' ? 0 : vatPercent;
+
   const financialPreview = useMemo(
     () =>
       computePoFinancials({
-        preTaxAmount,
-        vatPercent,
+        preTaxAmount: effectivePreTax,
+        vatPercent: effectiveVatPercent,
         partnerType,
         installments,
         finalSettlementAmount: hasFinalSettlement ? finalSettlementAmount : undefined,
@@ -481,8 +759,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
         warrantyRetentionPercent,
       }),
     [
-      preTaxAmount,
-      vatPercent,
+      effectivePreTax,
+      effectiveVatPercent,
       partnerType,
       installments,
       hasFinalSettlement,
@@ -493,7 +771,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
 
   const effectiveSuggestedContractNo = useMemo(() => {
-    if (!needsFormalContract(financialPreview.totalAmount)) return '';
+    if (!needsFormalContract(financialPreview.totalAmount, partnerType)) return '';
     return suggestContractNumber(
       poDate,
       partnerType,
@@ -511,18 +789,65 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     if (!partnerCodeTouched && !editingPo) {
       setPartnerCode(suggestPartnerCode(val, partnerType));
     }
-    if (!bankAccountHolder && val.trim()) {
+    if (!bankHolderTouched) {
       setBankAccountHolder(val.trim().toUpperCase());
+    }
+  };
+
+  const handlePartnerIdCardChange = (val: string) => {
+    setPartnerIdCard(val);
+    if (partnerType === 'LABOR' && !taxCodeTouched) {
+      setPartnerTaxCode(val.replace(/\s+/g, ''));
     }
   };
 
   const handlePartnerTypeChange = (nextType: PoPartnerType) => {
     setPartnerType(nextType);
-    if (!partnerCodeTouched && !editingPo && partnerName.trim()) {
-      setPartnerCode(suggestPartnerCode(partnerName, nextType));
+    if (!partnerCodeTouched && !editingPo) {
+      setPartnerCode(
+        partnerName.trim()
+          ? suggestPartnerCode(partnerName, nextType)
+          : nextType === 'LABOR'
+          ? 'NC'
+          : 'NCC'
+      );
     }
-    if (nextType === 'LABOR' && vatPercent === 8) {
+    if (nextType === 'LABOR') {
       setVatPercent(0);
+      if (!partnerIdCardPlace.trim()) {
+        setPartnerIdCardPlace(DEFAULT_CCCD_ISSUE_PLACE);
+      }
+      if (!taxCodeTouched && partnerIdCard.trim()) {
+        setPartnerTaxCode(partnerIdCard.replace(/\s+/g, ''));
+      }
+      if (!bankHolderTouched && partnerName.trim()) {
+        setBankAccountHolder(partnerName.trim().toUpperCase());
+      }
+      if (isNewBlankPo) {
+        setWarrantyMode('NONE');
+        setWarrantyRetentionPercent(0);
+        setWarrantyMonths(0);
+      }
+      const nextSummary = calculateLaborNetToGross(laborRows);
+      setPreTaxAmount(nextSummary.totalGross);
+      if (
+        isNewBlankPo &&
+        installments.every((i) => !i.isPaid && i.amount === 0)
+      ) {
+        setInstallments([
+          {
+            id: `po-inst-${Date.now()}-1`,
+            label: 'Đợt 1 - Thanh toán sau nghiệm thu',
+            percent: 100,
+            amount: nextSummary.totalGross,
+            dueCondition: 'Sau khi nghiệm thu hoàn thành và ký Biên bản thanh lý',
+            paymentDays: 7,
+            isPaid: false,
+          },
+        ]);
+      } else {
+        setInstallments((prev) => syncInstallmentsForTotal(prev, nextSummary.totalGross));
+      }
     }
   };
 
@@ -593,6 +918,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     partnerType,
     partnerCode: partnerCode.trim().toUpperCase(),
     partnerName,
+    partnerDob: partnerType === 'LABOR' ? partnerDob.trim() : undefined,
     partnerAttention,
     partnerAddress,
     partnerEmail,
@@ -608,9 +934,17 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     refText,
     refAttachmentUrl,
     refAttachmentName,
-    workScope,
-    preTaxAmount,
-    vatPercent,
+    workScope:
+      workScope.trim() ||
+      (partnerType === 'LABOR' && laborSummary
+        ? buildWorkScopeSummaryFromLaborItems(laborSummary.items)
+        : ''),
+    laborWorkItems: partnerType === 'LABOR' ? laborRows : undefined,
+    laborTotalNet: partnerType === 'LABOR' ? laborSummary?.totalNet : undefined,
+    laborTncnTax: partnerType === 'LABOR' ? laborSummary?.tncnTax : undefined,
+    laborTotalGross: partnerType === 'LABOR' ? laborSummary?.totalGross : undefined,
+    preTaxAmount: effectivePreTax,
+    vatPercent: effectiveVatPercent,
     clientQuotedAmount: clientQuotedAmount > 0 ? clientQuotedAmount : undefined,
     contractNumber: displayContractNumber,
     installments,
@@ -630,15 +964,29 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     linkedFieldProposalId,
   });
 
+  const scrollErrorIntoView = () => {
+    modalBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSubmit = async (
     action: 'SAVE' | 'COMPLETE' | 'PRINT' | 'CONTRACT'
   ) => {
     setErrorMsg(null);
+    if (partnerType === 'LABOR' && action !== 'SAVE' && !laborValidationStatus.ok) {
+      setErrorMsg(
+        laborValidationStatus.error ||
+          'Vui lòng nhập đầy đủ thông tin cá nhân, CCCD 2 mặt, ngân hàng và hạng mục công việc.'
+      );
+      scrollErrorIntoView();
+      return;
+    }
+
     setSaving(true);
     const res = await onSave(buildPayload());
     if (!res.ok || !res.purchaseOrder) {
       setSaving(false);
       setErrorMsg(res.error || 'Không thể lưu Đơn đặt hàng (PO).');
+      scrollErrorIntoView();
       return;
     }
 
@@ -652,6 +1000,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       if (doneRes && doneRes.ok === false) {
         setSaving(false);
         setErrorMsg(doneRes.error || 'Không thể hoàn thành PO.');
+        scrollErrorIntoView();
         return;
       }
       savedPo = {
@@ -713,11 +1062,20 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const handleSaveAndOpenDntt = async (installmentId: string) => {
     if (!onOpenPaymentRequest) return;
     setErrorMsg(null);
+    if (partnerType === 'LABOR' && !laborValidationStatus.ok) {
+      setErrorMsg(
+        laborValidationStatus.error ||
+          'Vui lòng nhập đầy đủ thông tin cá nhân, CCCD 2 mặt, ngân hàng và hạng mục công việc trước khi lập ĐNTT.'
+      );
+      scrollErrorIntoView();
+      return;
+    }
     setSaving(true);
     const res = await onSave(buildPayload());
     setSaving(false);
     if (!res.ok || !res.purchaseOrder) {
       setErrorMsg(res.error || 'Không thể lưu PO trước khi mở ĐNTT.');
+      scrollErrorIntoView();
       return;
     }
     onOpenPaymentRequest(res.purchaseOrder, installmentId);
@@ -774,7 +1132,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto space-y-5 text-xs">
+        <div ref={modalBodyRef} className="p-5 overflow-y-auto space-y-5 text-xs">
           {draftRestored && isNewBlankPo && (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-sky-900 flex items-center justify-between gap-2">
               <span className="font-medium">
@@ -792,9 +1150,22 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-800 font-semibold flex items-center gap-2">
+            <div
+              data-testid="po-form-error-banner"
+              className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-rose-800 font-semibold flex items-center gap-2"
+            >
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {partnerType === 'LABOR' && !laborValidationStatus.ok && (
+            <div
+              data-testid="po-labor-validation-reminder"
+              className="rounded-lg border border-amber-300 bg-amber-50/80 px-3.5 py-2 text-amber-950 text-[11px]"
+            >
+              <span className="font-bold">Hồ sơ Nhân công bắt buộc trước khi Hoàn thành PO / Tạo HĐGKTG:</span>{' '}
+              Còn thiếu <span className="font-semibold">{laborValidationStatus.missingFields.join(', ')}</span>.
             </div>
           )}
 
@@ -1063,10 +1434,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               2. Thông tin Đối tác / {getPartnerTypeLabel(partnerType)}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
+              <div className={partnerType === 'LABOR' ? '' : 'sm:col-span-2'}>
                 <label className="block font-semibold text-slate-700 mb-1">
                   {partnerType === 'LABOR'
-                    ? 'Họ và tên Tổ trưởng / Cá nhân nhận khoán *'
+                    ? 'Họ và tên người nhận khoán (Bên B) *'
                     : 'Tên Nhà cung cấp / Nhà thầu phụ *'}
                 </label>
                 <input
@@ -1082,6 +1453,23 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   className="w-full px-3 py-2 rounded-lg border border-slate-300"
                 />
               </div>
+
+              {partnerType === 'LABOR' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ngày sinh (theo CCCD) *
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="po-labor-dob-input"
+                    value={partnerDob}
+                    onChange={(e) => setPartnerDob(e.target.value)}
+                    placeholder="dd/mm/yyyy (VD: 15/08/1988)"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   Người liên hệ (Attention)
@@ -1096,10 +1484,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Số điện thoại (Mobile)
+                  Số điện thoại liên hệ (Mobile) {partnerType === 'LABOR' ? '*' : ''}
                 </label>
                 <input
                   type="text"
+                  data-testid="po-partner-mobile-input"
                   value={partnerMobile}
                   onChange={(e) => setPartnerMobile(e.target.value)}
                   placeholder="0904..."
@@ -1118,25 +1507,37 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  {partnerType === 'LABOR' ? 'Mã số thuế cá nhân (nếu có)' : 'Mã số thuế / ĐKDN'}
+                  {partnerType === 'LABOR'
+                    ? 'Mã số thuế cá nhân (Tự điền theo số CCCD)'
+                    : 'Mã số thuế / ĐKDN'}
                 </label>
                 <input
                   type="text"
                   value={partnerTaxCode}
-                  onChange={(e) => setPartnerTaxCode(e.target.value)}
-                  placeholder="010xxxxxxx"
+                  onChange={(e) => {
+                    setTaxCodeTouched(true);
+                    setPartnerTaxCode(e.target.value);
+                  }}
+                  placeholder={partnerType === 'LABOR' ? 'Tự động theo 12 số CCCD' : '010xxxxxxx'}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
                 />
               </div>
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">
-                  {partnerType === 'LABOR' ? 'Địa chỉ cư trú' : 'Địa chỉ doanh nghiệp'}
+                  {partnerType === 'LABOR'
+                    ? 'Địa chỉ thường trú (theo CCCD) *'
+                    : 'Địa chỉ doanh nghiệp'}
                 </label>
                 <input
                   type="text"
+                  data-testid="po-partner-address-input"
                   value={partnerAddress}
                   onChange={(e) => setPartnerAddress(e.target.value)}
-                  placeholder="Địa chỉ xuất hóa đơn / cư trú..."
+                  placeholder={
+                    partnerType === 'LABOR'
+                      ? 'Số nhà, Thôn/Xóm/Tổ dân phố, Xã/Phường, Tỉnh/Thành phố...'
+                      : 'Địa chỉ xuất hóa đơn / cư trú...'
+                  }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300"
                 />
               </div>
@@ -1169,43 +1570,51 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               ) : (
                 <div className="sm:col-span-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3.5 space-y-3">
                   <p className="font-bold text-amber-900">
-                    Thông tin Căn cước công dân (Bắt buộc cho Nhân công để lập HĐGKTG)
+                    Thông tin Căn cước công dân &amp; Ảnh CCCD 2 mặt (Bắt buộc cho Nhân công để lập HĐGKTG)
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        Số CCCD / Định danh cá nhân *
+                        Số CCCD (12 chữ số) *
                       </label>
                       <input
                         type="text"
                         required
+                        data-testid="po-labor-cccd-input"
                         value={partnerIdCard}
-                        onChange={(e) => setPartnerIdCard(e.target.value)}
-                        placeholder="0010xxxxxxxx"
+                        onChange={(e) => handlePartnerIdCardChange(e.target.value)}
+                        placeholder="0010xxxxxxxx (12 số)"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-semibold"
                       />
+                      {partnerIdCard.trim() && !/^\d{12}$/.test(partnerIdCard.replace(/\s+/g, '')) && (
+                        <p className="text-[10px] text-rose-700 font-semibold mt-1">
+                          Số CCCD phải gồm đúng 12 chữ số.
+                        </p>
+                      )}
                     </div>
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        Ngày cấp CCCD
+                        Ngày cấp CCCD *
                       </label>
                       <input
                         type="text"
+                        data-testid="po-labor-cccd-date-input"
                         value={partnerIdCardDate}
                         onChange={(e) => setPartnerIdCardDate(e.target.value)}
-                        placeholder="DD/MM/YYYY"
+                        placeholder="dd/mm/yyyy"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
                       />
                     </div>
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">
-                        Nơi cấp CCCD
+                        Nơi cấp CCCD *
                       </label>
                       <input
                         type="text"
+                        data-testid="po-labor-cccd-place-input"
                         value={partnerIdCardPlace}
                         onChange={(e) => setPartnerIdCardPlace(e.target.value)}
-                        placeholder="Cục CSQLHC về TTXH"
+                        placeholder={DEFAULT_CCCD_ISSUE_PLACE}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                       />
                     </div>
@@ -1213,14 +1622,21 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-700">Ảnh CCCD mặt trước</span>
+                        <span className="font-semibold text-slate-700">
+                          Ảnh CCCD mặt trước *
+                        </span>
                         <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-50 font-semibold cursor-pointer">
                           <Upload className="w-3 h-3" />
                           <span>
-                            {uploadingField === 'CCCD_FRONT' ? 'Đang tải...' : 'Tải ảnh'}
+                            {uploadingField === 'CCCD_FRONT'
+                              ? 'Đang nén & tải...'
+                              : partnerIdCardFrontUrl
+                              ? 'Đổi ảnh'
+                              : 'Tải ảnh'}
                           </span>
                           <input
                             type="file"
+                            data-testid="po-labor-cccd-front-input"
                             accept="image/*"
                             className="hidden"
                             onChange={(e) => {
@@ -1230,24 +1646,33 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                           />
                         </label>
                       </div>
-                      {partnerIdCardFrontUrl && (
+                      {partnerIdCardFrontUrl ? (
                         <img
                           src={partnerIdCardFrontUrl}
                           alt="CCCD Mặt trước"
                           className="h-24 w-full object-contain rounded border border-slate-200 bg-slate-50"
                         />
+                      ) : (
+                        <p className="text-[11px] text-rose-700">Chưa tải ảnh CCCD mặt trước.</p>
                       )}
                     </div>
                     <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-700">Ảnh CCCD mặt sau</span>
+                        <span className="font-semibold text-slate-700">
+                          Ảnh CCCD mặt sau *
+                        </span>
                         <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-50 font-semibold cursor-pointer">
                           <Upload className="w-3 h-3" />
                           <span>
-                            {uploadingField === 'CCCD_BACK' ? 'Đang tải...' : 'Tải ảnh'}
+                            {uploadingField === 'CCCD_BACK'
+                              ? 'Đang nén & tải...'
+                              : partnerIdCardBackUrl
+                              ? 'Đổi ảnh'
+                              : 'Tải ảnh'}
                           </span>
                           <input
                             type="file"
+                            data-testid="po-labor-cccd-back-input"
                             accept="image/*"
                             className="hidden"
                             onChange={(e) => {
@@ -1257,12 +1682,14 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                           />
                         </label>
                       </div>
-                      {partnerIdCardBackUrl && (
+                      {partnerIdCardBackUrl ? (
                         <img
                           src={partnerIdCardBackUrl}
                           alt="CCCD Mặt sau"
                           className="h-24 w-full object-contain rounded border border-slate-200 bg-slate-50"
                         />
+                      ) : (
+                        <p className="text-[11px] text-rose-700">Chưa tải ảnh CCCD mặt sau.</p>
                       )}
                     </div>
                   </div>
@@ -1275,7 +1702,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           <div className="rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-bold uppercase tracking-wider text-slate-700">
-                3. Phạm vi công việc &amp; Giá trị Đơn đặt hàng (step 1 VNĐ)
+                {partnerType === 'LABOR'
+                  ? '3. Bảng Hạng mục Công việc & Quy đổi Net → Gross (Thuế TNCN 10%)'
+                  : '3. Phạm vi công việc & Giá trị Đơn đặt hàng (step 1 VNĐ)'}
               </p>
               <span
                 data-testid="po-threshold-routing-badge"
@@ -1285,87 +1714,287 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                 }`}
               >
-                {financialPreview.needsContract
+                {partnerType === 'LABOR'
+                  ? `Nhân công (Mọi giá trị) → Bắt buộc lập ${getContractTemplateLabel(partnerType)}`
+                  : financialPreview.needsContract
                   ? `Tổng > 5.000.000đ → Tạo ${getContractTemplateLabel(partnerType)}`
                   : 'Tổng ≤ 5.000.000đ → Không lập HĐ, xuất thẳng PO PDF'}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-3">
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Phạm vi công việc / Nội dung đặt hàng *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={workScope}
-                  onChange={(e) => setWorkScope(e.target.value)}
-                  placeholder="VD: CUNG CẤP VÀ LẮP ĐẶT ĐỒ NỘI THẤT"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
-                />
-              </div>
+            {partnerType === 'LABOR' && laborSummary ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-600">
+                    Nhập nhiều hạng mục công việc theo số tiền <strong>thực trả cho thợ (Net)</strong>. Hệ thống tự quy đổi <strong>Thuế TNCN 10%</strong> và <strong>Giá trị Hợp đồng Gross</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="po-add-labor-item-btn"
+                    onClick={handleAddLaborRow}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Thêm hạng mục công việc</span>
+                  </button>
+                </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Giá trị trước thuế (VNĐ) *
-                </label>
-                <CurrencyInput
-                  required
-                  value={preTaxAmount}
-                  onChangeValue={setPreTaxAmount}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular font-bold"
-                />
-              </div>
+                <div className="space-y-2">
+                  {laborRows.map((row, idx) => {
+                    const computedItem = laborSummary.items[idx];
+                    return (
+                      <div
+                        key={row.id}
+                        data-testid={`po-labor-row-${idx}`}
+                        className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
+                          <div className="sm:col-span-5">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              #{idx + 1} Tên hạng mục công việc *
+                            </label>
+                            <input
+                              type="text"
+                              value={row.name}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, { name: e.target.value })
+                              }
+                              placeholder="VD: Phá dỡ, chuyển trạc / Xây tường / Trát..."
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-semibold"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              Khối lượng *
+                            </label>
+                            <input
+                              type="number"
+                              min={0.01}
+                              step="any"
+                              value={row.quantity}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, {
+                                  quantity: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              Đơn vị tính *
+                            </label>
+                            <input
+                              type="text"
+                              value={row.unit}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, { unit: e.target.value })
+                              }
+                              placeholder="m2, md, gói..."
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              Thực trả (Net - VNĐ) *
+                            </label>
+                            <CurrencyInput
+                              value={row.netAmount}
+                              onChangeValue={(val) =>
+                                handleLaborRowChange(row.id, { netAmount: val })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
+                            />
+                          </div>
+                          <div className="sm:col-span-1 flex items-end justify-end pt-4">
+                            {laborRows.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveLaborRow(row.id)}
+                                aria-label={`Xóa hạng mục ${idx + 1}`}
+                                className="p-1.5 rounded text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">VAT (%)</label>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    step={0.5}
-                    value={vatPercent}
-                    onChange={(e) => setVatPercent(Number(e.target.value) || 0)}
-                    className="w-20 px-2.5 py-2 rounded-lg border border-slate-300 font-mono-tabular font-bold"
-                  />
-                  {[0, 8, 10].map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      onClick={() => setVatPercent(v)}
-                      className={`px-2 py-2 rounded-lg border text-[11px] font-mono-tabular font-semibold cursor-pointer ${
-                        vatPercent === v
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-8">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              Tiêu chí nghiệm thu (tự gợi ý, có thể chỉnh sửa)
+                            </label>
+                            <input
+                              type="text"
+                              value={row.acceptanceCriteria ?? ''}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, {
+                                  acceptanceCriteria: e.target.value,
+                                })
+                              }
+                              placeholder="Tiêu chí kiểm tra kỹ thuật khi nghiệm thu..."
+                              className="w-full px-2.5 py-1 rounded border border-slate-200 bg-white text-[11px]"
+                            />
+                          </div>
+                          <div className="sm:col-span-4 text-right text-[11px] font-mono-tabular text-slate-600 pt-3">
+                            Đơn giá Gross:{' '}
+                            <strong className="text-slate-900">
+                              {formatVND(computedItem?.unitPriceGross ?? 0)}
+                            </strong>{' '}
+                            · Thành tiền Gross:{' '}
+                            <strong className="text-slate-900">
+                              {formatVND(computedItem?.grossAmount ?? 0)}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Net -> TNCN 10% -> Gross Summary Banner */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-amber-300 bg-amber-50/70 p-3.5">
+                  <div>
+                    <span className="block text-[11px] font-semibold text-slate-600">
+                      Tổng tiền thực trả cho thợ (Net)
+                    </span>
+                    <span
+                      data-testid="po-labor-total-net"
+                      className="text-sm font-mono-tabular font-extrabold text-emerald-800"
                     >
-                      {v}%
-                    </button>
-                  ))}
+                      {formatVND(laborSummary.totalNet)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] font-semibold text-slate-600">
+                      Thuế TNCN 10% khấu trừ tại nguồn
+                    </span>
+                    <span
+                      data-testid="po-labor-tncn-tax"
+                      className="text-sm font-mono-tabular font-bold text-amber-900"
+                    >
+                      {formatVND(laborSummary.tncnTax)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] font-semibold text-slate-600">
+                      Tổng giá trị HĐGKTG (Gross — ghi nhận KT-02)
+                    </span>
+                    <span
+                      data-testid="po-labor-total-gross"
+                      className="text-sm font-mono-tabular font-extrabold text-slate-900"
+                    >
+                      {formatVND(laborSummary.totalGross)}
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Tổng giá trị sau VAT (VNĐ)
-                </label>
-                <div className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 font-mono-tabular font-extrabold text-slate-900 text-sm">
-                  {formatVND(financialPreview.totalAmount)}
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tóm tắt Phạm vi công việc trên PO / Hợp đồng *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={workScope}
+                    onChange={(e) => {
+                      setWorkScopeTouched(true);
+                      setWorkScope(e.target.value);
+                    }}
+                    placeholder="Tự động tổng hợp từ các hạng mục công việc bên trên..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                  />
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-3">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Phạm vi công việc / Nội dung đặt hàng *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={workScope}
+                    onChange={(e) => setWorkScope(e.target.value)}
+                    placeholder="VD: CUNG CẤP VÀ LẮP ĐẶT ĐỒ NỘI THẤT"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Giá trị trước thuế (VNĐ) *
+                  </label>
+                  <CurrencyInput
+                    required
+                    value={preTaxAmount}
+                    onChangeValue={setPreTaxAmount}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">VAT (%)</label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      step={0.5}
+                      value={vatPercent}
+                      onChange={(e) => setVatPercent(Number(e.target.value) || 0)}
+                      className="w-20 px-2.5 py-2 rounded-lg border border-slate-300 font-mono-tabular font-bold"
+                    />
+                    {[0, 8, 10].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setVatPercent(v)}
+                        className={`px-2 py-2 rounded-lg border text-[11px] font-mono-tabular font-semibold cursor-pointer ${
+                          vatPercent === v
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {v}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tổng giá trị sau VAT (VNĐ)
+                  </label>
+                  <div className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 font-mono-tabular font-extrabold text-slate-900 text-sm">
+                    {formatVND(financialPreview.totalAmount)}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px]">
-              <span className="text-slate-500">Tiền VAT:</span>{' '}
-              <strong className="font-mono-tabular text-slate-800">
-                {formatVND(financialPreview.vatAmount)}
-              </strong>{' '}
-              · <span className="text-slate-500">Bằng chữ:</span>{' '}
-              <em className="font-semibold text-slate-900">
-                {financialPreview.totalInWords}
-              </em>
+              {partnerType === 'LABOR' ? (
+                <>
+                  <span className="text-slate-500">Giá trị Hợp đồng Gross bằng chữ:</span>{' '}
+                  <em className="font-semibold text-slate-900">
+                    {financialPreview.totalInWords}
+                  </em>
+                </>
+              ) : (
+                <>
+                  <span className="text-slate-500">Tiền VAT:</span>{' '}
+                  <strong className="font-mono-tabular text-slate-800">
+                    {formatVND(financialPreview.vatAmount)}
+                  </strong>{' '}
+                  · <span className="text-slate-500">Bằng chữ:</span>{' '}
+                  <em className="font-semibold text-slate-900">
+                    {financialPreview.totalInWords}
+                  </em>
+                </>
+              )}
             </div>
 
             {canEditClientQuote && (
@@ -1383,7 +2012,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 </div>
                 <div className="flex flex-col justify-center">
                   <span className="text-[11px] font-semibold text-slate-500">
-                    Chênh lệch so với giá trị PO sau VAT
+                    Chênh lệch so với giá trị PO {partnerType === 'LABOR' ? 'Gross' : 'sau VAT'}
                   </span>
                   {clientQuotedAmount > 0 ? (
                     <span
@@ -1417,12 +2046,17 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  data-testid="po-contract-number-input"
                   value={displayContractNumber}
                   onChange={(e) => {
                     setContractNumberTouched(true);
                     setContractNumber(e.target.value);
                   }}
-                  placeholder="2205/2026/HĐTC/NIKKOH - ..."
+                  placeholder={
+                    partnerType === 'LABOR'
+                      ? 'DDMMYYYY/HĐGKTG/NIKKOH-...'
+                      : '2205/2026/HĐTC/NIKKOH - ...'
+                  }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular font-bold"
                 />
               </div>
@@ -1766,10 +2400,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Số tài khoản (SỐ TK)
+                  Số tài khoản (SỐ TK) {partnerType === 'LABOR' ? '*' : ''}
                 </label>
                 <input
                   type="text"
+                  data-testid="po-bank-account-input"
                   value={bankAccountNumber}
                   onChange={(e) => setBankAccountNumber(e.target.value)}
                   placeholder="040 100..."
@@ -1778,10 +2413,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Tại Ngân hàng (TẠI NH)
+                  Tại Ngân hàng (TẠI NH) {partnerType === 'LABOR' ? '*' : ''}
                 </label>
                 <input
                   type="text"
+                  data-testid="po-bank-name-input"
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   placeholder="VIETCOMBANK - CN..."
@@ -1790,12 +2426,16 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Tên chủ tài khoản (TÊN TK)
+                  Tên chủ tài khoản (TÊN TK) {partnerType === 'LABOR' ? '*' : ''}
                 </label>
                 <input
                   type="text"
+                  data-testid="po-bank-holder-input"
                   value={bankAccountHolder}
-                  onChange={(e) => setBankAccountHolder(e.target.value)}
+                  onChange={(e) => {
+                    setBankHolderTouched(true);
+                    setBankAccountHolder(e.target.value);
+                  }}
                   placeholder="TÊN CHỦ TÀI KHOẢN"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 uppercase"
                 />

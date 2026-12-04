@@ -25,6 +25,7 @@ import {
   buildPartnerPortalUrl,
   buildZaloInviteMessage,
   canPermanentlyDeletePartnerForProject,
+  canToggleClientDefectTab,
   CreatePartnerAccountPayload,
   generatePartnerPin,
   getPartnerStageLabel,
@@ -57,6 +58,10 @@ interface ProjectPartnersPanelProps {
     projectId: string,
     targetUserId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onToggleAllowClientDefectTab?: (
+    projectId: string,
+    allow: boolean
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
 }
 
 async function copyTextSafe(text: string): Promise<boolean> {
@@ -92,9 +97,11 @@ export const ProjectPartnersPanel: React.FC<ProjectPartnersPanelProps> = ({
   onUpdatePartnerAccessStage,
   onResetPartnerPin,
   onDeletePartnerAccount,
+  onToggleAllowClientDefectTab,
 }) => {
   const canManage = canManageProjectPartners(currentUser, project);
   const partners = useMemo(() => getProjectPartners(users, project.id), [users, project.id]);
+  const canToggleDefect = canToggleClientDefectTab(currentUser, project, partners);
   const leadPmUser = useMemo(
     () => users.find((u) => u.id === project.leadPmId),
     [users, project.leadPmId]
@@ -120,7 +127,7 @@ export const ProjectPartnersPanel: React.FC<ProjectPartnersPanelProps> = ({
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDeletePartner, setConfirmDeletePartner] = useState<UserAccount | null>(null);
 
-  if (!canManage) return null;
+  if (!canManage && !canToggleDefect) return null;
 
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -249,19 +256,55 @@ export const ProjectPartnersPanel: React.FC<ProjectPartnersPanelProps> = ({
             </h3>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Cấp quyền xem tiến độ, Daily Report, duyệt mẫu &amp; nghiệm thu Defect. Tuyệt đối cách ly toàn bộ dữ liệu tài chính nội bộ, PO, KT-02 và quỹ thưởng Nikkoh.
+            Cấp quyền xem tiến độ, Báo cáo Ngày, Bảng Vật liệu &amp; cấu hình mở Tab Defect review khi nghiệm thu. Tuyệt đối cách ly dữ liệu tài chính nội bộ, PO, KT-02 và quỹ thưởng Nikkoh.
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="open-create-partner-btn"
-          onClick={openCreateModal}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2C334A] hover:bg-slate-900 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-        >
-          <UserPlus className="w-3.5 h-3.5" />
-          <span>+ Cấp tài khoản Đối tác</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canToggleDefect && onToggleAllowClientDefectTab && (
+            <button
+              type="button"
+              data-testid="toggle-client-defect-tab-btn"
+              onClick={async () => {
+                setActionError(null);
+                const nextAllow = !Boolean(project.allowClientDefectTab);
+                const res = await onToggleAllowClientDefectTab(project.id, nextAllow);
+                if (res && res.ok === false) {
+                  setActionError(res.error ?? 'Không thể thay đổi quyền hiển thị Tab Defect.');
+                } else {
+                  triggerToast(
+                    nextAllow
+                      ? 'Đã mở Tab Defect cho Khách hàng review nghiệm thu.'
+                      : 'Đã ẩn Tab Defect khỏi Cổng Khách hàng.'
+                  );
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                project.allowClientDefectTab
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>
+                {project.allowClientDefectTab
+                  ? 'Tab Defect Khách hàng: Đang mở'
+                  : 'Mở Tab Defect cho Khách hàng review'}
+              </span>
+            </button>
+          )}
+
+          {canManage && (
+            <button
+              type="button"
+              data-testid="open-create-partner-btn"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2C334A] hover:bg-slate-900 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>+ Cấp tài khoản Đối tác</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {toastMsg && (
@@ -296,14 +339,16 @@ export const ProjectPartnersPanel: React.FC<ProjectPartnersPanelProps> = ({
           <p className="text-xs text-slate-600">
             Chưa cấp tài khoản cổng thông tin cho Chủ đầu tư, Đơn vị Thiết kế hoặc Tư vấn Giám sát của dự án này.
           </p>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Tạo tài khoản &amp; lấy link gửi Zalo</span>
-          </button>
+          {canManage && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tạo tài khoản &amp; lấy link gửi Zalo</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3">
@@ -368,99 +413,103 @@ export const ProjectPartnersPanel: React.FC<ProjectPartnersPanelProps> = ({
                       <span>Copy tin nhắn Zalo</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => void handleResetPin(partner)}
-                      title="Cấp lại mật khẩu 6 số mới"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-                    >
-                      <KeyRound className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Đổi PIN</span>
-                    </button>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => void handleResetPin(partner)}
+                        title="Cấp lại mật khẩu 6 số mới"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Đổi PIN</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 {/* 3-Stage Security Lifecycle Controls */}
-                <div className="pt-2.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {stage === 'LOCKED_SETTLED' ? (
-                      <>
-                        <button
-                          type="button"
-                          data-testid={`unlock-warranty-btn-${partner.id}`}
-                          onClick={() => void handleStageChange(partner, 'WARRANTY_ONLY')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Mở khóa chế độ Bảo hành</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleStageChange(partner, 'ACTIVE_CONSTRUCTION')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-                        >
-                          <Unlock className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Mở lại Thi công</span>
-                        </button>
-                      </>
-                    ) : stage === 'WARRANTY_ONLY' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleStageChange(partner, 'LOCKED_SETTLED')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Khóa tài khoản</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleStageChange(partner, 'ACTIVE_CONSTRUCTION')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-                        >
-                          <Unlock className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Chuyển về Thi công</span>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleStageChange(partner, 'WARRANTY_ONLY')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Chỉ xem Bảo hành</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleStageChange(partner, 'LOCKED_SETTLED')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Khóa tài khoản</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
+                {canManage && (
+                  <div className="pt-2.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {stage === 'LOCKED_SETTLED' ? (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`unlock-warranty-btn-${partner.id}`}
+                            onClick={() => void handleStageChange(partner, 'WARRANTY_ONLY')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Mở khóa chế độ Bảo hành</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleStageChange(partner, 'ACTIVE_CONSTRUCTION')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                          >
+                            <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Mở lại Thi công</span>
+                          </button>
+                        </>
+                      ) : stage === 'WARRANTY_ONLY' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleStageChange(partner, 'LOCKED_SETTLED')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Khóa tài khoản</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleStageChange(partner, 'ACTIVE_CONSTRUCTION')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                          >
+                            <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Chuyển về Thi công</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleStageChange(partner, 'WARRANTY_ONLY')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Chỉ xem Bảo hành</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleStageChange(partner, 'LOCKED_SETTLED')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Khóa tài khoản</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
 
-                  {/* Permanent Delete after Warranty Expiry / Recovery */}
-                  <button
-                    type="button"
-                    data-testid={`delete-partner-btn-${partner.id}`}
-                    disabled={!deleteGate.allowed}
-                    title={deleteGate.reason}
-                    onClick={() => setConfirmDeletePartner(partner)}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
-                      deleteGate.allowed
-                        ? 'border-rose-300 bg-white hover:bg-rose-50 text-rose-700 cursor-pointer'
-                        : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Xóa vĩnh viễn tài khoản khách</span>
-                  </button>
-                </div>
+                    {/* Permanent Delete after Warranty Expiry / Recovery */}
+                    <button
+                      type="button"
+                      data-testid={`delete-partner-btn-${partner.id}`}
+                      disabled={!deleteGate.allowed}
+                      title={deleteGate.reason}
+                      onClick={() => setConfirmDeletePartner(partner)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                        deleteGate.allowed
+                          ? 'border-rose-300 bg-white hover:bg-rose-50 text-rose-700 cursor-pointer'
+                          : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa vĩnh viễn tài khoản khách</span>
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

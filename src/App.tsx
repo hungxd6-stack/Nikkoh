@@ -148,7 +148,9 @@ import {
 import {
   CreatePartnerAccountPayload,
   NIKKOH_HOTLINE_DISPLAY,
+  canToggleClientDefectTab,
   createPartnerAccountForProject,
+  getProjectPartners,
   lockPartnersForSettledProject,
   parsePortalQueryFromUrl,
   permanentlyDeletePartnerAccount,
@@ -300,6 +302,15 @@ export default function App() {
   const lastProjectsRefreshMsRef = useRef(0);
   const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
   const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
+  const latestProjectsByIdRef = useRef<Record<string, Project>>({});
+
+  useEffect(() => {
+    const nextMap: Record<string, Project> = {};
+    for (const p of state.projects) {
+      nextMap[p.id] = p;
+    }
+    latestProjectsByIdRef.current = nextMap;
+  }, [state.projects]);
 
   const refreshLatestProjectsFromSupabase = async (force = false) => {
     const now = Date.now();
@@ -1741,6 +1752,16 @@ export default function App() {
 
   const handleCompleteProjectHandover = (projectId: string) => {
     const todayStr = new Date().toISOString().slice(0, 10);
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (existing) {
+      const updatedProject: Project = {
+        ...existing,
+        stage: 'COMPLETED',
+        handoverAccepted: true,
+        completedDate: todayStr,
+      };
+      void updateDuAnDirect(updatedProject);
+    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -2579,6 +2600,7 @@ export default function App() {
     const finalSavedPo =
       syncedDntt.purchaseOrders.find((po) => po.id === syncedPo.id) ?? syncedPo;
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -2629,7 +2651,9 @@ export default function App() {
     poId: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     if (!canManagePurchaseOrders(currentUser, project)) {
       return { ok: false, error: 'Bạn không có quyền xác nhận Hoàn thành PO.' };
@@ -2657,6 +2681,7 @@ export default function App() {
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -5241,6 +5266,39 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleToggleAllowClientDefectTab = async (
+    projectId: string,
+    allow: boolean
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (!targetProject) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const partners = getProjectPartners(state.users, projectId);
+    if (!canToggleClientDefectTab(currentUser, targetProject, partners)) {
+      return {
+        ok: false,
+        error: 'Chỉ Giám đốc hoặc người tạo tài khoản Khách hàng mới có quyền mở Tab Defect.',
+      };
+    }
+
+    const updatedProj: Project = {
+      ...targetProject,
+      allowClientDefectTab: allow,
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình Tab Defect lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
   // Handover Defect List (Snagging List) Handlers
   const handleCreateDefect = async (
     projectId: string,
@@ -6436,6 +6494,7 @@ export default function App() {
               onUpdatePartnerAccessStage={handleUpdatePartnerAccessStage}
               onResetPartnerPin={handleResetPartnerPin}
               onDeletePartnerAccount={handleDeletePartnerAccount}
+              onToggleAllowClientDefectTab={handleToggleAllowClientDefectTab}
               onCreateDefect={handleCreateDefect}
               onMarkDefectFixed={handleMarkDefectFixed}
               onReviewDefect={handleReviewDefect}

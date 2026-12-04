@@ -248,15 +248,67 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setSuccessMsg('Đã trả lại phiếu ĐNTT cho Purchasing chỉnh sửa.');
   };
 
+  const linkedPo = useMemo(
+    () => (project.purchaseOrders ?? []).find((p) => p.id === paymentRequest.poId),
+    [project.purchaseOrders, paymentRequest.poId]
+  );
+  const isLaborContract = Boolean(
+    paymentRequest.isLaborTncnContract || linkedPo?.partnerType === 'LABOR'
+  );
+
   const displayedActualAmount = isPaid
     ? paymentRequest.actualPaymentAmount
     : editMode
     ? actualPaymentAmount
     : paymentRequest.actualPaymentAmount;
 
+  const displayedLaborGross = useMemo(() => {
+    if (!isLaborContract) return contractTotalAmount;
+    if (
+      typeof paymentRequest.laborGrossAmount === 'number' &&
+      paymentRequest.laborGrossAmount > 0 &&
+      !editMode
+    ) {
+      return paymentRequest.laborGrossAmount;
+    }
+    if (editMode) {
+      return Math.round(Math.max(0, actualPaymentAmount) / 0.9);
+    }
+    return contractTotalAmount;
+  }, [
+    isLaborContract,
+    paymentRequest.laborGrossAmount,
+    contractTotalAmount,
+    editMode,
+    actualPaymentAmount,
+  ]);
+
+  const displayedLaborTncn = useMemo(() => {
+    if (!isLaborContract) return 0;
+    if (
+      typeof paymentRequest.laborTncnTaxAmount === 'number' &&
+      paymentRequest.laborTncnTaxAmount >= 0 &&
+      !editMode &&
+      !isPaid
+    ) {
+      return paymentRequest.laborTncnTaxAmount;
+    }
+    return Math.max(0, displayedLaborGross - displayedActualAmount);
+  }, [
+    isLaborContract,
+    paymentRequest.laborTncnTaxAmount,
+    editMode,
+    isPaid,
+    displayedLaborGross,
+    displayedActualAmount,
+  ]);
+
   const amountInWords = useMemo(
-    () => `${numberToVietnameseWords(displayedActualAmount)}.`,
-    [displayedActualAmount]
+    () =>
+      `${numberToVietnameseWords(displayedActualAmount)}${
+        isLaborContract ? './.' : '.'
+      }`,
+    [displayedActualAmount, isLaborContract]
   );
 
   const acctRemainderPreview = useMemo(() => {
@@ -923,30 +975,33 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf — Times New Roman 12pt / 1.45, xóa sạch nền vàng khi in) */}
-          <div
-            data-testid="dntt-pdf-sheet"
-            className="nikkoh-contract-doc bg-white border border-slate-300 shadow-sm p-8 sm:p-10 text-slate-950 print:border-none print:shadow-none print:p-0"
-          >
-            {/* Optional subtle company logo header matching Nikkoh */}
-            <div className="flex items-center justify-between border-b border-slate-300 pb-2.5 mb-5">
-              <div className="flex items-center gap-2.5">
-                <NikkohLogo variant="dark" size="xs" customLogoUrl={companyLogoUrl} />
-                <div className="text-[11px] leading-tight">
-                  <p className="font-extrabold text-slate-900 uppercase">
-                    CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
+          <div className="overflow-x-auto print:overflow-visible">
+            <div
+              data-testid="dntt-pdf-sheet"
+              className="nikkoh-contract-doc min-w-[660px] print:min-w-0 bg-white border border-slate-300 shadow-sm p-6 sm:p-10 text-slate-950 print:border-none print:shadow-none print:p-0"
+            >
+              {/* Optional subtle company logo header matching Nikkoh */}
+              <div className="flex items-center justify-between gap-4 border-b border-slate-300 pb-2.5 mb-5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <NikkohLogo variant="dark" size="xs" customLogoUrl={companyLogoUrl} />
+                  <div className="text-[11px] leading-tight min-w-0">
+                    <p className="font-extrabold text-slate-900 uppercase">
+                      CÔNG TY CỔ PHẦN XÂY DỰNG &amp; THƯƠNG MẠI NIKKOH
+                    </p>
+                    <p className="text-slate-600">
+                      1st Floor, 125 Hoang Van Thai Street, Phuong Liet Ward, Ha noi
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right text-[11px] text-slate-600 shrink-0">
+                  <p className="font-mono-tabular font-semibold text-slate-800 whitespace-nowrap">
+                    Mã phiếu: {paymentRequest.requestNumber}
                   </p>
-                  <p className="text-slate-600">
-                    1st Floor, 125 Hoang Van Thai Street, Phuong Liet Ward, Ha noi
+                  <p className="font-mono-tabular whitespace-nowrap">
+                    PO: {paymentRequest.poNumberDisplay}
                   </p>
                 </div>
               </div>
-              <div className="text-right text-[11px] text-slate-600">
-                <p className="font-mono-tabular font-semibold text-slate-800">
-                  Mã phiếu: {paymentRequest.requestNumber}
-                </p>
-                <p className="font-mono-tabular">PO: {paymentRequest.poNumberDisplay}</p>
-              </div>
-            </div>
 
             {/* Title */}
             <div className="text-center mb-5">
@@ -974,7 +1029,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             <div className="space-y-1.5 mb-5">
               <p>
                 <span className={fieldHighlight('contractNumber', true)}>
-                  {basisType === 'CONTRACT'
+                  {isLaborContract
+                    ? 'Căn cứ vào Hợp đồng giao khoán số:'
+                    : basisType === 'CONTRACT'
                     ? 'Căn cứ vào Hợp đồng:'
                     : 'Căn cứ vào Đơn đặt hàng (PO):'}{' '}
                   <strong>{contractNumber}</strong> — Ký ngày:{' '}
@@ -984,7 +1041,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               <p>
                 <span className={fieldHighlight('partnerName', true)}>
                   Đề nghị công ty thanh toán cho:{' '}
-                  <strong className="uppercase">{partnerName}</strong>
+                  <strong className="uppercase">
+                    {isLaborContract ? `Ông/Bà ${partnerName}` : partnerName}
+                  </strong>
                 </span>
               </p>
               <p className="text-slate-700">
@@ -993,101 +1052,226 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
 
             {/* Payment Value Table */}
-            <table className="w-full border-collapse border border-slate-800 text-[12.5px] mb-3">
-              <thead>
-                <tr className="bg-slate-100 font-bold text-center">
-                  <th className="border border-slate-800 px-2.5 py-2 text-left w-[34%]">
-                    Nội dung thanh toán
-                  </th>
-                  <th className="border border-slate-800 px-2 py-2 w-[10%]">Tỷ lệ</th>
-                  <th className="border border-slate-800 px-2.5 py-2 text-right w-[24%]">
-                    <div>Amount (included VAT)</div>
-                    <div className="font-normal text-[11px]">Giá trị (bao gồm VAT)</div>
-                  </th>
-                  <th className="border border-slate-800 px-2 py-2 w-[9%]">Đơn vị</th>
-                  <th className="border border-slate-800 px-2.5 py-2 text-left w-[23%]">
-                    Ghi chú
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className="border border-slate-800 px-2.5 py-2">
-                    {basisType === 'CONTRACT'
-                      ? 'Giá trị Hợp đồng'
-                      : 'Giá trị Đơn đặt hàng (PO)'}
-                  </td>
-                  <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
-                    100%
-                  </td>
-                  <td
-                    className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
-                      postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
-                    }`}
-                  >
-                    {formatNumberPlain(contractTotalAmount)}
-                  </td>
-                  <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
-                  <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
-                    Bao gồm VAT
-                  </td>
-                </tr>
+            {isLaborContract ? (
+              <table
+                data-testid="dntt-labor-breakdown-table"
+                className="w-full border-collapse border border-slate-800 text-[12.5px] mb-3"
+              >
+                <thead>
+                  <tr className="bg-slate-100 font-bold text-center">
+                    <th className="border border-slate-800 px-2.5 py-2 text-left w-[38%]">
+                      <div>Nội dung thanh toán</div>
+                      <div className="font-normal text-[11px]">Payment Description</div>
+                    </th>
+                    <th className="border border-slate-800 px-2 py-2 w-[10%]">Tỷ lệ</th>
+                    <th className="border border-slate-800 px-2.5 py-2 text-right w-[23%]">
+                      <div>Amount</div>
+                      <div className="font-normal text-[11px]">Giá trị (VNĐ)</div>
+                    </th>
+                    <th className="border border-slate-800 px-2 py-2 w-[9%]">Đơn vị</th>
+                    <th className="border border-slate-800 px-2.5 py-2 text-left w-[20%]">
+                      Ghi chú
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <span>Giá trị Báo giá</span>
+                      <span className="block text-[11px] text-slate-600 italic">
+                        (Giá trị Hợp đồng giao khoán Gross)
+                      </span>
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
+                      100%
+                    </td>
+                    <td
+                      data-testid="dntt-labor-gross-cell"
+                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                        postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {formatNumberPlain(displayedLaborGross)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      Giá trị Gross
+                    </td>
+                  </tr>
 
-                <tr>
-                  <td className="border border-slate-800 px-2.5 py-2">
-                    <span>
-                      Giá trị thanh toán lần {paymentRequest.installmentOrder}
-                    </span>
-                    <span className="block text-[11px] text-slate-600 italic">
-                      ({paymentRequest.installmentLabel})
-                    </span>
-                  </td>
-                  <td
-                    className={`border border-slate-800 px-2 py-2 text-center font-mono-tabular ${
-                      postEditedSet.has('installmentPercent') ? 'bg-amber-200' : ''
-                    }`}
-                  >
-                    {installmentPercent}%
-                  </td>
-                  <td
-                    className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
-                      postEditedSet.has('requestedAmount') ? 'bg-amber-200' : ''
-                    }`}
-                  >
-                    {formatNumberPlain(requestedAmount)}
-                  </td>
-                  <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
-                  <td
-                    className={`border border-slate-800 px-2.5 py-2 text-[11.5px] ${
-                      postEditedSet.has('note') ? 'bg-amber-200' : ''
-                    }`}
-                  >
-                    {note}
-                  </td>
-                </tr>
+                  <tr>
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <span>Thuế TNCN 10%</span>
+                      <span className="block text-[11px] text-slate-600 italic">
+                        (Personal Income Tax 10% withheld)
+                      </span>
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
+                      10%
+                    </td>
+                    <td
+                      data-testid="dntt-labor-tncn-cell"
+                      className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold"
+                    >
+                      {formatNumberPlain(displayedLaborTncn)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      Khấu trừ tại nguồn
+                    </td>
+                  </tr>
 
-                {/* Highlighted Gray Summary Row */}
-                <tr className="bg-slate-200 font-bold">
-                  <td className="border border-slate-800 px-2.5 py-2.5" colSpan={2}>
-                    <div>This time payment</div>
-                    <div className="text-[12px]">Giá trị thanh toán lần này</div>
-                  </td>
-                  <td
-                    data-testid="dntt-actual-payment-cell"
-                    className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular ${fieldHighlight(
-                      'actualPaymentAmount',
-                      true
-                    )}`}
-                  >
-                    {formatNumberPlain(displayedActualAmount)}
-                  </td>
-                  <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
-                  <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
-                    {paymentRequest.accountantAdjustmentNote || ''}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+                  <tr>
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <span>Giá trị thanh toán lần này</span>
+                      <span className="block text-[11px] text-slate-600 italic">
+                        ({paymentRequest.installmentLabel})
+                      </span>
+                    </td>
+                    <td
+                      className={`border border-slate-800 px-2 py-2 text-center font-mono-tabular ${
+                        postEditedSet.has('installmentPercent') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {installmentPercent}%
+                    </td>
+                    <td
+                      data-testid="dntt-labor-net-cell"
+                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                        postEditedSet.has('requestedAmount') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {formatNumberPlain(displayedActualAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td
+                      className={`border border-slate-800 px-2.5 py-2 text-[11.5px] ${
+                        postEditedSet.has('note') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {note || 'Thực trả cho thợ (Net)'}
+                    </td>
+                  </tr>
+
+                  {/* Highlighted Gray Summary Row */}
+                  <tr className="bg-slate-200 font-bold">
+                    <td className="border border-slate-800 px-2.5 py-2.5" colSpan={2}>
+                      <div>This time payment</div>
+                      <div className="text-[12px]">Giá trị thanh toán lần này</div>
+                    </td>
+                    <td
+                      data-testid="dntt-actual-payment-cell"
+                      className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular ${fieldHighlight(
+                        'actualPaymentAmount',
+                        true
+                      )}`}
+                    >
+                      {formatNumberPlain(displayedActualAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
+                      {paymentRequest.accountantAdjustmentNote || ''}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full border-collapse border border-slate-800 text-[12.5px] mb-3">
+                <thead>
+                  <tr className="bg-slate-100 font-bold text-center">
+                    <th className="border border-slate-800 px-2.5 py-2 text-left w-[34%]">
+                      Nội dung thanh toán
+                    </th>
+                    <th className="border border-slate-800 px-2 py-2 w-[10%]">Tỷ lệ</th>
+                    <th className="border border-slate-800 px-2.5 py-2 text-right w-[24%]">
+                      <div>Amount (included VAT)</div>
+                      <div className="font-normal text-[11px]">Giá trị (bao gồm VAT)</div>
+                    </th>
+                    <th className="border border-slate-800 px-2 py-2 w-[9%]">Đơn vị</th>
+                    <th className="border border-slate-800 px-2.5 py-2 text-left w-[23%]">
+                      Ghi chú
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      {basisType === 'CONTRACT'
+                        ? 'Giá trị Hợp đồng'
+                        : 'Giá trị Đơn đặt hàng (PO)'}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
+                      100%
+                    </td>
+                    <td
+                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                        postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {formatNumberPlain(contractTotalAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      Bao gồm VAT
+                    </td>
+                  </tr>
+
+                  <tr>
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <span>
+                        Giá trị thanh toán lần {paymentRequest.installmentOrder}
+                      </span>
+                      <span className="block text-[11px] text-slate-600 italic">
+                        ({paymentRequest.installmentLabel})
+                      </span>
+                    </td>
+                    <td
+                      className={`border border-slate-800 px-2 py-2 text-center font-mono-tabular ${
+                        postEditedSet.has('installmentPercent') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {installmentPercent}%
+                    </td>
+                    <td
+                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                        postEditedSet.has('requestedAmount') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {formatNumberPlain(requestedAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td
+                      className={`border border-slate-800 px-2.5 py-2 text-[11.5px] ${
+                        postEditedSet.has('note') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {note}
+                    </td>
+                  </tr>
+
+                  {/* Highlighted Gray Summary Row */}
+                  <tr className="bg-slate-200 font-bold">
+                    <td className="border border-slate-800 px-2.5 py-2.5" colSpan={2}>
+                      <div>This time payment</div>
+                      <div className="text-[12px]">Giá trị thanh toán lần này</div>
+                    </td>
+                    <td
+                      data-testid="dntt-actual-payment-cell"
+                      className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular ${fieldHighlight(
+                        'actualPaymentAmount',
+                        true
+                      )}`}
+                    >
+                      {formatNumberPlain(displayedActualAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
+                      {paymentRequest.accountantAdjustmentNote || ''}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
 
             {/* Amount in Vietnamese Words */}
             <p className="mb-5 text-[13px]">
@@ -1178,6 +1362,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 <p className="font-semibold text-[12px]" />
               </div>
             </div>
+          </div>
           </div>
         </div>
       </div>

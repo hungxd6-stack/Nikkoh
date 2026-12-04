@@ -41,6 +41,7 @@ export interface UserAccount {
   archivedAt?: string;
   archivedReason?: string;
   createdBy: string;
+  createdById?: string;
   createdAt: string;
   phone: string;
   salary: number;
@@ -785,6 +786,12 @@ export interface ClientPaymentTerms {
   warrantyGuaranteeStartDate?: string;
   /** Ngày kết thúc hiệu lực Bảo lãnh bảo hành (YYYY-MM-DD) — dùng khi warrantyMode === 'BANK_GUARANTEE' */
   warrantyGuaranteeEndDate?: string;
+  /** Ngày dự kiến thanh toán Tạm ứng lần 1 (YYYY-MM-DD) */
+  expectedAdvance1Date?: string;
+  /** Ngày dự kiến thanh toán Thanh toán lần 2 (YYYY-MM-DD) */
+  expectedPayment2Date?: string;
+  /** Ngày dự kiến thanh toán Quyết toán (YYYY-MM-DD) */
+  expectedSettlementDate?: string;
 }
 
 export interface ClientPaymentStageRecord {
@@ -915,6 +922,8 @@ export interface Project {
   otherExpenseDntts?: Record<string, OtherExpenseDnttData>;
   /** Danh sách Defect Nghiệm thu Bàn giao (Snagging List) lưu trong du_an */
   defectItems?: ProjectDefectItem[];
+  /** Cho phép Khách hàng / Đối tác xem Tab Defect (Nghiệm thu lỗi) — mặc định false */
+  allowClientDefectTab?: boolean;
 }
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';
@@ -924,19 +933,42 @@ export type FieldPoProposalStatus =
   | 'PO_CREATED'
   | 'REJECTED';
 
+export interface LaborWorkItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  acceptanceCriteria: string;
+  netAmount: number;
+  grossAmount: number;
+  unitPriceGross: number;
+  deadline?: string;
+}
+
 export interface FieldPoProposal {
   id: string;
   projectId: string;
   targetType: FieldPoProposalTargetType;
   partnerName: string;
+  partnerDob?: string;
+  partnerAddress?: string;
   workScope: string;
   amount: number;
   phone: string;
   idCardNumber: string;
+  idCardDate?: string;
+  idCardPlace?: string;
   idCardFrontUrl: string;
   idCardFrontName?: string;
   idCardBackUrl: string;
   idCardBackName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
+  bankName?: string;
+  laborWorkItems?: LaborWorkItem[];
+  laborTotalNet?: number;
+  laborTncnTax?: number;
+  laborTotalGross?: number;
   hasInvoice: boolean;
   /** true = Chi từ khoản Tạm ứng công trường (chờ PM duyệt trừ tạm ứng -> Purchasing lập PO lưu hồ sơ, KHÔNG lập ĐNTT); false = Nguồn tiền mới (đẩy thẳng Purchasing làm PO & ĐNTT) */
   isPaidFromAdvance: boolean;
@@ -1106,6 +1138,12 @@ export interface PaymentRequest {
   requestedAmount: number;
   /** Số tiền thanh toán lần này / thực chi Kế toán xác nhận (VNĐ) */
   actualPaymentAmount: number;
+  /** Đánh dấu phiếu ĐNTT dành cho Nhân công / Tổ thợ (HĐGKTG - khấu trừ 10% TNCN) */
+  isLaborTncnContract?: boolean;
+  laborGrossAmount?: number;
+  laborTncnTaxAmount?: number;
+  laborNetAmount?: number;
+  laborWorkItems?: LaborWorkItem[];
   note: string;
   bankAccountNumber: string;
   beneficiaryName: string;
@@ -1247,6 +1285,7 @@ export interface PurchaseOrder {
   partnerTaxCode: string;
   partnerRepName?: string;
   partnerRepTitle?: string;
+  partnerDob?: string;
   partnerIdCard?: string;
   partnerIdCardDate?: string;
   partnerIdCardPlace?: string;
@@ -1256,6 +1295,10 @@ export interface PurchaseOrder {
   refAttachmentUrl?: string;
   refAttachmentName?: string;
   workScope: string;
+  laborWorkItems?: LaborWorkItem[];
+  laborTotalNet?: number;
+  laborTncnTax?: number;
+  laborTotalGross?: number;
   preTaxAmount: number;
   vatPercent: number;
   /** Giá chào cho Chủ đầu tư (tùy chọn do PM nhập để đối chiếu chênh lệch lãi/lỗ) */

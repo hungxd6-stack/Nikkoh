@@ -126,93 +126,162 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
         </div>
       </div>
 
-      {/* Row 1: 3 payment stage inputs / preview */}
+      {/* Row 1: 3 payment stage inputs / preview + expected payment dates */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-        <div>
-          <label
-            htmlFor={`${idPrefix}-advance1-pct`}
-            className="block text-xs font-semibold text-slate-700 mb-1"
-          >
-            Tạm ứng lần 1 (%)
-          </label>
-          <input
-            id={`${idPrefix}-advance1-pct`}
-            type="number"
-            min={0}
-            max={100}
-            step={0.1}
-            value={terms.advance1Percent}
-            onChange={(e) =>
-              onChangeTerms({
-                ...terms,
-                advance1Percent: roundPaymentPercent(Number(e.target.value) || 0),
-              })
-            }
-            className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
-          />
-          <p
-            data-testid={`${idPrefix}-advance1-amount`}
-            className="text-[11px] font-mono-tabular text-slate-600 mt-1"
-          >
-            Dự kiến nhận: <strong className="text-slate-900">{formatVND(advance1Amount)}</strong>
-          </p>
-        </div>
-
-        <div>
-          <label
-            htmlFor={`${idPrefix}-payment2-pct`}
-            className="block text-xs font-semibold text-slate-700 mb-1"
-          >
-            Thanh toán lần 2 (%)
-          </label>
-          <input
-            id={`${idPrefix}-payment2-pct`}
-            type="number"
-            min={0}
-            max={100}
-            step={0.1}
-            value={terms.payment2Percent}
-            onChange={(e) =>
-              onChangeTerms({
-                ...terms,
-                payment2Percent: roundPaymentPercent(Number(e.target.value) || 0),
-              })
-            }
-            className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
-          />
-          <p
-            data-testid={`${idPrefix}-payment2-amount`}
-            className="text-[11px] font-mono-tabular text-slate-600 mt-1"
-          >
-            Dự kiến nhận: <strong className="text-slate-900">{formatVND(payment2Amount)}</strong>
-          </p>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 flex flex-col justify-center">
-          <span className="text-[11px] font-semibold text-slate-600">
-            Thanh toán Quyết toán (Tự động tính)
-          </span>
-          <div className="flex items-baseline justify-between gap-2 mt-1">
-            <span
-              data-testid={`${idPrefix}-settlement-pct`}
-              className={`text-sm font-bold font-mono-tabular ${
-                validation.settlementPercent < 0 ? 'text-rose-700' : 'text-slate-900'
-              }`}
+        <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-advance1-pct`}
+              className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              {validation.settlementPercent}%
-            </span>
-            <span
-              data-testid={`${idPrefix}-settlement-amount`}
-              className="text-sm font-bold font-mono-tabular text-slate-900 whitespace-nowrap"
+              Tạm ứng lần 1 (%)
+            </label>
+            <input
+              id={`${idPrefix}-advance1-pct`}
+              type="number"
+              min={0}
+              max={100}
+              step={0.1}
+              value={terms.advance1Percent}
+              onChange={(e) =>
+                onChangeTerms({
+                  ...terms,
+                  advance1Percent: roundPaymentPercent(Number(e.target.value) || 0),
+                })
+              }
+              className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+            <p
+              data-testid={`${idPrefix}-advance1-amount`}
+              className="text-[11px] font-mono-tabular text-slate-600 mt-1"
             >
-              {formatVND(Math.max(0, settlementAmount))}
-            </span>
+              Dự kiến nhận: <strong className="text-slate-900">{formatVND(advance1Amount)}</strong>
+            </p>
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {isBankGuarantee
-              ? `Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành (thu đủ 100%)`
-              : `= 100% − ${validation.advance1Percent}% − ${validation.payment2Percent}% − ${validation.warrantyRetentionAppliedPercent}% BH`}
-          </p>
+          <div className="pt-1.5 border-t border-slate-100">
+            <label
+              htmlFor={`${idPrefix}-advance1-expected-date`}
+              className="block text-[11px] font-semibold text-slate-600 mb-1"
+            >
+              Ngày dự kiến thanh toán Lần 1
+            </label>
+            <input
+              id={`${idPrefix}-advance1-expected-date`}
+              data-testid={`${idPrefix}-advance1-expected-date`}
+              type="date"
+              value={terms.expectedAdvance1Date ?? ''}
+              onChange={(e) =>
+                onChangeTerms({
+                  ...terms,
+                  expectedAdvance1Date: e.target.value || undefined,
+                })
+              }
+              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-payment2-pct`}
+              className="block text-xs font-semibold text-slate-700 mb-1"
+            >
+              Thanh toán lần 2 (%)
+            </label>
+            <input
+              id={`${idPrefix}-payment2-pct`}
+              type="number"
+              min={0}
+              max={100}
+              step={0.1}
+              value={terms.payment2Percent}
+              onChange={(e) =>
+                onChangeTerms({
+                  ...terms,
+                  payment2Percent: roundPaymentPercent(Number(e.target.value) || 0),
+                })
+              }
+              className="w-full px-3 py-2 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+            <p
+              data-testid={`${idPrefix}-payment2-amount`}
+              className="text-[11px] font-mono-tabular text-slate-600 mt-1"
+            >
+              Dự kiến nhận: <strong className="text-slate-900">{formatVND(payment2Amount)}</strong>
+            </p>
+          </div>
+          <div className="pt-1.5 border-t border-slate-100">
+            <label
+              htmlFor={`${idPrefix}-payment2-expected-date`}
+              className="block text-[11px] font-semibold text-slate-600 mb-1"
+            >
+              Ngày dự kiến thanh toán Lần 2
+            </label>
+            <input
+              id={`${idPrefix}-payment2-expected-date`}
+              data-testid={`${idPrefix}-payment2-expected-date`}
+              type="date"
+              value={terms.expectedPayment2Date ?? ''}
+              onChange={(e) =>
+                onChangeTerms({
+                  ...terms,
+                  expectedPayment2Date: e.target.value || undefined,
+                })
+              }
+              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-between space-y-2">
+          <div>
+            <span className="text-[11px] font-semibold text-slate-600">
+              Thanh toán Quyết toán (Tự động tính)
+            </span>
+            <div className="flex items-baseline justify-between gap-2 mt-1">
+              <span
+                data-testid={`${idPrefix}-settlement-pct`}
+                className={`text-sm font-bold font-mono-tabular ${
+                  validation.settlementPercent < 0 ? 'text-rose-700' : 'text-slate-900'
+                }`}
+              >
+                {validation.settlementPercent}%
+              </span>
+              <span
+                data-testid={`${idPrefix}-settlement-amount`}
+                className="text-sm font-bold font-mono-tabular text-slate-900 whitespace-nowrap"
+              >
+                {formatVND(Math.max(0, settlementAmount))}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {isBankGuarantee
+                ? `Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành (thu đủ 100%)`
+                : `= 100% − ${validation.advance1Percent}% − ${validation.payment2Percent}% − ${validation.warrantyRetentionAppliedPercent}% BH`}
+            </p>
+          </div>
+          <div className="pt-1.5 border-t border-slate-100">
+            <label
+              htmlFor={`${idPrefix}-settlement-expected-date`}
+              className="block text-[11px] font-semibold text-slate-600 mb-1"
+            >
+              Ngày dự kiến Quyết toán
+            </label>
+            <input
+              id={`${idPrefix}-settlement-expected-date`}
+              data-testid={`${idPrefix}-settlement-expected-date`}
+              type="date"
+              value={terms.expectedSettlementDate ?? ''}
+              onChange={(e) =>
+                onChangeTerms({
+                  ...terms,
+                  expectedSettlementDate: e.target.value || undefined,
+                })
+              }
+              className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </div>
         </div>
       </div>
 

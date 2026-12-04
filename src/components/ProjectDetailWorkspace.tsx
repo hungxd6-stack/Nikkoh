@@ -127,10 +127,15 @@ import {
 } from '../utils/clientPayments';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
+import { ClientPaymentTimelineBar } from './ClientPaymentTimelineBar';
 import { ClientPaymentTrackingPanel } from './ClientPaymentTrackingPanel';
+import { DefectListSection } from './DefectListSection';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
+import { ClientDailyReportA4View } from './client/ClientDailyReportA4View';
+import { ClientMaterialsA3View } from './client/ClientMaterialsA3View';
+import { ClientScheduleA3View } from './client/ClientScheduleA3View';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectPurchaseOrdersTab } from './tabs/ProjectPurchaseOrdersTab';
@@ -570,6 +575,10 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     targetUserId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onToggleAllowClientDefectTab?: (
+    projectId: string,
+    allow: boolean
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onCreateDefect?: (
     projectId: string,
     payload: CreateDefectPayload
@@ -598,6 +607,7 @@ export type DetailTab =
   | 'expenses'
   | 'materials'
   | 'schedule'
+  | 'dailyReports'
   | 'handover'
   | 'warranty';
 
@@ -709,6 +719,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdatePartnerAccessStage,
   onResetPartnerPin,
   onDeletePartnerAccount,
+  onToggleAllowClientDefectTab,
   onCreateDefect,
   onMarkDefectFixed,
   onReviewDefect,
@@ -720,17 +731,34 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     () => normalizeProjectPOAndContracts(rawProject),
     [rawProject]
   );
-  const isPartner = isExternalClientRole(currentUser?.role);
+  const isExternalClient = isExternalClientRole(currentUser?.role);
+  const isPartner = isExternalClient;
   const visibleWorkspaceTabs = useMemo(
-    () => getVisibleWorkspaceTabsForUser(currentUser),
-    [currentUser?.role, currentUser?.partnerAccessStage]
+    () => getVisibleWorkspaceTabsForUser(currentUser, project),
+    [
+      currentUser?.role,
+      currentUser?.partnerAccessStage,
+      project.allowClientDefectTab,
+      project.handoverAccepted,
+      project.stage,
+      project.completedDate,
+    ]
   );
   const partnerVisibleTabs = useMemo(
-    () => (isPartner ? getPartnerVisibleTabs(currentUser) : null),
-    [isPartner, currentUser?.role, currentUser?.partnerAccessStage]
+    () => (isExternalClient ? getPartnerVisibleTabs(currentUser, project) : null),
+    [
+      isExternalClient,
+      currentUser?.role,
+      currentUser?.partnerAccessStage,
+      project.allowClientDefectTab,
+      project.handoverAccepted,
+      project.stage,
+      project.completedDate,
+    ]
   );
-  const partnerCanSeeClientMoney = isPartner && canPartnerViewClientContractMoney(currentUser);
-  const defaultTabForUser: DetailTab = isPartner
+  const partnerCanSeeClientMoney =
+    isExternalClient && canPartnerViewClientContractMoney(currentUser);
+  const defaultTabForUser: DetailTab = isExternalClient
     ? (partnerVisibleTabs?.[0] as DetailTab) ?? 'warranty'
     : initialTab ?? 'overview';
 
@@ -770,8 +798,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   // Sync activeTab ONLY when switching project, changing user/role, or explicit deep-link initialTab changes
   // (NEVER include activeTab here — otherwise clicking any tab would snap back to initialTab!)
   useEffect(() => {
-    if (isPartner) {
-      const allowed = getPartnerVisibleTabs(currentUser);
+    if (isExternalClient) {
+      const allowed = getPartnerVisibleTabs(currentUser, project);
       if (initialTab && (allowed as readonly string[]).includes(initialTab)) {
         setActiveTab(initialTab);
       } else {
@@ -780,15 +808,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       return;
     }
     setActiveTab(initialTab ?? 'overview');
-  }, [project.id, initialTab, isPartner, currentUser.id, currentUser.partnerAccessStage]);
+  }, [
+    project.id,
+    initialTab,
+    isExternalClient,
+    currentUser.id,
+    currentUser.partnerAccessStage,
+  ]);
 
-  // External partner tab-isolation guard ONLY (never affects internal Nikkoh staff)
+  // External client tab-isolation guard ONLY (never affects internal Nikkoh staff)
   useEffect(() => {
-    if (!isPartner || !partnerVisibleTabs) return;
+    if (!isExternalClient || !partnerVisibleTabs) return;
     if (!(partnerVisibleTabs as readonly string[]).includes(activeTab)) {
       setActiveTab((partnerVisibleTabs[0] as DetailTab) ?? 'warranty');
     }
-  }, [isPartner, partnerVisibleTabs, activeTab]);
+  }, [isExternalClient, partnerVisibleTabs, activeTab]);
 
   useEffect(() => {
     if (!isPartner && activeTab === 'expenses') {
@@ -819,18 +853,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
   const tabPendingCounts = useMemo(
     () =>
-      isPartner
+      isExternalClient
         ? {
             overview: 0,
             purchaseOrders: 0,
             expenses: 0,
             materials: 0,
             schedule: 0,
+            dailyReports: 0,
             handover: defectStats.pendingReview,
             warranty: 0,
           }
         : evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords),
-    [project, currentUser, acceptanceRecords, isPartner, defectStats.pendingReview]
+    [project, currentUser, acceptanceRecords, isExternalClient, defectStats.pendingReview]
   );
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
@@ -1077,92 +1112,113 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Workspace Sub-Navigation Tabs with Role-Scoped Red Numeric Badges */}
+        {/* Workspace Sub-Navigation Tabs: Strict Separation between External Client vs Internal Nikkoh Staff */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              {
-                id: 'overview' as const,
-                label: isPartner ? 'Tổng quan Dự án' : 'Tổng quan & Đội ngũ',
-              },
-              {
-                id: 'purchaseOrders' as const,
-                label: isSupervisor
-                  ? 'Đặt hàng (PO) & Đề xuất'
-                  : 'Đặt hàng (PO) & Hợp đồng',
-              },
-              {
-                id: 'expenses' as const,
-                label: isRestrictedExpensesTabViewer(currentUser, project)
-                  ? 'Tạm ứng & Hoàn ứng'
-                  : 'Chi phí & Công nợ (KT-02)',
-              },
-              {
-                id: 'materials' as const,
-                label: isPartner ? 'Vật tư & Duyệt Mẫu' : 'Vật tư & Trình duyệt Mẫu',
-              },
-              {
-                id: 'schedule' as const,
-                label: isPartner ? 'Tiến độ & Daily Report' : 'Tiến độ thi công',
-              },
-              {
-                id: 'handover' as const,
-                label: isPartner
-                  ? 'Nghiệm thu & Defect List'
-                  : isSupervisor
-                  ? 'Nghiệm thu & Bàn giao'
-                  : 'Nghiệm thu & Chia thưởng',
-              },
-              {
-                id: 'warranty' as const,
-                label: isPartner ? 'Bảo hành Công trình' : 'Bảo hành',
-              },
-            ] as const
-          )
-            .filter((t) =>
-              !isPartner
-                ? true
-                : (visibleWorkspaceTabs as readonly string[]).includes(t.id)
-            )
-            .map((t) => {
-              const pendingCount = tabPendingCounts[t.id] ?? 0;
-              const isActive = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  data-testid={`workspace-tab-${t.id}`}
-                  onClick={() => setActiveTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  <span>{t.label}</span>
-                  {pendingCount > 0 && (
-                    <span
-                      data-testid={`workspace-tab-badge-${t.id}`}
-                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
+          {isExternalClient
+            ? (
+                [
+                  { id: 'overview' as const, label: 'Tổng quan Dự án' },
+                  { id: 'materials' as const, label: 'Bảng Vật liệu' },
+                  { id: 'schedule' as const, label: 'Tiến độ Thi công' },
+                  { id: 'dailyReports' as const, label: 'Báo cáo Ngày' },
+                  { id: 'handover' as const, label: 'Defect' },
+                  { id: 'warranty' as const, label: 'Bảo hành Công trình' },
+                ] as const
+              )
+                .filter((t) => (visibleWorkspaceTabs as readonly string[]).includes(t.id))
+                .map((t) => {
+                  const pendingCount =
+                    (tabPendingCounts as Record<string, number>)[t.id] ?? 0;
+                  const isActive = activeTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      data-testid={`workspace-tab-${t.id}`}
+                      onClick={() => setActiveTab(t.id)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
-                      {pendingCount > 99 ? '99+' : pendingCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span>{t.label}</span>
+                      {pendingCount > 0 && (
+                        <span
+                          data-testid={`workspace-tab-badge-${t.id}`}
+                          className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
+                        >
+                          {pendingCount > 99 ? '99+' : pendingCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+            : (
+                [
+                  { id: 'overview' as const, label: 'Tổng quan & Đội ngũ' },
+                  {
+                    id: 'purchaseOrders' as const,
+                    label: isSupervisor
+                      ? 'Đặt hàng (PO) & Đề xuất'
+                      : 'Đặt hàng (PO) & Hợp đồng',
+                  },
+                  {
+                    id: 'expenses' as const,
+                    label: isRestrictedExpensesTabViewer(currentUser, project)
+                      ? 'Tạm ứng & Hoàn ứng'
+                      : 'Chi phí & Công nợ (KT-02)',
+                  },
+                  { id: 'materials' as const, label: 'Vật tư & Trình duyệt Mẫu' },
+                  { id: 'schedule' as const, label: 'Tiến độ thi công' },
+                  {
+                    id: 'handover' as const,
+                    label: isSupervisor
+                      ? 'Nghiệm thu & Bàn giao'
+                      : 'Nghiệm thu & Chia thưởng',
+                  },
+                  { id: 'warranty' as const, label: 'Bảo hành' },
+                ] as const
+              ).map((t) => {
+                const pendingCount =
+                  (tabPendingCounts as Record<string, number>)[t.id] ?? 0;
+                const isActive = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    data-testid={`workspace-tab-${t.id}`}
+                    onClick={() => setActiveTab(t.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                    {pendingCount > 0 && (
+                      <span
+                        data-testid={`workspace-tab-badge-${t.id}`}
+                        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
+                      >
+                        {pendingCount > 99 ? '99+' : pendingCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
         </div>
       </div>
 
       {/* TAB 1: OVERVIEW & TEAM */}
-      {activeTab === 'overview' && isPartner && (
+      {activeTab === 'overview' && isExternalClient && (
         <div data-testid="client-portal-overview" className="space-y-5">
-          {/* Client-Safe Project Summary */}
+          {/* Client-Safe Minimalist Project Summary */}
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
-                  Tổng quan Tiến độ &amp; Phối hợp Dự án
+                  Tổng quan Tiến độ &amp; Tài liệu Dự án
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Chào Anh/Chị <strong>{currentUser.name}</strong> ({getRoleLabel(currentUser.role)}) · Liên hệ điều phối:{' '}
@@ -1176,67 +1232,93 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                <span className="font-semibold text-slate-500">Tiến độ thi công</span>
-                <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                  {supervisorOverviewStats.avgProgress}%
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  {(project.dailyReports ?? []).length} báo cáo ngày (Daily Report PDF)
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('schedule')}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                >
-                  <span>Xem Tiến độ &amp; Daily Report</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
               {partnerVisibleTabs?.includes('materials') && (
                 <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Trình duyệt Mẫu vật tư</span>
+                  <span className="font-semibold text-slate-500">Bảng Vật liệu &amp; Mẫu (A3 Đứng)</span>
                   <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                    {(project.samples ?? []).filter((s) => s.status === 'Đã duyệt - Approved').length}/
-                    {(project.samples ?? []).length}
+                    {(project.materials ?? []).length} vật liệu
                   </p>
-                  <p className="text-[11px] text-slate-500">Mẫu đã được phê duyệt</p>
+                  <p className="text-[11px] text-slate-500">
+                    {(project.samples ?? []).filter((s) => s.status === 'Đã duyệt - Approved').length}/
+                    {(project.samples ?? []).length} mẫu trình đã duyệt
+                  </p>
                   <button
                     type="button"
                     onClick={() => setActiveTab('materials')}
                     className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
                   >
-                    <span>Mở Danh sách Duyệt Mẫu</span>
+                    <span>Mở Bảng Vật liệu &amp; Tải PDF</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
               )}
 
-              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                <span className="font-semibold text-slate-500">Nghiệm thu &amp; Defect List</span>
-                <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                  {defectStats.closedApproved}/{defectStats.total}
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  {defectStats.pendingReview > 0
-                    ? `${defectStats.pendingReview} mục đã sửa — chờ duyệt`
-                    : 'Lỗi tồn đọng đã nghiệm thu đạt'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('handover')}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                >
-                  <span>Xem Defect List &amp; So sánh ảnh</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
+              {partnerVisibleTabs?.includes('schedule') && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <span className="font-semibold text-slate-500">Tiến độ Thi công (A3 Ngang)</span>
+                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
+                    {supervisorOverviewStats.avgProgress}%
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Biểu đồ Gantt &amp; Đường tiến độ răng cưa
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('schedule')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                  >
+                    <span>Xem Biểu đồ Tiến độ &amp; Tải PDF</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {partnerVisibleTabs?.includes('dailyReports') && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <span className="font-semibold text-slate-500">Báo cáo Ngày (A4 Đứng)</span>
+                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
+                    {(project.dailyReports ?? []).length} báo cáo
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Daily Report kèm ảnh tiến độ hiện trường
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('dailyReports')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                  >
+                    <span>Xem Báo cáo Ngày &amp; Tải PDF</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {partnerVisibleTabs?.includes('handover') && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <span className="font-semibold text-slate-500">Defect (Nghiệm thu lỗi)</span>
+                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
+                    {defectStats.closedApproved}/{defectStats.total}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {defectStats.pendingReview > 0
+                      ? `${defectStats.pendingReview} mục đã sửa — chờ duyệt`
+                      : 'Lỗi tồn đọng đã nghiệm thu đạt'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('handover')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
+                  >
+                    <span>Mở Tab Defect &amp; Review ảnh</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
 
               {partnerVisibleTabs?.includes('warranty') && (
                 <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Bảo hành công trình</span>
+                  <span className="font-semibold text-slate-500">Bảo hành Công trình</span>
                   <p className="text-base font-bold text-slate-900 mt-1">
                     {warrantyEval.statusLabel}
                   </p>
@@ -1256,17 +1338,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* ONLY CLIENT_OWNER sees Client Contract Payment Progress (Read-Only) */}
-          {partnerCanSeeClientMoney && (
-            <div data-testid="client-owner-payment-section">
-              <ClientPaymentTrackingPanel
-                project={project}
-                currentUser={currentUser}
-                collapsible={false}
-                defaultCollapsed={false}
-              />
-            </div>
-          )}
+          {/* ONLY CLIENT_OWNER sees the 1-Bar Dynamic Contract Payment Timeline (hidden for CLIENT_DESIGNER & CLIENT_CONSULTANT) */}
+          {partnerCanSeeClientMoney && <ClientPaymentTimelineBar project={project} />}
         </div>
       )}
 
@@ -2251,7 +2324,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* PHẦN 1: QUẢN LÝ TÀI KHOẢN KHÁCH HÀNG & ĐỐI TÁC DỰ ÁN (SUPER_ADMIN & GĐDA) */}
+          {/* PHẦN 1: QUẢN LÝ TÀI KHOẢN KHÁCH HÀNG & ĐỐI TÁC DỰ ÁN (SUPER_ADMIN, GĐDA & Người tạo) */}
           <ProjectPartnersPanel
             project={project}
             currentUser={currentUser}
@@ -2260,6 +2333,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onUpdatePartnerAccessStage={onUpdatePartnerAccessStage}
             onResetPartnerPin={onResetPartnerPin}
             onDeletePartnerAccount={onDeletePartnerAccount}
+            onToggleAllowClientDefectTab={onToggleAllowClientDefectTab}
           />
         </div>
       )}
@@ -2384,78 +2458,112 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       )}
 
       {/* TAB 3: MATERIALS & SAMPLE APPROVAL */}
-      {activeTab === 'materials' && (
-        <ProjectMaterialsTab
-          project={project}
-          currentUser={currentUser}
-          companyLogoUrl={companyLogoUrl}
-          warehouseItems={warehouseItems}
-          projectRequisitions={projectRequisitions}
-          onAddMaterial={onAddMaterial}
-          onUpdateMaterialStatus={onUpdateMaterialStatus}
-          onAddSample={onAddSample}
-          onUpdateSampleStatus={onUpdateSampleStatus}
-          onCreateRequisition={onCreateRequisition}
-          onApproveRequisition={onApproveRequisition}
-          onRejectRequisition={onRejectRequisition}
-        />
-      )}
+      {activeTab === 'materials' &&
+        (isExternalClient ? (
+          <ClientMaterialsA3View
+            project={project}
+            companyLogoUrl={companyLogoUrl}
+          />
+        ) : (
+          <ProjectMaterialsTab
+            project={project}
+            currentUser={currentUser}
+            companyLogoUrl={companyLogoUrl}
+            warehouseItems={warehouseItems}
+            projectRequisitions={projectRequisitions}
+            onAddMaterial={onAddMaterial}
+            onUpdateMaterialStatus={onUpdateMaterialStatus}
+            onAddSample={onAddSample}
+            onUpdateSampleStatus={onUpdateSampleStatus}
+            onCreateRequisition={onCreateRequisition}
+            onApproveRequisition={onApproveRequisition}
+            onRejectRequisition={onRejectRequisition}
+          />
+        ))}
 
       {/* TAB 4: SCHEDULE */}
-      {activeTab === 'schedule' && (
-        <ProjectScheduleTab
+      {activeTab === 'schedule' &&
+        (isExternalClient ? (
+          <ClientScheduleA3View
+            project={project}
+            users={users}
+            companyLogoUrl={companyLogoUrl}
+          />
+        ) : (
+          <ProjectScheduleTab
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            companyLogoUrl={companyLogoUrl}
+            onReplaceScheduleTasks={onReplaceScheduleTasks}
+            onUpdateTaskActualProgress={onUpdateTaskActualProgress}
+            onUpdateTaskDates={onUpdateTaskDates}
+            onAddDailyReport={onAddDailyReport}
+          />
+        ))}
+
+      {/* CLIENT PORTAL DEDICATED TAB: DAILY REPORTS (A4 PORTRAIT FIT-TO-PAGE) */}
+      {activeTab === 'dailyReports' && isExternalClient && (
+        <ClientDailyReportA4View
           project={project}
-          currentUser={currentUser}
           users={users}
           companyLogoUrl={companyLogoUrl}
-          onReplaceScheduleTasks={onReplaceScheduleTasks}
-          onUpdateTaskActualProgress={onUpdateTaskActualProgress}
-          onUpdateTaskDates={onUpdateTaskDates}
-          onAddDailyReport={onAddDailyReport}
         />
       )}
 
-      {/* TAB 5: HANDOVER, ACCEPTANCE & BONUS DISTRIBUTION */}
-      {activeTab === 'handover' && (
-        <ProjectHandoverTab
-          project={project}
-          currentUser={currentUser}
-          users={users}
-          companyLogoUrl={companyLogoUrl}
-          acceptanceRecords={acceptanceRecords}
-          canManageTeam={canManageTeam}
-          tabStatus={tabStatus}
-          onCompleteProjectHandover={onCompleteProjectHandover}
-          onUpdateSettlementDates={onUpdateSettlementDates}
-          onAddAcceptanceRecord={onAddAcceptanceRecord}
-          onUpdateAcceptanceRecord={onUpdateAcceptanceRecord}
-          onAddWarrantyIncident={onAddWarrantyIncident}
-          onToggleWarrantyStatus={onToggleWarrantyStatus}
-          onOpenBonusPopup={() => setShowBonusPopup(true)}
-          onDirectAdjustPenalty={onDirectAdjustPenalty}
-          onProposePenaltyAdjustment={onProposePenaltyAdjustment}
-          onReviewPenaltyProposal={onReviewPenaltyProposal}
-          canEditBonusShares={canEditBonusShares}
-          onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
-          onOpenWarrantyTab={() => setActiveTab('warranty')}
-          canEditDepartedBonus={canHandoverMembers}
-          onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
-            const res = onUpdateDepartedBonusDecision?.(
-              pid,
-              handoverRecordId,
-              decision,
-              note
-            );
-            if (res && res.summary) {
-              setRebalanceNotice(res.summary);
-            }
-            return res;
-          }}
-          onCreateDefect={onCreateDefect}
-          onMarkDefectFixed={onMarkDefectFixed}
-          onReviewDefect={onReviewDefect}
-        />
-      )}
+      {/* TAB 5: HANDOVER, ACCEPTANCE & BONUS DISTRIBUTION (or Conditional Client Defect Review) */}
+      {activeTab === 'handover' &&
+        (isExternalClient ? (
+          partnerVisibleTabs?.includes('handover') ? (
+            <DefectListSection
+              project={project}
+              currentUser={currentUser}
+              users={users}
+              companyLogoUrl={companyLogoUrl}
+              onCreateDefect={onCreateDefect}
+              onReviewDefect={onReviewDefect}
+            />
+          ) : null
+        ) : (
+          <ProjectHandoverTab
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            companyLogoUrl={companyLogoUrl}
+            acceptanceRecords={acceptanceRecords}
+            canManageTeam={canManageTeam}
+            tabStatus={tabStatus}
+            onCompleteProjectHandover={onCompleteProjectHandover}
+            onUpdateSettlementDates={onUpdateSettlementDates}
+            onAddAcceptanceRecord={onAddAcceptanceRecord}
+            onUpdateAcceptanceRecord={onUpdateAcceptanceRecord}
+            onAddWarrantyIncident={onAddWarrantyIncident}
+            onToggleWarrantyStatus={onToggleWarrantyStatus}
+            onOpenBonusPopup={() => setShowBonusPopup(true)}
+            onDirectAdjustPenalty={onDirectAdjustPenalty}
+            onProposePenaltyAdjustment={onProposePenaltyAdjustment}
+            onReviewPenaltyProposal={onReviewPenaltyProposal}
+            canEditBonusShares={canEditBonusShares}
+            onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
+            onOpenWarrantyTab={() => setActiveTab('warranty')}
+            canEditDepartedBonus={canHandoverMembers}
+            onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
+              const res = onUpdateDepartedBonusDecision?.(
+                pid,
+                handoverRecordId,
+                decision,
+                note
+              );
+              if (res && res.summary) {
+                setRebalanceNotice(res.summary);
+              }
+              return res;
+            }}
+            onCreateDefect={onCreateDefect}
+            onMarkDefectFixed={onMarkDefectFixed}
+            onReviewDefect={onReviewDefect}
+          />
+        ))}
 
       {/* TAB 6: PROJECT WARRANTY & RETENTION RECOVERY */}
       {activeTab === 'warranty' && (

@@ -647,6 +647,9 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         advance1Percent: clientPaymentTerms.advance1Percent,
         payment2Percent: clientPaymentTerms.payment2Percent,
         warrantyMode: clientPaymentTerms.warrantyMode,
+        expectedAdvance1Date: clientPaymentTerms.expectedAdvance1Date || undefined,
+        expectedPayment2Date: clientPaymentTerms.expectedPayment2Date || undefined,
+        expectedSettlementDate: clientPaymentTerms.expectedSettlementDate || undefined,
         ...(clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
           ? {
               warrantyGuaranteeStartDate: clientPaymentTerms.warrantyGuaranteeStartDate || undefined,

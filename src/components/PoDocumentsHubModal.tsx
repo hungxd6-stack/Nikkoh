@@ -176,7 +176,11 @@ export const PoDocumentsHubModal: React.FC<PoDocumentsHubModalProps> = ({
                           {inst.label || `Đợt ${idx + 1}`}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono-tabular">
-                          {formatVND(pr?.actualPaymentAmount ?? inst.computedAmount)} ·{' '}
+                          {formatVND(pr?.actualPaymentAmount ?? inst.computedAmount)}
+                          {po.partnerType === 'LABOR' && pr?.isLaborTncnContract
+                            ? ' (Thực trả Net)'
+                            : ''}{' '}
+                          ·{' '}
                           <span
                             className={
                               isPaid

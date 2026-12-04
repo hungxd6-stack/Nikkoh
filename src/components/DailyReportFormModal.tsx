@@ -467,8 +467,9 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden">
+    <>
+      <div className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+        <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-slate-900 text-white shrink-0">
           <div>
@@ -1197,6 +1198,7 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
           </div>
         </div>
       </div>
+      </div>
 
       {/* Off-screen Printable A4 container for clean html2canvas capture */}
       <div
@@ -1220,7 +1222,7 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
           />
         </div>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -1271,7 +1273,7 @@ export const DailyReportPdfPreviewModal: React.FC<DailyReportPdfPreviewModalProp
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2 sm:p-4">
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[95vh] flex flex-col overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3.5 bg-slate-900 text-white shrink-0">
           <div>

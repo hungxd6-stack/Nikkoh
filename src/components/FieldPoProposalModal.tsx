@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  Plus,
   RotateCcw,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -20,6 +22,14 @@ import {
   getDisbursedOpenAdvancesForProject,
 } from '../utils/siteSupervisorWorkflow';
 import {
+  buildWorkScopeSummaryFromLaborItems,
+  calculateLaborNetToGross,
+  DEFAULT_CCCD_ISSUE_PLACE,
+  LaborWorkItemInput,
+  suggestAcceptanceCriteria,
+  validateLaborPoFields,
+} from '../utils/purchaseOrders';
+import {
   buildProjectDraftKey,
   clearProjectFormDraft,
   readProjectFormDraft,
@@ -35,6 +45,21 @@ interface FieldPoProposalModalProps {
     payload: CreateFieldPoProposalPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
+
+interface DraftLaborRow extends LaborWorkItemInput {
+  id: string;
+  criteriaTouched?: boolean;
+}
+
+const createEmptyLaborRow = (idx: number): DraftLaborRow => ({
+  id: `fpo-item-${Date.now()}-${idx}`,
+  name: '',
+  quantity: 1,
+  unit: 'm2',
+  acceptanceCriteria: '',
+  netAmount: 0,
+  criteriaTouched: false,
+});
 
 export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   project,
@@ -53,14 +78,22 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       readProjectFormDraft<{
         targetType?: FieldPoProposalTargetType;
         partnerName?: string;
+        partnerDob?: string;
+        partnerAddress?: string;
         workScope?: string;
         amount?: number;
         phone?: string;
         idCardNumber?: string;
+        idCardDate?: string;
+        idCardPlace?: string;
         idCardFrontUrl?: string;
         idCardFrontName?: string;
         idCardBackUrl?: string;
         idCardBackName?: string;
+        bankAccountNumber?: string;
+        bankAccountHolder?: string;
+        bankName?: string;
+        laborWorkItems?: DraftLaborRow[];
         hasInvoice?: boolean;
         isPaidFromAdvance?: boolean;
         linkedAdvanceId?: string;
@@ -69,21 +102,66 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   );
 
   const [draftRestored, setDraftRestored] = useState<boolean>(() =>
-    Boolean(savedDraft && (savedDraft.partnerName || savedDraft.workScope || savedDraft.amount))
+    Boolean(
+      savedDraft &&
+        (savedDraft.partnerName ||
+          savedDraft.workScope ||
+          savedDraft.amount ||
+          (savedDraft.laborWorkItems && savedDraft.laborWorkItems.length > 0))
+    )
   );
   const [targetType, setTargetType] = useState<FieldPoProposalTargetType>(
     savedDraft?.targetType ?? 'LABOR'
   );
   const [partnerName, setPartnerName] = useState(savedDraft?.partnerName ?? '');
+  const [partnerDob, setPartnerDob] = useState(savedDraft?.partnerDob ?? '');
+  const [partnerAddress, setPartnerAddress] = useState(
+    savedDraft?.partnerAddress ?? ''
+  );
   const [workScope, setWorkScope] = useState(savedDraft?.workScope ?? '');
+  const [workScopeTouched, setWorkScopeTouched] = useState(
+    Boolean(savedDraft?.workScope)
+  );
   const [amount, setAmount] = useState<number>(savedDraft?.amount ?? 0);
   const [phone, setPhone] = useState(savedDraft?.phone ?? '');
-  const [idCardNumber, setIdCardNumber] = useState(savedDraft?.idCardNumber ?? '');
-  const [idCardFrontUrl, setIdCardFrontUrl] = useState(savedDraft?.idCardFrontUrl ?? '');
-  const [idCardFrontName, setIdCardFrontName] = useState(savedDraft?.idCardFrontName ?? '');
-  const [idCardBackUrl, setIdCardBackUrl] = useState(savedDraft?.idCardBackUrl ?? '');
-  const [idCardBackName, setIdCardBackName] = useState(savedDraft?.idCardBackName ?? '');
-  const [hasInvoice, setHasInvoice] = useState<boolean>(savedDraft?.hasInvoice ?? false);
+  const [idCardNumber, setIdCardNumber] = useState(
+    savedDraft?.idCardNumber ?? ''
+  );
+  const [idCardDate, setIdCardDate] = useState(savedDraft?.idCardDate ?? '');
+  const [idCardPlace, setIdCardPlace] = useState(
+    savedDraft?.idCardPlace ?? DEFAULT_CCCD_ISSUE_PLACE
+  );
+  const [idCardFrontUrl, setIdCardFrontUrl] = useState(
+    savedDraft?.idCardFrontUrl ?? ''
+  );
+  const [idCardFrontName, setIdCardFrontName] = useState(
+    savedDraft?.idCardFrontName ?? ''
+  );
+  const [idCardBackUrl, setIdCardBackUrl] = useState(
+    savedDraft?.idCardBackUrl ?? ''
+  );
+  const [idCardBackName, setIdCardBackName] = useState(
+    savedDraft?.idCardBackName ?? ''
+  );
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    savedDraft?.bankAccountNumber ?? ''
+  );
+  const [bankAccountHolder, setBankAccountHolder] = useState(
+    savedDraft?.bankAccountHolder ?? ''
+  );
+  const [bankHolderTouched, setBankHolderTouched] = useState(
+    Boolean(savedDraft?.bankAccountHolder)
+  );
+  const [bankName, setBankName] = useState(savedDraft?.bankName ?? '');
+  const [laborRows, setLaborRows] = useState<DraftLaborRow[]>(() =>
+    savedDraft?.laborWorkItems && savedDraft.laborWorkItems.length > 0
+      ? savedDraft.laborWorkItems
+      : [createEmptyLaborRow(1)]
+  );
+
+  const [hasInvoice, setHasInvoice] = useState<boolean>(
+    savedDraft?.hasInvoice ?? false
+  );
   const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(
     savedDraft?.isPaidFromAdvance ?? false
   );
@@ -97,21 +175,48 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const laborSummary = useMemo(
+    () => calculateLaborNetToGross(laborRows),
+    [laborRows]
+  );
+
+  const derivedLaborScope = useMemo(
+    () => buildWorkScopeSummaryFromLaborItems(laborSummary.items),
+    [laborSummary.items]
+  );
+
   useEffect(() => {
-    if (!partnerName && !workScope && !amount && !phone && !idCardNumber && !idCardFrontUrl && !idCardBackUrl) {
+    if (
+      !partnerName &&
+      !workScope &&
+      !amount &&
+      !phone &&
+      !idCardNumber &&
+      !idCardFrontUrl &&
+      !idCardBackUrl &&
+      laborSummary.totalNet === 0
+    ) {
       return;
     }
     writeProjectFormDraft(draftKey, {
       targetType,
       partnerName,
+      partnerDob,
+      partnerAddress,
       workScope,
       amount,
       phone,
       idCardNumber,
+      idCardDate,
+      idCardPlace,
       idCardFrontUrl,
       idCardFrontName,
       idCardBackUrl,
       idCardBackName,
+      bankAccountNumber,
+      bankAccountHolder,
+      bankName,
+      laborWorkItems: laborRows,
       hasInvoice,
       isPaidFromAdvance,
       linkedAdvanceId,
@@ -120,14 +225,23 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     draftKey,
     targetType,
     partnerName,
+    partnerDob,
+    partnerAddress,
     workScope,
     amount,
     phone,
     idCardNumber,
+    idCardDate,
+    idCardPlace,
     idCardFrontUrl,
     idCardFrontName,
     idCardBackUrl,
     idCardBackName,
+    bankAccountNumber,
+    bankAccountHolder,
+    bankName,
+    laborRows,
+    laborSummary.totalNet,
     hasInvoice,
     isPaidFromAdvance,
     linkedAdvanceId,
@@ -137,18 +251,61 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     clearProjectFormDraft(draftKey);
     setTargetType('LABOR');
     setPartnerName('');
+    setPartnerDob('');
+    setPartnerAddress('');
     setWorkScope('');
+    setWorkScopeTouched(false);
     setAmount(0);
     setPhone('');
     setIdCardNumber('');
+    setIdCardDate('');
+    setIdCardPlace(DEFAULT_CCCD_ISSUE_PLACE);
     setIdCardFrontUrl('');
     setIdCardFrontName('');
     setIdCardBackUrl('');
     setIdCardBackName('');
+    setBankAccountNumber('');
+    setBankAccountHolder('');
+    setBankHolderTouched(false);
+    setBankName('');
+    setLaborRows([createEmptyLaborRow(1)]);
     setHasInvoice(false);
     setIsPaidFromAdvance(false);
     setLinkedAdvanceId(openAdvances[0]?.id ?? '');
     setDraftRestored(false);
+  };
+
+  const handlePartnerNameChange = (value: string) => {
+    setPartnerName(value);
+    if (!bankHolderTouched) {
+      setBankAccountHolder(value.trim().toUpperCase());
+    }
+  };
+
+  const handleLaborRowChange = (
+    id: string,
+    patch: Partial<DraftLaborRow>
+  ) => {
+    setLaborRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== id) return row;
+        const next = { ...row, ...patch };
+        if (patch.name !== undefined && !next.criteriaTouched) {
+          next.acceptanceCriteria = patch.name.trim()
+            ? suggestAcceptanceCriteria(patch.name)
+            : '';
+        }
+        return next;
+      })
+    );
+  };
+
+  const handleAddLaborRow = () => {
+    setLaborRows((prev) => [...prev, createEmptyLaborRow(prev.length + 1)]);
+  };
+
+  const handleRemoveLaborRow = (id: string) => {
+    setLaborRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
   };
 
   const handleUploadCccd = async (
@@ -181,32 +338,67 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!partnerName.trim()) {
-      setErrorMsg('Vui lòng nhập Tên Tổ thợ hoặc Cửa hàng vật tư.');
-      return;
-    }
-    if (!workScope.trim()) {
-      setErrorMsg('Vui lòng nhập hạng mục công việc / vật tư cần thanh toán.');
-      return;
-    }
-    if (amount <= 0) {
-      setErrorMsg('Số tiền đề xuất phải lớn hơn 0 VNĐ.');
-      return;
-    }
-    if (!phone.trim()) {
-      setErrorMsg('Vui lòng nhập Số điện thoại liên hệ.');
-      return;
-    }
-    if (!idCardNumber.trim()) {
-      setErrorMsg('Vui lòng nhập Số CCCD.');
-      return;
-    }
-    if (!idCardFrontUrl || !idCardBackUrl) {
-      setErrorMsg(
-        'Vui lòng tải lên đầy đủ ảnh CCCD mặt trước và mặt sau trước khi gửi Purchasing.'
+    const effectiveScope =
+      targetType === 'LABOR'
+        ? (workScopeTouched ? workScope.trim() : derivedLaborScope || workScope.trim())
+        : workScope.trim();
+
+    if (targetType === 'LABOR') {
+      const check = validateLaborPoFields(
+        {
+          partnerName,
+          partnerDob,
+          partnerAddress,
+          partnerMobile: phone,
+          partnerIdCard: idCardNumber,
+          partnerIdCardDate: idCardDate,
+          partnerIdCardPlace: idCardPlace,
+          partnerIdCardFrontUrl: idCardFrontUrl,
+          partnerIdCardBackUrl: idCardBackUrl,
+          bankAccountNumber,
+          bankAccountHolder,
+          bankName,
+          laborWorkItems: laborRows,
+        },
+        { requireWorkItems: true }
       );
-      return;
+      if (!check.ok) {
+        setErrorMsg(check.error || 'Vui lòng điền đầy đủ thông tin Nhân công.');
+        return;
+      }
+      if (!effectiveScope) {
+        setErrorMsg('Vui lòng nhập tên ít nhất 1 hạng mục công việc.');
+        return;
+      }
+    } else {
+      if (!partnerName.trim()) {
+        setErrorMsg('Vui lòng nhập Tên Cửa hàng vật tư.');
+        return;
+      }
+      if (!effectiveScope) {
+        setErrorMsg('Vui lòng nhập hạng mục vật tư cần thanh toán.');
+        return;
+      }
+      if (amount <= 0) {
+        setErrorMsg('Số tiền đề xuất phải lớn hơn 0 VNĐ.');
+        return;
+      }
+      if (!phone.trim()) {
+        setErrorMsg('Vui lòng nhập Số điện thoại liên hệ.');
+        return;
+      }
+      if (!idCardNumber.trim()) {
+        setErrorMsg('Vui lòng nhập Số CCCD.');
+        return;
+      }
+      if (!idCardFrontUrl || !idCardBackUrl) {
+        setErrorMsg(
+          'Vui lòng tải lên đầy đủ ảnh CCCD mặt trước và mặt sau trước khi gửi Purchasing.'
+        );
+        return;
+      }
     }
+
     if (isPaidFromAdvance && !linkedAdvanceId) {
       setErrorMsg(
         'Vui lòng chọn Khoản Tạm ứng công trường đã giải ngân để liên kết hoàn ứng.'
@@ -218,15 +410,28 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     const res = await onSubmit({
       targetType,
       partnerName: partnerName.trim(),
-      workScope: workScope.trim(),
-      amount: Math.round(amount),
+      partnerDob: targetType === 'LABOR' ? partnerDob.trim() : undefined,
+      partnerAddress: targetType === 'LABOR' ? partnerAddress.trim() : undefined,
+      workScope: effectiveScope,
+      amount:
+        targetType === 'LABOR' ? laborSummary.totalGross : Math.round(amount),
       phone: phone.trim(),
       idCardNumber: idCardNumber.trim(),
+      idCardDate: targetType === 'LABOR' ? idCardDate.trim() : undefined,
+      idCardPlace: targetType === 'LABOR' ? idCardPlace.trim() : undefined,
       idCardFrontUrl,
       idCardFrontName,
       idCardBackUrl,
       idCardBackName,
-      hasInvoice,
+      bankAccountNumber:
+        targetType === 'LABOR' ? bankAccountNumber.trim() : undefined,
+      bankAccountHolder:
+        targetType === 'LABOR'
+          ? bankAccountHolder.trim() || partnerName.trim().toUpperCase()
+          : undefined,
+      bankName: targetType === 'LABOR' ? bankName.trim() : undefined,
+      laborWorkItems: targetType === 'LABOR' ? laborRows : undefined,
+      hasInvoice: targetType === 'LABOR' ? false : hasInvoice,
       isPaidFromAdvance,
       linkedAdvanceId: isPaidFromAdvance ? linkedAdvanceId : undefined,
     });
@@ -248,14 +453,14 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       aria-label="Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi Purchasing)"
       className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
     >
-      <div className="w-full max-w-2xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-4">
+      <div className="w-full max-w-4xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-4">
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 text-white px-5 py-3.5">
           <div>
             <h3 className="text-sm font-bold">
               Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi Purchasing)
             </h3>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Purchasing sẽ kiểm tra hồ sơ CCCD &amp; nguồn chi để lập Đơn đặt hàng (PO) chuẩn cho dự án.
+              Purchasing sẽ kiểm tra hồ sơ CCCD &amp; nguồn chi để lập Đơn đặt hàng (PO) và Hợp đồng chuẩn cho dự án.
             </p>
           </div>
           <button
@@ -267,7 +472,10 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto">
+        <form
+          onSubmit={handleSubmit}
+          className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto"
+        >
           {draftRestored && (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900 flex items-center justify-between gap-2">
               <span className="font-medium">
@@ -306,13 +514,13 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                     : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
                 }`}
               >
-                <div className="font-bold">Tổ thợ / Nhân công</div>
+                <div className="font-bold">Nhân công / Tổ thợ</div>
                 <div
                   className={`text-[11px] mt-0.5 ${
                     targetType === 'LABOR' ? 'text-slate-300' : 'text-slate-500'
                   }`}
                 >
-                  Nhân công thời vụ, tổ đội thi công hiện trường
+                  Bắt buộc nhập đủ CCCD 2 mặt &amp; lập HĐGKTG (tự động quy đổi Net → Gross 10% TNCN)
                 </div>
               </button>
               <button
@@ -327,7 +535,9 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                 <div className="font-bold">Cửa hàng bán vật tư</div>
                 <div
                   className={`text-[11px] mt-0.5 ${
-                    targetType === 'SUPPLIER' ? 'text-slate-300' : 'text-slate-500'
+                    targetType === 'SUPPLIER'
+                      ? 'text-slate-300'
+                      : 'text-slate-500'
                   }`}
                 >
                   Vật tư lẻ, điện nước, phụ kiện mua tại hiện trường
@@ -336,214 +546,632 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
             </div>
           </div>
 
-          {/* 2. Tên & Hạng mục */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                2. Tên {targetType === 'LABOR' ? 'Tổ thợ / Cá nhân' : 'Cửa hàng vật tư'} *
-              </label>
-              <input
-                type="text"
-                required
-                value={partnerName}
-                onChange={(e) => setPartnerName(e.target.value)}
-                placeholder={
-                  targetType === 'LABOR'
-                    ? 'VD: Tổ thợ nề anh Hùng'
-                    : 'VD: Cửa hàng VLXD Minh Phát'
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
-              />
-            </div>
+          {targetType === 'LABOR' ? (
+            <>
+              {/* 2. Thông tin Cá nhân & CCCD 2 mặt */}
+              <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 uppercase tracking-wide">
+                    2. Thông tin Cá nhân &amp; CCCD 2 mặt (Bắt buộc 100%)
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-800">
+                    Số CCCD tự động điền làm Mã số thuế cá nhân trên HĐGKTG
+                  </span>
+                </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                3. Số tiền trước thuế / Giá trị mua (VNĐ) *
-              </label>
-              <CurrencyInput
-                required
-                value={amount}
-                onChangeValue={setAmount}
-                placeholder="VD: 4.500.000"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold"
-              />
-            </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Họ và tên người nhận khoán *
+                    </label>
+                    <input
+                      type="text"
+                      value={partnerName}
+                      onChange={(e) => handlePartnerNameChange(e.target.value)}
+                      placeholder="VD: Nguyễn Văn Hùng"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Ngày sinh (dd/mm/yyyy) *
+                    </label>
+                    <input
+                      type="text"
+                      value={partnerDob}
+                      onChange={(e) => setPartnerDob(e.target.value)}
+                      placeholder="15/08/1988"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Số điện thoại (Mobile) *
+                    </label>
+                    <input
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="0912 345 678"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Địa chỉ thường trú (theo CCCD) *
+                    </label>
+                    <input
+                      type="text"
+                      value={partnerAddress}
+                      onChange={(e) => setPartnerAddress(e.target.value)}
+                      placeholder="Số nhà, Xã/Phường, Quận/Huyện, Tỉnh/TP..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Số CCCD (12 số) *
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={12}
+                      value={idCardNumber}
+                      onChange={(e) =>
+                        setIdCardNumber(e.target.value.replace(/\D/g, '').slice(0, 12))
+                      }
+                      placeholder="001088001234"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Ngày cấp CCCD *
+                    </label>
+                    <input
+                      type="text"
+                      value={idCardDate}
+                      onChange={(e) => setIdCardDate(e.target.value)}
+                      placeholder="20/11/2021"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Nơi cấp CCCD *
+                    </label>
+                    <input
+                      type="text"
+                      value={idCardPlace}
+                      onChange={(e) => setIdCardPlace(e.target.value)}
+                      placeholder={DEFAULT_CCCD_ISSUE_PLACE}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                </div>
 
-            <div className="sm:col-span-2">
-              <label className="block font-semibold text-slate-700 mb-1">
-                Phạm vi công việc / Mặt hàng mua ngoài *
-              </label>
-              <input
-                type="text"
-                required
-                value={workScope}
-                onChange={(e) => setWorkScope(e.target.value)}
-                placeholder="VD: Trát tường khu vệ sinh tầng 2 hoặc Mua ống PVC, keo dán phát sinh"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
-              />
-            </div>
-          </div>
+                {/* CCCD 2 mặt */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800">
+                        Ảnh CCCD Mặt trước *
+                      </span>
+                      {idCardFrontUrl && (
+                        <a
+                          href={idCardFrontUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Xem ảnh
+                        </a>
+                      )}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingSide === 'front'
+                          ? 'Đang nén & tải...'
+                          : idCardFrontName || 'Tải lên mặt trước'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) =>
+                          void handleUploadCccd('front', e.target.files?.[0])
+                        }
+                        className="hidden"
+                      />
+                    </label>
+                    {idCardFrontUrl && (
+                      <img
+                        src={idCardFrontUrl}
+                        alt="CCCD mặt trước"
+                        className="h-24 w-full object-contain rounded border border-slate-200 bg-slate-50"
+                      />
+                    )}
+                  </div>
 
-          {/* 4 & 5. SĐT + CCCD */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                4. Số điện thoại *
-              </label>
-              <input
-                type="tel"
-                required
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="VD: 0912 345 678"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                5. Số CCCD / CMND *
-              </label>
-              <input
-                type="text"
-                required
-                value={idCardNumber}
-                onChange={(e) => setIdCardNumber(e.target.value)}
-                placeholder="VD: 001092001234"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
-              />
-            </div>
-          </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800">
+                        Ảnh CCCD Mặt sau *
+                      </span>
+                      {idCardBackUrl && (
+                        <a
+                          href={idCardBackUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Xem ảnh
+                        </a>
+                      )}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingSide === 'back'
+                          ? 'Đang nén & tải...'
+                          : idCardBackName || 'Tải lên mặt sau'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) =>
+                          void handleUploadCccd('back', e.target.files?.[0])
+                        }
+                        className="hidden"
+                      />
+                    </label>
+                    {idCardBackUrl && (
+                      <img
+                        src={idCardBackUrl}
+                        alt="CCCD mặt sau"
+                        className="h-24 w-full object-contain rounded border border-slate-200 bg-slate-50"
+                      />
+                    )}
+                  </div>
+                </div>
 
-          {/* CCCD Upload 2 sides */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-800">
-                  Ảnh CCCD Mặt trước *
-                </span>
-                {idCardFrontUrl && (
-                  <a
-                    href={idCardFrontUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    Xem ảnh
-                  </a>
-                )}
+                {/* Tài khoản ngân hàng */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Số tài khoản ngân hàng *
+                    </label>
+                    <input
+                      type="text"
+                      value={bankAccountNumber}
+                      onChange={(e) => setBankAccountNumber(e.target.value)}
+                      placeholder="1903..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Tên chủ tài khoản *
+                    </label>
+                    <input
+                      type="text"
+                      value={bankAccountHolder}
+                      onChange={(e) => {
+                        setBankHolderTouched(true);
+                        setBankAccountHolder(e.target.value);
+                      }}
+                      placeholder="NGUYEN VAN HUNG"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white uppercase font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Tên Ngân hàng *
+                    </label>
+                    <input
+                      type="text"
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      placeholder="TECHCOMBANK / VIETCOMBANK..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                </div>
               </div>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>
-                  {uploadingSide === 'front'
-                    ? 'Đang tải...'
-                    : idCardFrontName || 'Tải lên mặt trước'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) =>
-                    void handleUploadCccd('front', e.target.files?.[0])
-                  }
-                  className="hidden"
-                />
-              </label>
-              {idCardFrontUrl && (
-                <img
-                  src={idCardFrontUrl}
-                  alt="CCCD mặt trước"
-                  className="h-24 w-full object-cover rounded border border-slate-200 bg-white"
-                />
-              )}
-            </div>
 
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-800">
-                  Ảnh CCCD Mặt sau *
-                </span>
-                {idCardBackUrl && (
-                  <a
-                    href={idCardBackUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+              {/* 3. Bảng Đa Hạng Mục Công Việc & Tự động quy đổi Net -> Gross */}
+              <div className="rounded-xl border border-slate-200 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-slate-900 uppercase tracking-wide">
+                      3. Bảng Hạng mục Công việc &amp; Quy đổi Net → Gross (Thuế TNCN 10%)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Nhập số tiền thực trả cho thợ (Net) trên từng đầu việc — hệ thống tự cộng tổng Net và quy đổi giá trị Hợp đồng Gross.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="fpo-add-labor-item-btn"
+                    onClick={handleAddLaborRow}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
                   >
-                    <ExternalLink className="w-3 h-3" />
-                    Xem ảnh
-                  </a>
-                )}
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>+ Thêm hạng mục công việc</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {laborRows.map((row, idx) => {
+                    const computedRow = laborSummary.items[idx];
+                    return (
+                      <div
+                        key={row.id}
+                        className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                          <div className="sm:col-span-5">
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                              #{idx + 1} Tên hạng mục công việc *
+                            </label>
+                            <input
+                              type="text"
+                              value={row.name}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, {
+                                  name: e.target.value,
+                                })
+                              }
+                              placeholder="VD: Phá dỡ, chuyển trạc / Xây tường / Trát..."
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-semibold"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                              Khối lượng *
+                            </label>
+                            <input
+                              type="number"
+                              min={0.01}
+                              step="any"
+                              value={row.quantity}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, {
+                                  quantity: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular"
+                            />
+                          </div>
+                          <div className="sm:col-span-1">
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                              ĐVT *
+                            </label>
+                            <input
+                              type="text"
+                              value={row.unit}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, {
+                                  unit: e.target.value,
+                                })
+                              }
+                              placeholder="m2"
+                              className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                              Thành tiền thực trả (Net - VNĐ) *
+                            </label>
+                            <CurrencyInput
+                              value={row.netAmount}
+                              onChangeValue={(val) =>
+                                handleLaborRowChange(row.id, { netAmount: val })
+                              }
+                              placeholder="VD: 1.000.000"
+                              className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
+                            />
+                          </div>
+                          <div className="sm:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              disabled={laborRows.length <= 1}
+                              onClick={() => handleRemoveLaborRow(row.id)}
+                              className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
+                              title="Xóa hạng mục"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-8">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                              Tiêu chí nghiệm thu (tự gợi ý theo đầu việc — cho phép sửa)
+                            </label>
+                            <input
+                              type="text"
+                              value={row.acceptanceCriteria ?? ''}
+                              onChange={(e) =>
+                                handleLaborRowChange(row.id, {
+                                  acceptanceCriteria: e.target.value,
+                                  criteriaTouched: true,
+                                })
+                              }
+                              placeholder="Tiêu chí nghiệm thu..."
+                              className="w-full px-2.5 py-1 rounded border border-slate-200 bg-white text-[11px]"
+                            />
+                          </div>
+                          <div className="sm:col-span-4 text-right text-[11px] font-mono-tabular text-slate-600 pt-3">
+                            Quy đổi Gross:{' '}
+                            <strong className="text-slate-900">
+                              {formatVND(computedRow?.grossAmount ?? 0)}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Tên phạm vi công việc tổng hợp trên PO
+                  </label>
+                  <input
+                    type="text"
+                    value={workScopeTouched ? workScope : derivedLaborScope}
+                    onChange={(e) => {
+                      setWorkScopeTouched(true);
+                      setWorkScope(e.target.value);
+                    }}
+                    placeholder="Tự động tổng hợp từ các hạng mục công việc bên trên"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                  />
+                </div>
+
+                {/* Net -> Gross Summary Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div>
+                    <span className="block text-[11px] text-slate-500">
+                      Tổng tiền thực trả cho thợ (Net)
+                    </span>
+                    <span className="font-mono-tabular font-extrabold text-sm text-emerald-700">
+                      {formatVND(laborSummary.totalNet)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] text-slate-500">
+                      Thuế TNCN 10% khấu trừ tại nguồn
+                    </span>
+                    <span className="font-mono-tabular font-bold text-sm text-amber-700">
+                      {formatVND(laborSummary.tncnTax)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] text-slate-500">
+                      Tổng giá trị HĐGKTG (Gross)
+                    </span>
+                    <span className="font-mono-tabular font-extrabold text-sm text-slate-900">
+                      {formatVND(laborSummary.totalGross)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
+                  Mọi PO Nhân công / Tổ thợ (kể cả dưới 5.000.000 VNĐ) đều bắt buộc lập trọn bộ Hợp đồng Giao khoán Trọn gói (HĐGKTG) và ĐNTT khấu trừ TNCN 10%.
+                </div>
               </div>
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>
-                  {uploadingSide === 'back'
-                    ? 'Đang tải...'
-                    : idCardBackName || 'Tải lên mặt sau'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) =>
-                    void handleUploadCccd('back', e.target.files?.[0])
-                  }
-                  className="hidden"
-                />
-              </label>
-              {idCardBackUrl && (
-                <img
-                  src={idCardBackUrl}
-                  alt="CCCD mặt sau"
-                  className="h-24 w-full object-cover rounded border border-slate-200 bg-white"
-                />
-              )}
-            </div>
-          </div>
+            </>
+          ) : (
+            <>
+              {/* Standard SUPPLIER Proposal Fields (preserved intact) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    2. Tên Cửa hàng vật tư *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={partnerName}
+                    onChange={(e) => handlePartnerNameChange(e.target.value)}
+                    placeholder="VD: Cửa hàng VLXD Minh Phát"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
 
-          {/* 6. Hóa đơn */}
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1.5">
-              6. Hóa đơn tài chính *
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <label
-                className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer ${
-                  hasInvoice
-                    ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="proposalHasInvoice"
-                  checked={hasInvoice}
-                  onChange={() => setHasInvoice(true)}
-                />
-                <span>Có hóa đơn (VAT 8%)</span>
-              </label>
-              <label
-                className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer ${
-                  !hasInvoice
-                    ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="proposalHasInvoice"
-                  checked={!hasInvoice}
-                  onChange={() => setHasInvoice(false)}
-                />
-                <span>Không có hóa đơn (VAT 0%)</span>
-              </label>
-            </div>
-          </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    3. Số tiền trước thuế / Giá trị mua (VNĐ) *
+                  </label>
+                  <CurrencyInput
+                    required
+                    value={amount}
+                    onChangeValue={setAmount}
+                    placeholder="VD: 4.500.000"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold"
+                  />
+                </div>
 
-          {/* 7. Lựa chọn Nguồn tiền thanh toán (BẮT BUỘC) */}
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Phạm vi công việc / Mặt hàng mua ngoài *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={workScope}
+                    onChange={(e) => setWorkScope(e.target.value)}
+                    placeholder="VD: Mua ống PVC, keo dán phát sinh"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    4. Số điện thoại *
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="VD: 0912 345 678"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    5. Số CCCD / CMND *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={idCardNumber}
+                    onChange={(e) => setIdCardNumber(e.target.value)}
+                    placeholder="VD: 001092001234"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              {/* CCCD Upload 2 sides */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800">
+                      Ảnh CCCD Mặt trước *
+                    </span>
+                    {idCardFrontUrl && (
+                      <a
+                        href={idCardFrontUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Xem ảnh
+                      </a>
+                    )}
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>
+                      {uploadingSide === 'front'
+                        ? 'Đang tải...'
+                        : idCardFrontName || 'Tải lên mặt trước'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) =>
+                        void handleUploadCccd('front', e.target.files?.[0])
+                      }
+                      className="hidden"
+                    />
+                  </label>
+                  {idCardFrontUrl && (
+                    <img
+                      src={idCardFrontUrl}
+                      alt="CCCD mặt trước"
+                      className="h-24 w-full object-cover rounded border border-slate-200 bg-white"
+                    />
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800">
+                      Ảnh CCCD Mặt sau *
+                    </span>
+                    {idCardBackUrl && (
+                      <a
+                        href={idCardBackUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-blue-700 hover:underline font-semibold"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Xem ảnh
+                      </a>
+                    )}
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>
+                      {uploadingSide === 'back'
+                        ? 'Đang tải...'
+                        : idCardBackName || 'Tải lên mặt sau'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) =>
+                        void handleUploadCccd('back', e.target.files?.[0])
+                      }
+                      className="hidden"
+                    />
+                  </label>
+                  {idCardBackUrl && (
+                    <img
+                      src={idCardBackUrl}
+                      alt="CCCD mặt sau"
+                      className="h-24 w-full object-cover rounded border border-slate-200 bg-white"
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* 6. Hóa đơn */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  6. Hóa đơn tài chính *
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label
+                    className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer ${
+                      hasInvoice
+                        ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="proposalHasInvoice"
+                      checked={hasInvoice}
+                      onChange={() => setHasInvoice(true)}
+                    />
+                    <span>Có hóa đơn (VAT 8%)</span>
+                  </label>
+                  <label
+                    className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer ${
+                      !hasInvoice
+                        ? 'border-slate-900 bg-slate-50 font-semibold text-slate-900'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="proposalHasInvoice"
+                      checked={!hasInvoice}
+                      onChange={() => setHasInvoice(false)}
+                    />
+                    <span>Không có hóa đơn (VAT 0%)</span>
+                  </label>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Nguồn tiền thanh toán (BẮT BUỘC) */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
             <label className="block font-bold text-slate-900">
-              7. Nguồn tiền thanh toán *
+              {targetType === 'LABOR' ? '4' : '7'}. Nguồn tiền thanh toán *
             </label>
 
             <label
