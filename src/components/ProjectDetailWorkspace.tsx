@@ -23,6 +23,7 @@ import {
   ContractVariation,
   DailyProgressReport,
   DepartedBonusDecision,
+  DirectoryPartner,
   ExpenseItem,
   HdgktgContractData,
   HdtcContractData,
@@ -598,6 +599,7 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     incidentId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
 
@@ -724,6 +726,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onMarkDefectFixed,
   onReviewDefect,
   onClientConfirmWarrantyIncident,
+  partnerDirectory = [],
   hideBackButton = false,
 }) => {
   // PHẦN 0: Tự động chuẩn hóa dữ liệu PO / Hợp đồng / ĐNTT cho mọi dự án đang chạy
@@ -2345,6 +2348,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           allProjects={allProjects ?? [project]}
           currentUser={currentUser}
           users={users}
+          partnerDirectory={partnerDirectory}
           companyLogoUrl={companyLogoUrl}
           initialPrefillContractor={pendingContractorForPo}
           initialFocusPoId={focusPoId}

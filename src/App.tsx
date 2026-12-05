@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookUser,
   ClipboardList,
   FolderKanban,
   KeyRound,
@@ -266,12 +267,24 @@ import {
 } from './components/ProjectDetailWorkspace';
 import { AccountManagementView } from './components/AccountManagementView';
 import { CompanyWarehouseView } from './components/CompanyWarehouseView';
+import { PartnerDirectoryView } from './components/PartnerDirectoryView';
 import { ProjectCreateModal } from './components/ProjectCreateModal';
 import { ProjectEditModal } from './components/ProjectEditModal';
 import { StaffProfileModal } from './components/StaffProfileModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
+import {
+  clearDirectoryPartnerHighlights,
+  countPartnerEditedFields,
+  deleteDirectoryPartner,
+  DirectoryPartnerInput,
+  extractPartnersFromProjects,
+  saveLocalPartnerDirectory,
+  syncPartnerFromFieldProposal,
+  syncPartnerFromPurchaseOrder,
+  upsertDirectoryPartner,
+} from './utils/partnerDirectory';
 
-type NavSection = 'overview' | 'projects' | 'quest' | 'warehouse' | 'accounts';
+type NavSection = 'overview' | 'projects' | 'quest' | 'warehouse' | 'partners' | 'accounts';
 
 export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
@@ -2517,6 +2530,60 @@ export default function App() {
     return { ok: true };
   };
 
+  // Centralized Partner Directory Handlers (RBAC: PURCHASING & SUPER_ADMIN edit; SUPER_ADMIN clears yellow)
+  const handleUpsertDirectoryPartner = (input: DirectoryPartnerInput) => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const res = upsertDirectoryPartner(state.partnerDirectory ?? [], currentUser, input);
+    if (!res.ok) return res;
+    saveLocalPartnerDirectory(res.nextList);
+    updateState((prev) => ({
+      ...prev,
+      partnerDirectory: res.nextList,
+    }));
+    return { ok: true, partner: res.partner };
+  };
+
+  const handleDeleteDirectoryPartner = (partnerId: string) => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const res = deleteDirectoryPartner(state.partnerDirectory ?? [], currentUser, partnerId);
+    if (!res.ok) return res;
+    saveLocalPartnerDirectory(res.nextList);
+    updateState((prev) => ({
+      ...prev,
+      partnerDirectory: res.nextList,
+    }));
+    return { ok: true };
+  };
+
+  const handleClearPartnerHighlights = (partnerId: string, fieldKey?: string) => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const res = clearDirectoryPartnerHighlights(
+      state.partnerDirectory ?? [],
+      currentUser,
+      partnerId,
+      fieldKey
+    );
+    if (!res.ok) return res;
+    saveLocalPartnerDirectory(res.nextList);
+    updateState((prev) => ({
+      ...prev,
+      partnerDirectory: res.nextList,
+    }));
+    return { ok: true };
+  };
+
+  const handleRescanPartnerDirectory = (): number => {
+    const currentList = state.partnerDirectory ?? [];
+    const merged = extractPartnersFromProjects(state.projects, currentList);
+    const added = Math.max(0, merged.length - currentList.length);
+    saveLocalPartnerDirectory(merged);
+    updateState((prev) => ({
+      ...prev,
+      partnerDirectory: merged,
+    }));
+    return added;
+  };
+
   // Purchase Order & Linked Contract Handlers (PO / HĐTC / HĐGKTG)
   const handleUpsertPurchaseOrder = async (
     projectId: string,
@@ -2601,10 +2668,20 @@ export default function App() {
       syncedDntt.purchaseOrders.find((po) => po.id === syncedPo.id) ?? syncedPo;
 
     latestProjectsByIdRef.current[projectId] = updatedProj;
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-    }));
+    updateState((prev) => {
+      const nextDirectory = syncPartnerFromPurchaseOrder(
+        prev.partnerDirectory ?? [],
+        currentUser,
+        finalSavedPo,
+        project.code || project.name
+      );
+      saveLocalPartnerDirectory(nextDirectory);
+      return {
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+        partnerDirectory: nextDirectory,
+      };
+    });
 
     const poDisplay = formatPoDisplayNumber(finalSavedPo.poNumber, finalSavedPo.revision);
     if ((res.changedFields?.length ?? 0) > 0) {
@@ -3190,10 +3267,20 @@ export default function App() {
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-    }));
+    updateState((prev) => {
+      const nextDirectory = syncPartnerFromFieldProposal(
+        prev.partnerDirectory ?? [],
+        currentUser,
+        res.proposal!,
+        project.code || project.name
+      );
+      saveLocalPartnerDirectory(nextDirectory);
+      return {
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+        partnerDirectory: nextDirectory,
+      };
+    });
 
     if (res.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL') {
       const linkedAdvDesc =
@@ -5960,6 +6047,10 @@ export default function App() {
     (r) => r.status === 'Chờ duyệt xuất kho'
   ).length;
 
+  const editedPartnersCount = (state.partnerDirectory ?? []).filter(
+    (p) => countPartnerEditedFields(p) > 0
+  ).length;
+
   const breadcrumbText = selectedProject
     ? `Dự án / ${selectedProject.code} — ${selectedProject.name}`
     : navSection === 'overview'
@@ -5970,6 +6061,8 @@ export default function App() {
     ? 'Bảng nhận nhiệm vụ (Quest Board)'
     : navSection === 'warehouse'
     ? 'Kho Vật Tư Công Ty (KCT)'
+    : navSection === 'partners'
+    ? 'Danh bạ Nhà thầu & Nhân công'
     : 'Nhân sự & Tài khoản';
 
   const navigateTo = (section: NavSection) => {
@@ -6210,6 +6303,30 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => navigateTo('partners')}
+            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              navSection === 'partners' && !selectedProject
+                ? 'bg-amber-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <BookUser className="w-4 h-4 shrink-0" />
+              <span className="truncate">Danh bạ Nhà thầu &amp; Nhân công</span>
+            </span>
+            {editedPartnersCount > 0 ? (
+              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-900 font-mono-tabular text-[10px] font-bold shrink-0">
+                {editedPartnersCount}
+              </span>
+            ) : (state.partnerDirectory?.length ?? 0) > 0 ? (
+              <span className="font-mono-tabular text-[11px] opacity-80 shrink-0">
+                {state.partnerDirectory.length}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateTo('accounts')}
             className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
               navSection === 'accounts' && !selectedProject
@@ -6277,6 +6394,10 @@ export default function App() {
                 { id: 'projects', label: 'Quản lý Dự án (3 Tab)' },
                 { id: 'quest', label: `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})` },
                 { id: 'warehouse', label: `Kho Vật Tư KCT (${openRequisitionsCount})` },
+                {
+                  id: 'partners',
+                  label: `Danh bạ Nhà thầu & Nhân công (${state.partnerDirectory?.length ?? 0})`,
+                },
                 { id: 'accounts', label: `Nhân sự & Tài khoản (${pendingApprovalsCount})` },
               ].map((item) => (
                 <button
@@ -6499,6 +6620,7 @@ export default function App() {
               onMarkDefectFixed={handleMarkDefectFixed}
               onReviewDefect={handleReviewDefect}
               onClientConfirmWarrantyIncident={handleClientConfirmWarrantyIncident}
+              partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
             <OverviewDashboard
@@ -6558,6 +6680,15 @@ export default function App() {
                 setSelectedProjectId(pid);
                 setNavSection('projects');
               }}
+            />
+          ) : navSection === 'partners' ? (
+            <PartnerDirectoryView
+              currentUser={currentUser}
+              partners={state.partnerDirectory ?? []}
+              onUpsertPartner={handleUpsertDirectoryPartner}
+              onDeletePartner={handleDeleteDirectoryPartner}
+              onClearHighlights={handleClearPartnerHighlights}
+              onRescanFromProjects={handleRescanPartnerDirectory}
             />
           ) : navSection === 'accounts' ? (
             <AccountManagementView
@@ -6666,6 +6797,7 @@ export default function App() {
           users={state.users}
           projects={state.projects}
           acceptanceRecords={state.acceptanceRecords}
+          partnerDirectory={state.partnerDirectory ?? []}
           onClose={() => setShowCreateProjectModal(false)}
           onCreateProject={handleCreateProject}
         />
@@ -6677,6 +6809,7 @@ export default function App() {
         return (
           <ProjectEditModal
             project={editingProj}
+            partnerDirectory={state.partnerDirectory ?? []}
             onClose={() => setEditingProjectId(null)}
             onSave={handleUpdateProjectInfo}
           />

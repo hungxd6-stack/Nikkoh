@@ -1444,3 +1444,57 @@ export interface MaterialRequisition {
   approvedAt?: string;
   rejectReason?: string;
 }
+
+// ============================================================================
+// DANH BẠ ĐỐI TÁC TẬP TRUNG (Nhà thầu phụ, Nhà cung cấp vật tư, Tổ thợ)
+// ============================================================================
+
+export type DirectoryPartnerGroup = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';
+
+export interface DirectoryPartnerFieldEdit {
+  fieldKey: string;
+  fieldLabel: string;
+  oldValue: string;
+  newValue: string;
+  editedById: string;
+  editedByName: string;
+  editedAt: string;
+}
+
+export interface DirectoryPartner {
+  id: string;
+  group: DirectoryPartnerGroup;
+  code: string;
+  name: string;
+  specialty: string;
+  taxCode: string;
+  repName: string;
+  repTitle: string;
+  contactName: string;
+  phone: string;
+  email: string;
+  address: string;
+  /** Thông tin cá nhân / CCCD (bắt buộc với Tổ thợ / Nhân công) */
+  dateOfBirth: string;
+  idCardNumber: string;
+  idCardDate: string;
+  idCardPlace: string;
+  idCardFrontUrl: string;
+  idCardBackUrl: string;
+  /** Thông tin tài khoản ngân hàng */
+  bankAccountNumber: string;
+  bankAccountHolder: string;
+  bankName: string;
+  note: string;
+  /** Các trường đã bị chỉnh sửa & cần tô vàng #FEF08A cho Giám đốc rà soát */
+  editedFields: Record<string, DirectoryPartnerFieldEdit>;
+  /** Lịch sử đối tác được trích xuất tự động từ dự án cũ */
+  sourceProjectCodes?: string[];
+  isAutoMigrated?: boolean;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+

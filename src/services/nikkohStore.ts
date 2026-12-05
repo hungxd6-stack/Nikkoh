@@ -10,6 +10,9 @@ import {
   ContractorEditLog,
   ContractVariation,
   DailyProgressReport,
+  DirectoryPartner,
+  DirectoryPartnerFieldEdit,
+  DirectoryPartnerGroup,
   ExpenseApprovalStatus,
   ExpenseCategory,
   ExpenseItem,
@@ -74,6 +77,12 @@ import {
   toChiPhiVariationRow,
 } from '../utils/expenseSync';
 import { normalizeLegacyProject } from '../utils/questBoard';
+import {
+  extractPartnersFromProjects,
+  loadLocalPartnerDirectory,
+  normalizeDirectoryPartner,
+  saveLocalPartnerDirectory,
+} from '../utils/partnerDirectory';
 
 export interface NikkohAppState {
   users: UserAccount[];
@@ -82,13 +91,17 @@ export interface NikkohAppState {
   notifications: AppNotification[];
   warehouseItems: WarehouseItem[];
   materialRequisitions: MaterialRequisition[];
+  partnerDirectory: DirectoryPartner[];
   companyLogoUrl?: string;
 }
 
 export function createProductionSeedState(): NikkohAppState {
+  const projects = createSeedProjects();
+  const localPartners = loadLocalPartnerDirectory();
+  const partnerDirectory = extractPartnersFromProjects(projects, localPartners);
   return {
     users: createSeedUsers(),
-    projects: createSeedProjects(),
+    projects,
     acceptanceRecords: [],
     notifications: createSeedNotifications(),
     warehouseItems: createSeedWarehouseItems().map((item) => ({
@@ -96,6 +109,7 @@ export function createProductionSeedState(): NikkohAppState {
       approvalStatus: item.approvalStatus ?? 'Đã duyệt',
     })),
     materialRequisitions: createSeedRequisitions(),
+    partnerDirectory,
     companyLogoUrl: undefined,
   };
 }
@@ -108,7 +122,110 @@ export const SUPABASE_TABLES = {
   khoVatTu: 'kho_vat_tu',
   yeuCauXuatKho: 'yeu_cau_xuat_kho',
   thongBao: 'thong_bao',
+  danhBaDoiTac: 'danh_ba_doi_tac',
 } as const;
+
+interface DanhBaDoiTacRow {
+  id: string;
+  nhom_doi_tac: string;
+  ma_doi_tac: string;
+  ten_doi_tac: string;
+  chuyen_mon: string;
+  ma_so_thue: string;
+  nguoi_dai_dien: string;
+  chuc_vu_dai_dien: string;
+  nguoi_lien_he: string;
+  so_dien_thoai: string;
+  email: string;
+  dia_chi: string;
+  ngay_sinh: string;
+  so_cccd: string;
+  ngay_cap_cccd: string;
+  noi_cap_cccd: string;
+  anh_cccd_truoc: string;
+  anh_cccd_sau: string;
+  so_tai_khoan: string;
+  chu_tai_khoan: string;
+  ten_ngan_hang: string;
+  ghi_chu: string;
+  truong_da_sua: Record<string, DirectoryPartnerFieldEdit> | null;
+  du_an_nguon: string[] | null;
+  tu_dong_dong_bo: boolean;
+  nguoi_tao_id: string;
+  nguoi_tao_ten: string;
+  ngay_tao: string;
+  nguoi_cap_nhat_ten?: string | null;
+  updated_at?: string;
+}
+
+export function toDanhBaDoiTacRow(p: DirectoryPartner): DanhBaDoiTacRow {
+  return {
+    id: p.id,
+    nhom_doi_tac: p.group,
+    ma_doi_tac: p.code ?? '',
+    ten_doi_tac: p.name,
+    chuyen_mon: p.specialty ?? '',
+    ma_so_thue: p.taxCode ?? '',
+    nguoi_dai_dien: p.repName ?? '',
+    chuc_vu_dai_dien: p.repTitle ?? '',
+    nguoi_lien_he: p.contactName ?? '',
+    so_dien_thoai: p.phone ?? '',
+    email: p.email ?? '',
+    dia_chi: p.address ?? '',
+    ngay_sinh: p.dateOfBirth ?? '',
+    so_cccd: p.idCardNumber ?? '',
+    ngay_cap_cccd: p.idCardDate ?? '',
+    noi_cap_cccd: p.idCardPlace ?? '',
+    anh_cccd_truoc: p.idCardFrontUrl ?? '',
+    anh_cccd_sau: p.idCardBackUrl ?? '',
+    so_tai_khoan: p.bankAccountNumber ?? '',
+    chu_tai_khoan: p.bankAccountHolder ?? '',
+    ten_ngan_hang: p.bankName ?? '',
+    ghi_chu: p.note ?? '',
+    truong_da_sua: p.editedFields ?? {},
+    du_an_nguon: p.sourceProjectCodes ?? [],
+    tu_dong_dong_bo: Boolean(p.isAutoMigrated),
+    nguoi_tao_id: p.createdById ?? 'SYSTEM',
+    nguoi_tao_ten: p.createdByName ?? 'Hệ thống',
+    ngay_tao: p.createdAt ?? new Date().toISOString(),
+    nguoi_cap_nhat_ten: p.updatedByName ?? null,
+  };
+}
+
+export function fromDanhBaDoiTacRow(r: DanhBaDoiTacRow): DirectoryPartner {
+  return normalizeDirectoryPartner({
+    id: r.id,
+    group: (r.nhom_doi_tac as DirectoryPartnerGroup) ?? 'SUBCONTRACTOR',
+    code: r.ma_doi_tac ?? '',
+    name: r.ten_doi_tac ?? '',
+    specialty: r.chuyen_mon ?? '',
+    taxCode: r.ma_so_thue ?? '',
+    repName: r.nguoi_dai_dien ?? '',
+    repTitle: r.chuc_vu_dai_dien ?? '',
+    contactName: r.nguoi_lien_he ?? '',
+    phone: r.so_dien_thoai ?? '',
+    email: r.email ?? '',
+    address: r.dia_chi ?? '',
+    dateOfBirth: r.ngay_sinh ?? '',
+    idCardNumber: r.so_cccd ?? '',
+    idCardDate: r.ngay_cap_cccd ?? '',
+    idCardPlace: r.noi_cap_cccd ?? '',
+    idCardFrontUrl: r.anh_cccd_truoc ?? '',
+    idCardBackUrl: r.anh_cccd_sau ?? '',
+    bankAccountNumber: r.so_tai_khoan ?? '',
+    bankAccountHolder: r.chu_tai_khoan ?? '',
+    bankName: r.ten_ngan_hang ?? '',
+    note: r.ghi_chu ?? '',
+    editedFields: r.truong_da_sua ?? {},
+    sourceProjectCodes: Array.isArray(r.du_an_nguon) ? r.du_an_nguon : [],
+    isAutoMigrated: Boolean(r.tu_dong_dong_bo),
+    createdById: r.nguoi_tao_id ?? 'SYSTEM',
+    createdByName: r.nguoi_tao_ten ?? 'Hệ thống',
+    createdAt: r.ngay_tao ?? new Date().toISOString(),
+    updatedAt: r.updated_at ?? r.ngay_tao ?? new Date().toISOString(),
+    updatedByName: r.nguoi_cap_nhat_ten ?? undefined,
+  });
+}
 
 // ============================================================================
 // ROW MAPPERS (Snake_case PostgreSQL <-> CamelCase TypeScript)
@@ -1381,12 +1498,43 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
     const acceptanceRecords = nghiemThuRows.map(fromNghiemThuRow);
     const materialRequisitions = yeuCauRows.map(fromYeuCauXuatKhoRow);
 
+    // Tải bảng danh_ba_doi_tac (tương thích ngược: không làm lỗi hydrate nếu DB cũ chưa tạo bảng)
+    let remotePartners: DirectoryPartner[] = [];
+    let hasRemotePartnerTable = false;
+    try {
+      const dbRes = await supabase.from(SUPABASE_TABLES.danhBaDoiTac).select('*');
+      if (!dbRes.error && Array.isArray(dbRes.data)) {
+        hasRemotePartnerTable = true;
+        remotePartners = (dbRes.data as DanhBaDoiTacRow[]).map(fromDanhBaDoiTacRow);
+      }
+    } catch {
+      // Fallback sang localStorage
+    }
+
+    const basePartners =
+      remotePartners.length > 0 ? remotePartners : loadLocalPartnerDirectory();
+    const partnerDirectory = extractPartnersFromProjects(projects, basePartners);
+    saveLocalPartnerDirectory(partnerDirectory);
+
+    // Tự động đẩy danh bạ vừa trích xuất từ dự án cũ lên Supabase nếu bảng đã sẵn sàng
+    if (hasRemotePartnerTable && partnerDirectory.length > remotePartners.length) {
+      try {
+        await upsertRows(
+          SUPABASE_TABLES.danhBaDoiTac,
+          partnerDirectory.map((p) => toDanhBaDoiTacRow(p) as unknown as Record<string, unknown>)
+        );
+      } catch {
+        // Bỏ qua lỗi ghi không chặn luồng đọc
+      }
+    }
+
     return {
       users,
       projects,
       acceptanceRecords,
       warehouseItems,
       materialRequisitions,
+      partnerDirectory,
       notifications: [],
     };
   } catch {
@@ -1411,6 +1559,10 @@ export async function syncStateChangesToSupabase(
   prev: NikkohAppState,
   next: NikkohAppState
 ): Promise<void> {
+  // Luôn lưu cache localStorage cho Danh bạ Đối tác để hoạt động cả khi chạy offline / chưa chạy SQL bảng mới
+  if (prev.partnerDirectory !== next.partnerDirectory) {
+    saveLocalPartnerDirectory(next.partnerDirectory ?? []);
+  }
   if (!isSupabaseConfigured || !supabase) return;
 
   const syncTable = async <T extends { id: string }>(
@@ -1461,6 +1613,13 @@ export async function syncStateChangesToSupabase(
       prev.materialRequisitions.map(toYeuCauXuatKhoRow),
       next.materialRequisitions.map(toYeuCauXuatKhoRow)
     ),
+    syncTable(
+      SUPABASE_TABLES.danhBaDoiTac,
+      (prev.partnerDirectory ?? []).map(toDanhBaDoiTacRow),
+      (next.partnerDirectory ?? []).map(toDanhBaDoiTacRow)
+    ).catch(() => {
+      // Bảng danh_ba_doi_tac có thể chưa được tạo trên Supabase cũ -> đã lưu localStorage an toàn
+    }),
   ]);
 }
 

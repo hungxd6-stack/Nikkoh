@@ -50,6 +50,8 @@ interface LinkedContractModalProps {
   onAccountantReturn?: (
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onOpenPo?: () => void;
+  onOpenDntt?: () => void;
 }
 
 export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
@@ -62,10 +64,17 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   onCompleteContract,
   onAccountantApprovePrint,
   onAccountantReturn,
+  onOpenPo,
+  onOpenDntt,
 }) => {
   const templateType = getContractTemplateType(po.partnerType);
   const reviewStatus = getEffectiveContractReviewStatus(po);
   const isApprovedForPrint = Boolean(po.contractApprovedForPrint);
+  const canExportPdf =
+    isApprovedForPrint ||
+    po.contractStatus === 'COMPLETED' ||
+    reviewStatus === 'PENDING_ACCOUNTANT' ||
+    reviewStatus === 'APPROVED_FOR_PRINT';
   const canAccountantApprove = Boolean(
     currentUser && canAccountantApproveContractPrint(currentUser, project)
   );
@@ -95,10 +104,15 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
 
   useEffect(() => {
     document.body.classList.add('nikkoh-print-modal-open');
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.classList.remove('nikkoh-print-modal-open');
+      window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [onClose]);
 
   const contractLogs = (po.editHistory ?? []).filter(
     (log) => log.target === 'CONTRACT'
@@ -140,7 +154,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
     } else {
       setStatusMessage({
         type: 'ok',
-        text: 'Đã gửi Hợp đồng sang Kế toán kiểm tra (giữ nguyên vùng tô vàng #FEF08A để đối chiếu).',
+        text: 'Đã hoàn tất & gửi Hợp đồng sang Kế toán — Bạn có thể Xuất PDF sạch ngay (tự động xóa nền vàng #FEF08A).',
       });
     }
   };
@@ -194,7 +208,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   };
 
   const handleExportCleanPdf = () => {
-    if (!isApprovedForPrint) return;
+    if (!canExportPdf) return;
     const prevTitle = document.title;
     const pdfFilename = buildContractPdfFilename({
       ...po,
@@ -216,12 +230,12 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
     reviewStatus === 'APPROVED_FOR_PRINT'
       ? {
           cls: 'bg-emerald-700 text-white',
-          text: `Kế toán đã duyệt in PDF${po.contractApprovedByName ? ` (${po.contractApprovedByName})` : ''}`,
+          text: `Đã hoàn tất & duyệt in PDF${po.contractApprovedByName ? ` (${po.contractApprovedByName})` : ''}`,
         }
       : reviewStatus === 'PENDING_ACCOUNTANT'
       ? {
-          cls: 'bg-sky-600 text-white',
-          text: 'Chờ Kế toán kiểm tra & xác nhận in PDF',
+          cls: 'bg-emerald-700 text-white',
+          text: 'Đã hoàn tất · Đã gửi Kế toán',
         }
       : reviewStatus === 'RETURNED_TO_PURCHASING'
       ? {
@@ -230,7 +244,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         }
       : {
           cls: 'bg-amber-400 text-slate-950',
-          text: 'Đang rà soát (Tô vàng #FEF08A)',
+          text: 'Bản nháp (Tô vàng #FEF08A)',
         };
 
   const pdfFilenamePreview = buildContractPdfFilename({
@@ -246,149 +260,177 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Hợp đồng ${templateType} liên kết PO`}
-      className="fixed inset-0 z-[88] bg-slate-900/65 flex items-center justify-center p-3 sm:p-5 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[88] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
     >
       <style media="print">{`@page { size: A4 portrait; margin: 14mm 15mm; }`}</style>
 
-      <div className="bg-white rounded-xl w-full max-w-[920px] max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
-        {/* Top Action Bar */}
-        <div className="no-print px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-bold">
-                {templateType === 'HDGKTG'
-                  ? 'HĐ Giao khoán trọn gói (HĐGKTG)'
-                  : 'HĐ Thầu phụ / Cung cấp (HĐTC)'}{' '}
-                — {contractNumber || po.poNumber}
-              </span>
-              <span
-                data-testid="contract-review-status-badge"
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${statusBadge.cls}`}
-              >
-                {statusBadge.text}
-              </span>
+      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+        {/* 2-Tier Responsive Header — Pinned Top-Right Đóng (X) */}
+        <div className="no-print bg-slate-900 text-white shrink-0 border-b border-slate-800">
+          {/* Tier 1: Title + Status Badge + Pinned Close (X) */}
+          <div className="px-3 sm:px-5 pt-3 pb-2 flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="text-xs sm:text-sm font-bold truncate">
+                  {templateType === 'HDGKTG'
+                    ? 'HĐ Giao khoán trọn gói (HĐGKTG)'
+                    : 'HĐ Thầu phụ / Cung cấp (HĐTC)'}{' '}
+                  — {contractNumber || po.poNumber}
+                </span>
+                <span
+                  data-testid="contract-review-status-badge"
+                  className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-semibold shrink-0 ${statusBadge.cls}`}
+                >
+                  {statusBadge.text}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                PDF chuẩn:{' '}
+                <span className="font-mono-tabular text-amber-200">
+                  {pdfFilenamePreview}.pdf
+                </span>
+              </p>
             </div>
-            <p className="text-[11px] text-slate-300 mt-0.5 truncate">
-              File PDF chuẩn: <span className="font-mono-tabular text-amber-200">{pdfFilenamePreview}.pdf</span>
-            </p>
+            <button
+              type="button"
+              data-testid="linked-contract-close-btn"
+              onClick={onClose}
+              aria-label="Đóng hộp thoại xem trước Hợp đồng"
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg bg-slate-800 border border-slate-700 text-slate-100 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Đóng</span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {contractLogs.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowHistory((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Lịch sử ({contractLogs.length})</span>
-              </button>
-            )}
-
-            {canManage && !editMode && (
-              <button
-                type="button"
-                data-testid="contract-edit-btn"
-                onClick={() => setEditMode(true)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Chỉnh sửa</span>
-              </button>
-            )}
-
-            {canManage && editMode && (
-              <button
-                type="button"
-                data-testid="contract-save-btn"
-                disabled={saving}
-                onClick={() => void handleSave()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>Lưu thay đổi</span>
-              </button>
-            )}
-
-            {/* Bước 1 (Purchasing / Quản lý): Gửi Kế toán kiểm tra & xác nhận */}
-            {canManage &&
-              reviewStatus !== 'PENDING_ACCOUNTANT' &&
-              reviewStatus !== 'APPROVED_FOR_PRINT' && (
+          {/* Tier 2: 3-in-1 Document Switcher + Action Buttons */}
+          <div className="px-3 sm:px-5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Chuyển đổi bộ chứng từ 3 trong 1">
+              {onOpenPo && (
                 <button
                   type="button"
-                  data-testid="contract-submit-accountant-btn"
-                  disabled={saving}
-                  onClick={() => void handleSubmitToAccountant()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  role="tab"
+                  aria-selected="false"
+                  onClick={onOpenPo}
+                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Gửi Kế toán kiểm tra &amp; xác nhận</span>
+                  ① Đơn đặt hàng (PO)
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                className="px-2 sm:px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 text-[11px] font-bold"
+              >
+                ② {templateType === 'HDGKTG' ? 'HĐGKTG' : 'HĐTC'}
+              </button>
+              {!po.isPaidFromAdvance && onOpenDntt && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  onClick={onOpenDntt}
+                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  ③ Phiếu ĐNTT
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {contractLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Lịch sử ({contractLogs.length})</span>
                 </button>
               )}
 
-            {/* Bước 2 (Kế toán / Giám đốc): Xác nhận duyệt cho phép in PDF hoặc Trả lại */}
-            {canAccountantApprove && !isApprovedForPrint && onAccountantApprovePrint && (
-              <>
+              {canManage && !editMode && (
                 <button
                   type="button"
-                  data-testid="contract-accountant-approve-print-btn"
-                  disabled={saving}
-                  onClick={() => void handleAccountantApprove()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  data-testid="contract-edit-btn"
+                  onClick={() => setEditMode(true)}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Kế toán xác nhận duyệt (Cho phép in PDF)</span>
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Chỉnh sửa</span>
                 </button>
-                {onAccountantReturn && (
+              )}
+
+              {canManage && editMode && (
+                <button
+                  type="button"
+                  data-testid="contract-save-btn"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Lưu thay đổi</span>
+                </button>
+              )}
+
+              {/* Luồng 1 nút: Hoàn tất & Gửi Kế toán -> mở khóa Xuất PDF sạch ngay lập tức */}
+              {canManage &&
+                reviewStatus !== 'PENDING_ACCOUNTANT' &&
+                reviewStatus !== 'APPROVED_FOR_PRINT' && (
                   <button
                     type="button"
-                    data-testid="contract-accountant-return-toggle-btn"
+                    data-testid="contract-submit-accountant-btn"
                     disabled={saving}
-                    onClick={() => setShowReturnBox((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+                    onClick={() => void handleSubmitToAccountant()}
+                    className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Trả lại Purchasing</span>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Hoàn tất &amp; Gửi Kế toán</span>
                   </button>
                 )}
-              </>
-            )}
 
-            {/* Bước 3: Xuất file PDF sạch (chỉ mở khóa sau khi Kế toán xác nhận duyệt) */}
-            <button
-              type="button"
-              data-testid="linked-contract-print-btn"
-              disabled={!isApprovedForPrint}
-              title={
-                isApprovedForPrint
-                  ? `Xuất PDF sạch: ${pdfFilenamePreview}.pdf`
-                  : 'Cần Kế toán xác nhận duyệt mới được mở khóa Xuất file PDF'
-              }
-              onClick={handleExportCleanPdf}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
-                isApprovedForPrint
-                  ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
-                  : 'bg-slate-700 text-slate-300 cursor-not-allowed opacity-80'
-              }`}
-            >
-              {isApprovedForPrint ? (
-                <Printer className="w-3.5 h-3.5" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" />
+              {canAccountantApprove && !isApprovedForPrint && onAccountantReturn && (
+                <button
+                  type="button"
+                  data-testid="contract-accountant-return-toggle-btn"
+                  disabled={saving}
+                  onClick={() => setShowReturnBox((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Trả lại</span>
+                </button>
               )}
-              <span>
-                {isApprovedForPrint ? 'Xuất file PDF' : 'Chờ KT duyệt in PDF'}
-              </span>
-            </button>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Đóng</span>
-            </button>
+              <button
+                type="button"
+                data-testid="linked-contract-print-btn"
+                disabled={!canExportPdf}
+                title={
+                  canExportPdf
+                    ? `Xuất PDF sạch: ${pdfFilenamePreview}.pdf`
+                    : 'Bấm "Hoàn tất & Gửi Kế toán" để mở khóa Xuất PDF sạch'
+                }
+                onClick={handleExportCleanPdf}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
+                  canExportPdf
+                    ? 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                    : 'bg-slate-700 text-slate-300 cursor-not-allowed opacity-80'
+                }`}
+              >
+                {canExportPdf ? (
+                  <Printer className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span>{canExportPdf ? 'Xuất PDF' : 'Hoàn tất để in'}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -469,28 +511,30 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         )}
 
         {/* Printable Document Area (Times New Roman 12pt / line-height 1.45, clean white on print) */}
-        <div className="p-6 sm:p-9 overflow-y-auto bg-white print:p-0 print:overflow-visible">
-          {templateType === 'HDTC' ? (
-            <HdtcContractTemplate
-              project={project}
-              po={po}
-              contractNumber={contractNumber}
-              data={hdtcData}
-              editMode={editMode}
-              onChangeContractNumber={setContractNumber}
-              onChangeData={setHdtcData}
-            />
-          ) : (
-            <HdgktgContractTemplate
-              project={project}
-              po={po}
-              contractNumber={contractNumber}
-              data={hdgktgData}
-              editMode={editMode}
-              onChangeContractNumber={setContractNumber}
-              onChangeData={setHdgktgData}
-            />
-          )}
+        <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
+          <div className="min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-9 bg-white shadow-sm border border-slate-200 print:shadow-none print:border-0 print:p-0">
+            {templateType === 'HDTC' ? (
+              <HdtcContractTemplate
+                project={project}
+                po={po}
+                contractNumber={contractNumber}
+                data={hdtcData}
+                editMode={editMode}
+                onChangeContractNumber={setContractNumber}
+                onChangeData={setHdtcData}
+              />
+            ) : (
+              <HdgktgContractTemplate
+                project={project}
+                po={po}
+                contractNumber={contractNumber}
+                data={hdgktgData}
+                editMode={editMode}
+                onChangeContractNumber={setContractNumber}
+                onChangeData={setHdgktgData}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

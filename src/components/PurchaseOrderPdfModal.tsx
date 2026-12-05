@@ -2,7 +2,6 @@ import React, { useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
-  FileText,
   Pencil,
   Printer,
   X,
@@ -25,6 +24,7 @@ interface PurchaseOrderPdfModalProps {
   onEdit?: () => void;
   onCompletePo?: () => Promise<void> | void;
   onOpenContract?: () => void;
+  onOpenDntt?: () => void;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -42,6 +42,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   onEdit,
   onCompletePo,
   onOpenContract,
+  onOpenDntt,
 }) => {
   const fin = useMemo(() => computePoFinancials(po), [po]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
@@ -49,10 +50,32 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
   useEffect(() => {
     document.body.classList.add('nikkoh-print-modal-open');
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.classList.remove('nikkoh-print-modal-open');
+      window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [onClose]);
+
+  const handleExportPdf = () => {
+    const prevTitle = document.title;
+    const cleanDate = `${dateParts.yyyy}.${dateParts.mm}.${dateParts.dd}`;
+    const safePartner = (po.partnerName || 'DoiTac')
+      .replace(/[\\/:*?"<>|]/g, '')
+      .trim()
+      .slice(0, 60);
+    document.title = `${cleanDate}.PO.NK-${safePartner}`;
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+    setTimeout(restore, 1500);
+  };
 
   const isEdited = (fieldKey: string) =>
     po.postCompletionEditedFields.includes(fieldKey);
@@ -73,97 +96,132 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Bản in Đơn đặt hàng ${poDisplay}`}
-      className="fixed inset-0 z-[85] bg-slate-900/65 flex items-center justify-center p-3 sm:p-5 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[85] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
     >
       <style media="print">{`@page { size: A4 portrait; margin: 10mm 12mm; }`}</style>
 
-      <div className="bg-white rounded-xl w-full max-w-[820px] max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
-        {/* Top Action Bar */}
-        <div className="no-print px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold">Đơn đặt hàng (PO) — {poDisplay}</span>
-              <span
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                  po.postCompletionEditedFields.length > 0
-                    ? 'bg-amber-500 text-slate-950'
+      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+        {/* 2-Tier Responsive Header — Pinned Top-Right Đóng (X) */}
+        <div className="no-print bg-slate-900 text-white shrink-0 border-b border-slate-800">
+          {/* Tier 1: Title + Pinned Close (X) */}
+          <div className="px-3 sm:px-5 pt-3 pb-2 flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="text-xs sm:text-sm font-bold truncate">
+                  Đơn đặt hàng (PO) — {poDisplay}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-semibold shrink-0 ${
+                    po.postCompletionEditedFields.length > 0
+                      ? 'bg-amber-500 text-slate-950'
+                      : po.status === 'COMPLETED'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-slate-700 text-amber-200'
+                  }`}
+                >
+                  {po.postCompletionEditedFields.length > 0
+                    ? `Đã sửa (${po.postCompletionEditedFields.length})`
                     : po.status === 'COMPLETED'
-                    ? 'bg-emerald-700 text-white'
-                    : 'bg-slate-700 text-amber-200'
-                }`}
-              >
-                {po.postCompletionEditedFields.length > 0
-                  ? `Đã sửa sau Hoàn thành (${po.postCompletionEditedFields.length})`
-                  : po.status === 'COMPLETED'
-                  ? 'Đã hoàn thành'
-                  : 'Nháp'}
-              </span>
+                    ? 'Đã hoàn tất'
+                    : 'Nháp'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                {po.partnerName} · Khổ A4 Đứng · Vùng tô vàng tự động xóa khi in PDF
+              </p>
             </div>
-            <p className="text-[11px] text-slate-300 mt-0.5">
-              Khổ giấy chuẩn A4 Đứng (Portrait) · Các mục tô vàng là nội dung đã sửa sau Hoàn thành
-            </p>
+            <button
+              type="button"
+              data-testid="po-pdf-close-btn"
+              onClick={onClose}
+              aria-label="Đóng hộp thoại xem trước PO"
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg bg-slate-800 border border-slate-700 text-slate-100 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Đóng</span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {canManage && onEdit && (
+          {/* Tier 2: 3-in-1 Document Switcher + Action Buttons */}
+          <div className="px-3 sm:px-5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Chuyển đổi bộ chứng từ 3 trong 1">
               <button
                 type="button"
-                onClick={onEdit}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                role="tab"
+                aria-selected="true"
+                className="px-2 sm:px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 text-[11px] font-bold"
               >
-                <Pencil className="w-3.5 h-3.5" />
-                <span>Chỉnh sửa</span>
+                ① Đơn đặt hàng (PO)
               </button>
-            )}
-            {canManage &&
-              onCompletePo &&
-              (po.status === 'DRAFT' || po.postCompletionEditedFields.length > 0) && (
+              {fin.needsContract && onOpenContract && (
                 <button
                   type="button"
-                  onClick={() => void onCompletePo()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                  role="tab"
+                  aria-selected="false"
+                  onClick={onOpenContract}
+                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Hoàn thành</span>
+                  ② {po.partnerType === 'LABOR' ? 'HĐGKTG' : 'HĐTC'}
                 </button>
               )}
-            {fin.needsContract && onOpenContract && (
+              {!po.isPaidFromAdvance && onOpenDntt && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  onClick={onOpenDntt}
+                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  ③ Phiếu ĐNTT
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canManage && onEdit && (
+                <button
+                  type="button"
+                  onClick={onEdit}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Chỉnh sửa</span>
+                </button>
+              )}
+              {canManage &&
+                onCompletePo &&
+                (po.status === 'DRAFT' || po.postCompletionEditedFields.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => void onCompletePo()}
+                    className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Hoàn tất &amp; Gửi Kế toán</span>
+                  </button>
+                )}
               <button
                 type="button"
-                onClick={onOpenContract}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                data-testid="po-pdf-print-btn"
+                onClick={handleExportPdf}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
               >
-                <FileText className="w-3.5 h-3.5" />
-                <span>
-                  {po.partnerType === 'LABOR' ? 'Mở HĐGKTG' : 'Mở HĐTC'}
-                </span>
+                <Printer className="w-3.5 h-3.5" />
+                <span>Xuất PDF</span>
               </button>
-            )}
-            <button
-              type="button"
-              data-testid="po-pdf-print-btn"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Xuất sang file PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Đóng</span>
-            </button>
+            </div>
           </div>
         </div>
 
-        {/* Printable A4 Portrait PO Sheet */}
-        <div
-          data-testid="po-pdf-sheet"
-          className="p-6 sm:p-8 overflow-y-auto bg-white text-slate-950 text-[12px] leading-relaxed print:p-0 print:overflow-visible"
-        >
+        {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
+        <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
+          <div
+            data-testid="po-pdf-sheet"
+            className="min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-8 bg-white text-slate-950 text-[12px] leading-relaxed shadow-sm border border-slate-200 print:shadow-none print:border-0 print:p-0"
+          >
           {/* Header Row */}
           <div className="flex items-start justify-between gap-4 border-b border-slate-300 pb-3">
             <div className="flex items-start gap-3">
@@ -629,6 +687,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <p className="font-bold">Nguyễn Duy Hưng</p>
               </div>
             </div>
+          </div>
           </div>
         </div>
       </div>

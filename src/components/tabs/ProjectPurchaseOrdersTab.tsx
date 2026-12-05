@@ -15,6 +15,7 @@ import {
   HdtcContractData,
   OtherExpenseAttachment,
   OtherExpenseDnttData,
+  DirectoryPartner,
   PaymentRequest,
   Project,
   ProjectContractor,
@@ -69,6 +70,7 @@ interface ProjectPurchaseOrdersTabProps {
   allProjects?: Project[];
   currentUser: UserAccount;
   users?: UserAccount[];
+  partnerDirectory?: DirectoryPartner[];
   companyLogoUrl?: string;
   initialPrefillContractor?: ProjectContractor | null;
   initialFocusPoId?: string | null;
@@ -228,6 +230,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   allProjects,
   currentUser,
   users,
+  partnerDirectory = [],
   companyLogoUrl,
   initialPrefillContractor,
   initialFocusPoId,
@@ -1408,6 +1411,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         <PurchaseOrderFormModal
           project={project}
           currentUser={currentUser}
+          partnerDirectory={partnerDirectory}
           editingPo={editingPo}
           prefillContractor={prefillContractor}
           prefillFieldProposal={prefillFieldProposal}
@@ -1494,6 +1498,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             setPrintPoId(null);
             setContractPoId(targetId);
           }}
+          onOpenDntt={
+            !printPo.isPaidFromAdvance && printPo.installments?.[0]?.id
+              ? () => {
+                  const targetPoId = printPo.id;
+                  const firstInstId = printPo.installments[0].id;
+                  setPrintPoId(null);
+                  openDnttForInstallment(targetPoId, firstInstId);
+                }
+              : undefined
+          }
         />
       )}
 
@@ -1505,6 +1519,21 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           currentUser={currentUser}
           canManage={canManage}
           onClose={() => setContractPoId(null)}
+          onOpenPo={() => {
+            const targetId = contractPo.id;
+            setContractPoId(null);
+            setPrintPoId(targetId);
+          }}
+          onOpenDntt={
+            !contractPo.isPaidFromAdvance && contractPo.installments?.[0]?.id
+              ? () => {
+                  const targetPoId = contractPo.id;
+                  const firstInstId = contractPo.installments[0].id;
+                  setContractPoId(null);
+                  openDnttForInstallment(targetPoId, firstInstId);
+                }
+              : undefined
+          }
           onSaveContract={async (updates) => {
             if (!onUpdateLinkedContract) {
               return { ok: false, error: 'Chưa kết nối thao tác lưu hợp đồng.' };
@@ -1539,6 +1568,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           companyLogoUrl={companyLogoUrl}
           canEdit={canEditDntt}
           onClose={() => setActiveDnttId(null)}
+          onOpenPo={() => {
+            const targetPoId = activeDntt.poId;
+            setActiveDnttId(null);
+            setPrintPoId(targetPoId);
+          }}
+          onOpenContract={(() => {
+            const targetPo = (project.purchaseOrders ?? []).find(
+              (p) => p.id === activeDntt.poId
+            );
+            if (!targetPo || !computePoFinancials(targetPo).needsContract) {
+              return undefined;
+            }
+            return () => {
+              setActiveDnttId(null);
+              setContractPoId(targetPo.id);
+            };
+          })()}
           onSaveDetails={async (reqId, updates) => {
             if (!onUpsertPaymentRequest) {
               return { ok: false, error: 'Chưa kết nối thao tác lưu ĐNTT.' };
@@ -1601,6 +1647,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         <FieldPoProposalModal
           project={project}
           currentUser={currentUser}
+          partnerDirectory={partnerDirectory}
           onClose={() => setFieldProposalModalOpen(false)}
           onSubmit={async (payload) => {
             const res = await onCreateFieldPoProposal(project.id, payload);

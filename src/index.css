@@ -130,4 +130,16 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  .nikkoh-print-page-break-both {
+    break-before: page !important;
+    page-break-before: always !important;
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  .nikkoh-print-page-break-before {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
 }

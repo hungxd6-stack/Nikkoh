@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  Loader2,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  DirectoryPartner,
   FieldPoProposalTargetType,
   Project,
   UserAccount,
@@ -36,10 +39,14 @@ import {
   writeProjectFormDraft,
 } from '../utils/formDraftStorage';
 import { CurrencyInput } from './CurrencyInput';
+import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
+import { extractCccdFromImages } from '../services/cccdOcrService';
+import { normalizeCccdDateToVN } from '../utils/cccdOcr';
 
 interface FieldPoProposalModalProps {
   project: Project;
   currentUser: UserAccount;
+  partnerDirectory?: DirectoryPartner[];
   onClose: () => void;
   onSubmit: (
     payload: CreateFieldPoProposalPayload
@@ -64,6 +71,7 @@ const createEmptyLaborRow = (idx: number): DraftLaborRow => ({
 export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   project,
   currentUser,
+  partnerDirectory = [],
   onClose,
   onSubmit,
 }) => {
@@ -143,6 +151,13 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   const [idCardBackName, setIdCardBackName] = useState(
     savedDraft?.idCardBackName ?? ''
   );
+  const cccdFrontFileRef = useRef<File | null>(null);
+  const cccdBackFileRef = useRef<File | null>(null);
+  const [isScanningCccd, setIsScanningCccd] = useState(false);
+  const [cccdOcrNotice, setCccdOcrNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [bankAccountNumber, setBankAccountNumber] = useState(
     savedDraft?.bankAccountNumber ?? ''
   );
@@ -313,6 +328,9 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     file?: File | null
   ) => {
     if (!file) return;
+    if (side === 'front') cccdFrontFileRef.current = file;
+    else cccdBackFileRef.current = file;
+    setCccdOcrNotice(null);
     setErrorMsg(null);
     setUploadingSide(side);
     const res = await uploadFileToNikkohStorage(
@@ -331,6 +349,81 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     } else {
       setIdCardBackUrl(res.publicUrl);
       setIdCardBackName(res.fileName || file.name);
+    }
+  };
+
+  const handleSelectDirectoryPartner = (partner: DirectoryPartner) => {
+    handlePartnerNameChange(partner.name);
+    if (partner.dateOfBirth) {
+      setPartnerDob(normalizeCccdDateToVN(partner.dateOfBirth) || partner.dateOfBirth);
+    }
+    if (partner.address) setPartnerAddress(partner.address);
+    if (partner.phone) setPhone(partner.phone);
+    if (partner.idCardNumber) setIdCardNumber(partner.idCardNumber);
+    if (partner.idCardDate) {
+      setIdCardDate(normalizeCccdDateToVN(partner.idCardDate) || partner.idCardDate);
+    }
+    if (partner.idCardPlace) setIdCardPlace(partner.idCardPlace);
+    if (partner.idCardFrontUrl) {
+      setIdCardFrontUrl(partner.idCardFrontUrl);
+      setIdCardFrontName('CCCD mặt trước (từ Danh bạ)');
+    }
+    if (partner.idCardBackUrl) {
+      setIdCardBackUrl(partner.idCardBackUrl);
+      setIdCardBackName('CCCD mặt sau (từ Danh bạ)');
+    }
+    if (partner.bankAccountNumber) setBankAccountNumber(partner.bankAccountNumber);
+    if (partner.bankName) setBankName(partner.bankName);
+    if (partner.bankAccountHolder) {
+      setBankAccountHolder(partner.bankAccountHolder);
+      setBankHolderTouched(true);
+    }
+  };
+
+  const handleScanCccdWithGemini = async () => {
+    const hasImg = Boolean(
+      cccdFrontFileRef.current ||
+        cccdBackFileRef.current ||
+        idCardFrontUrl ||
+        idCardBackUrl
+    );
+    if (!hasImg) return;
+    setIsScanningCccd(true);
+    setCccdOcrNotice(null);
+    try {
+      const res = await extractCccdFromImages({
+        frontFile: cccdFrontFileRef.current,
+        backFile: cccdBackFileRef.current,
+        frontUrl: idCardFrontUrl,
+        backUrl: idCardBackUrl,
+      });
+      if (!res.ok || !res.data) {
+        setCccdOcrNotice({
+          type: 'error',
+          text:
+            res.error ||
+            'Không đọc được thông tin từ ảnh CCCD. Vui lòng thử ảnh rõ nét hơn hoặc nhập thủ công.',
+        });
+        return;
+      }
+      const d = res.data;
+      if (d.fullName) {
+        handlePartnerNameChange(d.fullName);
+        if (!bankAccountHolder.trim()) {
+          setBankAccountHolder(d.fullName.toUpperCase());
+        }
+      }
+      if (d.idNumber) setIdCardNumber(d.idNumber);
+      if (d.dateOfBirth) setPartnerDob(d.dateOfBirth);
+      if (d.permanentAddress) setPartnerAddress(d.permanentAddress);
+      if (d.issueDate) setIdCardDate(d.issueDate);
+      if (d.issuePlace) setIdCardPlace(d.issuePlace);
+      setCccdOcrNotice({
+        type: 'success',
+        text: `Đã tự động điền thông tin từ ảnh CCCD (${res.extractedCount ?? 0}/6 trường) — Vui lòng kiểm tra lại`,
+      });
+    } finally {
+      setIsScanningCccd(false);
     }
   };
 
@@ -564,12 +657,14 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                     <label className="block font-semibold text-slate-700 mb-1">
                       Họ và tên người nhận khoán *
                     </label>
-                    <input
-                      type="text"
+                    <PartnerAutocompleteInput
                       value={partnerName}
-                      onChange={(e) => handlePartnerNameChange(e.target.value)}
-                      placeholder="VD: Nguyễn Văn Hùng"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                      partners={partnerDirectory}
+                      filterGroup="LABOR"
+                      onChange={handlePartnerNameChange}
+                      onSelectPartner={handleSelectDirectoryPartner}
+                      placeholder="Gõ tên để chọn từ Danh bạ hoặc nhập mới (VD: Nguyễn Văn Hùng)"
+                      className="w-full px-3 pr-8 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
                     />
                   </div>
                   <div>
@@ -649,7 +744,53 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                   </div>
                 </div>
 
-                {/* CCCD 2 mặt */}
+                {/* CCCD 2 mặt + Gemini Vision OCR */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Tải lên 1 hoặc 2 mặt CCCD để tự động quét 6 trường thông tin:
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="field-proposal-cccd-ocr-btn"
+                    disabled={
+                      isScanningCccd ||
+                      (!cccdFrontFileRef.current &&
+                        !cccdBackFileRef.current &&
+                        !idCardFrontUrl &&
+                        !idCardBackUrl)
+                    }
+                    onClick={() => void handleScanCccdWithGemini()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {isScanningCccd ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Đang đọc thông tin từ ảnh CCCD...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Đọc dữ liệu từ ảnh CCCD</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                {cccdOcrNotice && (
+                  <div
+                    className={`rounded-lg px-3 py-2 text-xs font-medium flex items-center gap-2 border ${
+                      cccdOcrNotice.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-700'
+                    }`}
+                  >
+                    {cccdOcrNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                    )}
+                    <span>{cccdOcrNotice.text}</span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
                     <div className="flex items-center justify-between">
@@ -973,13 +1114,15 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     2. Tên Cửa hàng vật tư *
                   </label>
-                  <input
-                    type="text"
+                  <PartnerAutocompleteInput
                     required
                     value={partnerName}
-                    onChange={(e) => handlePartnerNameChange(e.target.value)}
-                    placeholder="VD: Cửa hàng VLXD Minh Phát"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    partners={partnerDirectory}
+                    filterGroup="SUPPLIER"
+                    onChange={handlePartnerNameChange}
+                    onSelectPartner={handleSelectDirectoryPartner}
+                    placeholder="Gõ tên để chọn từ Danh bạ hoặc nhập mới (VD: Cửa hàng VLXD Minh Phát)"
+                    className="w-full px-3 pr-8 py-2 rounded-lg border border-slate-300 bg-white"
                   />
                 </div>
 

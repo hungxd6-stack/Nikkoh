@@ -66,6 +66,8 @@ interface PaymentRequestPdfModalProps {
         remainderPaymentRequest?: PaymentRequest;
       };
   onOpenRemainderRequest?: (remainderRequestId: string) => void;
+  onOpenPo?: () => void;
+  onOpenContract?: () => void;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -91,12 +93,24 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   onAccountantReturn,
   onConfirmPaid,
   onOpenRemainderRequest,
+  onOpenPo,
+  onOpenContract,
 }) => {
   const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
   const canAccountantApprove = canAccountantApproveContractPrint(currentUser, project);
   const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
   const isPaid = paymentRequest.status === 'PAID';
   const isApprovedForPrint = Boolean(paymentRequest.accountantApprovedForPrint) || isPaid;
+  const canExportPdf =
+    isApprovedForPrint || paymentRequest.status === 'COMPLETED' || canAccountantApprove;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const [showReturnBox, setShowReturnBox] = useState(false);
   const [returnReason, setReturnReason] = useState('');
@@ -424,153 +438,179 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Đề nghị thanh toán ${paymentRequest.requestNumber}`}
-      className="fixed inset-0 z-[90] bg-slate-900/65 flex items-center justify-center p-3 sm:p-5 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[90] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
     >
       <style media="print">{`@page { size: A4 portrait; margin: 12mm 14mm; }`}</style>
 
-      <div className="bg-white rounded-xl w-full max-w-[860px] max-h-[95vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
-        {/* Top Action Bar (.no-print) */}
-        <div className="no-print px-5 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-bold">
-                Đề nghị Thanh toán (ĐNTT) — {paymentRequest.installmentLabel}
-              </span>
-              <span
-                data-testid="dntt-status-badge"
-                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                  isPaid
-                    ? 'bg-emerald-700 text-white'
+      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[95vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+        {/* 2-Tier Responsive Header — Pinned Top-Right Đóng (X) (.no-print) */}
+        <div className="no-print bg-slate-900 text-white shrink-0 border-b border-slate-800">
+          {/* Tier 1: Title + Status Badge + Pinned Close (X) */}
+          <div className="px-3 sm:px-5 pt-3 pb-2 flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="text-xs sm:text-sm font-bold truncate">
+                  Đề nghị Thanh toán (ĐNTT) — {paymentRequest.installmentLabel}
+                </span>
+                <span
+                  data-testid="dntt-status-badge"
+                  className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-semibold shrink-0 ${
+                    isPaid
+                      ? 'bg-emerald-700 text-white'
+                      : postEditedSet.size > 0
+                      ? 'bg-amber-400 text-slate-950'
+                      : paymentRequest.status === 'COMPLETED'
+                      ? 'bg-emerald-700 text-white'
+                      : 'bg-slate-700 text-yellow-200'
+                  }`}
+                >
+                  {isPaid
+                    ? `Đã thanh toán (${formatVND(paymentRequest.actualPaymentAmount)})`
                     : postEditedSet.size > 0
-                    ? 'bg-amber-400 text-slate-950'
+                    ? `Đã sửa (${postEditedSet.size})`
                     : paymentRequest.status === 'COMPLETED'
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-700 text-yellow-200'
-                }`}
-              >
-                {isPaid
-                  ? `Đã thanh toán (${formatVND(paymentRequest.actualPaymentAmount)})`
-                  : postEditedSet.size > 0
-                  ? `Đã sửa sau Hoàn thành (${postEditedSet.size})`
-                  : paymentRequest.status === 'COMPLETED'
-                  ? 'Đã hoàn thành · Chờ Kế toán chi'
-                  : 'Bản nháp (Chưa hoàn thành)'}
-              </span>
+                    ? 'Đã hoàn tất · Chờ Kế toán chi'
+                    : 'Bản nháp'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                PO: {paymentRequest.poNumberDisplay} · Mã ĐNTT: {paymentRequest.requestNumber} · Khổ A4 Đứng
+              </p>
             </div>
-            <p className="text-[11px] text-slate-300 mt-0.5 truncate">
-              PO: {paymentRequest.poNumberDisplay} · Mã ĐNTT: {paymentRequest.requestNumber} · Khổ A4 Đứng
-            </p>
+
+            <button
+              type="button"
+              data-testid="dntt-close-btn"
+              onClick={onClose}
+              aria-label="Đóng hộp thoại xem trước ĐNTT"
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-lg bg-slate-800 border border-slate-700 text-slate-100 hover:bg-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Đóng</span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {paymentRequest.editHistory.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowHistory((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Lịch sử ({paymentRequest.editHistory.length})</span>
-              </button>
-            )}
-
-            {canEdit && !isPaid && (
-              <>
-                {editMode ? (
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSave()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Lưu nháp / Thay đổi</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="dntt-edit-btn"
-                    onClick={() => setEditMode(true)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>Chỉnh sửa</span>
-                  </button>
-                )}
-
-                {(isDraft || postEditedSet.size > 0 || editMode) && (
-                  <button
-                    type="button"
-                    data-testid="dntt-complete-btn"
-                    disabled={saving}
-                    onClick={() => void handleComplete()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Hoàn tất & Gửi ĐNTT sang Kế toán</span>
-                  </button>
-                )}
-              </>
-            )}
-
-            {canAccountantApprove && !isPaid && !isApprovedForPrint && onAccountantApprovePrint && (
-              <>
+          {/* Tier 2: 3-in-1 Document Switcher + Action Buttons */}
+          <div className="px-3 sm:px-5 pb-2.5 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Chuyển đổi bộ chứng từ 3 trong 1">
+              {onOpenPo && (
                 <button
                   type="button"
-                  data-testid="dntt-accountant-approve-print-btn"
-                  disabled={saving}
-                  onClick={() => void handleAccountantApprovePrint()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                  role="tab"
+                  aria-selected="false"
+                  onClick={onOpenPo}
+                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Kế toán xác nhận duyệt (Cho phép in PDF)</span>
+                  ① Đơn đặt hàng (PO)
                 </button>
-                {onAccountantReturn && (
-                  <button
-                    type="button"
-                    data-testid="dntt-accountant-return-toggle-btn"
-                    disabled={saving}
-                    onClick={() => setShowReturnBox((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Trả lại Purchasing</span>
-                  </button>
-                )}
-              </>
-            )}
-
-            <button
-              type="button"
-              data-testid="dntt-export-pdf-btn"
-              disabled={!isApprovedForPrint && !canAccountantApprove}
-              onClick={handlePrintCleanPdf}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 ${
-                isApprovedForPrint || canAccountantApprove
-                  ? 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
-                  : 'bg-slate-700 text-slate-300 cursor-not-allowed opacity-80'
-              }`}
-            >
-              {isApprovedForPrint || canAccountantApprove ? (
-                <Printer className="w-3.5 h-3.5" />
-              ) : (
-                <Lock className="w-3.5 h-3.5" />
               )}
-              <span>
-                {isApprovedForPrint || canAccountantApprove
-                  ? 'Xuất file PDF'
-                  : 'Chờ KT duyệt in PDF'}
-              </span>
-            </button>
+              {onOpenContract && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  onClick={onOpenContract}
+                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                >
+                  ② {isLaborContract ? 'HĐGKTG' : 'HĐTC'}
+                </button>
+              )}
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                className="px-2 sm:px-2.5 py-1 rounded-md bg-amber-500 text-slate-950 text-[11px] font-bold"
+              >
+                ③ Phiếu ĐNTT
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Đóng</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {paymentRequest.editHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Lịch sử ({paymentRequest.editHistory.length})</span>
+                </button>
+              )}
+
+              {canEdit && !isPaid && (
+                <>
+                  {editMode ? (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSave()}
+                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Lưu thay đổi</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="dntt-edit-btn"
+                      onClick={() => setEditMode(true)}
+                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Chỉnh sửa</span>
+                    </button>
+                  )}
+
+                  {(isDraft || postEditedSet.size > 0 || editMode) && (
+                    <button
+                      type="button"
+                      data-testid="dntt-complete-btn"
+                      disabled={saving}
+                      onClick={() => void handleComplete()}
+                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Hoàn tất &amp; Gửi Kế toán</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {canAccountantApprove && !isPaid && onAccountantReturn && (
+                <button
+                  type="button"
+                  data-testid="dntt-accountant-return-toggle-btn"
+                  disabled={saving}
+                  onClick={() => setShowReturnBox((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Trả lại</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="dntt-export-pdf-btn"
+                disabled={!canExportPdf}
+                onClick={handlePrintCleanPdf}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                  canExportPdf
+                    ? 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                    : 'bg-slate-700 text-slate-300 cursor-not-allowed opacity-80'
+                }`}
+              >
+                {canExportPdf ? (
+                  <Printer className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5" />
+                )}
+                <span>{canExportPdf ? 'Xuất PDF' : 'Hoàn tất để in'}</span>
+              </button>
+            </div>
           </div>
         </div>
 

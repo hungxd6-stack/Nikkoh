@@ -423,7 +423,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <tr className="bg-slate-100">
               <th className="border border-slate-900 px-2 py-1.5 w-[20%]">Đợt</th>
               <th className="border border-slate-900 px-2 py-1.5 w-[42%]">Điều kiện thanh toán</th>
-              <th className="border border-slate-900 px-2 py-1.5 w-[22%]">Tỷ lệ/Số tiền gross</th>
+              <th className="border border-slate-900 px-2 py-1.5 w-[22%]">Số tiền gross</th>
               <th className="border border-slate-900 px-2 py-1.5 w-[16%]">Hạn thanh toán</th>
             </tr>
           </thead>
@@ -433,7 +433,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
                 <td className="border border-slate-900 px-2 py-1.5 font-semibold">{inst.label}</td>
                 <td className="border border-slate-900 px-2 py-1.5">{inst.dueCondition}</td>
                 <td className={`border border-slate-900 px-2 py-1.5 font-mono-tabular font-semibold ${slotClass()}`}>
-                  {inst.percent}% / {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                  {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
                 </td>
                 <td className="border border-slate-900 px-2 py-1.5 text-center">
                   Trong {String(inst.paymentDays ?? 7).padStart(2, '0')} ngày làm việc
@@ -561,8 +561,11 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </div>
       </div>
 
-      {/* PHỤ LỤC 01 */}
-      <div className="break-before-page space-y-3 pt-4">
+      {/* TRANG RIÊNG 1 — PHỤ LỤC 01 (MÔ TẢ CÔNG VIỆC VÀ TIÊU CHÍ NGHIỆM THU) */}
+      <div
+        data-testid="hdgktg-page-8-appendix"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      >
         <div className="text-center">
           <p className="font-bold uppercase">PHỤ LỤC 01</p>
           <h2 className="text-base font-extrabold uppercase">
@@ -657,7 +660,19 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
                   {item.amount.toLocaleString('vi-VN')}
                 </td>
                 <td className="border border-slate-900 px-1.5 py-1">
-                  {item.acceptanceCriteria || 'Đúng kỹ thuật, mỹ thuật'}
+                  {editMode ? (
+                    <input
+                      type="text"
+                      value={item.acceptanceCriteria ?? ''}
+                      onChange={(e) =>
+                        updateBoqItem(item.id, { acceptanceCriteria: e.target.value })
+                      }
+                      placeholder="Đúng kỹ thuật, mỹ thuật"
+                      className="no-print w-full border border-slate-300 rounded px-1 py-0.5 bg-white font-sans text-[11px]"
+                    />
+                  ) : (
+                    item.acceptanceCriteria || 'Đúng kỹ thuật, mỹ thuật'
+                  )}
                 </td>
                 <td className="border border-slate-900 px-1.5 py-1 text-center font-mono-tabular">
                   {formatDateVN(item.deadline || po.endDate)}
@@ -676,23 +691,6 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
               </tr>
             ))}
           </tbody>
-          <tfoot>
-            <tr className="bg-slate-50 font-bold">
-              <td className="border border-slate-900 px-2 py-1.5 text-right" colSpan={5}>
-                Tổng giá trị Hợp đồng giao khoán (Gross)
-              </td>
-              <td className={`border border-slate-900 px-1.5 py-1.5 text-right font-mono-tabular ${slotClass('preTaxAmount')}`}>
-                {fin.totalAmount.toLocaleString('vi-VN')}
-              </td>
-              <td className="border border-slate-900 px-2 py-1.5 text-[10.5px] font-normal" colSpan={editMode ? 3 : 2}>
-                {typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0
-                  ? `Thực trả (Net): ${po.laborTotalNet.toLocaleString('vi-VN')} VNĐ · Thuế TNCN 10%: ${(
-                      po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet
-                    ).toLocaleString('vi-VN')} VNĐ`
-                  : 'Đã bao gồm Thuế TNCN 10% khấu trừ tại nguồn'}
-              </td>
-            </tr>
-          </tfoot>
         </table>
 
         <p><strong>Thời hạn Bên A kiểm tra nghiệm thu:</strong> 01 ngày làm việc.</p>
@@ -716,10 +714,32 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
+
+        {/* Khung ký xác nhận 2 bên cuối Phụ lục 01 */}
+        <div
+          data-testid="hdgktg-appendix-signatures"
+          className="grid grid-cols-2 gap-6 pt-8 text-center print-avoid-break"
+        >
+          <div>
+            <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên và đóng dấu)</p>
+            <div className="h-20" />
+            <p className="font-bold uppercase">NGUYỄN DUY HƯNG</p>
+          </div>
+          <div>
+            <p className="font-bold uppercase">BÊN B</p>
+            <p className="italic text-[11px]">(Ký, ghi rõ họ tên)</p>
+            <div className="h-20" />
+            <p className="font-bold uppercase">{po.partnerName}</p>
+          </div>
+        </div>
       </div>
 
-      {/* BIÊN BẢN NGHIỆM THU CÔNG VIỆC */}
-      <div className="break-before-page space-y-3 pt-4">
+      {/* TRANG RIÊNG 2 — BIÊN BẢN NGHIỆM THU CÔNG VIỆC */}
+      <div
+        data-testid="hdgktg-page-9-acceptance"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN NGHIỆM THU CÔNG VIỆC</h2>
           <p className="italic text-[11.5px]">
@@ -851,8 +871,11 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </div>
       </div>
 
-      {/* BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
-      <div className="break-before-page space-y-3 pt-4">
+      {/* TRANG RIÊNG 3 — BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
+      <div
+        data-testid="hdgktg-page-10-liquidation"
+        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN THANH LÝ HỢP ĐỒNG</h2>
           <p className="italic text-[11.5px]">
@@ -1006,10 +1029,10 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </div>
       </div>
 
-      {/* TRANG 11: BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
+      {/* TRANG RIÊNG 4 (TRANG 11): BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
       <div
         data-testid="hdgktg-page-11-cccd"
-        className="break-before-page print-avoid-break space-y-4 pt-4 border-t border-slate-300"
+        className="nikkoh-print-page-break-before break-before-page print-avoid-break space-y-4 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
       >
         <div className="text-center space-y-1">
           <h2 className="text-base font-extrabold uppercase">

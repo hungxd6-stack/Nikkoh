@@ -5,16 +5,19 @@ import {
   FileCheck2,
   FileText,
   History,
+  Loader2,
   Lock,
   Plus,
   Printer,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  DirectoryPartner,
   FieldPoProposal,
   PoPartnerType,
   PoPaymentInstallment,
@@ -58,10 +61,14 @@ import {
   writeProjectFormDraft,
 } from '../utils/formDraftStorage';
 import { CurrencyInput } from './CurrencyInput';
+import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
+import { extractCccdFromImages } from '../services/cccdOcrService';
+import { normalizeCccdDateToVN } from '../utils/cccdOcr';
 
 interface PurchaseOrderFormModalProps {
   project: Project;
   currentUser: UserAccount;
+  partnerDirectory?: DirectoryPartner[];
   editingPo?: PurchaseOrder | null;
   prefillContractor?: ProjectContractor | null;
   prefillFieldProposal?: FieldPoProposal | null;
@@ -89,6 +96,7 @@ interface PurchaseOrderFormModalProps {
 export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   project,
   currentUser,
+  partnerDirectory = [],
   editingPo,
   prefillContractor,
   prefillFieldProposal,
@@ -347,6 +355,13 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [partnerIdCardBackUrl, setPartnerIdCardBackUrl] = useState<string | undefined>(
     editingPo?.partnerIdCardBackUrl ?? prefillFieldProposal?.idCardBackUrl
   );
+  const cccdFrontFileRef = useRef<File | null>(null);
+  const cccdBackFileRef = useRef<File | null>(null);
+  const [isScanningCccd, setIsScanningCccd] = useState(false);
+  const [cccdOcrNotice, setCccdOcrNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [poDate, setPoDate] = useState<string>(editingPo?.poDate ?? todayIso);
   const [poSeqOverride, setPoSeqOverride] = useState<string>(
@@ -855,6 +870,13 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     file: File,
     field: 'REF' | 'CCCD_FRONT' | 'CCCD_BACK'
   ) => {
+    if (field === 'CCCD_FRONT') {
+      cccdFrontFileRef.current = file;
+      setCccdOcrNotice(null);
+    } else if (field === 'CCCD_BACK') {
+      cccdBackFileRef.current = file;
+      setCccdOcrNotice(null);
+    }
     setUploadingField(field);
     setErrorMsg(null);
     const res = await uploadFileToNikkohStorage(file, 'purchase-orders', project.id);
@@ -870,6 +892,94 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       setPartnerIdCardFrontUrl(res.publicUrl);
     } else {
       setPartnerIdCardBackUrl(res.publicUrl);
+    }
+  };
+
+  const handleSelectDirectoryPartner = (partner: DirectoryPartner) => {
+    handlePartnerNameChange(partner.name);
+    if (partner.code) setPartnerCode(partner.code);
+    if (partner.contactName) setPartnerAttention(partner.contactName);
+    if (partner.address) setPartnerAddress(partner.address);
+    if (partner.email) setPartnerEmail(partner.email);
+    if (partner.phone) setPartnerMobile(partner.phone);
+    if (partner.taxCode) {
+      setPartnerTaxCode(partner.taxCode);
+      setTaxCodeTouched(true);
+    }
+    if (partner.repName) setPartnerRepName(partner.repName);
+    if (partner.repTitle) setPartnerRepTitle(partner.repTitle);
+    if (partner.dateOfBirth) {
+      setPartnerDob(normalizeCccdDateToVN(partner.dateOfBirth) || partner.dateOfBirth);
+    }
+    if (partner.idCardNumber) {
+      setPartnerIdCard(partner.idCardNumber);
+      if (partnerType === 'LABOR') {
+        setPartnerTaxCode(partner.idCardNumber);
+      }
+    }
+    if (partner.idCardDate) {
+      setPartnerIdCardDate(normalizeCccdDateToVN(partner.idCardDate) || partner.idCardDate);
+    }
+    if (partner.idCardPlace) setPartnerIdCardPlace(partner.idCardPlace);
+    if (partner.idCardFrontUrl) setPartnerIdCardFrontUrl(partner.idCardFrontUrl);
+    if (partner.idCardBackUrl) setPartnerIdCardBackUrl(partner.idCardBackUrl);
+    if (partner.bankAccountNumber) setBankAccountNumber(partner.bankAccountNumber);
+    if (partner.bankName) setBankName(partner.bankName);
+    if (partner.bankAccountHolder) {
+      setBankAccountHolder(partner.bankAccountHolder);
+      setBankHolderTouched(true);
+    }
+  };
+
+  const handleScanCccdWithGemini = async () => {
+    const hasImg = Boolean(
+      cccdFrontFileRef.current ||
+        cccdBackFileRef.current ||
+        partnerIdCardFrontUrl ||
+        partnerIdCardBackUrl
+    );
+    if (!hasImg) return;
+    setIsScanningCccd(true);
+    setCccdOcrNotice(null);
+    try {
+      const res = await extractCccdFromImages({
+        frontFile: cccdFrontFileRef.current,
+        backFile: cccdBackFileRef.current,
+        frontUrl: partnerIdCardFrontUrl,
+        backUrl: partnerIdCardBackUrl,
+      });
+      if (!res.ok || !res.data) {
+        setCccdOcrNotice({
+          type: 'error',
+          text:
+            res.error ||
+            'Không đọc được thông tin từ ảnh CCCD. Vui lòng thử ảnh rõ nét hơn hoặc nhập thủ công.',
+        });
+        return;
+      }
+      const d = res.data;
+      if (d.fullName) {
+        handlePartnerNameChange(d.fullName);
+        if (!bankAccountHolder.trim()) {
+          setBankAccountHolder(d.fullName.toUpperCase());
+        }
+      }
+      if (d.idNumber) {
+        setPartnerIdCard(d.idNumber);
+        if (!taxCodeTouched || partnerType === 'LABOR') {
+          setPartnerTaxCode(d.idNumber);
+        }
+      }
+      if (d.dateOfBirth) setPartnerDob(d.dateOfBirth);
+      if (d.permanentAddress) setPartnerAddress(d.permanentAddress);
+      if (d.issueDate) setPartnerIdCardDate(d.issueDate);
+      if (d.issuePlace) setPartnerIdCardPlace(d.issuePlace);
+      setCccdOcrNotice({
+        type: 'success',
+        text: `Đã tự động điền thông tin từ ảnh CCCD (${res.extractedCount ?? 0}/6 trường) — Vui lòng kiểm tra lại`,
+      });
+    } finally {
+      setIsScanningCccd(false);
     }
   };
 
@@ -1440,17 +1550,19 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     ? 'Họ và tên người nhận khoán (Bên B) *'
                     : 'Tên Nhà cung cấp / Nhà thầu phụ *'}
                 </label>
-                <input
-                  type="text"
+                <PartnerAutocompleteInput
                   required
                   value={partnerName}
-                  onChange={(e) => handlePartnerNameChange(e.target.value)}
+                  partners={partnerDirectory}
+                  filterGroup={partnerType}
+                  onChange={handlePartnerNameChange}
+                  onSelectPartner={handleSelectDirectoryPartner}
                   placeholder={
                     partnerType === 'LABOR'
-                      ? 'VD: Nguyễn Văn A'
-                      : 'VD: CÔNG TY CP SẢN XUẤT THƯƠNG MẠI NỘI THẤT TAV'
+                      ? 'Gõ tên để chọn từ Danh bạ hoặc nhập mới (VD: Nguyễn Văn A)'
+                      : 'Gõ tên để chọn từ Danh bạ hoặc nhập mới...'
                   }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  className="w-full px-3 pr-8 py-2 rounded-lg border border-slate-300"
                 />
               </div>
 
@@ -1619,6 +1731,52 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       />
                     </div>
                   </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Tải ảnh CCCD 2 mặt rồi bấm đọc tự động (hỗ trợ 1 hoặc 2 mặt):
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="po-labor-cccd-ocr-btn"
+                      disabled={
+                        isScanningCccd ||
+                        (!cccdFrontFileRef.current &&
+                          !cccdBackFileRef.current &&
+                          !partnerIdCardFrontUrl &&
+                          !partnerIdCardBackUrl)
+                      }
+                      onClick={() => void handleScanCccdWithGemini()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {isScanningCccd ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Đang đọc thông tin từ ảnh CCCD...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Đọc dữ liệu từ ảnh CCCD</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {cccdOcrNotice && (
+                    <div
+                      className={`rounded-lg px-3 py-2 text-xs font-medium flex items-center gap-2 border ${
+                        cccdOcrNotice.type === 'success'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-rose-50 border-rose-200 text-rose-700'
+                      }`}
+                    >
+                      {cccdOcrNotice.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                      )}
+                      <span>{cccdOcrNotice.text}</span>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
                       <div className="flex items-center justify-between">

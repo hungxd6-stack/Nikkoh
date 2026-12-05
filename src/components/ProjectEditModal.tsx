@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Clock, Lock, RotateCcw, Save, X } from 'lucide-react';
 import {
   ClientPaymentTerms,
+  DirectoryPartner,
   Project,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
@@ -26,6 +27,7 @@ import { CurrencyInput } from './CurrencyInput';
 
 interface ProjectEditModalProps {
   project: Project;
+  partnerDirectory?: DirectoryPartner[];
   onClose: () => void;
   onSave: (
     projectId: string,
@@ -35,6 +37,7 @@ interface ProjectEditModalProps {
 
 export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   project,
+  partnerDirectory = [],
   onClose,
   onSave,
 }) => {
@@ -742,6 +745,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
             <ContractorTablePanel
               mode="draft"
               contractors={contractors}
+              partnerDirectory={partnerDirectory}
               canEdit={true}
               onChangeDraft={setContractors}
               title="Danh sách Nhà thầu Dự kiến"

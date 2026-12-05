@@ -13,6 +13,7 @@ import {
 import {
   AcceptanceRecord,
   ClientPaymentTerms,
+  DirectoryPartner,
   Project,
   ProjectBonusShareItem,
   ProjectContractor,
@@ -58,6 +59,7 @@ interface ProjectCreateModalProps {
   users: UserAccount[];
   projects?: Project[];
   acceptanceRecords?: AcceptanceRecord[];
+  partnerDirectory?: DirectoryPartner[];
   onClose: () => void;
   onCreateProject: (project: Project) => void;
 }
@@ -77,6 +79,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   users,
   projects = [],
   acceptanceRecords = [],
+  partnerDirectory = [],
   onClose,
   onCreateProject,
 }) => {
@@ -1036,6 +1039,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                 <ContractorTablePanel
                   mode="draft"
                   contractors={contractors}
+                  partnerDirectory={partnerDirectory}
                   canEdit={true}
                   viewerRole={currentUser.role}
                   allowPmManageSubcontractors={allowPmManageSubcontractors}

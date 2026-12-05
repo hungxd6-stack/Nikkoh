@@ -16,7 +16,7 @@ import {
   User,
   UserCheck,
 } from 'lucide-react';
-import { Project, ProjectContractor, RoleId } from '../types/nikkoh';
+import { DirectoryPartner, Project, ProjectContractor, RoleId } from '../types/nikkoh';
 import { calculateTotalContractorQuotes } from '../utils/calculations';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
@@ -29,6 +29,7 @@ import {
   validateContractorForHandover,
 } from '../utils/subcontractors';
 import { CurrencyInput } from './CurrencyInput';
+import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
 
 interface ContractorTablePanelProps {
   mode: 'draft' | 'live';
@@ -68,6 +69,7 @@ interface ContractorTablePanelProps {
   onToggleAllowPmSubcontractors?: (allow: boolean) => void;
   /** Optional quick-launch from Overview contractor row to create/open PO */
   onCreatePoForContractor?: (contractor: ProjectContractor) => void;
+  partnerDirectory?: DirectoryPartner[];
   title?: string;
 }
 
@@ -112,6 +114,7 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
   canDelegateToPm = false,
   onToggleAllowPmSubcontractors,
   onCreatePoForContractor,
+  partnerDirectory = [],
   title = 'Bảng Gán & Quản lý Nhà thầu Phụ Trực tiếp',
 }) => {
   const draftKey = mode === 'live' ? getContractorDraftKey(projectId) : null;
@@ -618,14 +621,29 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
                       Tên nhà thầu *
                     </label>
                     {canEdit ? (
-                      <input
-                        type="text"
+                      <PartnerAutocompleteInput
                         value={row.name}
-                        onChange={(e) =>
-                          handleFieldChange(row.id, 'name', e.target.value)
-                        }
-                        placeholder="VD: Công ty Nội thất An Cường"
-                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-slate-800 focus:outline-none"
+                        partners={partnerDirectory}
+                        filterGroup="ALL"
+                        onChange={(val) => handleFieldChange(row.id, 'name', val)}
+                        onSelectPartner={(partner) => {
+                          handleFieldChange(row.id, 'name', partner.name);
+                          if (partner.specialty && !row.trade) {
+                            handleFieldChange(row.id, 'trade', partner.specialty);
+                          }
+                          if (partner.contactName || partner.repName) {
+                            handleFieldChange(
+                              row.id,
+                              'contactPerson',
+                              partner.contactName || partner.repName
+                            );
+                          }
+                          if (partner.phone) {
+                            handleFieldChange(row.id, 'contactPhone', partner.phone);
+                          }
+                        }}
+                        placeholder="Gõ tên để chọn từ Danh bạ hoặc nhập mới..."
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 pr-7 py-1.5 text-xs font-semibold text-slate-900 focus:border-slate-800 focus:outline-none"
                       />
                     ) : (
                       <p className="font-semibold text-slate-900 py-1">
