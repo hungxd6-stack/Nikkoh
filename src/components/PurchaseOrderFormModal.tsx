@@ -64,6 +64,13 @@ import { CurrencyInput } from './CurrencyInput';
 import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
 import { extractCccdFromImages } from '../services/cccdOcrService';
 import { normalizeCccdDateToVN } from '../utils/cccdOcr';
+import { buildLivePurchaseOrderFromPayload } from '../utils/unifiedPoWorkspace';
+
+export interface PurchaseOrderFormHandle {
+  saveDraft: () => Promise<PurchaseOrder | null>;
+  validateAndSave: () => Promise<PurchaseOrder | null>;
+  getLivePo: () => PurchaseOrder;
+}
 
 interface PurchaseOrderFormModalProps {
   project: Project;
@@ -91,6 +98,12 @@ interface PurchaseOrderFormModalProps {
   onOpenPrintPreview?: (po: PurchaseOrder) => void;
   onOpenLinkedContract?: (po: PurchaseOrder) => void;
   onOpenPaymentRequest?: (po: PurchaseOrder, installmentId: string) => void;
+  /** Nhúng trực tiếp vào UnifiedPoWorkspaceModal (ẩn backdrop, header & footer riêng) */
+  embedded?: boolean;
+  /** Callback cập nhật bản nháp PO theo thời gian thực sang tab Hợp đồng & ĐNTT */
+  onLiveDraftChange?: (po: PurchaseOrder) => void;
+  /** Ref điều khiển lưu/validate từ thanh footer của UnifiedPoWorkspaceModal */
+  formActionRef?: React.MutableRefObject<PurchaseOrderFormHandle | null>;
 }
 
 export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
@@ -108,6 +121,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   onOpenPrintPreview,
   onOpenLinkedContract,
   onOpenPaymentRequest,
+  embedded = false,
+  onLiveDraftChange,
+  formActionRef,
 }) => {
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -1191,58 +1207,95 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     onOpenPaymentRequest(res.purchaseOrder, installmentId);
   };
 
-  return (
-    <div
-      data-testid="purchase-order-form-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Lập hoặc chỉnh sửa Đơn đặt hàng (PO)"
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/65 p-3 sm:p-5 overflow-y-auto"
-    >
-      <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden">
-        {/* Header */}
-        <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm sm:text-base font-bold">
-                {editingPo
-                  ? `Cập nhật Đơn đặt hàng: ${formatPoDisplayNumber(editingPo.poNumber, editingPo.revision)}`
-                  : 'Lập Đơn đặt hàng (Purchase Order - PO) mới'}
-              </h3>
-              {editingPo && (
-                <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-mono-tabular text-amber-300">
-                  {editingPo.status === 'COMPLETED' ? 'Đã hoàn thành' : 'Bản nháp'}
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-slate-300 truncate mt-0.5">
-              Dự án: {project.code} · {project.name}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {editingPo && editingPo.editHistory.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowAuditHistory((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Lịch sử ({editingPo.editHistory.length})</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Đóng biểu mẫu PO"
-              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
+  // Live-sync draft PO snapshot to UnifiedPoWorkspaceModal (for Tab ② Contract & Tab ③ ĐNTT)
+  const buildLivePoSnapshot = (): PurchaseOrder =>
+    buildLivePurchaseOrderFromPayload(
+      buildPayload(),
+      editingPo,
+      project,
+      currentUser
+    );
 
-        {/* Scrollable Body */}
-        <div ref={modalBodyRef} className="p-5 overflow-y-auto space-y-5 text-xs">
+  const lastLiveSignatureRef = React.useRef<string>('');
+  useEffect(() => {
+    if (!onLiveDraftChange) return;
+    const payload = buildPayload();
+    const sig = JSON.stringify([
+      payload,
+      editingPo?.id,
+      editingPo?.status,
+      editingPo?.revision,
+      editingPo?.contractStatus,
+      editingPo?.contractReviewStatus,
+      editingPo?.contractApprovedForPrint,
+      editingPo?.hdtcData,
+      editingPo?.hdgktgData,
+    ]);
+    if (sig === lastLiveSignatureRef.current) return;
+    lastLiveSignatureRef.current = sig;
+    onLiveDraftChange(
+      buildLivePurchaseOrderFromPayload(payload, editingPo, project, currentUser)
+    );
+  });
+
+  // Expose imperative save/validate actions for UnifiedPoWorkspaceModal footer
+  useEffect(() => {
+    if (!formActionRef) return;
+    formActionRef.current = {
+      getLivePo: () => buildLivePoSnapshot(),
+      saveDraft: async () => {
+        setErrorMsg(null);
+        setSaving(true);
+        const res = await onSave(buildPayload());
+        setSaving(false);
+        if (!res.ok || !res.purchaseOrder) {
+          setErrorMsg(res.error || 'Không thể lưu Đơn đặt hàng (PO).');
+          scrollErrorIntoView();
+          return null;
+        }
+        if (isNewBlankPo) {
+          clearProjectFormDraft(draftKey);
+        }
+        return res.purchaseOrder;
+      },
+      validateAndSave: async () => {
+        setErrorMsg(null);
+        if (partnerType === 'LABOR' && !laborValidationStatus.ok) {
+          setErrorMsg(
+            laborValidationStatus.error ||
+              'Vui lòng nhập đầy đủ thông tin cá nhân, CCCD 2 mặt, ngân hàng và hạng mục công việc.'
+          );
+          scrollErrorIntoView();
+          return null;
+        }
+        setSaving(true);
+        const res = await onSave(buildPayload());
+        setSaving(false);
+        if (!res.ok || !res.purchaseOrder) {
+          setErrorMsg(res.error || 'Không thể lưu Đơn đặt hàng (PO).');
+          scrollErrorIntoView();
+          return null;
+        }
+        if (isNewBlankPo) {
+          clearProjectFormDraft(draftKey);
+        }
+        return res.purchaseOrder;
+      },
+    };
+    return () => {
+      if (formActionRef) formActionRef.current = null;
+    };
+  });
+
+  const embeddedBody = (
+    <div
+      ref={modalBodyRef}
+      className={
+        embedded
+          ? 'p-4 sm:p-5 space-y-5 text-xs bg-white'
+          : 'p-5 overflow-y-auto space-y-5 text-xs'
+      }
+    >
           {draftRestored && isNewBlankPo && (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-sky-900 flex items-center justify-between gap-2">
               <span className="font-medium">
@@ -2682,6 +2735,81 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </div>
           </div>
         </div>
+
+  );
+
+  if (embedded) {
+    return (
+      <div data-testid="purchase-order-form-embedded" className="w-full">
+        {editingPo && editingPo.editHistory.length > 0 && (
+          <div className="px-4 sm:px-5 pt-3 flex items-center justify-end bg-white">
+            <button
+              type="button"
+              onClick={() => setShowAuditHistory((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Lịch sử sửa PO ({editingPo.editHistory.length})</span>
+            </button>
+          </div>
+        )}
+        {embeddedBody}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="purchase-order-form-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Lập hoặc chỉnh sửa Đơn đặt hàng (PO)"
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/65 p-3 sm:p-5 overflow-y-auto"
+    >
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm sm:text-base font-bold">
+                {editingPo
+                  ? `Cập nhật Đơn đặt hàng: ${formatPoDisplayNumber(editingPo.poNumber, editingPo.revision)}`
+                  : 'Lập Đơn đặt hàng (Purchase Order - PO) mới'}
+              </h3>
+              {editingPo && (
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-[11px] font-mono-tabular text-amber-300">
+                  {editingPo.status === 'COMPLETED' ? 'Đã hoàn thành' : 'Bản nháp'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-300 truncate mt-0.5">
+              Dự án: {project.code} · {project.name}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {editingPo && editingPo.editHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAuditHistory((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Lịch sử ({editingPo.editHistory.length})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng biểu mẫu PO"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Body */}
+        {embeddedBody}
 
         {/* Footer Actions */}
         <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">

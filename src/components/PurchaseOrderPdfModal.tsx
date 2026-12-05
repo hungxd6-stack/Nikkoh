@@ -25,6 +25,7 @@ interface PurchaseOrderPdfModalProps {
   onCompletePo?: () => Promise<void> | void;
   onOpenContract?: () => void;
   onOpenDntt?: () => void;
+  embedded?: boolean;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -43,12 +44,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   onCompletePo,
   onOpenContract,
   onOpenDntt,
+  embedded = false,
 }) => {
   const fin = useMemo(() => computePoFinancials(po), [po]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const dateParts = splitIsoDate(po.poDate);
 
   useEffect(() => {
+    if (embedded) return;
     document.body.classList.add('nikkoh-print-modal-open');
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -58,7 +61,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       document.body.classList.remove('nikkoh-print-modal-open');
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, embedded]);
 
   const handleExportPdf = () => {
     const prevTitle = document.title;
@@ -93,18 +96,33 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const modalContent = (
     <div
       data-testid="po-pdf-print-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Bản in Đơn đặt hàng ${poDisplay}`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-[85] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      role={embedded ? undefined : 'dialog'}
+      aria-modal={embedded ? undefined : true}
+      aria-label={embedded ? undefined : `Bản in Đơn đặt hàng ${poDisplay}`}
+      onClick={
+        embedded
+          ? undefined
+          : (e) => {
+              if (e.target === e.currentTarget) onClose();
+            }
+      }
+      className={
+        embedded
+          ? 'w-full print:static print:p-0 print:bg-white print:block print:overflow-visible'
+          : 'fixed inset-0 z-[85] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible'
+      }
     >
       <style media="print">{`@page { size: A4 portrait; margin: 10mm 12mm; }`}</style>
 
-      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+      <div
+        className={
+          embedded
+            ? 'bg-white w-full flex flex-col print:block'
+            : 'bg-white rounded-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet'
+        }
+      >
         {/* 2-Tier Responsive Header — Pinned Top-Right Đóng (X) */}
+        {!embedded && (
         <div className="no-print bg-slate-900 text-white shrink-0 border-b border-slate-800">
           {/* Tier 1: Title + Pinned Close (X) */}
           <div className="px-3 sm:px-5 pt-3 pb-2 flex items-start justify-between gap-2">
@@ -215,6 +233,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
@@ -694,5 +713,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     </div>
   );
 
+  if (embedded) return modalContent;
   return createPortal(modalContent, document.body);
 };

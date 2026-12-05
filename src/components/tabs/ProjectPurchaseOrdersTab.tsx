@@ -55,15 +55,12 @@ import {
   resolvePoTabRoleGroup,
   UnifiedPoRow,
 } from '../../utils/poUnifiedTable';
+import { UnifiedPoTabId } from '../../utils/unifiedPoWorkspace';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
-import { LinkedContractModal } from '../LinkedContractModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
-import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
-import { PoDocumentsHubModal } from '../PoDocumentsHubModal';
-import { PurchaseOrderFormModal } from '../PurchaseOrderFormModal';
-import { PurchaseOrderPdfModal } from '../PurchaseOrderPdfModal';
 import { QuickOtherExpenseModal } from '../QuickOtherExpenseModal';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
+import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
 
 interface ProjectPurchaseOrdersTabProps {
   project: Project;
@@ -272,9 +269,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const [activeFilter, setActiveFilter] = useState<PoUnifiedFilterId>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [formOpen, setFormOpen] = useState(false);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceSessionId, setWorkspaceSessionId] = useState(0);
+  const [workspacePoId, setWorkspacePoId] = useState<string | null>(null);
+  const [workspaceInitialTab, setWorkspaceInitialTab] =
+    useState<UnifiedPoTabId>('PO');
+  const [workspaceInstallmentId, setWorkspaceInstallmentId] =
+    useState<string | null>(null);
   const [otherExpenseModalOpen, setOtherExpenseModalOpen] = useState(false);
-  const [editingPoId, setEditingPoId] = useState<string | null>(null);
   const [prefillContractor, setPrefillContractor] =
     useState<ProjectContractor | null>(null);
   const [prefillFieldProposal, setPrefillFieldProposal] =
@@ -282,10 +284,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [fieldProposalModalOpen, setFieldProposalModalOpen] = useState(false);
   const [rejectingProposal, setRejectingProposal] = useState<FieldPoProposal | null>(null);
   const [rejectProposalReason, setRejectProposalReason] = useState('');
-  const [hubPoId, setHubPoId] = useState<string | null>(null);
-  const [printPoId, setPrintPoId] = useState<string | null>(null);
-  const [contractPoId, setContractPoId] = useState<string | null>(null);
-  const [activeDnttId, setActiveDnttId] = useState<string | null>(null);
   const [activeOtherExpenseId, setActiveOtherExpenseId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
@@ -294,6 +292,31 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const pos = project.purchaseOrders ?? [];
   const paymentRequests = project.paymentRequests ?? [];
+
+  const openUnifiedWorkspace = (opts: {
+    poId?: string | null;
+    tab?: UnifiedPoTabId;
+    installmentId?: string | null;
+    contractor?: ProjectContractor | null;
+    proposal?: FieldPoProposal | null;
+  }) => {
+    setFeedback(null);
+    setWorkspacePoId(opts.poId ?? null);
+    setWorkspaceInitialTab(opts.tab ?? 'PO');
+    setWorkspaceInstallmentId(opts.installmentId ?? null);
+    setPrefillContractor(opts.contractor ?? null);
+    setPrefillFieldProposal(opts.proposal ?? null);
+    setWorkspaceSessionId((n) => n + 1);
+    setWorkspaceOpen(true);
+  };
+
+  const closeUnifiedWorkspace = () => {
+    setWorkspaceOpen(false);
+    setWorkspacePoId(null);
+    setWorkspaceInstallmentId(null);
+    setPrefillContractor(null);
+    setPrefillFieldProposal(null);
+  };
 
   // Reset filter safely when switching role view
   useEffect(() => {
@@ -307,13 +330,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         (p) => p.linkedContractorId === initialPrefillContractor.id
       );
       if (existingLinked) {
-        setEditingPoId(existingLinked.id);
-        setPrefillContractor(null);
+        openUnifiedWorkspace({ poId: existingLinked.id, tab: 'PO' });
       } else {
-        setEditingPoId(null);
-        setPrefillContractor(initialPrefillContractor);
+        openUnifiedWorkspace({ contractor: initialPrefillContractor, tab: 'PO' });
       }
-      setFormOpen(true);
       onClearExternalTriggers?.();
     }
   }, [initialPrefillContractor, onClearExternalTriggers, pos]);
@@ -336,7 +356,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     if (initialFocusPaymentRequestId) {
       const found = paymentRequests.find((r) => r.id === initialFocusPaymentRequestId);
       if (found) {
-        setActiveDnttId(found.id);
+        openUnifiedWorkspace({
+          poId: found.poId,
+          tab: 'DNTT',
+          installmentId: found.installmentId,
+        });
       }
       onClearExternalTriggers?.();
     }
@@ -429,25 +453,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     ];
   }, [allRows, roleGroup]);
 
-  const editingPo = useMemo(
-    () => (editingPoId ? pos.find((p) => p.id === editingPoId) ?? null : null),
-    [editingPoId, pos]
-  );
-  const hubPo = useMemo(
-    () => (hubPoId ? pos.find((p) => p.id === hubPoId) ?? null : null),
-    [hubPoId, pos]
-  );
-  const printPo = useMemo(
-    () => (printPoId ? pos.find((p) => p.id === printPoId) ?? null : null),
-    [printPoId, pos]
-  );
-  const contractPo = useMemo(
-    () => (contractPoId ? pos.find((p) => p.id === contractPoId) ?? null : null),
-    [contractPoId, pos]
-  );
-  const activeDntt = useMemo(
-    () => (activeDnttId ? paymentRequests.find((r) => r.id === activeDnttId) ?? null : null),
-    [activeDnttId, paymentRequests]
+  const workspacePo = useMemo(
+    () => (workspacePoId ? pos.find((p) => p.id === workspacePoId) ?? null : null),
+    [workspacePoId, pos]
   );
   const activeOtherExpense = useMemo(
     () =>
@@ -457,45 +465,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [activeOtherExpenseId, project.expenses]
   );
 
-  const openDnttForInstallment = (poId: string, installmentId: string) => {
-    const matched = paymentRequests.find(
-      (r) => r.poId === poId && r.installmentId === installmentId
-    );
-    if (matched) {
-      setActiveDnttId(matched.id);
-      return;
-    }
-    setActiveDnttId(`pr-${poId}-${installmentId}`);
-  };
-
   const openCreateNew = (contractor?: ProjectContractor) => {
-    setFeedback(null);
-    setEditingPoId(null);
-    setPrefillFieldProposal(null);
-    setPrefillContractor(contractor ?? null);
-    setFormOpen(true);
+    openUnifiedWorkspace({ contractor: contractor ?? null, tab: 'PO' });
   };
 
   const openCreateFromProposal = (proposal: FieldPoProposal) => {
-    setFeedback(null);
-    setEditingPoId(null);
-    setPrefillContractor(null);
-    setPrefillFieldProposal(proposal);
-    setFormOpen(true);
+    openUnifiedWorkspace({ proposal, tab: 'PO' });
   };
 
-  const openEditPo = (po: PurchaseOrder) => {
-    setFeedback(null);
-    setPrefillContractor(null);
-    setPrefillFieldProposal(null);
-    setEditingPoId(po.id);
-    setFormOpen(true);
+  const openEditPo = (po: PurchaseOrder, tab: UnifiedPoTabId = 'PO', installmentId?: string | null) => {
+    openUnifiedWorkspace({ poId: po.id, tab, installmentId: installmentId ?? null });
   };
 
   const handleDeletePo = async (poId: string) => {
     if (!onDeletePurchaseOrder) return;
     const res = await onDeletePurchaseOrder(project.id, poId);
-    setHubPoId(null);
+    closeUnifiedWorkspace();
     if (!res.ok) {
       setFeedback({
         type: 'err',
@@ -644,14 +629,15 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           return {
             label: 'Xác nhận đi tiền',
             tone: 'emerald',
-            onClick: () => setActiveDnttId(row.pendingDntt!.id),
+            onClick: () =>
+              openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
           };
         }
         if (fin.needsContract && contractRevStatus === 'PENDING_ACCOUNTANT') {
           return {
             label: 'Duyệt in Hợp đồng',
             tone: 'amber',
-            onClick: () => setContractPoId(po.id),
+            onClick: () => openEditPo(po, 'CONTRACT'),
           };
         }
         return null;
@@ -663,7 +649,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           return {
             label: 'Hoàn tất PO / Hợp đồng',
             tone: 'amber',
-            onClick: () => openEditPo(po),
+            onClick: () => openEditPo(po, 'PO'),
           };
         }
         if (
@@ -677,14 +663,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 ? 'Sửa & Gửi lại Hợp đồng'
                 : 'Hoàn tất PO / Hợp đồng',
             tone: 'amber',
-            onClick: () => setContractPoId(po.id),
+            onClick: () => openEditPo(po, 'CONTRACT'),
           };
         }
         if (!po.isPaidFromAdvance && row.draftDntt && canEditDntt) {
           return {
             label: 'Lập & Gửi ĐNTT',
             tone: 'blue',
-            onClick: () => setActiveDnttId(row.draftDntt!.id),
+            onClick: () => openEditPo(po, 'DNTT', row.draftDntt!.installmentId),
           };
         }
       }
@@ -1126,7 +1112,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               <button
                                 type="button"
                                 data-testid={`po-row-docs-${row.po.id}`}
-                                onClick={() => setHubPoId(row.po!.id)}
+                                onClick={() => openEditPo(row.po!, isAccountant ? 'DNTT' : 'PO')}
                                 className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer text-center"
                               >
                                 Xem PO/HĐ/ĐNTT
@@ -1314,7 +1300,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       {row.kind === 'PO' && row.po && (
                         <button
                           type="button"
-                          onClick={() => setHubPoId(row.po!.id)}
+                          onClick={() => openEditPo(row.po!, isAccountant ? 'DNTT' : 'PO')}
                           className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer"
                         >
                           Xem PO/HĐ/ĐNTT
@@ -1370,67 +1356,40 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         )}
       </div>
 
-      {/* HUB MODAL: Xem PO / Hợp đồng (Times New Roman) / Phiếu ĐNTT + Sửa / Xóa */}
-      {hubPo && (
-        <PoDocumentsHubModal
-          po={hubPo}
-          paymentRequests={paymentRequests}
-          canManage={canManage}
-          canDelete={
-            canManage &&
-            (!hubPo.installments.some((i) => i.isPaid) ||
-              currentUser.role === 'SUPER_ADMIN')
-          }
-          onClose={() => setHubPoId(null)}
-          onOpenPoPdf={() => {
-            const id = hubPo.id;
-            setHubPoId(null);
-            setPrintPoId(id);
-          }}
-          onOpenContract={() => {
-            const id = hubPo.id;
-            setHubPoId(null);
-            setContractPoId(id);
-          }}
-          onOpenDntt={(installmentId) => {
-            const id = hubPo.id;
-            setHubPoId(null);
-            openDnttForInstallment(id, installmentId);
-          }}
-          onEditPo={() => {
-            const target = hubPo;
-            setHubPoId(null);
-            openEditPo(target);
-          }}
-          onDeletePo={() => handleDeletePo(hubPo.id)}
-        />
-      )}
-
-      {/* MODAL: Create / Edit PO */}
-      {formOpen && (
-        <PurchaseOrderFormModal
+      {/* CỬA SỔ HỒ SƠ 3-TRONG-1 DUY NHẤT: ① ĐƠN ĐẶT HÀNG (PO) | ② HỢP ĐỒNG | ③ PHIẾU ĐNTT */}
+      {workspaceOpen && (
+        <UnifiedPoWorkspaceModal
+          key={workspaceSessionId}
           project={project}
           currentUser={currentUser}
           partnerDirectory={partnerDirectory}
-          editingPo={editingPo}
+          companyLogoUrl={companyLogoUrl}
+          editingPo={workspacePo}
           prefillContractor={prefillContractor}
           prefillFieldProposal={prefillFieldProposal}
           restrictedPartnerTypes={
             isSupervisor ? ['LABOR', 'SUPPLIER'] : undefined
           }
-          onClose={() => {
-            setFormOpen(false);
-            setEditingPoId(null);
-            setPrefillContractor(null);
-            setPrefillFieldProposal(null);
-          }}
-          onSave={async (payload) => {
+          initialTab={workspaceInitialTab}
+          initialInstallmentId={workspaceInstallmentId}
+          canManage={canManage}
+          canEditDntt={canEditDntt}
+          canConfirmPaid={canConfirmPaid}
+          isAccountant={isAccountant}
+          canDelete={Boolean(
+            workspacePo &&
+              canManage &&
+              (!workspacePo.installments.some((i) => i.isPaid) ||
+                currentUser.role === 'SUPER_ADMIN')
+          )}
+          onClose={closeUnifiedWorkspace}
+          onSavePo={async (payload) => {
             if (!onUpsertPurchaseOrder) {
               return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
             }
             const res = await onUpsertPurchaseOrder(project.id, payload);
             if (res.ok && res.purchaseOrder) {
-              setEditingPoId(res.purchaseOrder.id);
+              setWorkspacePoId(res.purchaseOrder.id);
               setPrefillContractor(null);
               setPrefillFieldProposal(null);
             }
@@ -1441,6 +1400,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               ? (poId) => onCompletePurchaseOrder(project.id, poId)
               : undefined
           }
+          onDeletePo={onDeletePurchaseOrder ? (poId) => handleDeletePo(poId) : undefined}
           onMarkInstallmentPaid={
             onMarkPoInstallmentPaid
               ? (poId, instId, paidDate, voucherNo) =>
@@ -1453,170 +1413,55 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   )
               : undefined
           }
-          onOpenPrintPreview={(po) => {
-            setFormOpen(false);
-            setPrintPoId(po.id);
-          }}
-          onOpenLinkedContract={(po) => {
-            setFormOpen(false);
-            setContractPoId(po.id);
-          }}
-          onOpenPaymentRequest={(po, instId) => {
-            setFormOpen(false);
-            openDnttForInstallment(po.id, instId);
-          }}
-        />
-      )}
-
-      {/* MODAL: PO Print PDF */}
-      {printPo && (
-        <PurchaseOrderPdfModal
-          project={project}
-          po={printPo}
-          companyLogoUrl={companyLogoUrl}
-          canManage={canManage}
-          onClose={() => setPrintPoId(null)}
-          onEdit={
-            canManage
-              ? () => {
-                  const targetId = printPo.id;
-                  setPrintPoId(null);
-                  setEditingPoId(targetId);
-                  setFormOpen(true);
-                }
+          onUpdateLinkedContract={
+            onUpdateLinkedContract
+              ? (poId, updates) => onUpdateLinkedContract(project.id, poId, updates)
               : undefined
           }
-          onCompletePo={
-            canManage && onCompletePurchaseOrder
-              ? async () => {
-                  await onCompletePurchaseOrder(project.id, printPo.id);
-                }
+          onCompleteLinkedContract={
+            onCompleteLinkedContract
+              ? (poId) => onCompleteLinkedContract(project.id, poId)
               : undefined
           }
-          onOpenContract={() => {
-            const targetId = printPo.id;
-            setPrintPoId(null);
-            setContractPoId(targetId);
-          }}
-          onOpenDntt={
-            !printPo.isPaidFromAdvance && printPo.installments?.[0]?.id
-              ? () => {
-                  const targetPoId = printPo.id;
-                  const firstInstId = printPo.installments[0].id;
-                  setPrintPoId(null);
-                  openDnttForInstallment(targetPoId, firstInstId);
-                }
-              : undefined
-          }
-        />
-      )}
-
-      {/* MODAL: Linked Contract (Times New Roman 12pt, clean white PDF print) */}
-      {contractPo && (
-        <LinkedContractModal
-          project={project}
-          po={contractPo}
-          currentUser={currentUser}
-          canManage={canManage}
-          onClose={() => setContractPoId(null)}
-          onOpenPo={() => {
-            const targetId = contractPo.id;
-            setContractPoId(null);
-            setPrintPoId(targetId);
-          }}
-          onOpenDntt={
-            !contractPo.isPaidFromAdvance && contractPo.installments?.[0]?.id
-              ? () => {
-                  const targetPoId = contractPo.id;
-                  const firstInstId = contractPo.installments[0].id;
-                  setContractPoId(null);
-                  openDnttForInstallment(targetPoId, firstInstId);
-                }
-              : undefined
-          }
-          onSaveContract={async (updates) => {
-            if (!onUpdateLinkedContract) {
-              return { ok: false, error: 'Chưa kết nối thao tác lưu hợp đồng.' };
-            }
-            return onUpdateLinkedContract(project.id, contractPo.id, updates);
-          }}
-          onCompleteContract={async () => {
-            if (!onCompleteLinkedContract) {
-              return { ok: false, error: 'Chưa kết nối thao tác gửi hợp đồng sang Kế toán.' };
-            }
-            return onCompleteLinkedContract(project.id, contractPo.id);
-          }}
-          onAccountantApprovePrint={
+          onAccountantApproveContractPrint={
             onAccountantApproveContractPrint
-              ? () => onAccountantApproveContractPrint(project.id, contractPo.id)
+              ? (poId) => onAccountantApproveContractPrint(project.id, poId)
               : undefined
           }
-          onAccountantReturn={
+          onAccountantReturnContract={
             onAccountantReturnContract
-              ? (reason) => onAccountantReturnContract(project.id, contractPo.id, reason)
+              ? (poId, reason) =>
+                  onAccountantReturnContract(project.id, poId, reason)
               : undefined
           }
-        />
-      )}
-
-      {/* MODAL: PO Payment Request (ĐNTT) */}
-      {activeDntt && (
-        <PaymentRequestPdfModal
-          project={project}
-          paymentRequest={activeDntt}
-          currentUser={currentUser}
-          companyLogoUrl={companyLogoUrl}
-          canEdit={canEditDntt}
-          onClose={() => setActiveDnttId(null)}
-          onOpenPo={() => {
-            const targetPoId = activeDntt.poId;
-            setActiveDnttId(null);
-            setPrintPoId(targetPoId);
-          }}
-          onOpenContract={(() => {
-            const targetPo = (project.purchaseOrders ?? []).find(
-              (p) => p.id === activeDntt.poId
-            );
-            if (!targetPo || !computePoFinancials(targetPo).needsContract) {
-              return undefined;
-            }
-            return () => {
-              setActiveDnttId(null);
-              setContractPoId(targetPo.id);
-            };
-          })()}
-          onSaveDetails={async (reqId, updates) => {
-            if (!onUpsertPaymentRequest) {
-              return { ok: false, error: 'Chưa kết nối thao tác lưu ĐNTT.' };
-            }
-            return onUpsertPaymentRequest(project.id, reqId, updates);
-          }}
-          onCompleteRequest={async (reqId) => {
-            if (!onCompletePaymentRequest) {
-              return { ok: false, error: 'Chưa kết nối thao tác gửi ĐNTT sang Kế toán.' };
-            }
-            return onCompletePaymentRequest(project.id, reqId);
-          }}
-          onAccountantApprovePrint={
+          onUpsertPaymentRequest={
+            onUpsertPaymentRequest
+              ? (reqId, updates) => onUpsertPaymentRequest(project.id, reqId, updates)
+              : undefined
+          }
+          onCompletePaymentRequest={
+            onCompletePaymentRequest
+              ? (reqId) => onCompletePaymentRequest(project.id, reqId)
+              : undefined
+          }
+          onAccountantApprovePaymentRequestPrint={
             onAccountantApprovePaymentRequestPrint
-              ? (reqId) => onAccountantApprovePaymentRequestPrint(project.id, reqId)
+              ? (reqId) =>
+                  onAccountantApprovePaymentRequestPrint(project.id, reqId)
               : undefined
           }
-          onAccountantReturn={
+          onAccountantReturnPaymentRequest={
             onAccountantReturnPaymentRequest
               ? (reqId, reason) =>
                   onAccountantReturnPaymentRequest(project.id, reqId, reason)
               : undefined
           }
-          onConfirmPaid={async (reqId, payload) => {
-            if (!onConfirmPaymentRequestPaid) {
-              return { ok: false, error: 'Chưa kết nối thao tác xác nhận thanh toán ĐNTT.' };
-            }
-            return onConfirmPaymentRequestPaid(project.id, reqId, payload);
-          }}
-          onOpenRemainderRequest={(remainderId) => {
-            setActiveDnttId(remainderId);
-          }}
+          onConfirmPaymentRequestPaid={
+            onConfirmPaymentRequestPaid
+              ? (reqId, payload) =>
+                  onConfirmPaymentRequestPaid(project.id, reqId, payload)
+              : undefined
+          }
         />
       )}
 

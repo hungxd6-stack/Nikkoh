@@ -68,6 +68,8 @@ interface PaymentRequestPdfModalProps {
   onOpenRemainderRequest?: (remainderRequestId: string) => void;
   onOpenPo?: () => void;
   onOpenContract?: () => void;
+  embedded?: boolean;
+  isUnsavedDraft?: boolean;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -95,6 +97,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   onOpenRemainderRequest,
   onOpenPo,
   onOpenContract,
+  embedded = false,
+  isUnsavedDraft = false,
 }) => {
   const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
   const canAccountantApprove = canAccountantApproveContractPrint(currentUser, project);
@@ -105,12 +109,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     isApprovedForPrint || paymentRequest.status === 'COMPLETED' || canAccountantApprove;
 
   useEffect(() => {
+    if (embedded) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, embedded]);
 
   const [showReturnBox, setShowReturnBox] = useState(false);
   const [returnReason, setReturnReason] = useState('');
@@ -185,11 +190,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   }, [paymentRequest]);
 
   useEffect(() => {
+    if (embedded) return;
     document.body.classList.add('nikkoh-print-modal-open');
     return () => {
       document.body.classList.remove('nikkoh-print-modal-open');
     };
-  }, []);
+  }, [embedded]);
 
   const dateParts = splitIsoDate(requestDate);
   const isDraft = paymentRequest.status === 'DRAFT';
@@ -435,18 +441,113 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const modalContent = (
     <div
       data-testid="payment-request-pdf-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Đề nghị thanh toán ${paymentRequest.requestNumber}`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-[90] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      role={embedded ? undefined : 'dialog'}
+      aria-modal={embedded ? undefined : true}
+      aria-label={embedded ? undefined : `Đề nghị thanh toán ${paymentRequest.requestNumber}`}
+      onClick={
+        embedded
+          ? undefined
+          : (e) => {
+              if (e.target === e.currentTarget) onClose();
+            }
+      }
+      className={
+        embedded
+          ? 'w-full print:static print:p-0 print:bg-white print:block print:overflow-visible'
+          : 'fixed inset-0 z-[90] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible'
+      }
     >
       <style media="print">{`@page { size: A4 portrait; margin: 12mm 14mm; }`}</style>
 
-      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[95vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+      <div
+        className={
+          embedded
+            ? 'bg-white w-full flex flex-col print:block'
+            : 'bg-white rounded-xl w-full max-w-4xl max-h-[95vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet'
+        }
+      >
+        {/* Embedded compact light sub-toolbar */}
+        {embedded && (
+          <div className="no-print px-4 sm:px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-bold text-slate-900">
+                Phiếu Đề nghị Thanh toán (ĐNTT) — {paymentRequest.installmentLabel}
+              </span>
+              <span className="font-mono-tabular text-[11px] text-slate-600">
+                Mã: {paymentRequest.requestNumber}
+              </span>
+              {isPaid && (
+                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                  Đã thanh toán
+                </span>
+              )}
+              {isUnsavedDraft && (
+                <span className="text-[11px] text-amber-700 font-medium">
+                  · Xem trước trực tiếp từ Tab ① PO (chưa lưu)
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {paymentRequest.editHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Lịch sử ({paymentRequest.editHistory.length})</span>
+                </button>
+              )}
+              {canEdit && !isPaid && !editMode && !isUnsavedDraft && (
+                <button
+                  type="button"
+                  data-testid="dntt-edit-btn"
+                  onClick={() => setEditMode(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Sửa nội dung ĐNTT</span>
+                </button>
+              )}
+              {canEdit && !isPaid && editMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setEditMode(false)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Tắt sửa
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="dntt-save-btn"
+                    disabled={saving}
+                    onClick={() => void handleSave()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Lưu ĐNTT</span>
+                  </button>
+                </>
+              )}
+              {canAccountantApprove && !isPaid && onAccountantReturn && !isUnsavedDraft && (
+                <button
+                  type="button"
+                  data-testid="dntt-accountant-return-toggle-btn"
+                  disabled={saving}
+                  onClick={() => setShowReturnBox((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Trả lại</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 2-Tier Responsive Header — Pinned Top-Right Đóng (X) (.no-print) */}
+        {!embedded && (
         <div className="no-print bg-slate-900 text-white shrink-0 border-b border-slate-800">
           {/* Tier 1: Title + Status Badge + Pinned Close (X) */}
           <div className="px-3 sm:px-5 pt-3 pb-2 flex items-start justify-between gap-2">
@@ -613,6 +714,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* Scrollable Content */}
         <div className="overflow-y-auto flex-1 bg-slate-100/70 p-4 sm:p-6 space-y-4 print:p-0 print:bg-white print:overflow-visible">
@@ -1409,5 +1511,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     </div>
   );
 
+  if (embedded) return modalContent;
   return createPortal(modalContent, document.body);
 };

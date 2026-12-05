@@ -52,6 +52,8 @@ interface LinkedContractModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenPo?: () => void;
   onOpenDntt?: () => void;
+  embedded?: boolean;
+  isUnsavedDraft?: boolean;
 }
 
 export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
@@ -66,6 +68,8 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   onAccountantReturn,
   onOpenPo,
   onOpenDntt,
+  embedded = false,
+  isUnsavedDraft = false,
 }) => {
   const templateType = getContractTemplateType(po.partnerType);
   const reviewStatus = getEffectiveContractReviewStatus(po);
@@ -103,6 +107,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   }, [po, project.location]);
 
   useEffect(() => {
+    if (embedded) return;
     document.body.classList.add('nikkoh-print-modal-open');
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -112,7 +117,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
       document.body.classList.remove('nikkoh-print-modal-open');
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, embedded]);
 
   const contractLogs = (po.editHistory ?? []).filter(
     (log) => log.target === 'CONTRACT'
@@ -257,18 +262,118 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   const modalContent = (
     <div
       data-testid="linked-contract-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Hợp đồng ${templateType} liên kết PO`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-[88] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      role={embedded ? undefined : 'dialog'}
+      aria-modal={embedded ? undefined : true}
+      aria-label={embedded ? undefined : `Hợp đồng ${templateType} liên kết PO`}
+      onClick={
+        embedded
+          ? undefined
+          : (e) => {
+              if (e.target === e.currentTarget) onClose();
+            }
+      }
+      className={
+        embedded
+          ? 'w-full print:static print:p-0 print:bg-white print:block print:overflow-visible'
+          : 'fixed inset-0 z-[88] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible'
+      }
     >
       <style media="print">{`@page { size: A4 portrait; margin: 14mm 15mm; }`}</style>
 
-      <div className="bg-white rounded-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet">
+      <div
+        className={
+          embedded
+            ? 'bg-white w-full flex flex-col print:block'
+            : 'bg-white rounded-xl w-full max-w-4xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print-only-sheet'
+        }
+      >
+        {/* Embedded compact light sub-toolbar (bật/tắt sửa trực tiếp ô highlight vàng) */}
+        {embedded && (
+          <div className="no-print px-4 sm:px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-bold text-slate-900">
+                {templateType === 'HDGKTG'
+                  ? 'HĐ Giao khoán trọn gói (HĐGKTG — Times New Roman)'
+                  : 'HĐ Thầu phụ / Cung cấp (HĐTC — Times New Roman)'}
+              </span>
+              <span
+                data-testid="contract-review-status-badge"
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${statusBadge.cls}`}
+              >
+                {statusBadge.text}
+              </span>
+              {isUnsavedDraft && (
+                <span className="text-[11px] text-amber-700 font-medium">
+                  · Xem trước trực tiếp từ Tab ① PO (chưa lưu)
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {contractLogs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Lịch sử ({contractLogs.length})</span>
+                </button>
+              )}
+              {canManage && !editMode && (
+                <button
+                  type="button"
+                  data-testid="contract-edit-btn"
+                  onClick={() => setEditMode(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-100 hover:bg-amber-200 text-slate-900 text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Bật sửa trực tiếp ô vàng</span>
+                </button>
+              )}
+              {canManage && editMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setEditMode(false)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Tắt sửa
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="contract-save-btn"
+                    disabled={saving || isUnsavedDraft}
+                    title={
+                      isUnsavedDraft
+                        ? 'Bấm "Hoàn tất & Gửi Kế toán" hoặc lưu PO trước để lưu nội dung hợp đồng'
+                        : 'Lưu chỉnh sửa hợp đồng'
+                    }
+                    onClick={() => void handleSave()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Lưu sửa HĐ</span>
+                  </button>
+                </>
+              )}
+              {canAccountantApprove && !isApprovedForPrint && onAccountantReturn && !isUnsavedDraft && (
+                <button
+                  type="button"
+                  data-testid="contract-accountant-return-toggle-btn"
+                  disabled={saving}
+                  onClick={() => setShowReturnBox((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Trả lại</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* 2-Tier Responsive Header — Pinned Top-Right Đóng (X) */}
+        {!embedded && (
         <div className="no-print bg-slate-900 text-white shrink-0 border-b border-slate-800">
           {/* Tier 1: Title + Status Badge + Pinned Close (X) */}
           <div className="px-3 sm:px-5 pt-3 pb-2 flex items-start justify-between gap-2">
@@ -433,6 +538,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
             </div>
           </div>
         </div>
+        )}
 
         {/* Status / Return Reason Banners */}
         {statusMessage && (
@@ -540,5 +646,6 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
     </div>
   );
 
+  if (embedded) return modalContent;
   return createPortal(modalContent, document.body);
 };
