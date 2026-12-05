@@ -216,6 +216,169 @@ async function startServer() {
     }
   });
 
+  app.post('/api/extract-quotation', async (req, res) => {
+    try {
+      const { filePayload, spreadsheetText, fileName } = (req.body ?? {}) as {
+        filePayload?: { mimeType?: string; data?: string };
+        spreadsheetText?: string;
+        fileName?: string;
+      };
+
+      const hasBinaryFile =
+        filePayload &&
+        typeof filePayload.mimeType === 'string' &&
+        typeof filePayload.data === 'string' &&
+        /^(image\/(jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf)$/i.test(
+          filePayload.mimeType.trim()
+        ) &&
+        filePayload.data.replace(/^data:[^;]+;base64,/i, '').trim().length >= 16;
+
+      const cleanSheetText =
+        typeof spreadsheetText === 'string' ? spreadsheetText.trim().slice(0, 80000) : '';
+
+      if (!hasBinaryFile && cleanSheetText.length < 4) {
+        return res.status(400).json({
+          ok: false,
+          error:
+            'Vui lòng tải lên tệp báo giá hợp lệ (PDF, Ảnh chụp JPG/PNG/WEBP, hoặc Excel/CSV).',
+        });
+      }
+
+      const ai = createGeminiClient();
+      if (!ai) {
+        return res.status(503).json({
+          ok: false,
+          error:
+            'Chưa cấu hình khóa Gemini API trên máy chủ (Settings > Secrets). Vui lòng nhập tay thông tin báo giá.',
+        });
+      }
+
+      const parts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [];
+
+      if (hasBinaryFile && filePayload) {
+        parts.push({
+          text: `Tệp báo giá đính kèm (${typeof fileName === 'string' ? fileName : 'bao-gia'}):`,
+        });
+        parts.push({
+          inlineData: {
+            mimeType: filePayload.mimeType!.trim(),
+            data: filePayload.data!.replace(/^data:[^;]+;base64,/i, '').trim(),
+          },
+        });
+      }
+
+      if (cleanSheetText) {
+        parts.push({
+          text: `Nội dung bảng tính Excel/CSV (${typeof fileName === 'string' ? fileName : 'bao-gia.xlsx'}):\n${cleanSheetText}`,
+        });
+      }
+
+      parts.push({
+        text: [
+          'Bạn là chuyên viên Purchasing xây dựng & nội thất của công ty Nikkoh.',
+          'Hãy đọc kỹ file báo giá và trích xuất chính xác toàn bộ thông tin sang JSON đúng schema:',
+          '- partnerName: Tên đơn vị / nhà thầu / nhà cung cấp hoặc họ tên cá nhân/tổ thợ gửi báo giá.',
+          '- contactName: Tên người liên hệ / người báo giá / đại diện.',
+          '- address: Địa chỉ đơn vị / địa chỉ thường trú.',
+          '- taxCodeOrId: Mã số thuế (MST) hoặc Số CCCD 12 số (nếu là cá nhân/tổ thợ).',
+          '- phone: Số điện thoại liên hệ.',
+          '- email: Địa chỉ email.',
+          '- items: Danh sách các hạng mục công việc / vật tư gồm: name (tên hạng mục), quantity (số lượng/khối lượng dạng số), unit (đơn vị tính: m2, md, cái, bộ, gói...), unitPrice (đơn giá VNĐ dạng số nguyên), totalAmount (thành tiền VNĐ dạng số nguyên).',
+          '- preTaxAmount: Tổng giá trị trước thuế (VNĐ, số nguyên).',
+          '- vatPercent: Thuế suất VAT (%) dạng số (0, 5, 8, hoặc 10). Nếu báo giá không ghi VAT hoặc ghi chưa gồm VAT thì để 0.',
+          '- vatAmount: Tiền thuế VAT (VNĐ, số nguyên).',
+          '- totalAmount: Tổng giá trị thanh toán sau thuế (VNĐ, số nguyên).',
+          '- bankAccountNumber: Số tài khoản ngân hàng (chỉ gồm số).',
+          '- bankName: Tên ngân hàng & chi nhánh.',
+          '- bankAccountHolder: Tên chủ tài khoản thụ hưởng.',
+          '- notes: Ghi chú ngắn về điều kiện thanh toán / tiến độ / bảo hành (nếu có).',
+          'QUY TẮC: Không bịa thông tin. Trường nào không có trong báo giá thì trả về "" (chuỗi rỗng) hoặc 0 (số).',
+        ].join('\n'),
+      });
+
+      const response = await generateWithRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                partnerName: { type: Type.STRING },
+                contactName: { type: Type.STRING },
+                address: { type: Type.STRING },
+                taxCodeOrId: { type: Type.STRING },
+                phone: { type: Type.STRING },
+                email: { type: Type.STRING },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      quantity: { type: Type.NUMBER },
+                      unit: { type: Type.STRING },
+                      unitPrice: { type: Type.NUMBER },
+                      totalAmount: { type: Type.NUMBER },
+                    },
+                  },
+                },
+                preTaxAmount: { type: Type.NUMBER },
+                vatPercent: { type: Type.NUMBER },
+                vatAmount: { type: Type.NUMBER },
+                totalAmount: { type: Type.NUMBER },
+                bankAccountNumber: { type: Type.STRING },
+                bankName: { type: Type.STRING },
+                bankAccountHolder: { type: Type.STRING },
+                notes: { type: Type.STRING },
+              },
+            },
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '{}').trim();
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        const match = rawText.match(/\{[\s\S]*\}/);
+        if (match) {
+          parsed = JSON.parse(match[0]) as Record<string, unknown>;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        data: parsed,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Lỗi không xác định khi đọc báo giá bằng AI.';
+      const status = (err as { status?: number })?.status;
+      if (status === 400 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(message)) {
+        return res.status(status === 403 ? 403 : 400).json({
+          ok: false,
+          error:
+            'Khóa Gemini API chưa hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra trong Settings > Secrets.',
+        });
+      }
+      if (status === 429 || /RESOURCE_EXHAUSTED/i.test(message)) {
+        return res.status(429).json({
+          ok: false,
+          error: 'Hệ thống AI tạm quá tải hạn mức. Vui lòng thử lại sau vài giây hoặc nhập tay.',
+        });
+      }
+      return res.status(500).json({
+        ok: false,
+        error: `Không thể đọc file báo giá lúc này: ${message}`,
+      });
+    }
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
