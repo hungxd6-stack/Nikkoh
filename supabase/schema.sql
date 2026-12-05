@@ -214,7 +214,47 @@ alter table public.thong_bao enable row level security;
 drop policy if exists "thong_bao_rw" on public.thong_bao;
 create policy "thong_bao_rw" on public.thong_bao for all using (true) with check (true);
 
--- Kích hoạt Supabase Realtime trên tất cả 7 bảng
+-- 8. Bảng DANH BẠ ĐỐI TÁC TẬP TRUNG (Nhà thầu phụ, Nhà cung cấp vật tư, Tổ thợ / Nhân công)
+create table if not exists public.danh_ba_doi_tac (
+  id text primary key,
+  nhom_doi_tac text not null default 'SUBCONTRACTOR',
+  ma_doi_tac text not null default '',
+  ten_doi_tac text not null,
+  chuyen_mon text not null default '',
+  ma_so_thue text not null default '',
+  nguoi_dai_dien text not null default '',
+  chuc_vu_dai_dien text not null default '',
+  nguoi_lien_he text not null default '',
+  so_dien_thoai text not null default '',
+  email text not null default '',
+  dia_chi text not null default '',
+  ngay_sinh text not null default '',
+  so_cccd text not null default '',
+  ngay_cap_cccd text not null default '',
+  noi_cap_cccd text not null default '',
+  anh_cccd_truoc text not null default '',
+  anh_cccd_sau text not null default '',
+  so_tai_khoan text not null default '',
+  chu_tai_khoan text not null default '',
+  ten_ngan_hang text not null default '',
+  ghi_chu text not null default '',
+  truong_da_sua jsonb not null default '{}'::jsonb,
+  du_an_nguon jsonb not null default '[]'::jsonb,
+  tu_dong_dong_bo boolean not null default false,
+  nguoi_tao_id text not null default 'SYSTEM',
+  nguoi_tao_ten text not null default 'Hệ thống',
+  ngay_tao text not null,
+  nguoi_cap_nhat_ten text,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_danh_ba_nhom on public.danh_ba_doi_tac (nhom_doi_tac);
+
+alter table public.danh_ba_doi_tac enable row level security;
+drop policy if exists "danh_ba_doi_tac_rw" on public.danh_ba_doi_tac;
+create policy "danh_ba_doi_tac_rw" on public.danh_ba_doi_tac for all using (true) with check (true);
+
+-- Kích hoạt Supabase Realtime trên tất cả 8 bảng
 alter publication supabase_realtime add table public.nhan_su;
 alter publication supabase_realtime add table public.du_an;
 alter publication supabase_realtime add table public.chi_phi;
@@ -222,6 +262,7 @@ alter publication supabase_realtime add table public.nghiem_thu;
 alter publication supabase_realtime add table public.kho_vat_tu;
 alter publication supabase_realtime add table public.yeu_cau_xuat_kho;
 alter publication supabase_realtime add table public.thong_bao;
+alter publication supabase_realtime add table public.danh_ba_doi_tac;
 
 -- =============================================================================
 -- SUPABASE STORAGE BUCKET: nikkoh_files (Public Read & Workspace Upload)
