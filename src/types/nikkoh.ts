@@ -1349,6 +1349,45 @@ export interface PurchaseOrder {
   isPaidFromAdvance?: boolean;
   linkedAdvanceId?: string;
   linkedFieldProposalId?: string;
+  /** Nguồn khởi tạo PO: từ đề xuất PM/Giám sát (tự động tạo Draft PO) hay Purchasing lập trực tiếp */
+  proposalOrigin?: 'DRAFT_FROM_PROPOSAL' | 'DIRECT';
+  /** Trạng thái rà soát thông tin PO đề xuất giữa Purchasing và PM/Giám sát */
+  proposalStatus?: 'PENDING_PURCHASING' | 'NEEDS_INFO' | 'READY';
+  proposalSubmittedById?: string;
+  proposalSubmittedByName?: string;
+  proposalSubmittedAt?: string;
+  /** File báo giá đính kèm & danh sách hạng mục AI trích xuất (PDF/Ảnh/Excel) */
+  quotationFileUrl?: string;
+  quotationFileName?: string;
+  quotationItems?: Array<{
+    id: string;
+    name: string;
+    quantity: number;
+    unit: string;
+    unitPrice: number;
+    totalAmount: number;
+  }>;
+  /** Yêu cầu bổ sung thông tin ngược từ Purchasing -> PM/Giám sát */
+  missingInfoRequest?: {
+    fields: Array<
+      | 'CCCD_IMAGES'
+      | 'CCCD_INFO'
+      | 'BANK_INFO'
+      | 'WORK_SCOPE'
+      | 'CONTACT_TAX'
+      | 'QUOTATION_FILE'
+      | 'OTHER'
+    >;
+    note: string;
+    requestedById: string;
+    requestedByName: string;
+    requestedAt: string;
+    resolvedAt?: string;
+    resolvedByName?: string;
+  };
+  /** Liên kết PO gốc khi lập PO phát sinh / Phụ lục hợp đồng */
+  parentPoId?: string;
+  isAddendum?: boolean;
   createdById: string;
   createdByName: string;
   createdByRole: RoleId;

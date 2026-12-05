@@ -99,6 +99,8 @@ import {
   getEffectiveContractReviewStatus,
   UpsertPurchaseOrderPayload,
 } from '../utils/purchaseOrders';
+import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
+import type { PoSupplementPatch } from './PoMissingInfoModal';
 import {
   computeAdvanceReconciliation,
   CreateFieldPoProposalPayload,
@@ -389,6 +391,17 @@ interface ProjectDetailWorkspaceProps {
   ) =>
     | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
     | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onRequestPoMissingInfo?: (
+    projectId: string,
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitPoSupplement?: (
+    projectId: string,
+    poId: string,
+    patch: PoSupplementPatch
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompletePurchaseOrder?: (
     projectId: string,
     poId: string
@@ -687,6 +700,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onConfirmClientPaymentStage,
   onRevokeClientPaymentStage,
   onUpsertPurchaseOrder,
+  onRequestPoMissingInfo,
+  onSubmitPoSupplement,
   onCompletePurchaseOrder,
   onDeletePurchaseOrder,
   onMarkPoInstallmentPaid,
@@ -2360,6 +2375,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onClearPoDeepLink?.();
           }}
           onUpsertPurchaseOrder={onUpsertPurchaseOrder}
+          onRequestPoMissingInfo={onRequestPoMissingInfo}
+          onSubmitPoSupplement={onSubmitPoSupplement}
           onCompletePurchaseOrder={onCompletePurchaseOrder}
           onDeletePurchaseOrder={onDeletePurchaseOrder}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}

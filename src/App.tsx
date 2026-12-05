@@ -122,6 +122,11 @@ import {
   saveOtherExpenseDnttDraft,
 } from './utils/otherExpenses';
 import {
+  getMissingInfoLabel,
+  MissingInfoFieldKey,
+} from './utils/poProposalWorkflow';
+import type { PoSupplementPatch } from './components/PoMissingInfoModal';
+import {
   softDeleteKt02Entry,
   softDeleteOtherExpense,
   transferKt02EntryToProject,
@@ -135,6 +140,7 @@ import {
 } from './utils/warehouse';
 import {
   canAccountantApproveContractPrint,
+  canCreateFieldPoProposal,
   canCreateSupervisorLimitedPo,
   canDeleteProject,
   canEditProjectBonusShares,
@@ -2594,13 +2600,22 @@ export default function App() {
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     const canFullPo = canManagePurchaseOrders(currentUser, project);
     const canSupLimitedPo = canCreateSupervisorLimitedPo(currentUser, project);
-    if (!canFullPo && !canSupLimitedPo) {
+    const isSmartDraftProposal =
+      !payload.id && payload.proposalOrigin === 'DRAFT_FROM_PROPOSAL';
+    const canSubmitSmartProposal =
+      isSmartDraftProposal && canCreateFieldPoProposal(currentUser, project);
+    if (!canFullPo && !canSupLimitedPo && !canSubmitSmartProposal) {
       return {
         ok: false,
         error: 'Bạn không có quyền lập hoặc chỉnh sửa Đơn đặt hàng (PO) trong dự án này.',
       };
     }
-    if (!canFullPo && canSupLimitedPo && payload.partnerType === 'SUBCONTRACTOR') {
+    if (
+      !canFullPo &&
+      !canSubmitSmartProposal &&
+      canSupLimitedPo &&
+      payload.partnerType === 'SUBCONTRACTOR'
+    ) {
       return {
         ok: false,
         error:
@@ -2721,6 +2736,203 @@ export default function App() {
     }
 
     return { ok: true, purchaseOrder: finalSavedPo };
+  };
+
+  const handleRequestPoMissingInfo = async (
+    projectId: string,
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền yêu cầu bổ sung thông tin PO.' };
+    }
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!targetPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+    if (fields.length === 0) {
+      return { ok: false, error: 'Vui lòng chọn ít nhất 1 mục cần bổ sung.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedPo: PurchaseOrder = {
+      ...targetPo,
+      proposalStatus: 'NEEDS_INFO',
+      missingInfoRequest: {
+        fields,
+        note: note.trim(),
+        requestedById: currentUser.id,
+        requestedByName: currentUser.name,
+        requestedAt: nowIso,
+      },
+      updatedAt: nowIso,
+    };
+    const nextPos = (project.purchaseOrders ?? []).map((p) =>
+      p.id === poId ? updatedPo : p
+    );
+    const updatedProj: Project = { ...project, purchaseOrders: nextPos };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const summary = fields.map((f) => getMissingInfoLabel(f)).join(', ');
+    dispatchAppNotification({
+      id: `n-po-missing-${poId}-${Date.now()}`,
+      title: `Yêu cầu bổ sung thông tin PO ${targetPo.poNumber} — ${project.code}`,
+      message: `${currentUser.name} đề nghị bổ sung (${summary})${note.trim() ? `: "${note.trim()}"` : ''}.`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
+      targetUserIds: [
+        targetPo.proposalSubmittedById ?? '',
+        targetPo.createdById ?? '',
+      ].filter(Boolean),
+      projectId,
+      createdAt: nowIso,
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
+  const handleSubmitPoSupplement = async (
+    projectId: string,
+    poId: string,
+    patch: PoSupplementPatch
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!targetPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+
+    const nowIso = new Date().toISOString();
+    const updatedPo: PurchaseOrder = {
+      ...targetPo,
+      partnerIdCardFrontUrl:
+        patch.partnerIdCardFrontUrl !== undefined
+          ? patch.partnerIdCardFrontUrl || targetPo.partnerIdCardFrontUrl
+          : targetPo.partnerIdCardFrontUrl,
+      partnerIdCardBackUrl:
+        patch.partnerIdCardBackUrl !== undefined
+          ? patch.partnerIdCardBackUrl || targetPo.partnerIdCardBackUrl
+          : targetPo.partnerIdCardBackUrl,
+      partnerIdCard:
+        patch.partnerIdCard !== undefined
+          ? patch.partnerIdCard
+          : targetPo.partnerIdCard,
+      partnerDob:
+        patch.partnerDob !== undefined ? patch.partnerDob : targetPo.partnerDob,
+      partnerIdCardDate:
+        patch.partnerIdCardDate !== undefined
+          ? patch.partnerIdCardDate
+          : targetPo.partnerIdCardDate,
+      partnerIdCardPlace:
+        patch.partnerIdCardPlace !== undefined
+          ? patch.partnerIdCardPlace
+          : targetPo.partnerIdCardPlace,
+      partnerAddress:
+        patch.partnerAddress !== undefined
+          ? patch.partnerAddress
+          : targetPo.partnerAddress,
+      bankAccountNumber:
+        patch.bankAccountNumber !== undefined
+          ? patch.bankAccountNumber
+          : targetPo.bankAccountNumber,
+      bankName: patch.bankName !== undefined ? patch.bankName : targetPo.bankName,
+      bankAccountHolder:
+        patch.bankAccountHolder !== undefined
+          ? patch.bankAccountHolder
+          : targetPo.bankAccountHolder,
+      workScope:
+        patch.workScope !== undefined && patch.workScope.trim()
+          ? patch.workScope.trim()
+          : targetPo.workScope,
+      partnerTaxCode:
+        patch.partnerTaxCode !== undefined
+          ? patch.partnerTaxCode
+          : targetPo.partnerTaxCode,
+      partnerMobile:
+        patch.partnerMobile !== undefined
+          ? patch.partnerMobile
+          : targetPo.partnerMobile,
+      partnerAttention:
+        patch.partnerAttention !== undefined
+          ? patch.partnerAttention
+          : targetPo.partnerAttention,
+      partnerEmail:
+        patch.partnerEmail !== undefined
+          ? patch.partnerEmail
+          : targetPo.partnerEmail,
+      quotationFileUrl:
+        patch.quotationFileUrl !== undefined
+          ? patch.quotationFileUrl || targetPo.quotationFileUrl
+          : targetPo.quotationFileUrl,
+      quotationFileName:
+        patch.quotationFileName !== undefined
+          ? patch.quotationFileName || targetPo.quotationFileName
+          : targetPo.quotationFileName,
+      refAttachmentUrl:
+        patch.quotationFileUrl !== undefined && patch.quotationFileUrl
+          ? patch.quotationFileUrl
+          : targetPo.refAttachmentUrl,
+      refAttachmentName:
+        patch.quotationFileName !== undefined && patch.quotationFileName
+          ? patch.quotationFileName
+          : targetPo.refAttachmentName,
+      termsNote: patch.supplementNote
+        ? [targetPo.termsNote, `[Bổ sung ${currentUser.name}]: ${patch.supplementNote}`]
+            .filter(Boolean)
+            .join('\n')
+        : targetPo.termsNote,
+      proposalStatus: 'PENDING_PURCHASING',
+      missingInfoRequest: targetPo.missingInfoRequest
+        ? {
+            ...targetPo.missingInfoRequest,
+            resolvedAt: nowIso,
+            resolvedByName: currentUser.name,
+          }
+        : undefined,
+      updatedAt: nowIso,
+    };
+
+    const nextPos = (project.purchaseOrders ?? []).map((p) =>
+      p.id === poId ? updatedPo : p
+    );
+    const updatedProj: Project = { ...project, purchaseOrders: nextPos };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-po-supp-${poId}-${Date.now()}`,
+      title: `Đã bổ sung thông tin PO ${targetPo.poNumber} — ${project.code}`,
+      message: `${currentUser.name} vừa bổ sung thông tin còn thiếu cho ${targetPo.partnerName}.${patch.supplementNote ? ` Ghi chú: "${patch.supplementNote}"` : ''}`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'PURCHASING', 'PROJECT_DIRECTOR'],
+      projectId,
+      createdAt: nowIso,
+      read: false,
+    });
+
+    return { ok: true };
   };
 
   const handleCompletePurchaseOrder = async (
@@ -6578,6 +6790,8 @@ export default function App() {
               onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
               onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
               onUpsertPurchaseOrder={handleUpsertPurchaseOrder}
+              onRequestPoMissingInfo={handleRequestPoMissingInfo}
+              onSubmitPoSupplement={handleSubmitPoSupplement}
               onCompletePurchaseOrder={handleCompletePurchaseOrder}
               onDeletePurchaseOrder={handleDeletePurchaseOrder}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}

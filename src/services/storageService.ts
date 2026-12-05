@@ -8,7 +8,12 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
   'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'text/csv',
 ]);
+
+const ALLOWED_EXTENSIONS = /\.(jpg|jpeg|png|webp|gif|pdf|xlsx|xls|csv)$/i;
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -133,10 +138,11 @@ export async function uploadFileToNikkohStorage(
   folder: StorageFolder,
   projectId?: string
 ): Promise<UploadResult> {
-  if (!ALLOWED_MIME_TYPES.has(file.type)) {
+  if (!ALLOWED_MIME_TYPES.has(file.type) && !ALLOWED_EXTENSIONS.test(file.name || '')) {
     return {
       ok: false,
-      error: 'Định dạng tệp không được hỗ trợ. Vui lòng chọn ảnh (.jpg, .png, .webp) hoặc .pdf.',
+      error:
+        'Định dạng tệp không được hỗ trợ. Vui lòng chọn ảnh (.jpg, .png, .webp), .pdf hoặc Excel (.xlsx, .xls, .csv).',
     };
   }
 

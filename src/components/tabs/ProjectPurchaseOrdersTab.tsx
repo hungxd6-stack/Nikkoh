@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Circle,
   ExternalLink,
   Plus,
   Receipt,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -56,9 +59,17 @@ import {
   UnifiedPoRow,
 } from '../../utils/poUnifiedTable';
 import { UnifiedPoTabId } from '../../utils/unifiedPoWorkspace';
+import { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
+import { PartnerDocumentTray, ThreeStepPoProgress } from '../PartnerDocumentTray';
+import {
+  PoSupplementPatch,
+  RequestMissingInfoModal,
+  SupplementMissingInfoModal,
+} from '../PoMissingInfoModal';
 import { QuickOtherExpenseModal } from '../QuickOtherExpenseModal';
+import { SmartPoProposalModal } from '../SmartPoProposalModal';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
 
@@ -214,6 +225,17 @@ interface ProjectPurchaseOrdersTabProps {
       completedDate?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestPoMissingInfo?: (
+    projectId: string,
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitPoSupplement?: (
+    projectId: string,
+    poId: string,
+    patch: PoSupplementPatch
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 interface PrimaryActionSpec {
@@ -256,6 +278,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
   onFinalizeOtherExpense,
+  onRequestPoMissingInfo,
+  onSubmitPoSupplement,
 }) => {
   const roleGroup = resolvePoTabRoleGroup(currentUser);
   const isSupervisor = isSiteSupervisor(currentUser);
@@ -285,10 +309,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [rejectingProposal, setRejectingProposal] = useState<FieldPoProposal | null>(null);
   const [rejectProposalReason, setRejectProposalReason] = useState('');
   const [activeOtherExpenseId, setActiveOtherExpenseId] = useState<string | null>(null);
+  const [expandedRowIds, setExpandedRowIds] = useState<Record<string, boolean>>({});
+  const [smartProposalOpen, setSmartProposalOpen] = useState(false);
+  const [requestingMissingInfoPoId, setRequestingMissingInfoPoId] = useState<string | null>(null);
+  const [supplementingPoId, setSupplementingPoId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+
+  const toggleRowExpanded = (rowId: string) => {
+    setExpandedRowIds((prev) => ({ ...prev, [rowId]: !prev[rowId] }));
+  };
 
   const pos = project.purchaseOrders ?? [];
   const paymentRequests = project.paymentRequests ?? [];
@@ -742,6 +774,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* MANAGEMENT: Giám đốc / GĐDA / PM / Purchasing */}
           {roleGroup === 'MANAGEMENT' && (
             <>
+              {onUpsertPurchaseOrder && (canProposeFieldPo || canManage) && (
+                <button
+                  type="button"
+                  data-testid="open-smart-po-proposal-btn"
+                  onClick={() => setSmartProposalOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-xs"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Gửi Đề xuất PO (AI Báo giá)</span>
+                </button>
+              )}
               {canManage && (
                 <button
                   type="button"
@@ -818,6 +861,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* SUPERVISOR */}
           {roleGroup === 'SUPERVISOR' && (
             <>
+              {onUpsertPurchaseOrder && (canCreateLimitedPo || canProposeFieldPo) && (
+                <button
+                  type="button"
+                  data-testid="open-smart-po-proposal-btn"
+                  onClick={() => setSmartProposalOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Gửi Đề xuất PO (AI Báo giá)</span>
+                </button>
+              )}
               {(canCreateLimitedPo || (canProposeFieldPo && onCreateFieldPoProposal)) && (
                 <button
                   type="button"
@@ -829,7 +883,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       openCreateNew();
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>Tạo PO Tổ thợ / Vật tư ngoài</span>
@@ -974,380 +1028,471 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           </div>
         ) : (
           <>
-            {/* Desktop: Single Unified 5-Column Table */}
+            {/* Desktop: Sleek 3-Column Default-Collapsed Table */}
             <div className="hidden lg:block overflow-x-auto">
               <table
-                data-testid="po-unified-5col-table"
+                data-testid="po-unified-3col-table"
                 className="w-full text-left border-collapse text-xs"
               >
-                <thead className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                <thead className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                   <tr>
-                    <th className="py-3 px-4 w-[27%]">Đối tác &amp; Nội dung / Số PO</th>
-                    <th className="py-3 px-4 text-right w-[18%]">
-                      Giá trị &amp; Đề nghị thanh toán
+                    <th className="py-3 px-4 w-[46%]">
+                      1. Đối tác &amp; Lĩnh vực thi công
                     </th>
-                    <th className="py-3 px-4 w-[20%]">Tiến độ Purchasing</th>
-                    <th className="py-3 px-4 w-[19%]">Tiến độ Kế toán &amp; Chứng từ</th>
-                    <th className="py-3 px-4 text-right w-[16%]">Thao tác</th>
+                    <th className="py-3 px-4 w-[36%]">
+                      2. Tình trạng Đặt hàng
+                    </th>
+                    <th className="py-3 px-4 text-right w-[18%]">
+                      3. Thao tác
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredRows.map((row) => {
+                    const isExpanded = Boolean(expandedRowIds[row.id]);
                     const primaryAction = resolveRowPrimaryAction(row);
-                    const purToneClass =
-                      row.purchasingStep.tone === 'emerald'
-                        ? 'text-emerald-700 font-semibold'
-                        : row.purchasingStep.tone === 'rose'
-                        ? 'text-rose-700 font-semibold'
-                        : row.purchasingStep.tone === 'amber'
-                        ? 'text-amber-700 font-semibold'
-                        : 'text-slate-600 font-medium';
-                    const acctToneClass =
-                      row.accountantStep.tone === 'emerald'
-                        ? 'text-emerald-700 font-semibold'
-                        : row.accountantStep.tone === 'rose'
-                        ? 'text-rose-700 font-semibold'
-                        : row.accountantStep.tone === 'amber'
-                        ? 'text-amber-700 font-semibold'
-                        : row.accountantStep.tone === 'sky'
-                        ? 'text-blue-700 font-semibold'
-                        : 'text-slate-500';
+                    const po = row.kind === 'PO' ? row.po : undefined;
+                    const isDraftProposal =
+                      po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
+                      po.status === 'DRAFT';
+                    const isNeedsInfo = po?.proposalStatus === 'NEEDS_INFO';
+                    const canSupplement = Boolean(
+                      po &&
+                        (currentUser.id === po.proposalSubmittedById ||
+                          canProposeFieldPo ||
+                          canManage)
+                    );
 
                     return (
-                      <tr
-                        key={row.id}
-                        id={row.domId}
-                        data-testid={`po-unified-row-${row.id}`}
-                        className={`align-top transition-colors ${
-                          row.hasWarningHighlight
-                            ? 'bg-amber-50/35 hover:bg-amber-50/60'
-                            : 'hover:bg-slate-50/70'
-                        }`}
-                      >
-                        {/* Cột 1: Đối tác & Nội dung / Số PO */}
-                        <td className="py-4 px-4">
-                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                            <span className="font-bold text-slate-900 text-[13px]">
-                              {row.partnerName}
-                            </span>
-                            <span className="text-[11px] font-medium text-slate-500">
-                              · {row.categoryLabel}
-                            </span>
-                          </div>
-                          {row.contactLine && (
-                            <div className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
-                              {row.contactLine}
+                      <React.Fragment key={row.id}>
+                        <tr
+                          id={row.domId}
+                          data-testid={`po-unified-row-${row.id}`}
+                          className={`align-middle transition-colors ${
+                            isNeedsInfo
+                              ? 'bg-rose-50/55 hover:bg-rose-50/80'
+                              : isDraftProposal
+                              ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                              : row.hasWarningHighlight
+                              ? 'bg-amber-50/30 hover:bg-amber-50/55'
+                              : 'hover:bg-slate-50/70'
+                          }`}
+                        >
+                          {/* Col 1: Đối tác & Lĩnh vực thi công */}
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-900 text-[13px]">
+                                {row.partnerName}
+                              </span>
+                              <span className="text-[11px] font-medium text-slate-500">
+                                · {row.categoryLabel}
+                              </span>
+                              {isNeedsInfo && (
+                                <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                                  Chờ PM/GS bổ sung thông tin
+                                </span>
+                              )}
+                              {!isNeedsInfo && isDraftProposal && (
+                                <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                  PO Đề xuất
+                                </span>
+                              )}
+                              {po?.isAddendum && (
+                                <span className="inline-flex items-center rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800">
+                                  PO phát sinh
+                                </span>
+                              )}
                             </div>
-                          )}
-                          <div className="font-mono-tabular text-[11px] text-slate-500 mt-0.5">
-                            {row.codeLine}
-                          </div>
-                          <div className="text-xs text-slate-700 mt-0.5 line-clamp-2">
-                            {row.scopeText}
-                          </div>
-                        </td>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
+                              <span className="font-mono-tabular">{row.codeLine}</span>
+                              <span>·</span>
+                              <span className="font-mono-tabular font-semibold text-slate-700">
+                                {formatVND(row.totalAmount)}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-600 mt-0.5 line-clamp-1">
+                              {row.scopeText}
+                            </div>
+                          </td>
 
-                        {/* Cột 2: Giá trị & Đề nghị thanh toán */}
-                        <td className="py-4 px-4 text-right">
-                          <div className="font-mono-tabular font-bold text-[13px] text-slate-900 whitespace-nowrap">
-                            {formatVND(row.totalAmount)}
-                          </div>
-                          <div className="text-[11px] text-slate-600 mt-1">
-                            {row.paymentConditionText}
-                          </div>
-                          {row.quoteDelta && (
-                            <div
-                              data-testid={`po-quote-delta-${row.id}`}
-                              className={`text-[11px] font-mono-tabular font-semibold mt-1 whitespace-nowrap ${
-                                row.quoteDelta.isProfit
-                                  ? 'text-emerald-700'
-                                  : 'text-rose-700'
+                          {/* Col 2: Tình trạng Đặt hàng ([PO] -> [HĐ] -> [ĐNTT]) */}
+                          <td className="py-3.5 px-4">
+                            {po ? (
+                              <ThreeStepPoProgress
+                                po={po}
+                                paymentRequests={paymentRequests}
+                              />
+                            ) : (
+                              <div>
+                                <div className="text-xs font-semibold text-slate-800">
+                                  {row.purchasingStep.statusText}
+                                </div>
+                                {renderChecklistSteps(row)}
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {row.accountantStep.statusText}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Col 3: Thao tác — ĐÚNG 1 NÚT Mở hồ sơ / Đóng gọn */}
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              data-testid={`po-row-toggle-${row.id}`}
+                              onClick={() => toggleRowExpanded(row.id)}
+                              className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+                                isExpanded
+                                  ? 'bg-slate-900 text-white hover:bg-slate-800'
+                                  : isNeedsInfo
+                                  ? 'border border-rose-400 bg-rose-600 text-white hover:bg-rose-700'
+                                  : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
                               }`}
-                              title={`Giá chào CĐT: ${formatVND(row.quoteDelta.clientQuotedAmount)}`}
                             >
-                              {row.quoteDelta.isProfit
-                                ? `Lãi vs chào CĐT: +${formatVND(row.quoteDelta.diffAmount)}`
-                                : `Vượt chào CĐT: ${formatVND(row.quoteDelta.diffAmount)}`}
-                            </div>
-                          )}
-                        </td>
-
-                        {/* Cột 3: Tiến độ Purchasing */}
-                        <td className="py-4 px-4">
-                          <div className={`text-xs ${purToneClass}`}>
-                            {row.purchasingStep.statusText}
-                          </div>
-                          {renderChecklistSteps(row)}
-                        </td>
-
-                        {/* Cột 4: Tiến độ Kế toán & Chứng từ */}
-                        <td className="py-4 px-4">
-                          <div className={`text-xs ${acctToneClass}`}>
-                            {row.accountantStep.statusText}
-                          </div>
-                          {row.accountantStep.subText && (
-                            <div className="text-[11px] text-slate-500 mt-1 line-clamp-2">
-                              {row.accountantStep.subText}
-                            </div>
-                          )}
-                        </td>
-
-                        {/* Cột 5: Thao tác (Tối đa 2 nút xếp dọc gọn gàng) */}
-                        <td className="py-4 px-4">
-                          <div className="flex flex-col items-stretch gap-1.5 w-full min-w-[164px]">
-                            {primaryAction && (
-                              <button
-                                type="button"
-                                data-testid={`po-row-primary-${row.id}`}
-                                onClick={primaryAction.onClick}
-                                className={`w-full min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer text-center ${renderPrimaryButtonClass(
-                                  primaryAction.tone
-                                )}`}
-                              >
-                                {primaryAction.label}
-                              </button>
-                            )}
-
-                            {row.kind === 'PO' && row.po && (
-                              <button
-                                type="button"
-                                data-testid={`po-row-docs-${row.po.id}`}
-                                onClick={() => openEditPo(row.po!, isAccountant ? 'DNTT' : 'PO')}
-                                className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer text-center"
-                              >
-                                Xem PO/HĐ/ĐNTT
-                              </button>
-                            )}
-
-                            {row.kind === 'OTHER_EXPENSE' && row.expense && (
-                              <button
-                                type="button"
-                                data-testid={`po-row-exp-docs-${row.expense.id}`}
-                                onClick={() => setActiveOtherExpenseId(row.expense!.id)}
-                                className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer text-center"
-                              >
-                                Xem chứng từ / ĐNTT
-                              </button>
-                            )}
-
-                            {row.kind === 'FIELD_PROPOSAL' &&
-                              row.proposal &&
-                              row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
-                              canApproveSiteAdvance(currentUser, project) &&
-                              onReviewFieldPoProposalAdvance && (
-                                <button
-                                  type="button"
-                                  data-testid={`po-row-pm-redirect-${row.proposal.id}`}
-                                  onClick={async () => {
-                                    const res = await onReviewFieldPoProposalAdvance(
-                                      project.id,
-                                      row.proposal!.id,
-                                      'REDIRECT_TO_NEW_FUND'
-                                    );
-                                    if (!res.ok) {
-                                      setFeedback({
-                                        type: 'err',
-                                        text:
-                                          res.error ||
-                                          'Không thể chuyển đề xuất sang Purchasing.',
-                                      });
-                                    } else {
-                                      setFeedback({
-                                        type: 'ok',
-                                        text: `Đã từ chối dùng quỹ tạm ứng và đẩy thẳng "${row.proposal!.partnerName}" sang Purchasing lập PO & ĐNTT (Nguồn mới).`,
-                                      });
-                                    }
-                                  }}
-                                  className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11px] font-semibold transition-colors cursor-pointer text-center"
-                                >
-                                  Từ chối dùng quỹ tạm ứng (Chuyển Purchasing đi tiền mới)
-                                </button>
+                              <span>{isExpanded ? 'Đóng gọn' : 'Mở hồ sơ'}</span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                               )}
+                            </button>
+                          </td>
+                        </tr>
 
-                            {row.kind === 'FIELD_PROPOSAL' &&
-                              row.proposal &&
-                              row.proposal.status === 'PENDING_PURCHASING' &&
-                              canManage &&
-                              onRejectFieldPoProposal && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setRejectingProposal(row.proposal!);
-                                    setRejectProposalReason('');
-                                  }}
-                                  className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer text-center"
-                                >
-                                  Từ chối đề xuất
-                                </button>
-                              )}
-
-                            {row.kind === 'FIELD_PROPOSAL' &&
-                              row.proposal &&
-                              (row.proposal.idCardFrontUrl || row.proposal.idCardBackUrl) &&
-                              !(
-                                row.proposal.status === 'PENDING_PURCHASING' &&
-                                canManage &&
-                                onRejectFieldPoProposal
-                              ) && (
-                                <a
-                                  href={
-                                    row.proposal.idCardFrontUrl ||
-                                    row.proposal.idCardBackUrl
+                        {isExpanded && (
+                          <tr className="bg-slate-50/70">
+                            <td colSpan={3} className="px-4 py-3 border-t border-slate-200">
+                              {po ? (
+                                <PartnerDocumentTray
+                                  project={project}
+                                  primaryPo={po}
+                                  canManagePo={canManage}
+                                  canRequestMissingInfo={Boolean(
+                                    canManage && onRequestPoMissingInfo
+                                  )}
+                                  canSupplementMissingInfo={Boolean(
+                                    canSupplement && onSubmitPoSupplement
+                                  )}
+                                  onOpenWorkspace={(targetPo, tab, installmentId) =>
+                                    openEditPo(targetPo, tab, installmentId)
                                   }
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                  <span>Xem ảnh CCCD</span>
-                                </a>
+                                  onCreateAddendumPo={(basePo) => {
+                                    const linkedC = (project.contractors ?? []).find(
+                                      (c) => c.id === basePo.linkedContractorId
+                                    );
+                                    openCreateNew(linkedC);
+                                  }}
+                                  onCreateContractAddendum={(basePo) =>
+                                    openEditPo(basePo, 'CONTRACT')
+                                  }
+                                  onCreateNewDntt={(basePo) =>
+                                    openEditPo(basePo, 'DNTT')
+                                  }
+                                  onRequestMissingInfo={(targetPo) =>
+                                    setRequestingMissingInfoPoId(targetPo.id)
+                                  }
+                                  onOpenSupplementModal={(targetPo) =>
+                                    setSupplementingPoId(targetPo.id)
+                                  }
+                                  extraActions={
+                                    primaryAction ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`po-row-primary-${row.id}`}
+                                        onClick={primaryAction.onClick}
+                                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${renderPrimaryButtonClass(
+                                          primaryAction.tone
+                                        )}`}
+                                      >
+                                        {primaryAction.label}
+                                      </button>
+                                    ) : null
+                                  }
+                                />
+                              ) : (
+                                <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                                  <div className="space-y-1 text-xs min-w-0">
+                                    <div className="font-bold text-slate-900">
+                                      {row.partnerName} · {formatVND(row.totalAmount)}
+                                    </div>
+                                    <div className="text-slate-600">{row.scopeText}</div>
+                                    {row.contactLine && (
+                                      <div className="text-[11px] text-slate-500">
+                                        {row.contactLine}
+                                      </div>
+                                    )}
+                                    <div className="text-[11px] text-slate-500">
+                                      {row.paymentConditionText}
+                                      {row.accountantStep.subText
+                                        ? ` · ${row.accountantStep.subText}`
+                                        : ''}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                    {primaryAction && (
+                                      <button
+                                        type="button"
+                                        data-testid={`po-row-primary-${row.id}`}
+                                        onClick={primaryAction.onClick}
+                                        className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${renderPrimaryButtonClass(
+                                          primaryAction.tone
+                                        )}`}
+                                      >
+                                        {primaryAction.label}
+                                      </button>
+                                    )}
+                                    {row.kind === 'OTHER_EXPENSE' && row.expense && (
+                                      <button
+                                        type="button"
+                                        data-testid={`po-row-exp-docs-${row.expense.id}`}
+                                        onClick={() =>
+                                          setActiveOtherExpenseId(row.expense!.id)
+                                        }
+                                        className="min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+                                      >
+                                        Xem chứng từ / ĐNTT
+                                      </button>
+                                    )}
+                                    {row.kind === 'FIELD_PROPOSAL' &&
+                                      row.proposal &&
+                                      row.proposal.status ===
+                                        'PENDING_PM_ADVANCE_APPROVAL' &&
+                                      canApproveSiteAdvance(currentUser, project) &&
+                                      onReviewFieldPoProposalAdvance && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const res =
+                                              await onReviewFieldPoProposalAdvance(
+                                                project.id,
+                                                row.proposal!.id,
+                                                'REDIRECT_TO_NEW_FUND'
+                                              );
+                                            setFeedback(
+                                              res.ok
+                                                ? {
+                                                    type: 'ok',
+                                                    text: `Đã chuyển "${row.proposal!.partnerName}" sang Purchasing lập PO & ĐNTT (Nguồn mới).`,
+                                                  }
+                                                : {
+                                                    type: 'err',
+                                                    text:
+                                                      res.error ||
+                                                      'Không thể chuyển đề xuất.',
+                                                  }
+                                            );
+                                          }}
+                                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold cursor-pointer"
+                                        >
+                                          Chuyển Purchasing đi tiền mới
+                                        </button>
+                                      )}
+                                    {row.kind === 'FIELD_PROPOSAL' &&
+                                      row.proposal &&
+                                      row.proposal.status === 'PENDING_PURCHASING' &&
+                                      canManage &&
+                                      onRejectFieldPoProposal && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setRejectingProposal(row.proposal!);
+                                            setRejectProposalReason('');
+                                          }}
+                                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer"
+                                        >
+                                          Từ chối đề xuất
+                                        </button>
+                                      )}
+                                    {row.kind === 'FIELD_PROPOSAL' &&
+                                      row.proposal &&
+                                      (row.proposal.idCardFrontUrl ||
+                                        row.proposal.idCardBackUrl) && (
+                                        <a
+                                          href={
+                                            row.proposal.idCardFrontUrl ||
+                                            row.proposal.idCardBackUrl
+                                          }
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1"
+                                        >
+                                          <ExternalLink className="w-3.5 h-3.5" />
+                                          Xem ảnh CCCD
+                                        </a>
+                                      )}
+                                  </div>
+                                </div>
                               )}
-                          </div>
-                        </td>
-                      </tr>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
               </table>
             </div>
 
-            {/* Mobile Responsive Card View */}
+            {/* Mobile Responsive Collapsible Card View */}
             <div className="lg:hidden divide-y divide-slate-200">
               {filteredRows.map((row) => {
+                const isExpanded = Boolean(expandedRowIds[row.id]);
                 const primaryAction = resolveRowPrimaryAction(row);
+                const po = row.kind === 'PO' ? row.po : undefined;
+                const isDraftProposal =
+                  po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
+                  po.status === 'DRAFT';
+                const isNeedsInfo = po?.proposalStatus === 'NEEDS_INFO';
+                const canSupplement = Boolean(
+                  po &&
+                    (currentUser.id === po.proposalSubmittedById ||
+                      canProposeFieldPo ||
+                      canManage)
+                );
+
                 return (
                   <div
                     key={row.id}
                     id={`${row.domId}-mobile`}
-                    className="p-4 space-y-3 text-xs"
+                    className={`p-3.5 space-y-2.5 text-xs ${
+                      isNeedsInfo
+                        ? 'bg-rose-50/45'
+                        : isDraftProposal
+                        ? 'bg-amber-50/35'
+                        : 'bg-white'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-bold text-sm text-slate-900">
-                          {row.partnerName}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-sm text-slate-900">
+                            {row.partnerName}
+                          </span>
+                          {isNeedsInfo && (
+                            <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              Chờ bổ sung TT
+                            </span>
+                          )}
+                          {!isNeedsInfo && isDraftProposal && (
+                            <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              PO Đề xuất
+                            </span>
+                          )}
                         </div>
-                        {row.contactLine && (
-                          <div className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                            {row.contactLine}
-                          </div>
-                        )}
                         <div className="text-[11px] text-slate-500 mt-0.5">
                           {row.categoryLabel} · {row.codeLine}
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-mono-tabular font-bold text-sm text-slate-900">
-                          {formatVND(row.totalAmount)}
-                        </div>
-                        {row.quoteDelta && (
-                          <div
-                            className={`text-[11px] font-mono-tabular font-semibold mt-0.5 ${
-                              row.quoteDelta.isProfit
-                                ? 'text-emerald-700'
-                                : 'text-rose-700'
-                            }`}
-                          >
-                            {row.quoteDelta.isProfit
-                              ? `Lãi +${formatVND(row.quoteDelta.diffAmount)}`
-                              : `Lỗ ${formatVND(row.quoteDelta.diffAmount)}`}
+                      <div className="text-right shrink-0 font-mono-tabular font-bold text-sm text-slate-900">
+                        {formatVND(row.totalAmount)}
+                      </div>
+                    </div>
+
+                    {po ? (
+                      <ThreeStepPoProgress
+                        po={po}
+                        paymentRequests={paymentRequests}
+                      />
+                    ) : (
+                      <div className="text-xs font-semibold text-slate-700">
+                        {row.purchasingStep.statusText}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => toggleRowExpanded(row.id)}
+                      className={`w-full inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        isExpanded
+                          ? 'bg-slate-900 text-white'
+                          : isNeedsInfo
+                          ? 'bg-rose-600 text-white'
+                          : 'border border-slate-300 bg-white text-slate-800'
+                      }`}
+                    >
+                      <span>{isExpanded ? 'Đóng gọn' : 'Mở hồ sơ'}</span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {isExpanded &&
+                      (po ? (
+                        <PartnerDocumentTray
+                          project={project}
+                          primaryPo={po}
+                          canManagePo={canManage}
+                          canRequestMissingInfo={Boolean(
+                            canManage && onRequestPoMissingInfo
+                          )}
+                          canSupplementMissingInfo={Boolean(
+                            canSupplement && onSubmitPoSupplement
+                          )}
+                          onOpenWorkspace={(targetPo, tab, installmentId) =>
+                            openEditPo(targetPo, tab, installmentId)
+                          }
+                          onCreateAddendumPo={(basePo) => {
+                            const linkedC = (project.contractors ?? []).find(
+                              (c) => c.id === basePo.linkedContractorId
+                            );
+                            openCreateNew(linkedC);
+                          }}
+                          onCreateContractAddendum={(basePo) =>
+                            openEditPo(basePo, 'CONTRACT')
+                          }
+                          onCreateNewDntt={(basePo) => openEditPo(basePo, 'DNTT')}
+                          onRequestMissingInfo={(targetPo) =>
+                            setRequestingMissingInfoPoId(targetPo.id)
+                          }
+                          onOpenSupplementModal={(targetPo) =>
+                            setSupplementingPoId(targetPo.id)
+                          }
+                          extraActions={
+                            primaryAction ? (
+                              <button
+                                type="button"
+                                onClick={primaryAction.onClick}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${renderPrimaryButtonClass(
+                                  primaryAction.tone
+                                )}`}
+                              >
+                                {primaryAction.label}
+                              </button>
+                            ) : null
+                          }
+                        />
+                      ) : (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                          <p className="text-slate-700">{row.scopeText}</p>
+                          <div className="flex flex-col gap-1.5">
+                            {primaryAction && (
+                              <button
+                                type="button"
+                                onClick={primaryAction.onClick}
+                                className={`w-full min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${renderPrimaryButtonClass(
+                                  primaryAction.tone
+                                )}`}
+                              >
+                                {primaryAction.label}
+                              </button>
+                            )}
+                            {row.kind === 'OTHER_EXPENSE' && row.expense && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveOtherExpenseId(row.expense!.id)
+                                }
+                                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer"
+                              >
+                                Xem chứng từ / ĐNTT
+                              </button>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <p className="text-slate-700">{row.scopeText}</p>
-                    <div className="text-[11px] text-slate-600">
-                      {row.paymentConditionText}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100">
-                      <div>
-                        <span className="text-[10px] font-semibold text-slate-400 block">
-                          Tiến độ Purchasing
-                        </span>
-                        <span className="text-xs font-semibold text-slate-800">
-                          {row.purchasingStep.statusText}
-                        </span>
-                        {renderChecklistSteps(row)}
-                      </div>
-                      <div>
-                        <span className="text-[10px] font-semibold text-slate-400 block">
-                          Tiến độ Kế toán &amp; Chứng từ
-                        </span>
-                        <span className="text-xs font-semibold text-slate-800">
-                          {row.accountantStep.statusText}
-                        </span>
-                        {row.accountantStep.subText && (
-                          <span className="block text-[11px] text-slate-500 mt-0.5">
-                            {row.accountantStep.subText}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-2 pt-1">
-                      {primaryAction && (
-                        <button
-                          type="button"
-                          onClick={primaryAction.onClick}
-                          className={`w-full min-h-[42px] px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer ${renderPrimaryButtonClass(
-                            primaryAction.tone
-                          )}`}
-                        >
-                          {primaryAction.label}
-                        </button>
-                      )}
-                      {row.kind === 'PO' && row.po && (
-                        <button
-                          type="button"
-                          onClick={() => openEditPo(row.po!, isAccountant ? 'DNTT' : 'PO')}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer"
-                        >
-                          Xem PO/HĐ/ĐNTT
-                        </button>
-                      )}
-                      {row.kind === 'OTHER_EXPENSE' && row.expense && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveOtherExpenseId(row.expense!.id)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer"
-                        >
-                          Xem chứng từ / ĐNTT
-                        </button>
-                      )}
-                      {row.kind === 'FIELD_PROPOSAL' &&
-                        row.proposal &&
-                        row.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
-                        canApproveSiteAdvance(currentUser, project) &&
-                        onReviewFieldPoProposalAdvance && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await onReviewFieldPoProposalAdvance(
-                                project.id,
-                                row.proposal!.id,
-                                'REDIRECT_TO_NEW_FUND'
-                              );
-                              if (!res.ok) {
-                                setFeedback({
-                                  type: 'err',
-                                  text:
-                                    res.error ||
-                                    'Không thể chuyển đề xuất sang Purchasing.',
-                                });
-                              } else {
-                                setFeedback({
-                                  type: 'ok',
-                                  text: `Đã từ chối dùng quỹ tạm ứng và đẩy thẳng "${row.proposal!.partnerName}" sang Purchasing lập PO & ĐNTT (Nguồn mới).`,
-                                });
-                              }
-                            }}
-                            className="w-full min-h-[42px] px-3 py-2 rounded-lg border border-amber-400 bg-amber-50 text-amber-950 text-xs font-semibold cursor-pointer"
-                          >
-                            Từ chối dùng quỹ tạm ứng (Chuyển Purchasing đi tiền mới)
-                          </button>
-                        )}
-                    </div>
+                        </div>
+                      ))}
                   </div>
                 );
               })}
@@ -1593,6 +1738,99 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           </div>
         </div>
       )}
+      {/* MODAL: Smart PO Proposal (AI Quotation OCR -> Auto Draft PO) */}
+      <SmartPoProposalModal
+        isOpen={smartProposalOpen}
+        onClose={() => setSmartProposalOpen(false)}
+        project={project}
+        currentUser={currentUser}
+        directoryPartners={partnerDirectory}
+        onSubmitDraftPo={async (payload) => {
+          if (!onUpsertPurchaseOrder) {
+            setFeedback({
+              type: 'err',
+              text: 'Chưa kết nối thao tác tạo PO Đề xuất.',
+            });
+            return false;
+          }
+          const res = await onUpsertPurchaseOrder(project.id, payload);
+          if (!res.ok) {
+            setFeedback({
+              type: 'err',
+              text: res.error || 'Không thể tạo PO Đề xuất.',
+            });
+            return false;
+          }
+          setFeedback({
+            type: 'ok',
+            text: `Đã tự động tạo PO Đề xuất ${res.purchaseOrder?.poNumber ?? payload.poNumber} cho ${payload.partnerName} và chuyển lên Purchasing!`,
+          });
+          setActiveFilter('ALL');
+          return true;
+        }}
+      />
+
+      {/* MODAL: Purchasing Request Missing Info */}
+      <RequestMissingInfoModal
+        isOpen={Boolean(requestingMissingInfoPoId)}
+        po={
+          requestingMissingInfoPoId
+            ? pos.find((p) => p.id === requestingMissingInfoPoId) ?? null
+            : null
+        }
+        onClose={() => setRequestingMissingInfoPoId(null)}
+        onConfirm={async (fields, note) => {
+          if (!requestingMissingInfoPoId || !onRequestPoMissingInfo) return;
+          const res = await onRequestPoMissingInfo(
+            project.id,
+            requestingMissingInfoPoId,
+            fields,
+            note
+          );
+          if (!res.ok) {
+            setFeedback({
+              type: 'err',
+              text: res.error || 'Không thể gửi yêu cầu bổ sung thông tin.',
+            });
+          } else {
+            setFeedback({
+              type: 'ok',
+              text: 'Đã gửi yêu cầu bổ sung thông tin về cho PM / Giám sát.',
+            });
+          }
+        }}
+      />
+
+      {/* MODAL: PM / Supervisor 1-Tap Supplement Missing Info */}
+      <SupplementMissingInfoModal
+        isOpen={Boolean(supplementingPoId)}
+        projectId={project.id}
+        po={
+          supplementingPoId
+            ? pos.find((p) => p.id === supplementingPoId) ?? null
+            : null
+        }
+        onClose={() => setSupplementingPoId(null)}
+        onSubmit={async (patch) => {
+          if (!supplementingPoId || !onSubmitPoSupplement) return;
+          const res = await onSubmitPoSupplement(
+            project.id,
+            supplementingPoId,
+            patch
+          );
+          if (!res.ok) {
+            setFeedback({
+              type: 'err',
+              text: res.error || 'Không thể cập nhật thông tin bổ sung.',
+            });
+          } else {
+            setFeedback({
+              type: 'ok',
+              text: 'Đã cập nhật trực tiếp vào PO Đề xuất và thông báo lại cho Purchasing!',
+            });
+          }
+        }}
+      />
     </div>
   );
 };

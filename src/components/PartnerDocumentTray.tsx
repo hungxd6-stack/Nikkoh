@@ -1,0 +1,614 @@
+import React, { useMemo } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ExternalLink,
+  FileCheck2,
+  FileText,
+  FolderOpen,
+  Phone,
+  Plus,
+  Receipt,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
+import type {
+  PaymentRequest,
+  Project,
+  PurchaseOrder,
+} from '../types/nikkoh';
+import {
+  computePoFinancials,
+  getEffectiveContractReviewStatus,
+} from '../utils/purchaseOrders';
+import {
+  getMissingInfoLabel,
+  groupPartnerPosAndDocs,
+  MissingInfoFieldKey,
+  resolveThreeStepProgress,
+  ThreeStepState,
+} from '../utils/poProposalWorkflow';
+
+const fmtVnd = (n: number) =>
+  `${new Intl.NumberFormat('vi-VN').format(Math.round(n || 0))} ₫`;
+
+function stepChipCls(state: ThreeStepState): string {
+  switch (state) {
+    case 'done':
+      return 'border-emerald-300 bg-emerald-50 text-emerald-800 font-bold';
+    case 'active':
+      return 'border-amber-300 bg-amber-50 text-amber-900 font-bold';
+    case 'warning':
+      return 'border-rose-300 bg-rose-50 text-rose-800 font-bold';
+    case 'na':
+      return 'border-slate-200 bg-slate-100 text-slate-400 line-through';
+    default:
+      return 'border-slate-200 bg-white text-slate-500';
+  }
+}
+
+function statusTextCls(
+  tone: 'emerald' | 'amber' | 'rose' | 'sky' | 'slate'
+): string {
+  switch (tone) {
+    case 'emerald':
+      return 'text-emerald-700';
+    case 'amber':
+      return 'text-amber-700';
+    case 'rose':
+      return 'text-rose-700 font-semibold';
+    case 'sky':
+      return 'text-sky-700';
+    default:
+      return 'text-slate-500';
+  }
+}
+
+interface ThreeStepPoProgressProps {
+  po: PurchaseOrder | null | undefined;
+  paymentRequests: PaymentRequest[];
+  overrideStatusText?: string;
+}
+
+export const ThreeStepPoProgress: React.FC<ThreeStepPoProgressProps> = ({
+  po,
+  paymentRequests,
+  overrideStatusText,
+}) => {
+  const prog = useMemo(
+    () => resolveThreeStepProgress(po, paymentRequests),
+    [po, paymentRequests]
+  );
+
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-1 text-[11px]">
+        <span className={`inline-flex items-center rounded border px-1.5 py-0.5 ${stepChipCls(prog.poState)}`}>
+          {prog.poState === 'done' ? '✓ ' : prog.poState === 'warning' ? '! ' : ''}
+          PO
+        </span>
+        <ArrowRight className="h-3 w-3 text-slate-300 shrink-0" />
+        <span className={`inline-flex items-center rounded border px-1.5 py-0.5 ${stepChipCls(prog.contractState)}`}>
+          {prog.contractState === 'done'
+            ? '✓ '
+            : prog.contractState === 'warning'
+            ? '! '
+            : ''}
+          {prog.contractLabel}
+        </span>
+        <ArrowRight className="h-3 w-3 text-slate-300 shrink-0" />
+        <span className={`inline-flex items-center rounded border px-1.5 py-0.5 ${stepChipCls(prog.dnttState)}`}>
+          {prog.dnttState === 'done'
+            ? '✓ '
+            : prog.dnttState === 'warning'
+            ? '! '
+            : ''}
+          ĐNTT
+        </span>
+      </div>
+      <div className={`text-[11px] leading-snug ${statusTextCls(prog.statusTone)}`}>
+        {overrideStatusText || prog.statusText}
+      </div>
+    </div>
+  );
+};
+
+interface PartnerDocumentTrayProps {
+  project: Project;
+  primaryPo?: PurchaseOrder | null;
+  linkedContractorId?: string | null;
+  partnerName?: string;
+  contactPerson?: string;
+  contactPhone?: string;
+  contractTotalOverride?: number;
+  paidTotalOverride?: number;
+  warrantyRetentionOverride?: number;
+  canManagePo?: boolean;
+  canRequestMissingInfo?: boolean;
+  canSupplementMissingInfo?: boolean;
+  onOpenWorkspace?: (
+    po: PurchaseOrder,
+    tab: 'PO' | 'CONTRACT' | 'DNTT',
+    installmentId?: string
+  ) => void;
+  onCreateAddendumPo?: (basePo: PurchaseOrder) => void;
+  onCreateContractAddendum?: (basePo: PurchaseOrder) => void;
+  onCreateNewDntt?: (basePo: PurchaseOrder) => void;
+  onRequestMissingInfo?: (po: PurchaseOrder) => void;
+  onOpenSupplementModal?: (po: PurchaseOrder) => void;
+  extraActions?: React.ReactNode;
+}
+
+export const PartnerDocumentTray: React.FC<PartnerDocumentTrayProps> = ({
+  project,
+  primaryPo,
+  linkedContractorId,
+  partnerName,
+  contactPerson,
+  contactPhone,
+  contractTotalOverride,
+  paidTotalOverride,
+  warrantyRetentionOverride,
+  canManagePo = false,
+  canRequestMissingInfo = false,
+  canSupplementMissingInfo = false,
+  onOpenWorkspace,
+  onCreateAddendumPo,
+  onCreateContractAddendum,
+  onCreateNewDntt,
+  onRequestMissingInfo,
+  onOpenSupplementModal,
+  extraActions,
+}) => {
+  const grouped = useMemo(
+    () =>
+      groupPartnerPosAndDocs(project, {
+        primaryPoId: primaryPo?.id ?? null,
+        linkedContractorId: linkedContractorId ?? primaryPo?.linkedContractorId ?? null,
+        partnerName: partnerName ?? primaryPo?.partnerName ?? null,
+      }),
+    [project, primaryPo, linkedContractorId, partnerName]
+  );
+
+  const mainPo = primaryPo ?? grouped.pos[0] ?? null;
+  const mainFin = mainPo ? computePoFinancials(mainPo) : null;
+  const isLabor = mainPo?.partnerType === 'LABOR';
+
+  const totalValue =
+    contractTotalOverride !== undefined
+      ? contractTotalOverride
+      : grouped.pos.reduce((s, p) => s + computePoFinancials(p).totalAmount, 0);
+
+  const paidValue =
+    paidTotalOverride !== undefined
+      ? paidTotalOverride
+      : grouped.pos.reduce(
+          (s, p) =>
+            s +
+            (p.installments ?? [])
+              .filter((i) => i.isPaid)
+              .reduce((is, i) => is + (i.amount || 0), 0),
+          0
+        );
+
+  const remainingValue = Math.max(0, totalValue - paidValue);
+
+  const warrantyRetention =
+    warrantyRetentionOverride !== undefined
+      ? warrantyRetentionOverride
+      : mainPo && mainPo.warrantyMode === 'RETENTION'
+      ? Math.round((totalValue * (mainPo.warrantyRetentionPercent || 5)) / 100)
+      : 0;
+
+  const displayContact = contactPerson || mainPo?.partnerAttention || mainPo?.partnerRepName || '—';
+  const displayPhone = contactPhone || mainPo?.partnerMobile || '—';
+
+  const missingReq = mainPo?.proposalStatus === 'NEEDS_INFO' ? mainPo.missingInfoRequest : undefined;
+
+  return (
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/90 p-3 sm:p-4">
+      {/* Missing-Info Alert Banner */}
+      {missingReq && mainPo && (
+        <div className="flex flex-col gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="font-bold">
+                Purchasing yêu cầu bổ sung thông tin ({missingReq.requestedByName}):
+              </div>
+              <div className="mt-0.5 text-rose-800">
+                {(missingReq.fields ?? [])
+                  .map((k) => getMissingInfoLabel(k as MissingInfoFieldKey))
+                  .join(' · ')}
+              </div>
+              {missingReq.note && (
+                <div className="mt-0.5 italic text-rose-700">“{missingReq.note}”</div>
+              )}
+            </div>
+          </div>
+          {canSupplementMissingInfo && onOpenSupplementModal && (
+            <button
+              type="button"
+              onClick={() => onOpenSupplementModal(mainPo)}
+              className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-rose-700"
+            >
+              Bổ sung thông tin ngay
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Summary Strip */}
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          {isLabor && mainPo ? (
+            <div className="sm:col-span-2">
+              <div className="text-[11px] text-slate-500">
+                Nhân công (Net / Thuế TNCN 10% / Gross)
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold text-slate-900">
+                <span className="whitespace-nowrap">
+                  Net:{' '}
+                  <strong className="text-slate-900">
+                    {fmtVnd(mainPo.laborTotalNet ?? Math.round((mainFin?.totalAmount ?? 0) * 0.9))}
+                  </strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="whitespace-nowrap">
+                  TNCN:{' '}
+                  <strong className="text-amber-700">
+                    {fmtVnd(mainPo.laborTncnTax ?? Math.round((mainFin?.totalAmount ?? 0) * 0.1))}
+                  </strong>
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="whitespace-nowrap">
+                  Gross:{' '}
+                  <strong className="text-emerald-700">
+                    {fmtVnd(mainPo.laborTotalGross ?? totalValue)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <div className="text-[11px] text-slate-500">Tổng giá trị PO / HĐ</div>
+              <div className="mt-0.5 whitespace-nowrap text-sm font-bold text-slate-900">
+                {fmtVnd(totalValue)}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <div className="text-[11px] text-slate-500">Đã chi / Còn lại</div>
+            <div className="mt-0.5 whitespace-nowrap font-bold">
+              <span className="text-emerald-700">{fmtVnd(paidValue)}</span>
+              <span className="mx-1 text-slate-300">/</span>
+              <span className="text-slate-800">{fmtVnd(remainingValue)}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-center gap-0.5 min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 min-w-0">
+              <User className="h-3 w-3 text-slate-400 shrink-0" />
+              <span className="truncate font-medium">{displayContact}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 min-w-0">
+              <Phone className="h-3 w-3 text-slate-400 shrink-0" />
+              <span className="truncate">{displayPhone}</span>
+            </div>
+          </div>
+
+          {warrantyRetention > 0 && !isLabor && (
+            <div>
+              <div className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                <ShieldCheck className="h-3 w-3 text-sky-600" />
+                Giữ lại BH ({mainPo?.warrantyRetentionPercent || 5}%)
+              </div>
+              <div className="mt-0.5 whitespace-nowrap font-semibold text-sky-800">
+                {fmtVnd(warrantyRetention)}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Role Actions */}
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5">
+          {mainPo && onOpenWorkspace && (
+            <button
+              type="button"
+              onClick={() => onOpenWorkspace(mainPo, 'PO')}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-amber-300" />
+              Mở Hồ sơ 3-trong-1
+            </button>
+          )}
+
+          {mainPo &&
+            canRequestMissingInfo &&
+            mainPo.status === 'DRAFT' &&
+            onRequestMissingInfo && (
+              <button
+                type="button"
+                onClick={() => onRequestMissingInfo(mainPo)}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Yêu cầu bổ sung TT
+              </button>
+            )}
+
+          {mainPo &&
+            mainPo.proposalStatus === 'NEEDS_INFO' &&
+            canSupplementMissingInfo &&
+            onOpenSupplementModal && (
+              <button
+                type="button"
+                onClick={() => onOpenSupplementModal(mainPo)}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-amber-600"
+              >
+                Bổ sung thông tin ngay
+              </button>
+            )}
+
+          {extraActions}
+        </div>
+      </div>
+
+      {/* 3 Horizontal Colored Document Columns */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        {/* Column 1: Yellow — PO */}
+        <div className="flex flex-col rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2 border-b border-amber-200/80 pb-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-950">
+              <FileText className="h-4 w-4 text-amber-600" />
+              PO (Đơn đặt hàng)
+            </div>
+            <span className="rounded bg-amber-200/70 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+              {grouped.pos.length}
+            </span>
+          </div>
+
+          <div className="flex-1 space-y-2">
+            {grouped.pos.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-amber-300 bg-white/60 p-3 text-center text-[11px] text-amber-800">
+                Chưa có Đơn đặt hàng (PO) liên kết
+              </div>
+            ) : (
+              grouped.pos.map((po) => {
+                const fin = computePoFinancials(po);
+                const quoteUrl = po.quotationFileUrl || po.refAttachmentUrl;
+                const quoteName = po.quotationFileName || po.refAttachmentName;
+                return (
+                  <div
+                    key={po.id}
+                    className="rounded-lg border border-amber-200 bg-white p-2.5 text-xs shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <div className="truncate font-bold text-slate-900">
+                          {po.poNumber}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {po.isAddendum ? 'PO phát sinh' : 'PO gốc'} ·{' '}
+                          {po.status === 'COMPLETED' ? 'Đã hoàn tất' : 'Bản nháp'}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-bold text-amber-900">
+                        {fmtVnd(fin.totalAmount)}
+                      </span>
+                    </div>
+                    {quoteUrl && (
+                      <a
+                        href={quoteUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mt-1.5 inline-flex max-w-full items-center gap-1 truncate text-[11px] text-sky-700 hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          Báo giá: {quoteName || 'Xem file đính kèm'}
+                        </span>
+                      </a>
+                    )}
+                    {onOpenWorkspace && (
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenWorkspace(po, 'PO')}
+                          className="w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                        >
+                          Xem / Sửa / PDF
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {canManagePo && mainPo && onCreateAddendumPo && (
+            <button
+              type="button"
+              onClick={() => onCreateAddendumPo(mainPo)}
+              className="mt-2.5 inline-flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-amber-400 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+            >
+              <Plus className="h-3.5 w-3.5" /> Thêm PO phát sinh
+            </button>
+          )}
+        </div>
+
+        {/* Column 2: Blue — Contract & Addenda */}
+        <div className="flex flex-col rounded-xl border border-sky-200 bg-sky-50/70 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2 border-b border-sky-200/80 pb-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-sky-950">
+              <FileCheck2 className="h-4 w-4 text-sky-600" />
+              Hợp đồng &amp; Phụ lục
+            </div>
+            <span className="rounded bg-sky-200/70 px-1.5 py-0.5 text-[10px] font-bold text-sky-900">
+              {grouped.contracts.length}
+            </span>
+          </div>
+
+          <div className="flex-1 space-y-2">
+            {grouped.contracts.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-sky-300 bg-white/60 p-3 text-center text-[11px] text-sky-800">
+                {mainPo && mainPo.partnerType !== 'LABOR'
+                  ? 'Không bắt buộc lập HĐTC (<= 5.000.000 ₫)'
+                  : 'Chưa có Hợp đồng liên kết'}
+              </div>
+            ) : (
+              grouped.contracts.map((po) => {
+                const fin = computePoFinancials(po);
+                const rev = getEffectiveContractReviewStatus(po);
+                const typeLabel =
+                  po.partnerType === 'LABOR'
+                    ? 'HĐGKTG (11 trang)'
+                    : po.isAddendum
+                    ? 'Phụ lục HĐ'
+                    : 'HĐTC';
+                const statusLabel =
+                  rev === 'APPROVED_FOR_PRINT'
+                    ? 'Đã duyệt in'
+                    : rev === 'RETURNED_TO_PURCHASING'
+                    ? 'KT trả lại'
+                    : po.contractStatus === 'COMPLETED' || rev === 'PENDING_ACCOUNTANT'
+                    ? 'Đã gửi KT'
+                    : 'Bản nháp';
+                return (
+                  <div
+                    key={po.id}
+                    className="rounded-lg border border-sky-200 bg-white p-2.5 text-xs shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <div className="truncate font-bold text-slate-900">
+                          {po.contractNumber || po.poNumber}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {typeLabel} · {statusLabel}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-bold text-sky-900">
+                        {fmtVnd(fin.totalAmount)}
+                      </span>
+                    </div>
+                    {onOpenWorkspace && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenWorkspace(po, 'CONTRACT')}
+                          className="w-full rounded-md border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
+                        >
+                          Xem / PDF sạch
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {canManagePo && mainPo && onCreateContractAddendum && (
+            <button
+              type="button"
+              onClick={() => onCreateContractAddendum(mainPo)}
+              className="mt-2.5 inline-flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-sky-400 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-sky-900 hover:bg-sky-100"
+            >
+              <Plus className="h-3.5 w-3.5" /> Lập Phụ lục Hợp đồng
+            </button>
+          )}
+        </div>
+
+        {/* Column 3: Orange — ĐNTT */}
+        <div className="flex flex-col rounded-xl border border-orange-200 bg-orange-50/70 p-3">
+          <div className="mb-2 flex items-center justify-between gap-2 border-b border-orange-200/80 pb-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-orange-950">
+              <Receipt className="h-4 w-4 text-orange-600" />
+              ĐNTT (Đề nghị thanh toán)
+            </div>
+            <span className="rounded bg-orange-200/70 px-1.5 py-0.5 text-[10px] font-bold text-orange-900">
+              {grouped.paymentRequests.length}
+            </span>
+          </div>
+
+          <div className="flex-1 space-y-2">
+            {grouped.paymentRequests.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-orange-300 bg-white/60 p-3 text-center text-[11px] text-orange-800">
+                {mainPo?.isPaidFromAdvance
+                  ? 'Đã chi từ tạm ứng công trường'
+                  : 'Chưa có phiếu ĐNTT nào'}
+              </div>
+            ) : (
+              grouped.paymentRequests.map((req) => {
+                const targetPo =
+                  grouped.pos.find((p) => p.id === req.poId) ?? mainPo;
+                const isPaid = req.status === 'PAID';
+                const isDone = req.status === 'COMPLETED';
+                return (
+                  <div
+                    key={req.id}
+                    className="rounded-lg border border-orange-200 bg-white p-2.5 text-xs shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <div className="truncate font-bold text-slate-900">
+                          {req.requestNumber || req.installmentLabel}
+                        </div>
+                        <div className="text-[11px]">
+                          <span
+                            className={
+                              isPaid
+                                ? 'font-semibold text-emerald-700'
+                                : isDone
+                                ? 'font-semibold text-sky-700'
+                                : 'text-amber-700'
+                            }
+                          >
+                            {isPaid
+                              ? '✓ Đã chi tiền'
+                              : isDone
+                              ? 'Chờ KT chi'
+                              : 'Bản nháp'}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-bold text-orange-900">
+                        {fmtVnd(req.actualPaymentAmount || req.requestedAmount)}
+                      </span>
+                    </div>
+                    {targetPo && onOpenWorkspace && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenWorkspace(targetPo, 'DNTT', req.installmentId)
+                          }
+                          className="w-full rounded-md border border-orange-300 bg-orange-50 px-2 py-1 text-[11px] font-bold text-orange-900 hover:bg-orange-100"
+                        >
+                          Xem / PDF
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {mainPo && !mainPo.isPaidFromAdvance && onCreateNewDntt && (
+            <button
+              type="button"
+              onClick={() => onCreateNewDntt(mainPo)}
+              className="mt-2.5 inline-flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-orange-400 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-orange-900 hover:bg-orange-100"
+            >
+              <Plus className="h-3.5 w-3.5" /> Lập ĐNTT đợt mới
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
