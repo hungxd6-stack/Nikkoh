@@ -799,6 +799,17 @@ export interface UpsertPurchaseOrderPayload {
   isPaidFromAdvance?: boolean;
   linkedAdvanceId?: string;
   linkedFieldProposalId?: string;
+  proposalOrigin?: PurchaseOrder['proposalOrigin'];
+  proposalStatus?: PurchaseOrder['proposalStatus'];
+  proposalSubmittedById?: string;
+  proposalSubmittedByName?: string;
+  proposalSubmittedAt?: string;
+  quotationFileUrl?: string;
+  quotationFileName?: string;
+  quotationItems?: PurchaseOrder['quotationItems'];
+  missingInfoRequest?: PurchaseOrder['missingInfoRequest'];
+  parentPoId?: string;
+  isAddendum?: boolean;
 }
 
 export interface PoMutationResult {
@@ -1011,6 +1022,17 @@ export function upsertPurchaseOrder(
       isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
       linkedAdvanceId: payload.isPaidFromAdvance ? payload.linkedAdvanceId : undefined,
       linkedFieldProposalId: payload.linkedFieldProposalId,
+      proposalOrigin: payload.proposalOrigin,
+      proposalStatus: payload.proposalStatus,
+      proposalSubmittedById: payload.proposalSubmittedById,
+      proposalSubmittedByName: payload.proposalSubmittedByName,
+      proposalSubmittedAt: payload.proposalSubmittedAt,
+      quotationFileUrl: payload.quotationFileUrl,
+      quotationFileName: payload.quotationFileName,
+      quotationItems: payload.quotationItems,
+      missingInfoRequest: payload.missingInfoRequest,
+      parentPoId: payload.parentPoId,
+      isAddendum: payload.isAddendum,
       createdById: actor.id,
       createdByName: actor.name,
       createdByRole: actor.role,
@@ -1321,6 +1343,23 @@ export function upsertPurchaseOrder(
         : existing.linkedAdvanceId,
     linkedFieldProposalId:
       payload.linkedFieldProposalId ?? existing.linkedFieldProposalId,
+    proposalOrigin: payload.proposalOrigin ?? existing.proposalOrigin,
+    proposalStatus: payload.proposalStatus ?? existing.proposalStatus,
+    proposalSubmittedById:
+      payload.proposalSubmittedById ?? existing.proposalSubmittedById,
+    proposalSubmittedByName:
+      payload.proposalSubmittedByName ?? existing.proposalSubmittedByName,
+    proposalSubmittedAt:
+      payload.proposalSubmittedAt ?? existing.proposalSubmittedAt,
+    quotationFileUrl: payload.quotationFileUrl ?? existing.quotationFileUrl,
+    quotationFileName: payload.quotationFileName ?? existing.quotationFileName,
+    quotationItems: payload.quotationItems ?? existing.quotationItems,
+    missingInfoRequest:
+      payload.missingInfoRequest !== undefined
+        ? payload.missingInfoRequest
+        : existing.missingInfoRequest,
+    parentPoId: payload.parentPoId ?? existing.parentPoId,
+    isAddendum: payload.isAddendum ?? existing.isAddendum,
     purchasingSentAt: existing.purchasingSentAt || existing.createdAt || nowIso,
     hdtcData: preservedHdtcData,
     hdgktgData: preservedHdgktgData,
