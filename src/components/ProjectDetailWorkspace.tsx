@@ -68,6 +68,7 @@ import {
 import {
   canDeleteProject,
   canDirectAssignQuestAfter24h,
+  canEditOrDeletePoContract,
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
   canManagePaymentRequests,
@@ -75,6 +76,7 @@ import {
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
   canPartnerViewClientContractMoney,
+  canUserOpenPoInWorkspace,
   canViewFinancialProjectTotals,
   canViewSensitiveFinancials,
   doesQuestSlotAcceptUser,
@@ -2730,9 +2732,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         const targetPo = (project.purchaseOrders ?? []).find(
           (p) => p.id === expenseWorkspaceTarget.poId
         );
-        if (!targetPo) return null;
+        if (!targetPo || !canUserOpenPoInWorkspace(currentUser, targetPo)) return null;
         const canManagePoModal = canManagePurchaseOrders(currentUser, project);
-        const isPaidPoLocked = targetPo.installments.some((i) => i.isPaid);
+        const isPaidPoLocked =
+          targetPo.installments.some((i) => i.isPaid) ||
+          (project.paymentRequests ?? []).some(
+            (r) => r.poId === targetPo.id && r.status === 'PAID'
+          );
+        const canStrictEditOrDeletePo =
+          canEditOrDeletePoContract(currentUser, isPaidPoLocked) && canManagePoModal;
         return (
           <UnifiedPoWorkspaceModal
             key={expenseWorkspaceTarget.sessionId}
@@ -2743,11 +2751,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             editingPo={targetPo}
             initialTab={expenseWorkspaceTarget.initialTab}
             initialInstallmentId={expenseWorkspaceTarget.installmentId}
-            canManage={canManagePoModal}
-            canEditDntt={canManagePaymentRequests(currentUser, project)}
+            canManage={canStrictEditOrDeletePo}
+            canEditDntt={canStrictEditOrDeletePo && canManagePaymentRequests(currentUser, project)}
             canConfirmPaid={canMarkPoInstallmentPaid(currentUser, project)}
             isAccountant={currentUser.role === 'ACCOUNTANT'}
-            canDelete={Boolean(canManagePoModal && !isPaidPoLocked)}
+            canDelete={canStrictEditOrDeletePo}
             onClose={() => setExpenseWorkspaceTarget(null)}
             onSavePo={async (payload) => {
               if (!onUpsertPurchaseOrder) {

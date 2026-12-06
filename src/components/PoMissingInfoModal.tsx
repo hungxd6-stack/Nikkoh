@@ -97,7 +97,7 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -346,7 +346,7 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -631,7 +631,7 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5" />
             )}
-            GỬI
+            Gửi bổ sung cho Purchasing
           </button>
         </div>
       </div>

@@ -28,9 +28,11 @@ import {
   canCreateFieldPoProposal,
   canCreateOtherExpense,
   canCreateSupervisorLimitedPo,
+  canEditOrDeletePoContract,
   canManagePaymentRequests,
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
+  canUserOpenPoInWorkspace,
   isSiteSupervisor,
 } from '../../utils/permissions';
 import {
@@ -287,6 +289,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const canCreateOther = canCreateOtherExpense(currentUser, project);
   const canProposeFieldPo = canCreateFieldPoProposal(currentUser, project);
   const canManage = canManagePurchaseOrders(currentUser, project);
+  const canStrictEditOrDeletePo =
+    canEditOrDeletePoContract(currentUser, false) && canManage;
   const canEditDntt = canManagePaymentRequests(currentUser, project);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
 
@@ -492,19 +496,29 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   );
 
   const openCreateNew = (contractor?: ProjectContractor) => {
+    if (!canStrictEditOrDeletePo) return;
     openUnifiedWorkspace({ contractor: contractor ?? null, tab: 'PO' });
   };
 
   const openCreateFromProposal = (proposal: FieldPoProposal) => {
+    if (!canStrictEditOrDeletePo) return;
     openUnifiedWorkspace({ proposal, tab: 'PO' });
   };
 
   const openEditPo = (po: PurchaseOrder, tab: UnifiedPoTabId = 'PO', installmentId?: string | null) => {
+    if (!canUserOpenPoInWorkspace(currentUser, po)) return;
     openUnifiedWorkspace({ poId: po.id, tab, installmentId: installmentId ?? null });
   };
 
   const handleDeletePo = async (poId: string) => {
     if (!onDeletePurchaseOrder) return;
+    const targetPo = pos.find((p) => p.id === poId);
+    const isTargetPaid = Boolean(
+      targetPo &&
+        (targetPo.installments.some((i) => i.isPaid) ||
+          paymentRequests.some((r) => r.poId === poId && r.status === 'PAID'))
+    );
+    if (!canEditOrDeletePoContract(currentUser, isTargetPaid)) return;
     const res = await onDeletePurchaseOrder(project.id, poId);
     closeUnifiedWorkspace();
     if (!res.ok) {
@@ -779,7 +793,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   <span>Gửi Đề xuất PO (AI Báo giá)</span>
                 </button>
               )}
-              {canManage && (
+              {canStrictEditOrDeletePo && (
                 <button
                   type="button"
                   data-testid="create-po-btn"
@@ -817,7 +831,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* ACCOUNTANT */}
           {roleGroup === 'ACCOUNTANT' && (
             <>
-              {canManage && (
+              {canStrictEditOrDeletePo && (
                 <button
                   type="button"
                   data-testid="create-po-btn"
@@ -866,21 +880,15 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   <span>Gửi Đề xuất PO (AI Báo giá)</span>
                 </button>
               )}
-              {(canCreateLimitedPo || (canProposeFieldPo && onCreateFieldPoProposal)) && (
+              {canProposeFieldPo && onCreateFieldPoProposal && (
                 <button
                   type="button"
                   data-testid="create-supervisor-po-btn"
-                  onClick={() => {
-                    if (canProposeFieldPo && onCreateFieldPoProposal) {
-                      setFieldProposalModalOpen(true);
-                    } else {
-                      openCreateNew();
-                    }
-                  }}
+                  onClick={() => setFieldProposalModalOpen(true)}
                   className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
-                  <span>Tạo PO Tổ thợ / Vật tư ngoài</span>
+                  <span>Đề xuất Tổ thợ / Vật tư ngoài</span>
                 </button>
               )}
               {canCreateOther && onCreateThreeFlowExpense && (
@@ -1236,20 +1244,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           }
           initialTab={workspaceInitialTab}
           initialInstallmentId={workspaceInstallmentId}
-          canManage={canManage}
-          canEditDntt={canEditDntt}
+          canManage={canStrictEditOrDeletePo}
+          canEditDntt={canStrictEditOrDeletePo && canEditDntt}
           canConfirmPaid={canConfirmPaid}
           isAccountant={isAccountant}
           canDelete={Boolean(
             workspacePo &&
-              canManage &&
-              (!workspacePo.installments.some((i) => i.isPaid) ||
-                currentUser.role === 'SUPER_ADMIN')
+              canEditOrDeletePoContract(
+                currentUser,
+                workspacePo.installments.some((i) => i.isPaid) ||
+                  paymentRequests.some(
+                    (r) => r.poId === workspacePo.id && r.status === 'PAID'
+                  )
+              )
           )}
           onClose={closeUnifiedWorkspace}
-          onCreateNewPo={canManage ? () => openCreateNew() : undefined}
+          onCreateNewPo={canStrictEditOrDeletePo ? () => openCreateNew() : undefined}
           onCreateAddendumPo={
-            canManage
+            canStrictEditOrDeletePo
               ? (basePo) => {
                   const linkedC = (project.contractors ?? []).find(
                     (c) => c.id === basePo.linkedContractorId
@@ -1259,6 +1271,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               : undefined
           }
           onSelectPo={(targetPo, tab) => openEditPo(targetPo, tab ?? 'PO')}
+          onOpenSupplementModal={
+            onSubmitPoSupplement
+              ? (targetPo) => setSupplementingPoId(targetPo.id)
+              : undefined
+          }
           onSavePo={async (payload) => {
             if (!onUpsertPurchaseOrder) {
               return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };

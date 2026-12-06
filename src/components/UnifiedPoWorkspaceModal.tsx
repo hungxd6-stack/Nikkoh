@@ -16,6 +16,7 @@ import {
   Plus,
   Receipt,
   Save,
+  Send,
   Trash2,
   X,
 } from 'lucide-react';
@@ -48,6 +49,11 @@ import {
   resolveUnifiedPoHeader,
   UnifiedPoTabId,
 } from '../utils/unifiedPoWorkspace';
+import {
+  canEditOrDeletePoContract as checkCanEditOrDeletePoContract,
+  canPmOrSupervisorSupplementPo,
+  canUserOpenPoInWorkspace,
+} from '../utils/permissions';
 import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import { LinkedContractModal } from './LinkedContractModal';
 import { PaidRedStamp } from './PaidRedStamp';
@@ -85,6 +91,8 @@ interface UnifiedPoWorkspaceModalProps {
   onCreateNewPo?: () => void;
   onCreateAddendumPo?: (basePo: PurchaseOrder) => void;
   onSelectPo?: (targetPo: PurchaseOrder, tab?: UnifiedPoTabId) => void;
+  /** Mở form bổ sung đúng các ô được Purchasing bấm BỔ SUNG (dành riêng cho PM / Giám sát) */
+  onOpenSupplementModal?: (po: PurchaseOrder) => void;
   onSavePo: (
     payload: UpsertPurchaseOrderPayload
   ) =>
@@ -191,6 +199,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onCreateNewPo,
   onCreateAddendumPo,
   onSelectPo,
+  onOpenSupplementModal,
   onSavePo,
   onCompletePo,
   onDeletePo,
@@ -206,8 +215,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onConfirmPaymentRequestPaid,
   onRequestMissingInfo,
 }) => {
-  // Mặc định: PO đã lưu luôn mở thẳng Bản văn bản hoàn thiện A4; PO mới chưa lưu mở form nhập liệu
-  const [isEditingMode, setIsEditingMode] = useState<boolean>(!editingPo);
+  // Mặc định: PO đã lưu luôn mở thẳng Bản văn bản hoàn thiện A4; PO mới chưa lưu chỉ mở form cho PURCHASING / SUPER_ADMIN
+  const [isEditingMode, setIsEditingMode] = useState<boolean>(
+    !editingPo && checkCanEditOrDeletePoContract(currentUser, false) && canManage
+  );
   const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(initialTab);
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
@@ -250,15 +261,33 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ))
   );
 
-  // Nếu vừa xác nhận thanh toán xong, ép thoát chế độ sửa ngay lập tức
+  // Chỉ duy nhất PURCHASING và SUPER_ADMIN (Giám đốc) được quyền Lập, Sửa và Xóa PO / Hợp đồng / ĐNTT khi chưa thanh toán
+  const canEditOrDeletePoContract =
+    (currentUser.role === 'PURCHASING' || currentUser.role === 'SUPER_ADMIN') &&
+    !isPaidLocked &&
+    canManage;
+
+  // PM & Giám sát CHỈ được nhập liệu đúng các ô Purchasing đã bấm BỔ SUNG
+  const canSupplementOnly = Boolean(
+    editingPo &&
+      canPmOrSupervisorSupplementPo(currentUser, effectivePo, isPaidLocked) &&
+      onOpenSupplementModal
+  );
+
+  // Chặn SITE_SUPERVISOR mở gói Nhà thầu phụ (defense-in-depth)
+  const isBlockedByRoleScope = Boolean(
+    effectivePo && !canUserOpenPoInWorkspace(currentUser, effectivePo)
+  );
+
+  // Nếu đã thanh toán hoặc không thuộc nhóm PURCHASING / SUPER_ADMIN -> ép thoát chế độ sửa ngay lập tức
   useEffect(() => {
-    if (isPaidLocked && isEditingMode) {
+    if (!canEditOrDeletePoContract && isEditingMode) {
       setIsEditingMode(false);
     }
-    if (isPaidLocked && confirmDelete) {
+    if (!canEditOrDeletePoContract && confirmDelete) {
       setConfirmDelete(false);
     }
-  }, [isPaidLocked, isEditingMode, confirmDelete]);
+  }, [canEditOrDeletePoContract, isEditingMode, confirmDelete]);
 
   // Body print class + Escape to close
   useEffect(() => {
@@ -305,6 +334,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     if (!effectivePo) return [];
     const normName = (effectivePo.partnerName || '').trim().toLowerCase();
     return (project.purchaseOrders ?? []).filter((candidate) => {
+      if (!canUserOpenPoInWorkspace(currentUser, candidate)) return false;
       if (
         effectivePo.linkedContractorId &&
         candidate.linkedContractorId &&
@@ -317,7 +347,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         (candidate.partnerName || '').trim().toLowerCase() === normName
       );
     });
-  }, [project.purchaseOrders, effectivePo]);
+  }, [project.purchaseOrders, effectivePo, currentUser]);
 
   // Danh sách file đính kèm (Báo giá + CCCD 2 mặt)
   const attachments = useMemo(() => {
@@ -822,8 +852,35 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto bg-slate-200/70 print:overflow-visible print:bg-white"
       >
-        {/* FORM NHẬP LIỆU PO: chỉ hiển thị khi đang ở chế độ Sửa (!isPaidLocked && isEditingMode); mount ẩn để giữ live draft sync */}
-        {!isPaidLocked && (
+        {/* Banner yêu cầu bổ sung thông tin dành riêng cho PM / Giám sát */}
+        {canSupplementOnly && editingPo && (
+          <div
+            data-testid="unified-supplement-banner"
+            className="no-print max-w-5xl mx-auto mt-3 px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-300 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="min-w-0">
+              <span className="font-bold text-rose-900">
+                Purchasing yêu cầu bổ sung thông tin:
+              </span>{' '}
+              <span className="text-rose-800">
+                {effectivePo?.missingInfoRequest?.note ||
+                  'Vui lòng bổ sung các trường đang thiếu để Purchasing hoàn tất PO.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="unified-supplement-banner-btn"
+              onClick={() => onOpenSupplementModal?.(editingPo)}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5 shrink-0" />
+              <span>Gửi bổ sung cho Purchasing</span>
+            </button>
+          </div>
+        )}
+
+        {/* FORM NHẬP LIỆU PO: CHỈ mount & mở cho PURCHASING / SUPER_ADMIN khi chưa thanh toán */}
+        {canEditOrDeletePoContract && (
           <div
             className={
               activeTab === 'PO' && isEditingMode
@@ -858,18 +915,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         )}
 
         {/* TAB 1 — BẢN VĂN BẢN HOÀN THIỆN PO (A4) — MẶC ĐỊNH KHI MỞ PO ĐÃ LƯU */}
-        {effectivePo && activeTab === 'PO' && (!isEditingMode || isPaidLocked) && (
-          <div className="no-print py-3 px-2 sm:px-4">
-            <PurchaseOrderPdfModal
-              embedded
-              project={project}
-              po={effectivePo}
-              companyLogoUrl={companyLogoUrl}
-              canManage={canManage && !isPaidLocked}
-              onClose={onClose}
-            />
-          </div>
-        )}
+        {effectivePo &&
+          activeTab === 'PO' &&
+          (!isEditingMode || !canEditOrDeletePoContract) && (
+            <div className="no-print py-3 px-2 sm:px-4">
+              <PurchaseOrderPdfModal
+                embedded
+                project={project}
+                po={effectivePo}
+                companyLogoUrl={companyLogoUrl}
+                canManage={canEditOrDeletePoContract}
+                onClose={onClose}
+              />
+            </div>
+          )}
 
         {/* BẢN IN PO SẠCH (Chỉ hiển thị khi bấm "Tải PDF: PO") */}
         {effectivePo && printTarget === 'PO' && (
@@ -903,7 +962,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 project={project}
                 po={effectivePo}
                 currentUser={currentUser}
-                canManage={canManage && !isPaidLocked}
+                canManage={canEditOrDeletePoContract}
                 onClose={onClose}
                 onSaveContract={async (updates) => {
                   if (isPaidLocked) {
@@ -1005,7 +1064,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 paymentRequest={livePaymentRequest}
                 currentUser={currentUser}
                 companyLogoUrl={companyLogoUrl}
-                canEdit={canEditDntt && !isPaidLocked}
+                canEdit={canEditOrDeletePoContract && canEditDntt}
                 onClose={onClose}
                 onSaveDetails={async (reqId, updates) => {
                   if (isPaidLocked) {
@@ -1092,7 +1151,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     Tổng cộng {relatedPartnerPos.length} đơn đặt hàng cùng đối tác trong dự án
                   </p>
                 </div>
-                {!isPaidLocked && canManage && effectivePo && onCreateAddendumPo && (
+                {canEditOrDeletePoContract && effectivePo && onCreateAddendumPo && (
                   <button
                     type="button"
                     onClick={() => onCreateAddendumPo(effectivePo)}
@@ -1419,7 +1478,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       {/* ================= TẦNG 4: THANH CÔNG CỤ ĐÁY 1 HÀNG DUY NHẤT ================= */}
       <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-5 py-2 shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
         <div className="flex items-center justify-between gap-2 overflow-x-auto">
-          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa (ẨN 100% KHI ĐÃ THANH TOÁN) */}
+          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa — CHỈ hiện cho PURCHASING & SUPER_ADMIN khi chưa thanh toán */}
           <div className="flex items-center gap-1.5 shrink-0">
             {isPaidLocked ? (
               <span
@@ -1429,9 +1488,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span>Đã thanh toán — Đã khóa chỉnh sửa</span>
               </span>
-            ) : (
+            ) : canEditOrDeletePoContract ? (
               <>
-                {onCreateNewPo && canManage && (
+                {onCreateNewPo && (
                   <button
                     type="button"
                     data-testid="unified-new-btn"
@@ -1443,7 +1502,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </button>
                 )}
 
-                {canManage && isEditingMode && (
+                {isEditingMode && (
                   <button
                     type="button"
                     data-testid="unified-save-btn"
@@ -1460,7 +1519,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </button>
                 )}
 
-                {canManage && !isEditingMode && (
+                {!isEditingMode && (
                   <button
                     type="button"
                     data-testid="unified-edit-btn"
@@ -1487,7 +1546,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                       className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                     >
                       <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Xóa</span>
+                      <span>Xóa PO</span>
                     </button>
                   ) : (
                     <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
@@ -1513,6 +1572,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   )
                 )}
               </>
+            ) : (
+              <span
+                data-testid="unified-readonly-role-badge"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {canSupplementOnly
+                    ? 'Chờ bổ sung theo yêu cầu Purchasing'
+                    : isAccountant
+                    ? 'Kế toán: Xem, Track Changes & Xác nhận chi'
+                    : 'Chỉ xem & Tải PDF'}
+                </span>
+              </span>
             )}
           </div>
 
@@ -1563,11 +1636,23 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
               >
                 <Check className="w-4 h-4 shrink-0" />
-                <span>Xác nhận thanh toán</span>
+                <span>Xác nhận Đã Thanh Toán</span>
               </button>
             )}
 
-            {!isPaidLocked && !(isAccountant && canConfirmPaid) && canManage && (
+            {canSupplementOnly && editingPo && (
+              <button
+                type="button"
+                data-testid="unified-supplement-btn"
+                onClick={() => onOpenSupplementModal?.(editingPo)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm cursor-pointer whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>Gửi bổ sung cho Purchasing</span>
+              </button>
+            )}
+
+            {canEditOrDeletePoContract && (
               <button
                 type="button"
                 data-testid="unified-primary-action-btn"
@@ -1598,6 +1683,34 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       </footer>
     </div>
   );
+
+  if (isBlockedByRoleScope) {
+    return createPortal(
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="fixed inset-0 z-[85] bg-slate-900/70 flex items-center justify-center p-4"
+      >
+        <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 text-center space-y-3 shadow-xl">
+          <Lock className="w-8 h-8 text-rose-600 mx-auto" />
+          <h3 className="text-sm font-bold text-slate-900">
+            Không có quyền truy cập hồ sơ này
+          </h3>
+          <p className="text-xs text-slate-600">
+            Vai trò Giám sát công trình chỉ được xem hồ sơ Tổ thợ và Vật tư ngoài liên quan tới công trường.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      </div>,
+      document.body
+    );
+  }
 
   return createPortal(modalNode, document.body);
 };
