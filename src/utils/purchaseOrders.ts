@@ -1743,9 +1743,10 @@ export function syncPurchaseOrderToKt02(
   existingEntries: Kt02Entry[] = [],
   actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
   nowIso = new Date().toISOString(),
-  paymentRequests: PaymentRequest[] = []
+  paymentRequests: PaymentRequest[] = [],
+  allProjectPos?: PurchaseOrder[]
 ): { entries: Kt02Entry[]; entryId: string } {
-  // Trường hợp A: PO đã thanh toán bằng nguồn Tạm ứng công trường -> KHÔNG tạo dòng công nợ KT-02 trùng lặp
+  // Trường hợp A (Tạm ứng): PO đã thanh toán bằng nguồn Tạm ứng công trường -> KHÔNG tạo dòng công nợ KT-02 trùng lặp
   if (po.isPaidFromAdvance) {
     return {
       entryId: '',
@@ -1757,31 +1758,122 @@ export function syncPurchaseOrderToKt02(
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const category = mapPoPartnerTypeToKt02Category(po.partnerType);
 
+  // Tình huống B (PO Phát sinh gắn gói gốc chưa thanh toán hết):
+  // Cộng dồn giá trị phát sinh vào `variationAmount` của dòng KT-02 gốc (KHÔNG ghi đè PO gốc),
+  // tự động tính lại Tổng giá trị HĐ, Bảo hành 5% và Còn lại phải trả.
+  const isAttachedAddendum = Boolean(po.isAddendum && po.parentPoId);
+  if (isAttachedAddendum && po.parentPoId) {
+    const posPool = allProjectPos && allProjectPos.length > 0 ? allProjectPos : [po];
+    const rootPo = posPool.find((p) => p.id === po.parentPoId) ?? null;
+    const parentIdx = existingEntries.findIndex(
+      (e) =>
+        e.recordState !== 'DELETED' &&
+        e.recordState !== 'TRANSFERRED_OUT' &&
+        (e.purchaseOrderId === po.parentPoId ||
+          (rootPo?.linkedKt02EntryId && e.id === rootPo.linkedKt02EntryId))
+    );
+
+    if (parentIdx >= 0) {
+      const target = existingEntries[parentIdx];
+      const activeAddendums = posPool.filter(
+        (p) =>
+          p.isAddendum === true &&
+          p.parentPoId === po.parentPoId &&
+          !p.isPaidFromAdvance &&
+          p.id !== po.id
+      );
+      const allAddendums = [...activeAddendums, po];
+      const totalAddendumPreTax = allAddendums.reduce(
+        (sum, item) => sum + computePoFinancials(item).preTaxAmount,
+        0
+      );
+
+      const packagePos = rootPo ? [rootPo, ...allAddendums] : allAddendums;
+      const mergedPaidPoInstallments: Kt02Installment[] = [];
+      for (const pkgPo of packagePos) {
+        const pkgFin = computePoFinancials(pkgPo);
+        const pkgDisp = formatPoDisplayNumber(pkgPo.poNumber, pkgPo.revision);
+        for (const inst of pkgFin.installments) {
+          if (!inst.isPaid) continue;
+          mergedPaidPoInstallments.push({
+            id: `kt02-po-${inst.id}`,
+            label: `${inst.label} (${pkgDisp})`,
+            amount: inst.computedAmount,
+            date: inst.paidDate || pkgPo.poDate,
+            note: inst.voucherNumber ? `UNC/CT: ${inst.voucherNumber}` : inst.dueCondition,
+            approved: true,
+            approvedBy: inst.paidByName || actor.name,
+            approvedAt: nowIso,
+          });
+        }
+      }
+      const manualInstallments = target.installments.filter(
+        (i) => !i.id.startsWith('kt02-po-')
+      );
+      const rootFin = rootPo ? computePoFinancials(rootPo) : null;
+      const updatedParent: Kt02Entry = {
+        ...target,
+        preTaxAmount: rootFin ? rootFin.preTaxAmount : target.preTaxAmount,
+        variationAmount: totalAddendumPreTax,
+        installments: [...mergedPaidPoInstallments, ...manualInstallments],
+        note: `Liên kết PO ${target.poNumberDisplay || (rootPo?.poNumber ?? '')} · +${allAddendums.length} PO phát sinh`,
+        updatedAt: nowIso,
+      };
+      return {
+        entryId: updatedParent.id,
+        entries: existingEntries.map((e, i) => (i === parentIdx ? updatedParent : e)),
+      };
+    }
+  }
+
   const linkedReqs = paymentRequests.filter((r) => r.poId === po.id);
   const hasCompletedDntt = linkedReqs.some((r) => r.status === 'COMPLETED');
   const hasPaidDntt = linkedReqs.some((r) => r.status === 'PAID');
 
+  // Tình huống A: Nếu đối tác đã có PO cũ thanh toán 100% và tạo gói độc lập mới (PO-02),
+  // CHỈ ghép theo contractorId khi dòng KT-02 đó chưa gắn với PO khác.
   const existingIdx = existingEntries.findIndex(
     (e) =>
       e.recordState !== 'DELETED' &&
       e.recordState !== 'TRANSFERRED_OUT' &&
       (e.purchaseOrderId === po.id ||
         (po.linkedKt02EntryId && e.id === po.linkedKt02EntryId) ||
-        (po.linkedContractorId && e.contractorId === po.linkedContractorId))
+        (po.linkedContractorId &&
+          e.contractorId === po.linkedContractorId &&
+          (!e.purchaseOrderId || e.purchaseOrderId === po.id)))
   );
 
-  const paidPoInstallments: Kt02Installment[] = fin.installments
-    .filter((i) => i.isPaid)
-    .map((i) => ({
-      id: `kt02-po-${i.id}`,
-      label: `${i.label} (${poDisplay})`,
-      amount: i.computedAmount,
-      date: i.paidDate || po.poDate,
-      note: i.voucherNumber ? `UNC/CT: ${i.voucherNumber}` : i.dueCondition,
-      approved: true,
-      approvedBy: i.paidByName || actor.name,
-      approvedAt: nowIso,
-    }));
+  // Nếu PO gốc này đang có các PO phát sinh (Tình huống B), bảo toàn tổng variationAmount & các đợt đã chi của phát sinh
+  const childAddendums = (allProjectPos ?? []).filter(
+    (p) =>
+      p.id !== po.id &&
+      p.isAddendum === true &&
+      p.parentPoId === po.id &&
+      !p.isPaidFromAdvance
+  );
+  const childVariationPreTax = childAddendums.reduce(
+    (sum, item) => sum + computePoFinancials(item).preTaxAmount,
+    0
+  );
+
+  const paidPoInstallments: Kt02Installment[] = [po, ...childAddendums].flatMap(
+    (pkgPo) => {
+      const pkgFin = pkgPo.id === po.id ? fin : computePoFinancials(pkgPo);
+      const pkgDisp = formatPoDisplayNumber(pkgPo.poNumber, pkgPo.revision);
+      return pkgFin.installments
+        .filter((i) => i.isPaid)
+        .map((i) => ({
+          id: `kt02-po-${i.id}`,
+          label: `${i.label} (${pkgDisp})`,
+          amount: i.computedAmount,
+          date: i.paidDate || pkgPo.poDate,
+          note: i.voucherNumber ? `UNC/CT: ${i.voucherNumber}` : i.dueCondition,
+          approved: true,
+          approvedBy: i.paidByName || actor.name,
+          approvedAt: nowIso,
+        }));
+    }
+  );
 
   const deriveSequentialStatus = (existingInstallmentsCount = 0): Kt02WorkflowStatus => {
     if (fin.hasFinalSettlement) return 'Đã quyết toán';
@@ -1808,6 +1900,8 @@ export function syncPurchaseOrderToKt02(
       workScope: po.workScope,
       preTaxAmount: fin.preTaxAmount,
       vatPercent: fin.vatPercent,
+      variationAmount:
+        childAddendums.length > 0 ? childVariationPreTax : target.variationAmount,
       installments: mergedInstallments,
       isSettled: fin.hasFinalSettlement ? true : target.isSettled,
       settledAmount: fin.hasFinalSettlement

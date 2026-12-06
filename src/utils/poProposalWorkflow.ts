@@ -16,6 +16,11 @@ import {
   UpsertPurchaseOrderPayload,
 } from './purchaseOrders';
 import { QuotationExtractedItem } from './quotationOcr';
+import {
+  buildAddendumPoNumber,
+  buildIndependentPackagePoNumber,
+  resolveAddendumRouting,
+} from './poAddendumWorkflow';
 
 export type MissingInfoFieldKey =
   | 'CCCD_IMAGES'
@@ -101,6 +106,8 @@ export interface SmartPoProposalInput {
   isPaidFromAdvance?: boolean;
   linkedAdvanceId?: string;
   notes?: string;
+  linkedContractorId?: string;
+  explicitBasePo?: PurchaseOrder | null;
   submittedById: string;
   submittedByName: string;
 }
@@ -118,13 +125,41 @@ export function buildDraftPoPayloadFromSmartProposal(
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const partnerCode = suggestPartnerCode(input.partnerName, input.partnerType);
-  const poNumber = suggestPoNumber(todayIso, project.code, partnerCode, existingPos);
-  const contractNumber = suggestContractNumber(
+
+  // Tự động phân luồng Tình huống A (gói cũ đã thanh toán 100% -> PO-02 độc lập)
+  // vs Tình huống B (gói cũ chưa thanh toán hết -> PO Phát sinh + Phụ lục HĐ)
+  const routing = resolveAddendumRouting(project, {
+    partnerName: input.partnerName,
+    linkedContractorId:
+      input.linkedContractorId ?? input.explicitBasePo?.linkedContractorId,
+    explicitBasePo: input.explicitBasePo ?? null,
+  });
+
+  const baseSuggestedPoNumber = suggestPoNumber(
     todayIso,
-    input.partnerType,
+    project.code,
     partnerCode,
-    existingPos.length + 1
+    existingPos
   );
+  const poNumber =
+    routing.mode === 'ATTACH_ADDENDUM' && routing.rootPo
+      ? buildAddendumPoNumber(routing.rootPo.poNumber, routing.addendumIndex)
+      : routing.mode === 'NEW_INDEPENDENT_PACKAGE' && routing.matchedPo
+      ? buildIndependentPackagePoNumber(
+          routing.matchedPo.poNumber,
+          routing.packageSequence
+        )
+      : baseSuggestedPoNumber;
+
+  const contractNumber =
+    routing.mode === 'ATTACH_ADDENDUM' && routing.suggestedContractNumber
+      ? routing.suggestedContractNumber
+      : suggestContractNumber(
+          todayIso,
+          input.partnerType,
+          partnerCode,
+          existingPos.length + 1
+        );
 
   const isLabor = input.partnerType === 'LABOR';
   const laborSummary =
@@ -218,6 +253,12 @@ export function buildDraftPoPayloadFromSmartProposal(
     quotationFileUrl: input.quotationFileUrl || undefined,
     quotationFileName: input.quotationFileName || undefined,
     quotationItems: input.quotationItems.length > 0 ? input.quotationItems : undefined,
+    linkedContractorId:
+      input.linkedContractorId ??
+      routing.rootPo?.linkedContractorId ??
+      routing.matchedPo?.linkedContractorId,
+    isAddendum: routing.isAddendum ? true : undefined,
+    parentPoId: routing.isAddendum && routing.rootPo ? routing.rootPo.id : undefined,
   };
 }
 

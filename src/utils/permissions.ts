@@ -476,6 +476,32 @@ export function canPmOrSupervisorSupplementPo(
 }
 
 /**
+ * Quy tắc đầu vào 100% từ hiện trường:
+ * Chỉ `PM`, `SITE_SUPERVISOR` (Giám sát) và `SUPER_ADMIN` (Giám đốc chỉ định trực tiếp)
+ * được khởi tạo đề xuất Phát sinh / Gửi PO mới.
+ * `PURCHASING` KHÔNG tự khởi tạo phát sinh nếu chưa có đề xuất từ PM hoặc Giám sát.
+ */
+export function canInitiatePoOrAddendumProposal(
+  user: Pick<UserAccount, 'role'>
+): boolean {
+  return (
+    user.role === 'PM' ||
+    user.role === 'SITE_SUPERVISOR' ||
+    user.role === 'SUPER_ADMIN'
+  );
+}
+
+/**
+ * Quyền tự tạo trực tiếp PO phát sinh / phụ lục không qua đề xuất PM/Giám sát:
+ * CHỈ DUY NHẤT `SUPER_ADMIN` (Giám đốc trực tiếp chỉ định). `PURCHASING` phải tiếp nhận từ đề xuất PM/GS.
+ */
+export function canDirectlyCreateAddendumPo(
+  user: Pick<UserAccount, 'role'>
+): boolean {
+  return user.role === 'SUPER_ADMIN';
+}
+
+/**
  * Giám sát công trình (thuộc dự án) được tạo PO giới hạn cho Tổ thợ (LABOR) và Vật tư ngoài (SUPPLIER),
  * KHÔNG được tạo hoặc xem nhóm Nhà thầu phụ (SUBCONTRACTOR).
  */

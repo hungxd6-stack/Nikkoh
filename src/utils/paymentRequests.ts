@@ -978,7 +978,8 @@ export function confirmPaymentRequestPaid(
     project.kt02Entries ?? [],
     actor,
     nowIso,
-    nextReqsBeforeSync
+    nextReqsBeforeSync,
+    nextPosBeforeSync
   );
 
   const finalSynced = syncPaymentRequestsWithPurchaseOrders(
