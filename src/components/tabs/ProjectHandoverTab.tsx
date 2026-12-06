@@ -35,7 +35,6 @@ import { CreateDefectPayload } from '../../utils/defectList';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { DefectListSection } from '../DefectListSection';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
-import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 
 export const SEVEN_CONSTRUCTION_CATEGORIES = [
   'Phá dỡ & Che chắn',
@@ -349,26 +348,9 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const warrantyList = project.warrantyIncidents ?? [];
 
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
-  const tabAlerts = evaluateHandoverTabAlerts(
-    project,
-    acceptanceRecords,
-    undefined,
-    currentUser
-  );
 
   return (
     <div className="space-y-6">
-      {!isPartner && (
-        <TabAlertBanner
-          alerts={tabAlerts}
-          onJumpToAlert={(alert) => {
-            if (alert.targetDomId.startsWith('alert-target-acceptance-')) {
-              setAcceptFilter('ALL');
-            }
-            scrollToAndHighlightDomId(alert.targetDomId);
-          }}
-        />
-      )}
 
       {/* PHẦN 2: DANH SÁCH LỖI TỒN ĐỌNG NGHIỆM THU (DEFECT LIST / SNAGGING LIST) */}
       <DefectListSection

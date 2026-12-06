@@ -40,7 +40,6 @@ import { parseScheduleFile } from '../../utils/scheduleParser';
 import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
 import { computeManpowerTotals } from '../../utils/dailyReportPdf';
 import { isExternalPartner } from '../../utils/permissions';
-import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { SchedulePdfPrintModal } from '../SchedulePdfPrintModal';
 import {
   DailyReportFormModal,
@@ -206,30 +205,15 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
       currentUser.role === 'PM' ||
       currentUser.role === 'SITE_SUPERVISOR');
 
-  const tabAlerts = evaluateScheduleTabAlerts(project, todayStr);
-
   return (
     <div className="space-y-6">
-      {!isPartner && (
-        <TabAlertBanner
-          alerts={tabAlerts}
-          onJumpToAlert={(alert) => {
-            setViewMode('gantt');
-            scrollToAndHighlightDomId(alert.targetDomId);
-          }}
-        />
-      )}
-
       {/* Upload Bar & View Mode Switcher */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Quản lý Tiến độ &amp; Biểu đồ Gantt Tương tác
+              Quản lý Tiến độ &amp; Biểu đồ Gantt
             </h3>
-            <p className="text-xs text-slate-500 mt-1">
-              Giám sát tải lên tệp tiến độ Excel (.xlsx), CSV (.csv) hoặc MS Project (.xml); kéo thả trực tiếp trên Gantt để điều chỉnh ngày bắt đầu / kết thúc.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">

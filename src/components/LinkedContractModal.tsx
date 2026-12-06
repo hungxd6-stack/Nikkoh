@@ -389,17 +389,6 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                   <span>Lịch sử ({contractLogs.length})</span>
                 </button>
               )}
-              {canManage && !editMode && (
-                <button
-                  type="button"
-                  data-testid="contract-edit-btn"
-                  onClick={() => setEditMode(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-100 hover:bg-amber-200 text-slate-900 text-xs font-semibold cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Bật sửa trực tiếp ô vàng</span>
-                </button>
-              )}
               {canManage && editMode && (
                 <>
                   <button
@@ -689,23 +678,17 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         {/* Full-Text & Track Changes Bar (.no-print) */}
         <div className="no-print px-4 sm:px-5 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setFullTextMode('TEMPLATE')}
-              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
-                fullTextMode === 'TEMPLATE'
-                  ? 'border-slate-900 bg-slate-900 text-white'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              {customText ? 'Bản sạch (Times New Roman)' : 'Mẫu chuẩn (Times New Roman)'}
-            </button>
             {canManage && (
               <button
                 type="button"
                 data-testid="contract-fulltext-edit-btn"
-                onClick={handleEnterFullTextEdit}
+                onClick={() => {
+                  if (fullTextMode === 'EDIT') {
+                    setFullTextMode('TEMPLATE');
+                  } else {
+                    handleEnterFullTextEdit();
+                  }
+                }}
                 className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
                   fullTextMode === 'EDIT'
                     ? 'border-amber-600 bg-amber-500 text-slate-950'
@@ -713,7 +696,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                 }`}
               >
                 <Pencil className="w-3.5 h-3.5" />
-                Sửa toàn văn HĐ
+                {fullTextMode === 'EDIT' ? 'Đóng trình sửa' : 'Sửa toàn văn HĐ'}
               </button>
             )}
             {(customText || po.contractCustomText) && (

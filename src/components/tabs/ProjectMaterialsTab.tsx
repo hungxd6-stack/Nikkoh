@@ -35,7 +35,6 @@ import { evaluateMaterialsTabAlerts } from '../../utils/projectAlerts';
 import { canPartnerReviewSamples, isExternalPartner } from '../../utils/permissions';
 import { uploadFileToNikkohStorage, StorageFolder } from '../../services/storageService';
 import { SamplePrintModal } from '../SamplePrintModal';
-import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 
 interface ProjectMaterialsTabProps {
   project: Project;
@@ -247,24 +246,8 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
     XLSX.writeFile(wb, `${project.code}_Bang_Vat_Lieu_Hoan_Thien.xlsx`);
   };
 
-  const tabAlerts = evaluateMaterialsTabAlerts(project);
-
   return (
     <div className="space-y-6">
-      {!isPartner && (
-        <TabAlertBanner
-          alerts={tabAlerts}
-          onJumpToAlert={(alert) => {
-            if (alert.subTab === 'materials' || alert.subTab === 'samples') {
-              setActiveSubTab(alert.subTab);
-              if (alert.subTab === 'materials') {
-                setSelectedCategoryFilter('ALL');
-              }
-            }
-            scrollToAndHighlightDomId(alert.targetDomId);
-          }}
-        />
-      )}
 
       {/* Sub-navigation between the specialized modules */}
       <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">

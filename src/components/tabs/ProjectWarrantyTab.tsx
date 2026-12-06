@@ -37,7 +37,6 @@ import {
   isWarrantyIncidentCompleted,
 } from '../../utils/warranty';
 import { isExternalPartner } from '../../utils/permissions';
-import { scrollToAndHighlightDomId, TabAlertBanner } from '../TabAlertBanner';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
 
 interface ProjectWarrantyTabProps {
@@ -296,13 +295,6 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Direct Alerts (Nội bộ) */}
-      {!isPartner && (
-        <TabAlertBanner
-          alerts={tabAlerts}
-          onJumpToAlert={(alert) => scrollToAndHighlightDomId(alert.targetDomId)}
-        />
-      )}
 
       {/* Bank Guarantee Expiry Alert inside Warranty Tab (Nội bộ) */}
       {!isSupervisor &&

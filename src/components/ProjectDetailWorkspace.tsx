@@ -70,7 +70,10 @@ import {
   canDirectAssignQuestAfter24h,
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
+  canManagePaymentRequests,
   canManageProjectTeam,
+  canManagePurchaseOrders,
+  canMarkPoInstallmentPaid,
   canPartnerViewClientContractMoney,
   canViewFinancialProjectTotals,
   canViewSensitiveFinancials,
@@ -136,6 +139,8 @@ import { DefectListSection } from './DefectListSection';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
+import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
+import type { UnifiedPoTabId } from '../utils/unifiedPoWorkspace';
 import { ClientDailyReportA4View } from './client/ClientDailyReportA4View';
 import { ClientMaterialsA3View } from './client/ClientMaterialsA3View';
 import { ClientScheduleA3View } from './client/ClientScheduleA3View';
@@ -796,6 +801,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [focusPaymentRequestId, setFocusPaymentRequestId] = useState<string | null>(
     initialFocusPaymentRequestId ?? null
   );
+  const [expenseWorkspaceTarget, setExpenseWorkspaceTarget] = useState<{
+    sessionId: number;
+    poId: string;
+    initialTab: UnifiedPoTabId;
+    installmentId: string | null;
+  } | null>(null);
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     isPartner || initialTab === 'warranty'
       ? false
@@ -2460,6 +2471,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
+          onOpenPoWorkspace={(opts) => {
+            setExpenseWorkspaceTarget({
+              sessionId: Date.now(),
+              poId: opts.poId,
+              initialTab: opts.initialTab ?? 'DNTT',
+              installmentId: opts.installmentId ?? null,
+            });
+          }}
           onJumpToPurchaseOrdersTab={(target) => {
             if (typeof target === 'string') {
               setFocusPoId(target);
@@ -2707,6 +2726,111 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
         </div>
       )}
+      {expenseWorkspaceTarget && (() => {
+        const targetPo = (project.purchaseOrders ?? []).find(
+          (p) => p.id === expenseWorkspaceTarget.poId
+        );
+        if (!targetPo) return null;
+        const canManagePoModal = canManagePurchaseOrders(currentUser, project);
+        const isPaidPoLocked = targetPo.installments.some((i) => i.isPaid);
+        return (
+          <UnifiedPoWorkspaceModal
+            key={expenseWorkspaceTarget.sessionId}
+            project={project}
+            currentUser={currentUser}
+            partnerDirectory={partnerDirectory}
+            companyLogoUrl={companyLogoUrl}
+            editingPo={targetPo}
+            initialTab={expenseWorkspaceTarget.initialTab}
+            initialInstallmentId={expenseWorkspaceTarget.installmentId}
+            canManage={canManagePoModal}
+            canEditDntt={canManagePaymentRequests(currentUser, project)}
+            canConfirmPaid={canMarkPoInstallmentPaid(currentUser, project)}
+            isAccountant={currentUser.role === 'ACCOUNTANT'}
+            canDelete={Boolean(canManagePoModal && !isPaidPoLocked)}
+            onClose={() => setExpenseWorkspaceTarget(null)}
+            onSavePo={async (payload) => {
+              if (!onUpsertPurchaseOrder) {
+                return { ok: false, error: 'Chưa kết nối thao tác lưu PO.' };
+              }
+              return onUpsertPurchaseOrder(project.id, payload);
+            }}
+            onCompletePo={
+              onCompletePurchaseOrder
+                ? (poId) => onCompletePurchaseOrder(project.id, poId)
+                : undefined
+            }
+            onDeletePo={
+              onDeletePurchaseOrder && !isPaidPoLocked
+                ? async (poId) => {
+                    await onDeletePurchaseOrder(project.id, poId);
+                    setExpenseWorkspaceTarget(null);
+                  }
+                : undefined
+            }
+            onMarkInstallmentPaid={
+              onMarkPoInstallmentPaid
+                ? (poId, instId, paidDate, voucherNo) =>
+                    onMarkPoInstallmentPaid(project.id, poId, instId, paidDate, voucherNo)
+                : undefined
+            }
+            onUpdateLinkedContract={
+              onUpdateLinkedContract
+                ? (poId, updates) => onUpdateLinkedContract(project.id, poId, updates)
+                : undefined
+            }
+            onRequestMissingInfo={
+              onRequestPoMissingInfo
+                ? (poId, fields, note) =>
+                    onRequestPoMissingInfo(project.id, poId, fields, note)
+                : undefined
+            }
+            onCompleteLinkedContract={
+              onCompleteLinkedContract
+                ? (poId) => onCompleteLinkedContract(project.id, poId)
+                : undefined
+            }
+            onAccountantApproveContractPrint={
+              onAccountantApproveContractPrint
+                ? (poId) => onAccountantApproveContractPrint(project.id, poId)
+                : undefined
+            }
+            onAccountantReturnContract={
+              onAccountantReturnContract
+                ? (poId, reason) =>
+                    onAccountantReturnContract(project.id, poId, reason)
+                : undefined
+            }
+            onUpsertPaymentRequest={
+              onUpsertPaymentRequest
+                ? (reqId, updates) => onUpsertPaymentRequest(project.id, reqId, updates)
+                : undefined
+            }
+            onCompletePaymentRequest={
+              onCompletePaymentRequest
+                ? (reqId) => onCompletePaymentRequest(project.id, reqId)
+                : undefined
+            }
+            onAccountantApprovePaymentRequestPrint={
+              onAccountantApprovePaymentRequestPrint
+                ? (reqId) => onAccountantApprovePaymentRequestPrint(project.id, reqId)
+                : undefined
+            }
+            onAccountantReturnPaymentRequest={
+              onAccountantReturnPaymentRequest
+                ? (reqId, reason) =>
+                    onAccountantReturnPaymentRequest(project.id, reqId, reason)
+                : undefined
+            }
+            onConfirmPaymentRequestPaid={
+              onConfirmPaymentRequestPaid
+                ? (reqId, payload) =>
+                    onConfirmPaymentRequestPaid(project.id, reqId, payload)
+                : undefined
+            }
+          />
+        );
+      })()}
     </div>
   );
 };
