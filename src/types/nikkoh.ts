@@ -1357,7 +1357,12 @@ export interface PurchaseOrder {
   /** Nguồn khởi tạo PO: từ đề xuất PM/Giám sát (tự động tạo Draft PO) hay Purchasing lập trực tiếp */
   proposalOrigin?: 'DRAFT_FROM_PROPOSAL' | 'DIRECT';
   /** Trạng thái rà soát thông tin PO đề xuất giữa Purchasing và PM/Giám sát */
-  proposalStatus?: 'PENDING_PURCHASING' | 'NEEDS_INFO' | 'READY';
+  proposalStatus?:
+    | 'PENDING_PURCHASING'
+    | 'NEEDS_INFO'
+    | 'NEEDS_SUPPLEMENT'
+    | 'READY_FOR_PO'
+    | 'READY';
   proposalSubmittedById?: string;
   proposalSubmittedByName?: string;
   proposalSubmittedAt?: string;
@@ -1372,6 +1377,22 @@ export interface PurchaseOrder {
     unitPrice: number;
     totalAmount: number;
   }>;
+  /** Danh sách trường thiếu & ghi chú yêu cầu bổ sung (lưu trực tiếp trong bản ghi du_an trên Supabase) */
+  missingFields?: Array<
+    | 'CCCD_IMAGES'
+    | 'CCCD_INFO'
+    | 'BANK_INFO'
+    | 'WORK_SCOPE'
+    | 'CONTACT_TAX'
+    | 'QUOTATION_FILE'
+    | 'OTHER'
+  >;
+  supplementNote?: string;
+  supplementRequestedBy?: string;
+  supplementRequestedById?: string;
+  supplementRequestedAt?: string;
+  supplementResolvedAt?: string;
+  supplementResolvedByName?: string;
   /** Yêu cầu bổ sung thông tin ngược từ Purchasing -> PM/Giám sát */
   missingInfoRequest?: {
     fields: Array<

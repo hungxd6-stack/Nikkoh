@@ -1834,6 +1834,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             </span>
                           </div>
 
+                          {!isInactive && entry.variationAmount > 0 && (
+                            <div
+                              data-testid={`kt02-variation-badge-${entry.id}`}
+                              className="mt-0.5 text-[10px] font-semibold text-sky-800"
+                            >
+                              Gồm phát sinh: +{formatVND(entry.variationAmount)} (trước thuế)
+                            </div>
+                          )}
+
                           <div
                             className={`mt-0.5 text-[11px] ${
                               isInactive

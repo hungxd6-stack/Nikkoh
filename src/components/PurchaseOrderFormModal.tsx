@@ -68,6 +68,10 @@ import {
 } from '../utils/poFieldValidation';
 import {
   getMissingInfoLabel,
+  getPoMissingFields,
+  getPoSupplementNote,
+  getPoSupplementRequestedBy,
+  isPoNeedsSupplement,
   MissingInfoFieldKey,
 } from '../utils/poProposalWorkflow';
 import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
@@ -148,8 +152,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const todayIso = new Date().toISOString().slice(0, 10);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
   const canFlagMissingInfo = Boolean(
-    editingPo &&
-      onRequestMissingInfo &&
+    onRequestMissingInfo &&
       ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PURCHASING'].includes(currentUser.role)
   );
   const [flaggedMissingFields, setFlaggedMissingFields] = useState<MissingInfoFieldKey[]>([]);
@@ -161,11 +164,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [confirmingInstError, setConfirmingInstError] = useState<string | null>(null);
 
   const serverMissingSet = useMemo(() => {
-    if (editingPo?.proposalStatus !== 'NEEDS_INFO') return new Set<MissingInfoFieldKey>();
-    return new Set<MissingInfoFieldKey>(
-      (editingPo.missingInfoRequest?.fields ?? []) as MissingInfoFieldKey[]
-    );
-  }, [editingPo?.proposalStatus, editingPo?.missingInfoRequest?.fields]);
+    if (!isPoNeedsSupplement(editingPo)) return new Set<MissingInfoFieldKey>();
+    return new Set<MissingInfoFieldKey>(getPoMissingFields(editingPo));
+  }, [editingPo?.proposalStatus, editingPo?.missingFields, editingPo?.missingInfoRequest?.fields]);
 
   const toggleFlagMissingField = (key: MissingInfoFieldKey) => {
     setMissingReqBanner(null);
@@ -257,11 +258,25 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   };
 
   const handleSendInlineMissingRequest = async () => {
-    if (!editingPo || !onRequestMissingInfo || flaggedMissingFields.length === 0) return;
+    if (!onRequestMissingInfo || flaggedMissingFields.length === 0) return;
     setSendingMissingReq(true);
     setErrorMsg(null);
+    let targetPoId = editingPo?.id ?? null;
+    if (!targetPoId) {
+      // Nếu Purchasing mở trực tiếp nhà thầu chưa lưu PO (VD: Thiên An) và bấm BỔ SUNG -> tự động lưu nháp lên Supabase trước
+      const savedRes = await onSave(buildPayload());
+      if (!savedRes.ok || !savedRes.purchaseOrder) {
+        setSendingMissingReq(false);
+        setErrorMsg(
+          savedRes.error ||
+            'Cần nhập ít nhất tên đối tác để lưu nháp PO trước khi gửi yêu cầu bổ sung.'
+        );
+        return;
+      }
+      targetPoId = savedRes.purchaseOrder.id;
+    }
     const res = await onRequestMissingInfo(
-      editingPo.id,
+      targetPoId,
       flaggedMissingFields,
       missingNoteInput.trim()
     );
@@ -270,10 +285,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       setErrorMsg(res.error || 'Không thể gửi yêu cầu bổ sung thông tin.');
       return;
     }
+    const audienceLabel =
+      partnerType === 'SUBCONTRACTOR' ? 'PM phụ trách dự án' : 'PM / Giám sát';
     setMissingReqBanner(
-      `Đã gửi yêu cầu bổ sung (${flaggedMissingFields
+      `Đã lưu Supabase & gửi yêu cầu bổ sung (${flaggedMissingFields
         .map((k) => getMissingInfoLabel(k))
-        .join(', ')}) cho PM / Giám sát!`
+        .join(', ')}) tới ${audienceLabel}!`
     );
     setFlaggedMissingFields([]);
     setMissingNoteInput('');
@@ -1387,6 +1404,10 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       editingPo?.id,
       editingPo?.status,
       editingPo?.revision,
+      editingPo?.proposalStatus,
+      editingPo?.missingFields,
+      editingPo?.supplementNote,
+      editingPo?.missingInfoRequest,
       editingPo?.contractStatus,
       editingPo?.contractReviewStatus,
       editingPo?.contractApprovedForPrint,
@@ -1592,26 +1613,25 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </div>
           )}
 
-          {editingPo?.proposalStatus === 'NEEDS_INFO' &&
-            editingPo.missingInfoRequest &&
+          {isPoNeedsSupplement(editingPo) &&
             flaggedMissingFields.length === 0 && (
               <div
                 data-testid="po-form-needs-info-banner"
-                className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex items-start gap-2.5"
+                className="rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-xs text-rose-900 flex items-start gap-2.5"
               >
-                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <p className="font-bold">
-                    Đang chờ PM/Giám sát bổ sung ({editingPo.missingInfoRequest.requestedByName}):
+                    Đang chờ {partnerType === 'SUBCONTRACTOR' ? 'PM phụ trách dự án' : 'PM / Giám sát'} bổ sung ({getPoSupplementRequestedBy(editingPo)}):
                   </p>
                   <p className="mt-0.5">
-                    {(editingPo.missingInfoRequest.fields ?? [])
-                      .map((k) => getMissingInfoLabel(k as MissingInfoFieldKey))
+                    {getPoMissingFields(editingPo)
+                      .map((k) => getMissingInfoLabel(k))
                       .join(' · ')}
                   </p>
-                  {editingPo.missingInfoRequest.note && (
+                  {getPoSupplementNote(editingPo) && (
                     <p className="mt-0.5 italic text-rose-700">
-                      “{editingPo.missingInfoRequest.note}”
+                      “{getPoSupplementNote(editingPo)}”
                     </p>
                   )}
                 </div>
@@ -1626,7 +1646,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-extrabold text-rose-900 inline-flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                  Đã chọn {flaggedMissingFields.length} mục cần PM / Giám sát bổ sung:
+                  Đã chọn {flaggedMissingFields.length} mục cần{' '}
+                  {partnerType === 'SUBCONTRACTOR' ? 'PM phụ trách dự án' : 'PM / Giám sát'} bổ sung:
                 </span>
                 <button
                   type="button"
@@ -1659,7 +1680,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   data-testid="inline-bosung-note-input"
                   value={missingNoteInput}
                   onChange={(e) => setMissingNoteInput(e.target.value)}
-                  placeholder="Ghi chú thêm cho PM/Giám sát (tùy chọn)..."
+                  placeholder={`Ghi chú thêm cho ${
+                    partnerType === 'SUBCONTRACTOR' ? 'PM phụ trách dự án' : 'PM / Giám sát'
+                  } (tùy chọn)...`}
                   className="flex-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900"
                 />
                 <button
@@ -1674,7 +1697,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   ) : (
                     <Send className="w-3.5 h-3.5" />
                   )}
-                  Gửi yêu cầu bổ sung cho PM/Giám sát
+                  Gửi yêu cầu bổ sung
                 </button>
               </div>
             </div>

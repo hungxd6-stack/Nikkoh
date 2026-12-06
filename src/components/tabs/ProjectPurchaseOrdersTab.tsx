@@ -28,7 +28,9 @@ import {
   canCreateFieldPoProposal,
   canCreateOtherExpense,
   canCreateSupervisorLimitedPo,
+  canDirectlyCreateAddendumPo,
   canEditOrDeletePoContract,
+  canInitiatePoOrAddendumProposal,
   canManagePaymentRequests,
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
@@ -58,7 +60,12 @@ import {
   UnifiedPoRow,
 } from '../../utils/poUnifiedTable';
 import { UnifiedPoTabId } from '../../utils/unifiedPoWorkspace';
-import { MissingInfoFieldKey } from '../../utils/poProposalWorkflow';
+import {
+  getPoMissingFields,
+  isPoNeedsSupplement,
+  isPoSupplementedReadyForPo,
+  MissingInfoFieldKey,
+} from '../../utils/poProposalWorkflow';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
 import { ThreeStepPoProgress } from '../PartnerDocumentTray';
@@ -291,6 +298,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const canManage = canManagePurchaseOrders(currentUser, project);
   const canStrictEditOrDeletePo =
     canEditOrDeletePoContract(currentUser, false) && canManage;
+  const canInitiateProposal = canInitiatePoOrAddendumProposal(currentUser);
+  const canDirectAddendum = canDirectlyCreateAddendumPo(currentUser);
   const canEditDntt = canManagePaymentRequests(currentUser, project);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
 
@@ -313,6 +322,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [rejectProposalReason, setRejectProposalReason] = useState('');
   const [activeOtherExpenseId, setActiveOtherExpenseId] = useState<string | null>(null);
   const [smartProposalOpen, setSmartProposalOpen] = useState(false);
+  const [proposalBasePo, setProposalBasePo] = useState<PurchaseOrder | null>(null);
   const [requestingMissingInfoPoId, setRequestingMissingInfoPoId] = useState<string | null>(null);
   const [supplementingPoId, setSupplementingPoId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -782,15 +792,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* MANAGEMENT: Giám đốc / GĐDA / PM / Purchasing */}
           {roleGroup === 'MANAGEMENT' && (
             <>
-              {onUpsertPurchaseOrder && (canProposeFieldPo || canManage) && (
+              {onUpsertPurchaseOrder && canInitiateProposal && (
                 <button
                   type="button"
                   data-testid="open-smart-po-proposal-btn"
-                  onClick={() => setSmartProposalOpen(true)}
+                  onClick={() => {
+                    setProposalBasePo(null);
+                    setSmartProposalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-xs"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>Gửi Đề xuất PO (AI Báo giá)</span>
+                  <span>+ Đề xuất Phát sinh / Gửi PO mới</span>
                 </button>
               )}
               {canStrictEditOrDeletePo && (
@@ -869,15 +882,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* SUPERVISOR */}
           {roleGroup === 'SUPERVISOR' && (
             <>
-              {onUpsertPurchaseOrder && (canCreateLimitedPo || canProposeFieldPo) && (
+              {onUpsertPurchaseOrder && canInitiateProposal && (
                 <button
                   type="button"
                   data-testid="open-smart-po-proposal-btn"
-                  onClick={() => setSmartProposalOpen(true)}
+                  onClick={() => {
+                    setProposalBasePo(null);
+                    setSmartProposalOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>Gửi Đề xuất PO (AI Báo giá)</span>
+                  <span>+ Đề xuất Phát sinh / Gửi PO mới</span>
                 </button>
               )}
               {canProposeFieldPo && onCreateFieldPoProposal && (
@@ -1053,7 +1069,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     const isDraftProposal =
                       po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
                       po.status === 'DRAFT';
-                    const isNeedsInfo = po?.proposalStatus === 'NEEDS_INFO';
+                    const isNeedsInfo = isPoNeedsSupplement(po);
+                    const missingCount = getPoMissingFields(po).length;
+                    const isReadyForPo =
+                      isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
 
                     const handleRowClick = () => {
                       if (po) {
@@ -1075,7 +1094,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         onClick={handleRowClick}
                         className={`group align-middle transition-colors cursor-pointer ${
                           isNeedsInfo
-                            ? 'bg-rose-50/55 hover:bg-rose-50/90'
+                            ? 'bg-orange-50/75 hover:bg-orange-100/75'
+                            : isReadyForPo
+                            ? 'bg-emerald-50/45 hover:bg-emerald-50/80'
                             : isDraftProposal
                             ? 'bg-amber-50/40 hover:bg-amber-50/80'
                             : row.hasWarningHighlight
@@ -1096,11 +1117,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               · {row.categoryLabel}
                             </span>
                             {isNeedsInfo && (
-                              <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
-                                Chờ PM/GS bổ sung thông tin
+                              <span
+                                data-testid={`po-needs-supplement-badge-${row.id}`}
+                                className="inline-flex items-center rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800"
+                              >
+                                ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
                               </span>
                             )}
-                            {!isNeedsInfo && isDraftProposal && (
+                            {!isNeedsInfo && isReadyForPo && (
+                              <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                                Đã bổ sung — Chờ Purchasing
+                              </span>
+                            )}
+                            {!isNeedsInfo && !isReadyForPo && isDraftProposal && (
                               <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                                 PO Đề xuất
                               </span>
@@ -1157,7 +1186,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 const isDraftProposal =
                   po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
                   po.status === 'DRAFT';
-                const isNeedsInfo = po?.proposalStatus === 'NEEDS_INFO';
+                const isNeedsInfo = isPoNeedsSupplement(po);
+                const missingCount = getPoMissingFields(po).length;
+                const isReadyForPo =
+                  isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
 
                 const handleCardClick = () => {
                   if (po) {
@@ -1178,7 +1210,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     onClick={handleCardClick}
                     className={`p-3.5 space-y-2 text-xs cursor-pointer transition-colors ${
                       isNeedsInfo
-                        ? 'bg-rose-50/45 active:bg-rose-100/60'
+                        ? 'bg-orange-50/70 active:bg-orange-100/70'
+                        : isReadyForPo
+                        ? 'bg-emerald-50/45 active:bg-emerald-100/60'
                         : isDraftProposal
                         ? 'bg-amber-50/35 active:bg-amber-100/50'
                         : 'bg-white active:bg-blue-50/40'
@@ -1191,11 +1225,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             {row.partnerName}
                           </span>
                           {isNeedsInfo && (
-                            <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
-                              Chờ bổ sung TT
+                            <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
                             </span>
                           )}
-                          {!isNeedsInfo && isDraftProposal && (
+                          {!isNeedsInfo && isReadyForPo && (
+                            <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                              Đã bổ sung — Chờ Purchasing
+                            </span>
+                          )}
+                          {!isNeedsInfo && !isReadyForPo && isDraftProposal && (
                             <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                               PO Đề xuất
                             </span>
@@ -1259,9 +1298,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               )
           )}
           onClose={closeUnifiedWorkspace}
-          onCreateNewPo={canStrictEditOrDeletePo ? () => openCreateNew() : undefined}
+          onCreateNewPo={canDirectAddendum ? () => openCreateNew() : undefined}
           onCreateAddendumPo={
-            canStrictEditOrDeletePo
+            canDirectAddendum
               ? (basePo) => {
                   const linkedC = (project.contractors ?? []).find(
                     (c) => c.id === basePo.linkedContractorId
@@ -1270,10 +1309,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 }
               : undefined
           }
+          onProposeAddendumPo={
+            canInitiateProposal && onUpsertPurchaseOrder
+              ? (basePo) => {
+                  setProposalBasePo(basePo);
+                  setSmartProposalOpen(true);
+                }
+              : undefined
+          }
           onSelectPo={(targetPo, tab) => openEditPo(targetPo, tab ?? 'PO')}
           onOpenSupplementModal={
             onSubmitPoSupplement
               ? (targetPo) => setSupplementingPoId(targetPo.id)
+              : undefined
+          }
+          onSubmitSupplement={
+            onSubmitPoSupplement
+              ? (poId, patch) => onSubmitPoSupplement(project.id, poId, patch)
               : undefined
           }
           onSavePo={async (payload) => {
@@ -1495,10 +1547,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       {/* MODAL: Smart PO Proposal (AI Quotation OCR -> Auto Draft PO) */}
       <SmartPoProposalModal
         isOpen={smartProposalOpen}
-        onClose={() => setSmartProposalOpen(false)}
+        onClose={() => {
+          setSmartProposalOpen(false);
+          setProposalBasePo(null);
+        }}
         project={project}
         currentUser={currentUser}
         directoryPartners={partnerDirectory}
+        prefillBasePo={proposalBasePo}
         onSubmitDraftPo={async (payload) => {
           if (!onUpsertPurchaseOrder) {
             setFeedback({
@@ -1515,9 +1571,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             });
             return false;
           }
+          const modeNote = payload.isAddendum
+            ? ` (PO Phát sinh · Phụ lục HĐ ${payload.contractNumber}, đã cộng dồn KT-02)`
+            : '';
           setFeedback({
             type: 'ok',
-            text: `Đã tự động tạo PO Đề xuất ${res.purchaseOrder?.poNumber ?? payload.poNumber} cho ${payload.partnerName} và chuyển lên Purchasing!`,
+            text: `Đã tạo ${res.purchaseOrder?.poNumber ?? payload.poNumber}${modeNote} cho ${payload.partnerName} và chuyển lên Purchasing!`,
           });
           setActiveFilter('ALL');
           return true;

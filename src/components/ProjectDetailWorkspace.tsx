@@ -2793,6 +2793,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     onRequestPoMissingInfo(project.id, poId, fields, note)
                 : undefined
             }
+            onSubmitSupplement={
+              onSubmitPoSupplement
+                ? (poId, patch) => onSubmitPoSupplement(project.id, poId, patch)
+                : undefined
+            }
             onCompleteLinkedContract={
               onCompleteLinkedContract
                 ? (poId) => onCompleteLinkedContract(project.id, poId)

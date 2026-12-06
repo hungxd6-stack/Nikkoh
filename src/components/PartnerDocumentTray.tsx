@@ -23,7 +23,11 @@ import {
 } from '../utils/purchaseOrders';
 import {
   getMissingInfoLabel,
+  getPoMissingFields,
+  getPoSupplementNote,
+  getPoSupplementRequestedBy,
   groupPartnerPosAndDocs,
+  isPoNeedsSupplement,
   MissingInfoFieldKey,
   resolveThreeStepProgress,
   ThreeStepState,
@@ -203,26 +207,29 @@ export const PartnerDocumentTray: React.FC<PartnerDocumentTrayProps> = ({
   const displayContact = contactPerson || mainPo?.partnerAttention || mainPo?.partnerRepName || '—';
   const displayPhone = contactPhone || mainPo?.partnerMobile || '—';
 
-  const missingReq = mainPo?.proposalStatus === 'NEEDS_INFO' ? mainPo.missingInfoRequest : undefined;
+  const needsSupplement = isPoNeedsSupplement(mainPo);
+  const missingFields = getPoMissingFields(mainPo);
+  const supplementNote = getPoSupplementNote(mainPo);
+  const supplementRequestedBy = getPoSupplementRequestedBy(mainPo);
 
   return (
     <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/90 p-3 sm:p-4">
       {/* Missing-Info Alert Banner */}
-      {missingReq && mainPo && (
-        <div className="flex flex-col gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900 sm:flex-row sm:items-center sm:justify-between">
+      {needsSupplement && mainPo && (
+        <div className="flex flex-col gap-2 rounded-xl border border-orange-300 bg-orange-50 px-3.5 py-2.5 text-xs text-rose-900 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-2 min-w-0">
-            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <AlertTriangle className="h-4 w-4 text-orange-600 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="font-bold">
-                Purchasing yêu cầu bổ sung thông tin ({missingReq.requestedByName}):
+                ⚠️ Purchasing yêu cầu bổ sung ({missingFields.length} mục) — {supplementRequestedBy}:
               </div>
               <div className="mt-0.5 text-rose-800">
-                {(missingReq.fields ?? [])
+                {missingFields
                   .map((k) => getMissingInfoLabel(k as MissingInfoFieldKey))
                   .join(' · ')}
               </div>
-              {missingReq.note && (
-                <div className="mt-0.5 italic text-rose-700">“{missingReq.note}”</div>
+              {supplementNote && (
+                <div className="mt-0.5 italic text-rose-700">“{supplementNote}”</div>
               )}
             </div>
           </div>
@@ -339,7 +346,7 @@ export const PartnerDocumentTray: React.FC<PartnerDocumentTrayProps> = ({
             )}
 
           {mainPo &&
-            mainPo.proposalStatus === 'NEEDS_INFO' &&
+            needsSupplement &&
             canSupplementMissingInfo &&
             onOpenSupplementModal && (
               <button

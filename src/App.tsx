@@ -124,6 +124,7 @@ import {
 import {
   getMissingInfoLabel,
   MissingInfoFieldKey,
+  resolvePoSupplementRecipients,
 } from './utils/poProposalWorkflow';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
 import {
@@ -148,6 +149,7 @@ import {
   canManagePaymentRequests,
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
+  canPmOrSupervisorSupplementPo,
   canViewProject,
   getProjectTabStatus,
   isExternalPartner,
@@ -246,8 +248,10 @@ import {
   deleteDuAnCascadeDirect,
   deleteNhanSuDirect,
   fetchLatestDuAnAndChiPhi,
+  fetchLatestThongBao,
   hydrateNikkohState,
   insertNhanSuDirect,
+  markThongBaoReadDirect,
   NikkohAppState,
   subscribeToNikkohRealtime,
   syncStateChangesToSupabase,
@@ -261,7 +265,11 @@ import {
   upsertChiPhiVariationDirect,
   verifyNhanSuSessionUser,
 } from './services/nikkohStore';
-import { emitSystemNotification } from './services/notificationService';
+import {
+  emitSystemNotification,
+  isNotificationTargetedToUser,
+  triggerDevicePushNotification,
+} from './services/notificationService';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
@@ -322,6 +330,32 @@ export default function App() {
   const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
   const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
+  const currentUserRef = useRef<UserAccount | null>(null);
+
+  const mergeAppNotifications = (
+    prevList: AppNotification[],
+    incomingList: AppNotification[]
+  ): AppNotification[] => {
+    const byId = new Map<string, AppNotification>();
+    for (const n of prevList) {
+      byId.set(n.id, n);
+    }
+    for (const n of incomingList) {
+      const existing = byId.get(n.id);
+      if (existing) {
+        byId.set(n.id, {
+          ...existing,
+          ...n,
+          read: Boolean(existing.read || n.read),
+        });
+      } else {
+        byId.set(n.id, n);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+    );
+  };
 
   useEffect(() => {
     const nextMap: Record<string, Project> = {};
@@ -337,13 +371,19 @@ export default function App() {
       return;
     }
     lastProjectsRefreshMsRef.current = now;
-    const res = await fetchLatestDuAnAndChiPhi(state.users);
-    if (res.ok && res.projects) {
-      const freshProjects = res.projects;
+    const [res, latestNotifs] = await Promise.all([
+      fetchLatestDuAnAndChiPhi(state.users),
+      fetchLatestThongBao(200),
+    ]);
+    if ((res.ok && res.projects) || latestNotifs.length > 0) {
       isRemoteSyncRef.current = true;
       setState((prev) => ({
         ...prev,
-        projects: freshProjects,
+        projects: res.ok && res.projects ? res.projects : prev.projects,
+        notifications:
+          latestNotifs.length > 0
+            ? mergeAppNotifications(prev.notifications, latestNotifs)
+            : prev.notifications,
       }));
     }
   };
@@ -403,7 +443,29 @@ export default function App() {
         isRemoteSyncRef.current = true;
         setState((prev) => ({
           ...fresh,
-          notifications: prev.notifications,
+          notifications: mergeAppNotifications(prev.notifications, fresh.notifications),
+        }));
+      },
+      onThongBaoInsert: (notif) => {
+        if (!active) return;
+        let wasInserted = false;
+        setState((prev) => {
+          if (prev.notifications.some((n) => n.id === notif.id)) return prev;
+          wasInserted = true;
+          return {
+            ...prev,
+            notifications: mergeAppNotifications(prev.notifications, [notif]),
+          };
+        });
+        if (wasInserted && isNotificationTargetedToUser(notif, currentUserRef.current)) {
+          triggerDevicePushNotification(notif);
+        }
+      },
+      onThongBaoUpdate: (notif) => {
+        if (!active) return;
+        setState((prev) => ({
+          ...prev,
+          notifications: mergeAppNotifications(prev.notifications, [notif]),
         }));
       },
       onChiPhiChange: ({ eventType, newRow, oldRow }) => {
@@ -448,6 +510,7 @@ export default function App() {
 
   const currentUser =
     state.users.find((u) => u.id === currentUserId && u.status === 'ACTIVE') ?? null;
+  currentUserRef.current = currentUser;
 
   const touchActivity = (user: UserAccount | null = currentUser) => {
     if (!user) return;
@@ -2633,7 +2696,8 @@ export default function App() {
       project.kt02Entries ?? [],
       currentUser,
       undefined,
-      project.paymentRequests ?? []
+      project.paymentRequests ?? [],
+      res.purchaseOrders
     );
     const syncedPo: PurchaseOrder = {
       ...res.purchaseOrder,
@@ -2759,12 +2823,21 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
+    const cleanedNote = note.trim();
+    const uniqueFields = Array.from(new Set(fields));
     const updatedPo: PurchaseOrder = {
       ...targetPo,
-      proposalStatus: 'NEEDS_INFO',
+      proposalStatus: 'NEEDS_SUPPLEMENT',
+      missingFields: uniqueFields,
+      supplementNote: cleanedNote,
+      supplementRequestedBy: currentUser.name,
+      supplementRequestedById: currentUser.id,
+      supplementRequestedAt: nowIso,
+      supplementResolvedAt: undefined,
+      supplementResolvedByName: undefined,
       missingInfoRequest: {
-        fields,
-        note: note.trim(),
+        fields: uniqueFields,
+        note: cleanedNote,
         requestedById: currentUser.id,
         requestedByName: currentUser.name,
         requestedAt: nowIso,
@@ -2776,6 +2849,7 @@ export default function App() {
     );
     const updatedProj: Project = { ...project, purchaseOrders: nextPos };
 
+    // Lưu đồng bộ trực tiếp xuống bảng `du_an` trên Supabase ngay lập tức
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
@@ -2785,17 +2859,18 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
-    const summary = fields.map((f) => getMissingInfoLabel(f)).join(', ');
+    // Phân tuyến rạch ròi theo loại đối tác:
+    // - SUBCONTRACTOR: CHỈ gửi tới PM phụ trách chính (leadPmId) + người tạo nếu là GĐDA/Giám đốc; TUYỆT ĐỐI KHÔNG gửi Giám sát.
+    // - LABOR / SUPPLIER: gửi tới người trực tiếp tạo đề xuất (Giám sát/PM) + PM phụ trách chính (leadPmId).
+    const recipients = resolvePoSupplementRecipients(updatedProj, updatedPo, state.users);
+    const summary = uniqueFields.map((f) => getMissingInfoLabel(f)).join(', ');
     dispatchAppNotification({
       id: `n-po-missing-${poId}-${Date.now()}`,
-      title: `Yêu cầu bổ sung thông tin PO ${targetPo.poNumber} — ${project.code}`,
-      message: `${currentUser.name} đề nghị bổ sung (${summary})${note.trim() ? `: "${note.trim()}"` : ''}.`,
+      title: `Purchasing yêu cầu bổ sung: ${targetPo.partnerName} — ${project.code}`,
+      message: `Purchasing yêu cầu bổ sung thông tin cho ${targetPo.partnerName} tại dự án ${project.name} (${uniqueFields.length} mục: ${summary})${cleanedNote ? `. Ghi chú: "${cleanedNote}"` : ''}.`,
       type: 'warning',
-      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
-      targetUserIds: [
-        targetPo.proposalSubmittedById ?? '',
-        targetPo.createdById ?? '',
-      ].filter(Boolean),
+      targetRoles: recipients.targetRoles,
+      targetUserIds: recipients.targetUserIds.length > 0 ? recipients.targetUserIds : undefined,
       projectId,
       createdAt: nowIso,
       read: false,
@@ -2816,6 +2891,20 @@ export default function App() {
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
     if (!targetPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+
+    const isAllowed =
+      canPmOrSupervisorSupplementPo(currentUser, targetPo, false, project) ||
+      currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'PROJECT_DIRECTOR';
+    if (!isAllowed) {
+      return {
+        ok: false,
+        error:
+          targetPo.partnerType === 'SUBCONTRACTOR'
+            ? 'Chỉ PM phụ trách chính của dự án mới được bổ sung thông tin Nhà thầu phụ.'
+            : 'Bạn không có quyền bổ sung thông tin cho đề xuất này.',
+      };
+    }
 
     const nowIso = new Date().toISOString();
     const updatedPo: PurchaseOrder = {
@@ -2896,7 +2985,10 @@ export default function App() {
             .filter(Boolean)
             .join('\n')
         : targetPo.termsNote,
-      proposalStatus: 'PENDING_PURCHASING',
+      proposalStatus: 'READY_FOR_PO',
+      missingFields: [],
+      supplementResolvedAt: nowIso,
+      supplementResolvedByName: currentUser.name,
       missingInfoRequest: targetPo.missingInfoRequest
         ? {
             ...targetPo.missingInfoRequest,
@@ -2912,6 +3004,7 @@ export default function App() {
     );
     const updatedProj: Project = { ...project, purchaseOrders: nextPos };
 
+    // Lưu đồng bộ trực tiếp xuống bảng `du_an` trên Supabase ngay lập tức
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
@@ -2921,12 +3014,25 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
+    const purchasingRecipientIds = Array.from(
+      new Set(
+        [
+          targetPo.supplementRequestedById,
+          targetPo.missingInfoRequest?.requestedById,
+          ...state.users
+            .filter((u) => u.status === 'ACTIVE' && u.role === 'PURCHASING')
+            .map((u) => u.id),
+        ].filter((id): id is string => Boolean(id && id.trim()))
+      )
+    );
+
     dispatchAppNotification({
       id: `n-po-supp-${poId}-${Date.now()}`,
-      title: `Đã bổ sung thông tin PO ${targetPo.poNumber} — ${project.code}`,
-      message: `${currentUser.name} vừa bổ sung thông tin còn thiếu cho ${targetPo.partnerName}.${patch.supplementNote ? ` Ghi chú: "${patch.supplementNote}"` : ''}`,
-      type: 'info',
-      targetRoles: ['SUPER_ADMIN', 'PURCHASING', 'PROJECT_DIRECTOR'],
+      title: `Đã bổ sung thông tin ${targetPo.partnerName} — ${project.code}`,
+      message: `${currentUser.name} đã bổ sung thông tin cho ${targetPo.partnerName} tại dự án ${project.name} (Đã bổ sung — Chờ Purchasing).${patch.supplementNote ? ` Ghi chú: "${patch.supplementNote}"` : ''}`,
+      type: 'success',
+      targetRoles: ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+      targetUserIds: purchasingRecipientIds.length > 0 ? purchasingRecipientIds : undefined,
       projectId,
       createdAt: nowIso,
       read: false,
@@ -6012,6 +6118,7 @@ export default function App() {
   };
 
   const handleMarkNotificationRead = (id: string) => {
+    void markThongBaoReadDirect(id);
     updateState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),

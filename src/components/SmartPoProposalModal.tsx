@@ -19,6 +19,7 @@ import type {
   DirectoryPartner,
   PoPartnerType,
   Project,
+  PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
 import {
@@ -32,6 +33,7 @@ import {
   validateProposalRequiredFields,
 } from '../utils/quotationOcr';
 import { buildDraftPoPayloadFromSmartProposal } from '../utils/poProposalWorkflow';
+import { resolveAddendumRouting } from '../utils/poAddendumWorkflow';
 import { extractQuotationFromFile } from '../services/quotationOcrService';
 import { extractCccdFromImages } from '../services/cccdOcrService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
@@ -43,6 +45,8 @@ interface SmartPoProposalModalProps {
   project: Project;
   currentUser: UserAccount;
   directoryPartners: DirectoryPartner[];
+  /** PO đang chạy nếu PM/Giám sát bấm "+ Đề xuất Phát sinh" trực tiếp từ hồ sơ nhà thầu */
+  prefillBasePo?: PurchaseOrder | null;
   onSubmitDraftPo: (payload: UpsertPurchaseOrderPayload) => Promise<boolean> | boolean;
 }
 
@@ -106,6 +110,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   project,
   currentUser,
   directoryPartners,
+  prefillBasePo = null,
   onSubmitDraftPo,
 }) => {
   const draftKey = `nikkoh_smart_po_draft_${project.id}_${currentUser.id}`;
@@ -168,6 +173,45 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   // Validation & Submit
   const [showValidation, setShowValidation] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Khi PM / Giám sát bấm "+ Đề xuất Phát sinh" trực tiếp từ 1 hồ sơ nhà thầu đang chạy
+  useEffect(() => {
+    if (!isOpen || !prefillBasePo) return;
+    setPartnerType(prefillBasePo.partnerType);
+    setPartnerName(prefillBasePo.partnerName || '');
+    setContactName(prefillBasePo.partnerAttention || '');
+    setPhone(prefillBasePo.partnerMobile || '');
+    setEmail(prefillBasePo.partnerEmail || '');
+    setAddress(prefillBasePo.partnerAddress || '');
+    setTaxCode(prefillBasePo.partnerTaxCode || '');
+    setPartnerDob(prefillBasePo.partnerDob || '');
+    setIdCardNumber(prefillBasePo.partnerIdCard || '');
+    setIdCardDate(prefillBasePo.partnerIdCardDate || '');
+    setIdCardPlace(prefillBasePo.partnerIdCardPlace || 'Cục Cảnh sát QLHC về TTXH');
+    setIdCardFrontUrl(prefillBasePo.partnerIdCardFrontUrl || '');
+    setIdCardBackUrl(prefillBasePo.partnerIdCardBackUrl || '');
+    setBankAccountNumber(prefillBasePo.bankAccountNumber || '');
+    setBankName(prefillBasePo.bankName || '');
+    setBankAccountHolder(
+      prefillBasePo.bankAccountHolder || prefillBasePo.partnerName || ''
+    );
+    setVatPercent(
+      prefillBasePo.partnerType === 'LABOR' ? 0 : prefillBasePo.vatPercent ?? 8
+    );
+    setWorkScope('');
+    setPreTaxAmount(0);
+  }, [isOpen, prefillBasePo]);
+
+  // Tự động nhận diện Tình huống A (gói cũ đã thanh toán 100% -> PO-02 độc lập) vs Tình huống B (gói cũ chưa thanh toán hết -> PO Phát sinh & Phụ lục HĐ)
+  const addendumRouting = useMemo(
+    () =>
+      resolveAddendumRouting(project, {
+        partnerName,
+        linkedContractorId: prefillBasePo?.linkedContractorId,
+        explicitBasePo: prefillBasePo,
+      }),
+    [project, partnerName, prefillBasePo]
+  );
   const [draftRestoredNotice, setDraftRestoredNotice] = useState(false);
   const hydratedRef = useRef(false);
 
@@ -668,6 +712,8 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
         isPaidFromAdvance,
         linkedAdvanceId: isPaidFromAdvance ? linkedAdvanceId || undefined : undefined,
         notes: notes.trim(),
+        linkedContractorId: prefillBasePo?.linkedContractorId,
+        explicitBasePo: prefillBasePo,
         submittedById: currentUser.id,
         submittedByName: currentUser.name,
       });
@@ -689,11 +735,11 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Gửi Đề xuất PO thông minh"
+      aria-label="Đề xuất Phát sinh / Gửi PO mới"
     >
       <div
         className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
@@ -705,11 +751,13 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-amber-400 shrink-0" />
               <h2 className="truncate text-sm font-bold tracking-tight sm:text-base">
-                GỬI ĐỀ XUẤT ĐẶT HÀNG (PO) THÔNG MINH
+                {prefillBasePo
+                  ? `ĐỀ XUẤT PHÁT SINH — ${prefillBasePo.partnerName}`
+                  : 'ĐỀ XUẤT PHÁT SINH / GỬI PO MỚI'}
               </h2>
             </div>
             <p className="mt-0.5 truncate text-xs text-slate-300">
-              {project.code} · {project.name} — Tự động tạo <span className="font-semibold text-amber-300">PO Đề xuất</span> cho Purchasing xử lý ngay
+              {project.code} · {project.name} — Tự động tạo <span className="font-semibold text-amber-300">PO Đề xuất</span> chuyển sang Purchasing xử lý
             </p>
           </div>
           <button
@@ -722,6 +770,29 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
             <span className="hidden sm:inline">Đóng</span>
           </button>
         </div>
+
+        {/* Banner phân luồng tự động Tình huống A vs Tình huống B */}
+        {addendumRouting.mode !== 'NEW_FIRST_PACKAGE' && (
+          <div
+            data-testid="smart-proposal-addendum-routing-banner"
+            className={`px-4 py-2 text-xs border-b flex flex-wrap items-center gap-2 sm:px-6 ${
+              addendumRouting.mode === 'ATTACH_ADDENDUM'
+                ? 'bg-sky-50 border-sky-200 text-sky-900'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <span
+              className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                addendumRouting.mode === 'ATTACH_ADDENDUM'
+                  ? 'bg-sky-600 text-white'
+                  : 'bg-emerald-600 text-white'
+              }`}
+            >
+              {addendumRouting.badgeLabel}
+            </span>
+            <span className="min-w-0 font-medium">{addendumRouting.summaryText}</span>
+          </div>
+        )}
 
         {/* Mode Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 sm:px-6">

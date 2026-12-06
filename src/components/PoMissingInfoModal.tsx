@@ -10,6 +10,10 @@ import {
 import type { PurchaseOrder } from '../types/nikkoh';
 import {
   getMissingInfoLabel,
+  getPoMissingFields,
+  getPoSupplementNote,
+  getPoSupplementRequestedAt,
+  getPoSupplementRequestedBy,
   MISSING_INFO_OPTIONS,
   MissingInfoFieldKey,
 } from '../utils/poProposalWorkflow';
@@ -56,9 +60,8 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
 
   useEffect(() => {
     if (!isOpen || !po) return;
-    const prev = po.missingInfoRequest;
-    setSelected((prev?.fields as MissingInfoFieldKey[]) ?? []);
-    setNote(prev?.note ?? '');
+    setSelected(getPoMissingFields(po));
+    setNote(getPoSupplementNote(po));
     setError('');
   }, [isOpen, po]);
 
@@ -95,6 +98,9 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
     }
   };
 
+  const recipientAudienceLabel =
+    po.partnerType === 'SUBCONTRACTOR' ? 'PM phụ trách dự án' : 'PM / Giám sát';
+
   return (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
@@ -112,7 +118,7 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
             <div className="flex items-center gap-2 text-rose-900">
               <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
               <h3 className="truncate text-sm font-bold">
-                Yêu cầu PM / Giám sát bổ sung thông tin
+                Yêu cầu {recipientAudienceLabel} bổ sung thông tin
               </h3>
             </div>
             <p className="mt-0.5 truncate text-xs text-rose-700">
@@ -131,8 +137,7 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
           <p className="text-xs text-slate-600">
-            Tích chọn đúng các thông tin còn thiếu. Khi PM / Giám sát bấm{' '}
-            <span className="font-semibold text-slate-900">“Bổ sung thông tin ngay”</span>, hệ thống sẽ chỉ mở đúng các ô bạn đã chọn.
+            Tích chọn đúng các thông tin còn thiếu. Khi {recipientAudienceLabel} mở hồ sơ đối tác, hệ thống sẽ tự động mở khóa đúng các ô bạn đã chọn để nhập bổ sung.
           </p>
 
           <div className="space-y-2">
@@ -205,44 +210,51 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
   );
 };
 
-interface SupplementMissingInfoModalProps {
-  isOpen: boolean;
+const ORANGE_UNLOCKED_INPUT_CLS =
+  'w-full rounded-lg border-2 border-amber-500 bg-amber-50/40 px-3 py-2 text-xs text-slate-900 focus:border-orange-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-200';
+
+interface InlinePoSupplementPanelProps {
   projectId: string;
-  po: PurchaseOrder | null;
-  onClose: () => void;
-  onSubmit: (patch: PoSupplementPatch) => Promise<void> | void;
+  po: PurchaseOrder;
+  onSubmit: (
+    patch: PoSupplementPatch
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
+  onCancel?: () => void;
+  compact?: boolean;
 }
 
-export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProps> = ({
-  isOpen,
+export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = ({
   projectId,
   po,
-  onClose,
   onSubmit,
+  onCancel,
+  compact = false,
 }) => {
-  const [frontUrl, setFrontUrl] = useState('');
-  const [backUrl, setBackUrl] = useState('');
-  const [idCard, setIdCard] = useState('');
-  const [dob, setDob] = useState('');
-  const [idCardDate, setIdCardDate] = useState('');
-  const [idCardPlace, setIdCardPlace] = useState('');
-  const [address, setAddress] = useState('');
-  const [bankNumber, setBankNumber] = useState('');
-  const [bankName, setBankName] = useState('');
-  const [bankHolder, setBankHolder] = useState('');
-  const [workScope, setWorkScope] = useState('');
-  const [taxCode, setTaxCode] = useState('');
-  const [mobile, setMobile] = useState('');
-  const [attention, setAttention] = useState('');
-  const [email, setEmail] = useState('');
-  const [quoteUrl, setQuoteUrl] = useState('');
-  const [quoteName, setQuoteName] = useState('');
+  const [frontUrl, setFrontUrl] = useState(po.partnerIdCardFrontUrl ?? '');
+  const [backUrl, setBackUrl] = useState(po.partnerIdCardBackUrl ?? '');
+  const [idCard, setIdCard] = useState(po.partnerIdCard ?? '');
+  const [dob, setDob] = useState(po.partnerDob ?? '');
+  const [idCardDate, setIdCardDate] = useState(po.partnerIdCardDate ?? '');
+  const [idCardPlace, setIdCardPlace] = useState(
+    po.partnerIdCardPlace ?? 'Cục Cảnh sát QLHC về TTXH'
+  );
+  const [address, setAddress] = useState(po.partnerAddress ?? '');
+  const [bankNumber, setBankNumber] = useState(po.bankAccountNumber ?? '');
+  const [bankName, setBankName] = useState(po.bankName ?? '');
+  const [bankHolder, setBankHolder] = useState(po.bankAccountHolder || po.partnerName || '');
+  const [workScope, setWorkScope] = useState(po.workScope ?? '');
+  const [taxCode, setTaxCode] = useState(po.partnerTaxCode ?? '');
+  const [mobile, setMobile] = useState(po.partnerMobile ?? '');
+  const [attention, setAttention] = useState(po.partnerAttention ?? '');
+  const [email, setEmail] = useState(po.partnerEmail ?? '');
+  const [quoteUrl, setQuoteUrl] = useState(po.quotationFileUrl ?? po.refAttachmentUrl ?? '');
+  const [quoteName, setQuoteName] = useState(po.quotationFileName ?? po.refAttachmentName ?? '');
   const [supplementNote, setSupplementNote] = useState('');
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isOpen || !po) return;
     setFrontUrl(po.partnerIdCardFrontUrl ?? '');
     setBackUrl(po.partnerIdCardBackUrl ?? '');
     setIdCard(po.partnerIdCard ?? '');
@@ -261,27 +273,18 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
     setQuoteUrl(po.quotationFileUrl ?? po.refAttachmentUrl ?? '');
     setQuoteName(po.quotationFileName ?? po.refAttachmentName ?? '');
     setSupplementNote('');
-  }, [isOpen, po]);
+    setErrorMsg(null);
+  }, [po.id, po.updatedAt]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  const missingFields = getPoMissingFields(po);
+  if (missingFields.length === 0) return null;
 
-  if (!isOpen || !po || !po.missingInfoRequest) return null;
+  const requested = new Set<MissingInfoFieldKey>(missingFields);
+  const requestedBy = getPoSupplementRequestedBy(po);
+  const requestedNote = getPoSupplementNote(po);
+  const requestedAt = getPoSupplementRequestedAt(po);
 
-  const requested = new Set(
-    (po.missingInfoRequest.fields ?? []) as MissingInfoFieldKey[]
-  );
-
-  const handleFile = async (
-    kind: 'FRONT' | 'BACK' | 'QUOTE',
-    file: File
-  ) => {
+  const handleFile = async (kind: 'FRONT' | 'BACK' | 'QUOTE', file: File) => {
     setUploading(true);
     try {
       const folder = kind === 'QUOTE' ? 'field-proposals' : 'purchase-orders';
@@ -301,6 +304,17 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
+
+    if (requested.has('BANK_INFO') && (!bankNumber.trim() || !bankName.trim())) {
+      setErrorMsg('Vui lòng nhập đầy đủ Số tài khoản và Tên ngân hàng.');
+      return;
+    }
+    if (requested.has('OTHER') && !supplementNote.trim()) {
+      setErrorMsg('Vui lòng nhập nội dung bổ sung gửi Purchasing.');
+      return;
+    }
+
     const patch: PoSupplementPatch = {};
     if (requested.has('CCCD_IMAGES')) {
       patch.partnerIdCardFrontUrl = frontUrl;
@@ -337,12 +351,392 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
 
     setSubmitting(true);
     try {
-      await onSubmit(patch);
-      onClose();
+      const res = await onSubmit(patch);
+      if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+        setErrorMsg(res.error || 'Không thể lưu thông tin bổ sung.');
+      }
     } finally {
       setSubmitting(false);
     }
   };
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      data-testid="inline-po-supplement-panel"
+      className={
+        compact
+          ? 'space-y-4'
+          : 'no-print max-w-5xl mx-auto mt-3 rounded-2xl border-2 border-amber-400 bg-white shadow-md overflow-hidden'
+      }
+    >
+      {/* Top reminder header listing missing fields requested by Purchasing */}
+      <div
+        className={
+          compact
+            ? 'rounded-xl border border-orange-300 bg-orange-50 p-3 text-xs text-rose-900'
+            : 'border-b border-amber-300 bg-gradient-to-r from-orange-50 via-amber-50 to-rose-50 px-4 sm:px-5 py-3.5 text-xs text-rose-950'
+        }
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="font-extrabold text-sm text-rose-900">
+                ⚠️ Purchasing yêu cầu bổ sung ({missingFields.length} mục) — {po.partnerName}
+              </div>
+              <div className="mt-0.5 text-[11px] text-rose-800">
+                Yêu cầu bởi <span className="font-bold">{requestedBy}</span>
+                {requestedAt
+                  ? ` · ${new Date(requestedAt).toLocaleString('vi-VN')}`
+                  : ''}
+              </div>
+            </div>
+          </div>
+          <span className="rounded-md border border-orange-300 bg-white px-2 py-0.5 text-[11px] font-bold text-orange-800">
+            Đã mở khóa đúng các ô thiếu
+          </span>
+        </div>
+
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {missingFields.map((key) => (
+            <span
+              key={key}
+              className="inline-flex items-center rounded-md border border-orange-300 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-900"
+            >
+              {getMissingInfoLabel(key)}
+            </span>
+          ))}
+        </div>
+
+        {requestedNote && (
+          <div className="mt-2 rounded-lg border border-orange-200 bg-white/90 px-3 py-1.5 text-xs text-slate-800">
+            <span className="font-bold text-rose-800">Ghi chú từ Purchasing:</span> “{requestedNote}”
+          </div>
+        )}
+      </div>
+
+      {/* Unlocked Orange-Bordered Form Fields */}
+      <div className={compact ? 'space-y-3.5' : 'px-4 sm:px-5 py-4 space-y-3.5'}>
+        {errorMsg && (
+          <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+            {errorMsg}
+          </div>
+        )}
+
+        {requested.has('BANK_INFO') && (
+          <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
+            <div className="text-xs font-bold text-amber-950">
+              Thông tin Tài khoản ngân hàng (Cần bổ sung)
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Số tài khoản *
+                </label>
+                <input
+                  type="text"
+                  required
+                  data-testid="supplement-bank-number-input"
+                  value={bankNumber}
+                  onChange={(e) => setBankNumber(e.target.value)}
+                  placeholder="VD: 0071001234567"
+                  className={ORANGE_UNLOCKED_INPUT_CLS}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Ngân hàng / Chi nhánh *
+                </label>
+                <input
+                  type="text"
+                  required
+                  data-testid="supplement-bank-name-input"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  placeholder="VD: Vietcombank - CN TP.HCM"
+                  className={ORANGE_UNLOCKED_INPUT_CLS}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Tên chủ tài khoản
+                </label>
+                <input
+                  type="text"
+                  data-testid="supplement-bank-holder-input"
+                  value={bankHolder}
+                  onChange={(e) => setBankHolder(e.target.value)}
+                  className={ORANGE_UNLOCKED_INPUT_CLS}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {requested.has('CCCD_IMAGES') && (
+          <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
+            <div className="text-xs font-bold text-amber-950">Ảnh CCCD 2 mặt (Cần bổ sung)</div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-amber-500 bg-white p-3 text-center text-xs hover:bg-amber-50">
+                {frontUrl && (
+                  <img
+                    src={frontUrl}
+                    alt="Mặt trước"
+                    className="mb-1 h-16 w-full rounded object-cover"
+                  />
+                )}
+                <span className="font-semibold text-amber-900">
+                  {frontUrl ? '✓ Đổi mặt trước' : '+ Tải mặt trước'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleFile('FRONT', f);
+                  }}
+                />
+              </label>
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-amber-500 bg-white p-3 text-center text-xs hover:bg-amber-50">
+                {backUrl && (
+                  <img
+                    src={backUrl}
+                    alt="Mặt sau"
+                    className="mb-1 h-16 w-full rounded object-cover"
+                  />
+                )}
+                <span className="font-semibold text-amber-900">
+                  {backUrl ? '✓ Đổi mặt sau' : '+ Tải mặt sau'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleFile('BACK', f);
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+        )}
+
+        {requested.has('CCCD_INFO') && (
+          <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
+            <div className="text-xs font-bold text-amber-950">
+              Thông tin CCCD &amp; Thường trú (Cần bổ sung)
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <input
+                type="text"
+                value={idCard}
+                onChange={(e) => setIdCard(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                placeholder="Số CCCD 12 số"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="text"
+                value={dob}
+                onChange={(e) => setDob(e.target.value)}
+                placeholder="Ngày sinh (dd/mm/yyyy)"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="text"
+                value={idCardDate}
+                onChange={(e) => setIdCardDate(e.target.value)}
+                placeholder="Ngày cấp (dd/mm/yyyy)"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="text"
+                value={idCardPlace}
+                onChange={(e) => setIdCardPlace(e.target.value)}
+                placeholder="Nơi cấp"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Địa chỉ thường trú theo CCCD"
+                className={`sm:col-span-2 ${ORANGE_UNLOCKED_INPUT_CLS}`}
+              />
+            </div>
+          </div>
+        )}
+
+        {requested.has('WORK_SCOPE') && (
+          <div className="space-y-1.5 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
+            <label className="block text-xs font-bold text-amber-950">
+              Phạm vi / Khối lượng công việc (Cần bổ sung)
+            </label>
+            <textarea
+              rows={3}
+              data-testid="supplement-work-scope-input"
+              value={workScope}
+              onChange={(e) => setWorkScope(e.target.value)}
+              className={ORANGE_UNLOCKED_INPUT_CLS}
+            />
+          </div>
+        )}
+
+        {requested.has('CONTACT_TAX') && (
+          <div className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
+            <div className="text-xs font-bold text-amber-950">
+              MST / SĐT / Người liên hệ / Email (Cần bổ sung)
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <input
+                type="text"
+                data-testid="supplement-tax-input"
+                value={taxCode}
+                onChange={(e) => setTaxCode(e.target.value)}
+                placeholder="Mã số thuế"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="text"
+                data-testid="supplement-mobile-input"
+                value={mobile}
+                onChange={(e) => setMobile(e.target.value)}
+                placeholder="Số điện thoại"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="text"
+                data-testid="supplement-attention-input"
+                value={attention}
+                onChange={(e) => setAttention(e.target.value)}
+                placeholder="Người liên hệ"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+              <input
+                type="email"
+                data-testid="supplement-email-input"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Email"
+                className={ORANGE_UNLOCKED_INPUT_CLS}
+              />
+            </div>
+          </div>
+        )}
+
+        {requested.has('QUOTATION_FILE') && (
+          <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
+            <div className="text-xs font-bold text-amber-950">
+              File báo giá đính kèm (Cần bổ sung)
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border-2 border-amber-500 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100">
+              <Upload className="h-3.5 w-3.5" />
+              {quoteName ? `Đã chọn: ${quoteName} (Đổi file)` : 'Tải lên PDF / Ảnh / Excel'}
+              <input
+                type="file"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleFile('QUOTE', f);
+                }}
+              />
+            </label>
+          </div>
+        )}
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-700">
+            Phản hồi gửi Purchasing {requested.has('OTHER') ? '*' : '(tùy chọn)'}
+          </label>
+          <textarea
+            rows={2}
+            required={requested.has('OTHER')}
+            data-testid="supplement-reply-note-input"
+            value={supplementNote}
+            onChange={(e) => setSupplementNote(e.target.value)}
+            placeholder="VD: Đã bổ sung đầy đủ MST và số tài khoản chính chủ..."
+            className={
+              requested.has('OTHER')
+                ? ORANGE_UNLOCKED_INPUT_CLS
+                : 'w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-amber-500 focus:outline-none'
+            }
+          />
+        </div>
+      </div>
+
+      {/* Footer Submit Bar */}
+      <div
+        className={
+          compact
+            ? 'flex items-center justify-end gap-2 pt-2 border-t border-slate-200'
+            : 'flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50/60 px-4 sm:px-5 py-3'
+        }
+      >
+        {!compact && (
+          <span className="text-[11px] text-amber-900 font-medium">
+            Sau khi gửi, hồ sơ sẽ tự động đồng bộ Supabase và báo lại Purchasing ngay lập tức.
+          </span>
+        )}
+        <div className="flex items-center gap-2 ml-auto">
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+            >
+              Hủy
+            </button>
+          )}
+          <button
+            type="submit"
+            data-testid="supplement-submit-gui-btn"
+            disabled={submitting || uploading}
+            aria-label="Gửi bổ sung cho Purchasing"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+          >
+            {submitting || uploading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5" />
+            )}
+            <span>✓ Gửi bổ sung cho Purchasing</span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+};
+
+interface SupplementMissingInfoModalProps {
+  isOpen: boolean;
+  projectId: string;
+  po: PurchaseOrder | null;
+  onClose: () => void;
+  onSubmit: (patch: PoSupplementPatch) => Promise<void> | void;
+}
+
+export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProps> = ({
+  isOpen,
+  projectId,
+  po,
+  onClose,
+  onSubmit,
+}) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
+  if (!isOpen || !po || getPoMissingFields(po).length === 0) return null;
+
+  const requestedBy = getPoSupplementRequestedBy(po);
 
   return (
     <div
@@ -362,7 +756,7 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
               Bổ sung thông tin ngay · {po.poNumber}
             </h3>
             <p className="mt-0.5 truncate text-xs text-amber-800">
-              {po.partnerName} — Yêu cầu bởi {po.missingInfoRequest.requestedByName}
+              {po.partnerName} — Yêu cầu bởi {requestedBy}
             </p>
           </div>
           <button
@@ -375,264 +769,17 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
-            <div className="font-bold">
-              Các mục Purchasing yêu cầu ({requested.size}):
-            </div>
-            <div className="mt-1">
-              {Array.from(requested).map((k) => getMissingInfoLabel(k)).join(' · ')}
-            </div>
-            {po.missingInfoRequest.note && (
-              <div className="mt-1.5 rounded bg-white/80 px-2.5 py-1.5 text-slate-800">
-                <span className="font-semibold">Ghi chú:</span> {po.missingInfoRequest.note}
-              </div>
-            )}
-          </div>
-
-          {requested.has('BANK_INFO') && (
-            <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">
-              <div className="text-xs font-bold text-slate-900">
-                Thông tin Tài khoản ngân hàng
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Số tài khoản *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={bankNumber}
-                    onChange={(e) => setBankNumber(e.target.value)}
-                    placeholder="VD: 0071001234567"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Ngân hàng / Chi nhánh *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    placeholder="VD: Vietcombank - CN TP.HCM"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Tên chủ tài khoản
-                  </label>
-                  <input
-                    type="text"
-                    value={bankHolder}
-                    onChange={(e) => setBankHolder(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                  />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {requested.has('CCCD_IMAGES') && (
-            <div className="space-y-2 rounded-xl border border-slate-200 p-3.5">
-              <div className="text-xs font-bold text-slate-900">Ảnh CCCD 2 mặt</div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 p-3 text-center text-xs hover:border-slate-500">
-                  {frontUrl && (
-                    <img src={frontUrl} alt="Mặt trước" className="mb-1 h-16 w-full rounded object-cover" />
-                  )}
-                  <span className="font-semibold">
-                    {frontUrl ? '✓ Đổi mặt trước' : '+ Tải mặt trước'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleFile('FRONT', f);
-                    }}
-                  />
-                </label>
-                <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 p-3 text-center text-xs hover:border-slate-500">
-                  {backUrl && (
-                    <img src={backUrl} alt="Mặt sau" className="mb-1 h-16 w-full rounded object-cover" />
-                  )}
-                  <span className="font-semibold">
-                    {backUrl ? '✓ Đổi mặt sau' : '+ Tải mặt sau'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleFile('BACK', f);
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
-          )}
-
-          {requested.has('CCCD_INFO') && (
-            <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">
-              <div className="text-xs font-bold text-slate-900">
-                Thông tin CCCD &amp; Thường trú
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={idCard}
-                  onChange={(e) => setIdCard(e.target.value.replace(/\D/g, '').slice(0, 12))}
-                  placeholder="Số CCCD 12 số"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={dob}
-                  onChange={(e) => setDob(e.target.value)}
-                  placeholder="Ngày sinh (dd/mm/yyyy)"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={idCardDate}
-                  onChange={(e) => setIdCardDate(e.target.value)}
-                  placeholder="Ngày cấp (dd/mm/yyyy)"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={idCardPlace}
-                  onChange={(e) => setIdCardPlace(e.target.value)}
-                  placeholder="Nơi cấp"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Địa chỉ thường trú theo CCCD"
-                  className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-          )}
-
-          {requested.has('WORK_SCOPE') && (
-            <div className="space-y-1.5 rounded-xl border border-slate-200 p-3.5">
-              <label className="block text-xs font-bold text-slate-900">
-                Phạm vi / Khối lượng công việc
-              </label>
-              <textarea
-                rows={3}
-                value={workScope}
-                onChange={(e) => setWorkScope(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
-          )}
-
-          {requested.has('CONTACT_TAX') && (
-            <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">
-              <div className="text-xs font-bold text-slate-900">
-                MST / SĐT / Người liên hệ / Email
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <input
-                  type="text"
-                  value={taxCode}
-                  onChange={(e) => setTaxCode(e.target.value)}
-                  placeholder="Mã số thuế"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={mobile}
-                  onChange={(e) => setMobile(e.target.value)}
-                  placeholder="Số điện thoại"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="text"
-                  value={attention}
-                  onChange={(e) => setAttention(e.target.value)}
-                  placeholder="Người liên hệ"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Email"
-                  className="rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-          )}
-
-          {requested.has('QUOTATION_FILE') && (
-            <div className="space-y-2 rounded-xl border border-slate-200 p-3.5">
-              <div className="text-xs font-bold text-slate-900">File báo giá đính kèm</div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100">
-                <Upload className="h-3.5 w-3.5" />
-                {quoteName ? `Đã chọn: ${quoteName} (Đổi file)` : 'Tải lên PDF / Ảnh / Excel'}
-                <input
-                  type="file"
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleFile('QUOTE', f);
-                  }}
-                />
-              </label>
-            </div>
-          )}
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
-              Phản hồi gửi Purchasing {requested.has('OTHER') ? '*' : '(tùy chọn)'}
-            </label>
-            <textarea
-              rows={2}
-              required={requested.has('OTHER')}
-              value={supplementNote}
-              onChange={(e) => setSupplementNote(e.target.value)}
-              placeholder="Đã bổ sung đầy đủ thông tin..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
-        </form>
-
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            data-testid="supplement-submit-gui-btn"
-            onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
-            disabled={submitting || uploading}
-            aria-label="GỬI thông tin bổ sung lên Purchasing"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-5 py-1.5 text-xs font-extrabold uppercase tracking-wide text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
-          >
-            {submitting || uploading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            )}
-            Gửi bổ sung cho Purchasing
-          </button>
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          <InlinePoSupplementPanel
+            compact
+            projectId={projectId}
+            po={po}
+            onCancel={onClose}
+            onSubmit={async (patch) => {
+              await onSubmit(patch);
+              onClose();
+            }}
+          />
         </div>
       </div>
     </div>

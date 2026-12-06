@@ -1071,6 +1071,76 @@ export async function deleteDuAnCascadeDirect(
   }
 }
 
+export interface ThongBaoRow {
+  id: string;
+  tieu_de: string;
+  noi_dung: string;
+  loai: string | null;
+  vai_tro_nhan: string[] | null;
+  nguoi_nhan_ids: string[] | null;
+  du_an_id: string | null;
+  da_doc: boolean | null;
+  trang_thai_email: string | null;
+  email_nguoi_nhan: string[] | null;
+  ngay_tao: string | null;
+}
+
+export function fromThongBaoRow(row: ThongBaoRow): AppNotification {
+  const validTypes = new Set(['info', 'warning', 'danger', 'success']);
+  const rawType = typeof row.loai === 'string' && validTypes.has(row.loai) ? row.loai : 'info';
+  const validEmail = new Set(['SENT', 'FALLBACK_LOGGED', 'NOT_CONFIGURED']);
+  const emailStatus =
+    typeof row.trang_thai_email === 'string' && validEmail.has(row.trang_thai_email)
+      ? (row.trang_thai_email as AppNotification['emailStatus'])
+      : undefined;
+  return {
+    id: row.id,
+    title: row.tieu_de ?? '',
+    message: row.noi_dung ?? '',
+    type: rawType as AppNotification['type'],
+    targetRoles: Array.isArray(row.vai_tro_nhan) ? (row.vai_tro_nhan as RoleId[]) : [],
+    targetUserIds:
+      Array.isArray(row.nguoi_nhan_ids) && row.nguoi_nhan_ids.length > 0
+        ? row.nguoi_nhan_ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : undefined,
+    projectId: row.du_an_id ?? undefined,
+    read: Boolean(row.da_doc),
+    emailStatus,
+    emailRecipients: Array.isArray(row.email_nguoi_nhan) ? row.email_nguoi_nhan : undefined,
+    createdAt: row.ngay_tao ?? new Date().toISOString(),
+  };
+}
+
+export async function fetchLatestThongBao(limit = 200): Promise<AppNotification[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  try {
+    const res = await supabase
+      .from(SUPABASE_TABLES.thongBao)
+      .select('*')
+      .order('ngay_tao', { ascending: false })
+      .limit(limit);
+    if (res.error || !Array.isArray(res.data)) return [];
+    return (res.data as ThongBaoRow[]).map(fromThongBaoRow);
+  } catch {
+    return [];
+  }
+}
+
+export async function markThongBaoReadDirect(id: string): Promise<void> {
+  if (!isSupabaseConfigured || !supabase || !id) return;
+  try {
+    await supabase
+      .from(SUPABASE_TABLES.thongBao)
+      .update({
+        da_doc: true,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+  } catch {
+    // Graceful no-op if thong_bao table is unavailable
+  }
+}
+
 export async function insertThongBaoDirect(
   notif: AppNotification
 ): Promise<void> {
@@ -1528,6 +1598,8 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
       }
     }
 
+    const notifications = await fetchLatestThongBao(200);
+
     return {
       users,
       projects,
@@ -1535,7 +1607,7 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
       warehouseItems,
       materialRequisitions,
       partnerDirectory,
-      notifications: [],
+      notifications,
     };
   } catch {
     return seed;
@@ -1632,10 +1704,12 @@ export interface ChiPhiRealtimeChangePayload {
 export interface NikkohRealtimeHandlers {
   onRefreshState: (fresh: NikkohAppState) => void;
   onChiPhiChange?: (payload: ChiPhiRealtimeChangePayload) => void;
+  onThongBaoInsert?: (notif: AppNotification) => void;
+  onThongBaoUpdate?: (notif: AppNotification) => void;
 }
 
 /**
- * Kích hoạt Supabase Realtime (`postgres_changes`) trên cả 6 bảng độc lập.
+ * Kích hoạt Supabase Realtime (`postgres_changes`) trên các bảng độc lập (bao gồm `thong_bao`).
  * Riêng bảng `public.chi_phi` đăng ký đầy đủ sự kiện INSERT, UPDATE, DELETE
  * để cập nhật tức thời mảng `expenses` và chỉ số chi phí/thưởng dự án.
  */
@@ -1693,6 +1767,18 @@ export function subscribeToNikkohRealtime(
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.nghiemThu }, scheduleRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.khoVatTu }, scheduleRefresh)
     .on('postgres_changes', { event: '*', schema: 'public', table: SUPABASE_TABLES.yeuCauXuatKho }, scheduleRefresh)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: SUPABASE_TABLES.thongBao }, (payload) => {
+      const row = payload.new as ThongBaoRow | null | undefined;
+      if (row && row.id && handlers.onThongBaoInsert) {
+        handlers.onThongBaoInsert(fromThongBaoRow(row));
+      }
+    })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: SUPABASE_TABLES.thongBao }, (payload) => {
+      const row = payload.new as ThongBaoRow | null | undefined;
+      if (row && row.id && handlers.onThongBaoUpdate) {
+        handlers.onThongBaoUpdate(fromThongBaoRow(row));
+      }
+    })
     .subscribe();
 
   return () => {

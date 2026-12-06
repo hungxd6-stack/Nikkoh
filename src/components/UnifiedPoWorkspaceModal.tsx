@@ -50,14 +50,27 @@ import {
   UnifiedPoTabId,
 } from '../utils/unifiedPoWorkspace';
 import {
+  canDirectlyCreateAddendumPo,
   canEditOrDeletePoContract as checkCanEditOrDeletePoContract,
+  canInitiatePoOrAddendumProposal,
   canPmOrSupervisorSupplementPo,
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
-import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
+import {
+  computePartnerAddendumKt02Summary,
+  resolveAddendumRouting,
+} from '../utils/poAddendumWorkflow';
+import {
+  getPoSupplementNote,
+  MissingInfoFieldKey,
+} from '../utils/poProposalWorkflow';
 import { LinkedContractModal } from './LinkedContractModal';
 import { PaidRedStamp } from './PaidRedStamp';
 import { PaymentRequestPdfModal } from './PaymentRequestPdfModal';
+import {
+  InlinePoSupplementPanel,
+  PoSupplementPatch,
+} from './PoMissingInfoModal';
 import {
   PurchaseOrderFormHandle,
   PurchaseOrderFormModal,
@@ -89,10 +102,18 @@ interface UnifiedPoWorkspaceModalProps {
   canDelete?: boolean;
   onClose: () => void;
   onCreateNewPo?: () => void;
+  /** Chỉ dành cho SUPER_ADMIN chỉ định trực tiếp tạo PO phát sinh */
   onCreateAddendumPo?: (basePo: PurchaseOrder) => void;
+  /** Dành cho PM / Giám sát / SUPER_ADMIN gửi Đề xuất Phát sinh (Case A / Case B) sang Purchasing */
+  onProposeAddendumPo?: (basePo: PurchaseOrder) => void;
   onSelectPo?: (targetPo: PurchaseOrder, tab?: UnifiedPoTabId) => void;
   /** Mở form bổ sung đúng các ô được Purchasing bấm BỔ SUNG (dành riêng cho PM / Giám sát) */
   onOpenSupplementModal?: (po: PurchaseOrder) => void;
+  /** Lưu trực tiếp thông tin bổ sung từ khung mở khóa inline trong workspace */
+  onSubmitSupplement?: (
+    poId: string,
+    patch: PoSupplementPatch
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSavePo: (
     payload: UpsertPurchaseOrderPayload
   ) =>
@@ -198,8 +219,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onClose,
   onCreateNewPo,
   onCreateAddendumPo,
+  onProposeAddendumPo,
   onSelectPo,
   onOpenSupplementModal,
+  onSubmitSupplement,
   onSavePo,
   onCompletePo,
   onDeletePo,
@@ -267,11 +290,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     !isPaidLocked &&
     canManage;
 
-  // PM & Giám sát CHỈ được nhập liệu đúng các ô Purchasing đã bấm BỔ SUNG
+  // PM (leadPmId) & Giám sát (chỉ LABOR/SUPPLIER do mình đề xuất) CHỈ được nhập liệu đúng các ô Purchasing đã bấm BỔ SUNG
   const canSupplementOnly = Boolean(
     editingPo &&
-      canPmOrSupervisorSupplementPo(currentUser, effectivePo, isPaidLocked) &&
-      onOpenSupplementModal
+      canPmOrSupervisorSupplementPo(currentUser, effectivePo, isPaidLocked, project) &&
+      (onSubmitSupplement || onOpenSupplementModal)
   );
 
   // Chặn SITE_SUPERVISOR mở gói Nhà thầu phụ (defense-in-depth)
@@ -852,31 +875,49 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto bg-slate-200/70 print:overflow-visible print:bg-white"
       >
-        {/* Banner yêu cầu bổ sung thông tin dành riêng cho PM / Giám sát */}
-        {canSupplementOnly && editingPo && (
-          <div
-            data-testid="unified-supplement-banner"
-            className="no-print max-w-5xl mx-auto mt-3 px-4 py-2.5 rounded-xl bg-rose-50 border border-rose-300 flex flex-wrap items-center justify-between gap-2 text-xs"
-          >
-            <div className="min-w-0">
-              <span className="font-bold text-rose-900">
-                Purchasing yêu cầu bổ sung thông tin:
-              </span>{' '}
-              <span className="text-rose-800">
-                {effectivePo?.missingInfoRequest?.note ||
-                  'Vui lòng bổ sung các trường đang thiếu để Purchasing hoàn tất PO.'}
-              </span>
-            </div>
-            <button
-              type="button"
-              data-testid="unified-supplement-banner-btn"
-              onClick={() => onOpenSupplementModal?.(editingPo)}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+        {/* Khung mở khóa trực tiếp đúng các trường thiếu cho PM / Giám sát khi trạng thái NEEDS_SUPPLEMENT */}
+        {canSupplementOnly && effectivePo && onSubmitSupplement ? (
+          <InlinePoSupplementPanel
+            projectId={project.id}
+            po={effectivePo}
+            onSubmit={async (patch) => {
+              const res = await onSubmitSupplement(effectivePo.id, patch);
+              if (res.ok) {
+                setBanner({
+                  type: 'ok',
+                  text: 'Đã lưu bổ sung lên Supabase và gửi thông báo lại cho Purchasing (Đã bổ sung — Chờ Purchasing).',
+                });
+              }
+              return res;
+            }}
+          />
+        ) : (
+          canSupplementOnly &&
+          editingPo && (
+            <div
+              data-testid="unified-supplement-banner"
+              className="no-print max-w-5xl mx-auto mt-3 px-4 py-2.5 rounded-xl bg-orange-50 border border-orange-300 flex flex-wrap items-center justify-between gap-2 text-xs"
             >
-              <Send className="w-3.5 h-3.5 shrink-0" />
-              <span>Gửi bổ sung cho Purchasing</span>
-            </button>
-          </div>
+              <div className="min-w-0">
+                <span className="font-bold text-rose-900">
+                  ⚠️ Purchasing yêu cầu bổ sung thông tin:
+                </span>{' '}
+                <span className="text-rose-800">
+                  {getPoSupplementNote(effectivePo) ||
+                    'Vui lòng bổ sung các trường đang thiếu để Purchasing hoàn tất PO.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="unified-supplement-banner-btn"
+                onClick={() => onOpenSupplementModal?.(editingPo)}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>✓ Gửi bổ sung cho Purchasing</span>
+              </button>
+            </div>
+          )
         )}
 
         {/* FORM NHẬP LIỆU PO: CHỈ mount & mở cho PURCHASING / SUPER_ADMIN khi chưa thanh toán */}
@@ -1139,8 +1180,40 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         )}
 
         {/* TAB 4 — PHÁT SINH & PHỤ LỤC */}
-        {activeTab === 'ADDENDUMS' && (
-          <div className="no-print max-w-5xl mx-auto my-4 px-3 sm:px-4 space-y-4">
+        {activeTab === 'ADDENDUMS' && (() => {
+          const allProjectPos = project.purchaseOrders ?? [];
+          const rootPoForSummary = effectivePo
+            ? effectivePo.isAddendum && effectivePo.parentPoId
+              ? allProjectPos.find((p) => p.id === effectivePo.parentPoId) ?? effectivePo
+              : effectivePo
+            : null;
+          const kt02PkgSummary = rootPoForSummary
+            ? computePartnerAddendumKt02Summary(
+                rootPoForSummary,
+                allProjectPos,
+                paymentRequests
+              )
+            : null;
+          const nextRouting = effectivePo
+            ? resolveAddendumRouting(project, {
+                partnerName: effectivePo.partnerName,
+                linkedContractorId: effectivePo.linkedContractorId,
+                explicitBasePo: effectivePo,
+              })
+            : null;
+          const canProposeAddendum = Boolean(
+            canInitiatePoOrAddendumProposal(currentUser) &&
+              effectivePo &&
+              onProposeAddendumPo
+          );
+          const canDirectAddendum = Boolean(
+            canDirectlyCreateAddendumPo(currentUser) &&
+              effectivePo &&
+              onCreateAddendumPo
+          );
+
+          return (
+          <div className="no-print max-w-6xl mx-auto my-4 px-3 sm:px-4 space-y-4">
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
                 <div>
@@ -1148,20 +1221,87 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     Danh sách PO &amp; Phụ lục phát sinh — {header.partnerTitle}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Tổng cộng {relatedPartnerPos.length} đơn đặt hàng cùng đối tác trong dự án
+                    {relatedPartnerPos.length} đơn đặt hàng cùng đối tác
+                    {nextRouting && nextRouting.mode !== 'NEW_FIRST_PACKAGE'
+                      ? ` · ${nextRouting.badgeLabel}`
+                      : ''}
                   </p>
                 </div>
-                {canEditOrDeletePoContract && effectivePo && onCreateAddendumPo && (
-                  <button
-                    type="button"
-                    onClick={() => onCreateAddendumPo(effectivePo)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tạo PO phát sinh / phụ lục</span>
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {canProposeAddendum && effectivePo && (
+                    <button
+                      type="button"
+                      data-testid="unified-propose-addendum-btn"
+                      onClick={() => onProposeAddendumPo?.(effectivePo)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Đề xuất Phát sinh</span>
+                    </button>
+                  )}
+                  {canDirectAddendum && effectivePo && (
+                    <button
+                      type="button"
+                      data-testid="unified-direct-addendum-btn"
+                      onClick={() => onCreateAddendumPo?.(effectivePo)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Tạo PO phát sinh (GĐ chỉ định)</span>
+                    </button>
+                  )}
+                  {currentUser.role === 'PURCHASING' && (
+                    <span
+                      data-testid="purchasing-addendum-lock-note"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold"
+                    >
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span>Phát sinh phải có đề xuất từ PM / Giám sát</span>
+                    </span>
+                  )}
+                </div>
               </div>
+
+              {/* Tóm tắt cộng dồn KT-02 (Tình huống B: PO gốc + các PO phát sinh) */}
+              {kt02PkgSummary && kt02PkgSummary.addendumCount > 0 && (
+                <div
+                  data-testid="unified-addendum-kt02-summary"
+                  className="px-4 py-2.5 bg-sky-50/70 border-b border-sky-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono-tabular"
+                >
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Tổng HĐ (+{kt02PkgSummary.addendumCount} PS)
+                    </div>
+                    <div className="font-bold text-slate-900">
+                      {formatVND(kt02PkgSummary.combinedAfterTax)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Đã chi lũy kế
+                    </div>
+                    <div className="font-bold text-emerald-700">
+                      {formatVND(kt02PkgSummary.paidTotal)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Bảo hành ({kt02PkgSummary.warrantyPercent}%)
+                    </div>
+                    <div className="font-bold text-amber-800">
+                      {formatVND(kt02PkgSummary.warrantyRetentionAmount)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Còn lại phải trả
+                    </div>
+                    <div className="font-bold text-sky-900">
+                      {formatVND(kt02PkgSummary.remainingPayableNow)}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {relatedPartnerPos.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
@@ -1172,12 +1312,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   <table className="w-full text-left border-collapse text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
                       <tr>
-                        <th className="py-2.5 px-4">Mã PO</th>
-                        <th className="py-2.5 px-4">Nội dung công việc</th>
-                        <th className="py-2.5 px-4">Ngày lập</th>
-                        <th className="py-2.5 px-4 text-right">Giá trị</th>
-                        <th className="py-2.5 px-4 text-right">Đã chi</th>
-                        <th className="py-2.5 px-4">Trạng thái</th>
+                        <th className="py-2.5 px-3">Mã PO</th>
+                        <th className="py-2.5 px-3">Nội dung công việc</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Ngày lập</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Giá trị</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã chi</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1267,7 +1407,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* TAB 5 — LỊCH SỬ THANH TOÁN & CHỈNH SỬA */}
         {activeTab === 'HISTORY' && (
