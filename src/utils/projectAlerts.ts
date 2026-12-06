@@ -10,9 +10,12 @@ import {
   getLocalDateStr,
 } from './calculations';
 import { formatVND } from './formatters';
-import { isQuestSlot24hExpired } from './permissions';
+import {
+  canPmOrSupervisorSupplementPo,
+  isQuestSlot24hExpired,
+  isRestrictedExpensesTabViewer,
+} from './permissions';
 import { calculateClientPaymentSchedule } from './clientPayments';
-import { isRestrictedExpensesTabViewer } from './permissions';
 import { evaluateProjectWarranty } from './warranty';
 import { computeAdvanceReconciliation } from './siteSupervisorWorkflow';
 
@@ -23,6 +26,13 @@ import {
   getEffectiveContractReviewStatus,
   needsFormalContract,
 } from './purchaseOrders';
+import {
+  getMissingInfoLabel,
+  getPoMissingFields,
+  getPoSupplementNote,
+  isPoNeedsSupplement,
+  isPoSupplementedReadyForPo,
+} from './poProposalWorkflow';
 import { resolveKt02PipelineState } from './kt02';
 
 export type WorkspaceTabKey =
@@ -178,7 +188,21 @@ export function evaluatePurchaseOrdersTabAlerts(
   const isSupervisor = viewer?.role === 'SITE_SUPERVISOR';
 
   if (isSupervisor && viewer) {
-    // Giám sát chỉ xem cảnh báo đề xuất Tổ thợ / Vật tư ngoài của chính mình
+    // Giám sát chỉ xem cảnh báo đề xuất Tổ thợ / Vật tư ngoài của chính mình (tuyệt đối ẩn Nhà thầu phụ)
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.partnerType === 'SUBCONTRACTOR') continue;
+      if (!canPmOrSupervisorSupplementPo(viewer, po, false, project)) continue;
+      const missingFields = getPoMissingFields(po);
+      const summary = missingFields.map((f) => getMissingInfoLabel(f)).join(', ');
+      const note = getPoSupplementNote(po);
+      alerts.push({
+        id: `po-needs-supp-${po.id}`,
+        severity: 'danger',
+        title: `Purchasing yêu cầu bổ sung (${missingFields.length} mục): ${po.partnerName}`,
+        detail: `${summary}${note ? ` · "${note}"` : ''}`,
+        targetDomId: `alert-target-po-${po.id}`,
+      });
+    }
     for (const prop of project.fieldPoProposals ?? []) {
       if (prop.createdById !== viewer.id) continue;
       if (prop.status === 'REJECTED') {
@@ -243,7 +267,37 @@ export function evaluatePurchaseOrdersTabAlerts(
     const fin = computePoFinancials(po);
     const contractCode = getContractTemplateType(po.partnerType) === 'HDGKTG' ? 'HĐGKTG' : 'HĐTC';
 
-    if (po.postCompletionEditedFields.length > 0) {
+    if (isPoNeedsSupplement(po)) {
+      const canSeeSupplementAlert =
+        !viewer ||
+        canPmOrSupervisorSupplementPo(viewer, po, false, project) ||
+        viewer.role === 'SUPER_ADMIN' ||
+        viewer.role === 'PROJECT_DIRECTOR';
+      if (canSeeSupplementAlert) {
+        const missingFields = getPoMissingFields(po);
+        const summary = missingFields.map((f) => getMissingInfoLabel(f)).join(', ');
+        const note = getPoSupplementNote(po);
+        alerts.push({
+          id: `po-needs-supp-${po.id}`,
+          severity: 'danger',
+          title: `Purchasing yêu cầu bổ sung (${missingFields.length} mục): ${po.partnerName}`,
+          detail: `${summary}${note ? ` · "${note}"` : ''}`,
+          targetDomId: `alert-target-po-${po.id}`,
+        });
+      }
+    } else if (
+      isPoSupplementedReadyForPo(po) &&
+      po.status === 'DRAFT' &&
+      (!viewer || viewer.role === 'PURCHASING' || viewer.role === 'SUPER_ADMIN')
+    ) {
+      alerts.push({
+        id: `po-ready-for-po-${po.id}`,
+        severity: 'warning',
+        title: `Đã bổ sung — Chờ Purchasing xử lý PO: ${po.partnerName}`,
+        detail: `${poDisplay} (${formatVND(fin.totalAmount)}) · Bấm mở hồ sơ để hoàn thiện PO.`,
+        targetDomId: `alert-target-po-${po.id}`,
+      });
+    } else if (po.postCompletionEditedFields.length > 0) {
       alerts.push({
         id: `po-edited-${po.id}`,
         severity: 'warning',
@@ -924,6 +978,10 @@ export function evaluateWorkspaceTabPendingCounts(
     (p) => p.status === 'PENDING_PM_ADVANCE_APPROVAL'
   );
 
+  const isPoPaidLocked = (po: (typeof pos)[number]): boolean =>
+    (po.installments ?? []).some((i) => i.isPaid) ||
+    dntts.some((r) => r.poId === po.id && r.status === 'PAID');
+
   if (role === 'PURCHASING') {
     const draftPosOrReturnedContracts = pos.filter((po) => {
       const fin = computePoFinancials(po);
@@ -959,7 +1017,13 @@ export function evaluateWorkspaceTabPendingCounts(
         e.workflowStatus === 'NEED_MORE_DOCS' &&
         (e.enteredBy === viewer.name || e.recipientName === viewer.name)
     ).length;
-    poTabCount = ownPendingProposals + ownNeedDocs;
+    // Chỉ đếm yêu cầu bổ sung của Nhân công/Tổ thợ & Vật tư ngoài do chính Giám sát đề xuất; TUYỆT ĐỐI ẩn Nhà thầu phụ
+    const ownNeedsSupplementPos = pos.filter(
+      (po) =>
+        po.partnerType !== 'SUBCONTRACTOR' &&
+        canPmOrSupervisorSupplementPo(viewer, po, isPoPaidLocked(po), project)
+    ).length;
+    poTabCount = ownPendingProposals + ownNeedDocs + ownNeedsSupplementPos;
   } else {
     // SUPER_ADMIN / PROJECT_DIRECTOR / PM / createdById / QS / ADMIN
     const contractsNeedingAttention = pos.filter((po) => {
@@ -979,12 +1043,16 @@ export function evaluateWorkspaceTabPendingCounts(
               e.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL'
           ).length
         : 0;
+    const needsSupplementForViewer = pos.filter((po) =>
+      canPmOrSupervisorSupplementPo(viewer, po, isPoPaidLocked(po), project)
+    ).length;
     poTabCount =
       pendingProposals.length +
       pendingPmAdvanceProposals.length +
       contractsNeedingAttention +
       pendingDntts +
-      pendingOtherForLeader;
+      pendingOtherForLeader +
+      needsSupplementForViewer;
   }
 
   // 3. Tab Chi phí & Công nợ (KT-02)

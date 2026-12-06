@@ -807,6 +807,13 @@ export interface UpsertPurchaseOrderPayload {
   quotationFileUrl?: string;
   quotationFileName?: string;
   quotationItems?: PurchaseOrder['quotationItems'];
+  missingFields?: PurchaseOrder['missingFields'];
+  supplementNote?: string;
+  supplementRequestedBy?: string;
+  supplementRequestedById?: string;
+  supplementRequestedAt?: string;
+  supplementResolvedAt?: string;
+  supplementResolvedByName?: string;
   missingInfoRequest?: PurchaseOrder['missingInfoRequest'];
   parentPoId?: string;
   isAddendum?: boolean;
@@ -1030,6 +1037,13 @@ export function upsertPurchaseOrder(
       quotationFileUrl: payload.quotationFileUrl,
       quotationFileName: payload.quotationFileName,
       quotationItems: payload.quotationItems,
+      missingFields: payload.missingFields,
+      supplementNote: payload.supplementNote,
+      supplementRequestedBy: payload.supplementRequestedBy,
+      supplementRequestedById: payload.supplementRequestedById,
+      supplementRequestedAt: payload.supplementRequestedAt,
+      supplementResolvedAt: payload.supplementResolvedAt,
+      supplementResolvedByName: payload.supplementResolvedByName,
       missingInfoRequest: payload.missingInfoRequest,
       parentPoId: payload.parentPoId,
       isAddendum: payload.isAddendum,
@@ -1354,6 +1368,34 @@ export function upsertPurchaseOrder(
     quotationFileUrl: payload.quotationFileUrl ?? existing.quotationFileUrl,
     quotationFileName: payload.quotationFileName ?? existing.quotationFileName,
     quotationItems: payload.quotationItems ?? existing.quotationItems,
+    missingFields:
+      payload.missingFields !== undefined
+        ? payload.missingFields
+        : existing.missingFields,
+    supplementNote:
+      payload.supplementNote !== undefined
+        ? payload.supplementNote
+        : existing.supplementNote,
+    supplementRequestedBy:
+      payload.supplementRequestedBy !== undefined
+        ? payload.supplementRequestedBy
+        : existing.supplementRequestedBy,
+    supplementRequestedById:
+      payload.supplementRequestedById !== undefined
+        ? payload.supplementRequestedById
+        : existing.supplementRequestedById,
+    supplementRequestedAt:
+      payload.supplementRequestedAt !== undefined
+        ? payload.supplementRequestedAt
+        : existing.supplementRequestedAt,
+    supplementResolvedAt:
+      payload.supplementResolvedAt !== undefined
+        ? payload.supplementResolvedAt
+        : existing.supplementResolvedAt,
+    supplementResolvedByName:
+      payload.supplementResolvedByName !== undefined
+        ? payload.supplementResolvedByName
+        : existing.supplementResolvedByName,
     missingInfoRequest:
       payload.missingInfoRequest !== undefined
         ? payload.missingInfoRequest

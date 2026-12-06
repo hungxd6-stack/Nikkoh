@@ -187,6 +187,42 @@ export function normalizeProjectPOAndContracts(project: Project): Project {
         purchasingSentAt,
         accountantSentAt,
         editHistory: Array.isArray(po.editHistory) ? po.editHistory : [],
+        missingFields:
+          Array.isArray(po.missingFields) && po.missingFields.length > 0
+            ? po.missingFields
+            : Array.isArray(po.missingInfoRequest?.fields) &&
+              (po.proposalStatus === 'NEEDS_SUPPLEMENT' || po.proposalStatus === 'NEEDS_INFO')
+            ? po.missingInfoRequest!.fields
+            : po.missingFields,
+        supplementNote:
+          po.supplementNote !== undefined
+            ? po.supplementNote
+            : po.missingInfoRequest?.note,
+        supplementRequestedBy:
+          po.supplementRequestedBy !== undefined
+            ? po.supplementRequestedBy
+            : po.missingInfoRequest?.requestedByName,
+        supplementRequestedById:
+          po.supplementRequestedById !== undefined
+            ? po.supplementRequestedById
+            : po.missingInfoRequest?.requestedById,
+        supplementRequestedAt:
+          po.supplementRequestedAt !== undefined
+            ? po.supplementRequestedAt
+            : po.missingInfoRequest?.requestedAt,
+        missingInfoRequest:
+          po.missingInfoRequest ??
+          (Array.isArray(po.missingFields) && po.missingFields.length > 0
+            ? {
+                fields: po.missingFields,
+                note: po.supplementNote ?? '',
+                requestedById: po.supplementRequestedById ?? '',
+                requestedByName: po.supplementRequestedBy ?? 'Purchasing',
+                requestedAt: po.supplementRequestedAt ?? fallbackCreated,
+                resolvedAt: po.supplementResolvedAt,
+                resolvedByName: po.supplementResolvedByName,
+              }
+            : undefined),
         createdById: po.createdById || project.createdById || 'u-admin',
         createdByName: po.createdByName || 'Hệ thống',
         createdByRole: po.createdByRole || 'PURCHASING',

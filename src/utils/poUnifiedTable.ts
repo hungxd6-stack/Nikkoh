@@ -22,6 +22,11 @@ import {
   getEffectiveContractReviewStatus,
   getPartnerTypeLabel,
 } from './purchaseOrders';
+import {
+  getPoMissingFields,
+  isPoNeedsSupplement,
+  isPoSupplementedReadyForPo,
+} from './poProposalWorkflow';
 import { formatContractorPaymentRequirement } from './subcontractors';
 
 export type PoTabRoleGroup = 'MANAGEMENT' | 'ACCOUNTANT' | 'SUPERVISOR';
@@ -228,6 +233,7 @@ export function buildUnifiedPoTableRows(
         (p) =>
           p.partnerType !== 'SUBCONTRACTOR' &&
           ((p.linkedFieldProposalId && myProposalIds.has(p.linkedFieldProposalId)) ||
+            p.proposalSubmittedById === currentUser.id ||
             p.createdById === currentUser.id)
       )
     : pos;
@@ -293,7 +299,15 @@ export function buildUnifiedPoTableRows(
       },
     ];
 
-    const purchasingStatusText = purDone
+    const poNeedsSupplement = isPoNeedsSupplement(po);
+    const poReadyForPo = isPoSupplementedReadyForPo(po) && po.status === 'DRAFT';
+    const poMissingCount = getPoMissingFields(po).length;
+
+    const purchasingStatusText = poNeedsSupplement
+      ? `Purchasing yêu cầu bổ sung (${poMissingCount} mục)`
+      : poReadyForPo
+      ? 'Đã bổ sung — Chờ Purchasing'
+      : purDone
       ? `Purchasing xong${purDoneInfo ? `: ${purDoneInfo.shortDate}` : ''}`
       : contractRevStatus === 'RETURNED_TO_PURCHASING'
       ? `KT trả lại ${contractLabel} — cần sửa`
@@ -374,6 +388,7 @@ export function buildUnifiedPoTableRows(
     const isPaid = allInstallmentsPaid || (po.isPaidFromAdvance && po.status === 'COMPLETED');
     const isWaitingPurchasing = !purDone;
     const hasWarningHighlight =
+      poNeedsSupplement ||
       po.postCompletionEditedFields.length > 0 ||
       po.contractPostCompletionEditedFields.length > 0 ||
       contractRevStatus === 'RETURNED_TO_PURCHASING';
@@ -427,7 +442,7 @@ export function buildUnifiedPoTableRows(
       purchasingStep: {
         statusText: purchasingStatusText,
         tone:
-          contractRevStatus === 'RETURNED_TO_PURCHASING'
+          poNeedsSupplement || contractRevStatus === 'RETURNED_TO_PURCHASING'
             ? 'rose'
             : purDone
             ? 'emerald'
@@ -811,14 +826,18 @@ export function buildUnifiedPoTableRows(
     });
   }
 
-  // Sort: urgent/pending items first, then most recent timestamp
+  // Sort: NEEDS_SUPPLEMENT & urgent/pending items first, then most recent timestamp
   return rows.sort((a, b) => {
+    const aNeedsSupp = a.po && isPoNeedsSupplement(a.po) ? 6 : 0;
+    const bNeedsSupp = b.po && isPoNeedsSupplement(b.po) ? 6 : 0;
     const aPriority =
+      aNeedsSupp +
       (a.isWaitingAccountantPay ? 4 : 0) +
       (a.isAccountantDocCheck ? 3 : 0) +
       (a.isWaitingPurchasing ? 2 : 0) +
       (a.hasWarningHighlight ? 1 : 0);
     const bPriority =
+      bNeedsSupp +
       (b.isWaitingAccountantPay ? 4 : 0) +
       (b.isAccountantDocCheck ? 3 : 0) +
       (b.isWaitingPurchasing ? 2 : 0) +

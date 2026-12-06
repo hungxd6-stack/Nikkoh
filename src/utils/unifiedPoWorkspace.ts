@@ -174,6 +174,33 @@ export function buildLivePurchaseOrderFromPayload(
     linkedAdvanceId: payload.linkedAdvanceId,
     linkedFieldProposalId:
       payload.linkedFieldProposalId ?? existingPo?.linkedFieldProposalId,
+    proposalOrigin: payload.proposalOrigin ?? existingPo?.proposalOrigin,
+    proposalStatus: payload.proposalStatus ?? existingPo?.proposalStatus,
+    proposalSubmittedById:
+      payload.proposalSubmittedById ?? existingPo?.proposalSubmittedById,
+    proposalSubmittedByName:
+      payload.proposalSubmittedByName ?? existingPo?.proposalSubmittedByName,
+    proposalSubmittedAt:
+      payload.proposalSubmittedAt ?? existingPo?.proposalSubmittedAt,
+    quotationFileUrl: payload.quotationFileUrl ?? existingPo?.quotationFileUrl,
+    quotationFileName: payload.quotationFileName ?? existingPo?.quotationFileName,
+    quotationItems: payload.quotationItems ?? existingPo?.quotationItems,
+    missingFields: payload.missingFields ?? existingPo?.missingFields,
+    supplementNote: payload.supplementNote ?? existingPo?.supplementNote,
+    supplementRequestedBy:
+      payload.supplementRequestedBy ?? existingPo?.supplementRequestedBy,
+    supplementRequestedById:
+      payload.supplementRequestedById ?? existingPo?.supplementRequestedById,
+    supplementRequestedAt:
+      payload.supplementRequestedAt ?? existingPo?.supplementRequestedAt,
+    supplementResolvedAt:
+      payload.supplementResolvedAt ?? existingPo?.supplementResolvedAt,
+    supplementResolvedByName:
+      payload.supplementResolvedByName ?? existingPo?.supplementResolvedByName,
+    missingInfoRequest:
+      payload.missingInfoRequest ?? existingPo?.missingInfoRequest,
+    parentPoId: payload.parentPoId ?? existingPo?.parentPoId,
+    isAddendum: payload.isAddendum ?? existingPo?.isAddendum,
     postCompletionEditedFields: existingPo?.postCompletionEditedFields ?? [],
     contractPostCompletionEditedFields:
       existingPo?.contractPostCompletionEditedFields ?? [],

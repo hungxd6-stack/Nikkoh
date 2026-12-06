@@ -459,20 +459,93 @@ export function canUserOpenPoInWorkspace(
 }
 
 /**
- * Quyền bổ sung thông tin có điều kiện cho `PM` và `SITE_SUPERVISOR`:
- * CHỈ mở khóa đúng các ô được Purchasing bấm `BỔ SUNG` (`proposalStatus === 'NEEDS_INFO'`).
+ * Quyền bổ sung thông tin có điều kiện khi Purchasing bấm `BỔ SUNG` (`NEEDS_SUPPLEMENT` / `NEEDS_INFO`):
+ * - Trường hợp 1 — Nhà thầu phụ (`SUBCONTRACTOR`):
+ *   Chỉ mở quyền bổ sung cho PM phụ trách chính (`project.leadPmId`) hoặc người khởi tạo nếu là GĐDA/Giám đốc.
+ *   Tuyệt đối KHÓA đối với Giám sát (`SITE_SUPERVISOR`).
+ * - Trường hợp 2 — Nhân công / Tổ thợ (`LABOR`) hoặc Nhà cung cấp vật tư ngoài (`SUPPLIER`):
+ *   Mở quyền bổ sung cho người trực tiếp tạo đề xuất (Giám sát hoặc PM) và PM phụ trách dự án (`project.leadPmId`).
  */
 export function canPmOrSupervisorSupplementPo(
-  user: Pick<UserAccount, 'role'>,
-  po: Pick<PurchaseOrder, 'proposalStatus' | 'missingInfoRequest'> | null | undefined,
-  isPaidLocked: boolean = false
+  user: Pick<UserAccount, 'role'> & Partial<Pick<UserAccount, 'id'>>,
+  po:
+    | (Pick<PurchaseOrder, 'proposalStatus' | 'missingInfoRequest'> &
+        Partial<
+          Pick<
+            PurchaseOrder,
+            | 'partnerType'
+            | 'missingFields'
+            | 'proposalSubmittedById'
+            | 'linkedFieldProposalId'
+            | 'createdById'
+            | 'createdByRole'
+          >
+        >)
+    | null
+    | undefined,
+  isPaidLocked: boolean = false,
+  project?: Pick<
+    Project,
+    'leadPmId' | 'directorId' | 'createdById' | 'fieldPoProposals'
+  >
 ): boolean {
   if (isPaidLocked || !po) return false;
+  const isNeedsSupplement =
+    po.proposalStatus === 'NEEDS_SUPPLEMENT' || po.proposalStatus === 'NEEDS_INFO';
+  const missingCount =
+    (Array.isArray(po.missingFields) && po.missingFields.length > 0
+      ? po.missingFields.length
+      : po.missingInfoRequest?.fields?.length) ?? 0;
+  if (!isNeedsSupplement || missingCount === 0) return false;
+
+  // Bảo mật tuyệt đối: Giám sát công trình KHÔNG BAO GIỜ được bổ sung hồ sơ Nhà thầu phụ
+  if (user.role === 'SITE_SUPERVISOR' && po.partnerType === 'SUBCONTRACTOR') {
+    return false;
+  }
+
+  // Khi có đầy đủ ngữ cảnh dự án và user.id -> áp dụng đúng tuyến phân quyền theo từng vai trò
+  if (project && user.id) {
+    const linkedProposal = po.linkedFieldProposalId
+      ? (project.fieldPoProposals ?? []).find(
+          (p) => p.id === po.linkedFieldProposalId
+        )
+      : undefined;
+    const creatorId =
+      po.proposalSubmittedById?.trim() ||
+      linkedProposal?.createdById?.trim() ||
+      (po.createdByRole !== 'PURCHASING' ? po.createdById?.trim() : '') ||
+      '';
+    const isCreator = Boolean(creatorId && creatorId === user.id);
+    const isLeadPm = Boolean(project.leadPmId && project.leadPmId === user.id);
+
+    if (po.partnerType === 'SUBCONTRACTOR') {
+      if (isLeadPm) return true;
+      if (!project.leadPmId && user.role === 'PM') return true;
+      if (
+        (user.role === 'PROJECT_DIRECTOR' || user.role === 'SUPER_ADMIN') &&
+        isCreator
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    // LABOR / SUPPLIER (hoặc không rõ partnerType)
+    if (isLeadPm) return true;
+    if (!project.leadPmId && user.role === 'PM') return true;
+    if (user.role === 'PM' && isCreator) return true;
+    if (user.role === 'SITE_SUPERVISOR' && isCreator) return true;
+    if (
+      (user.role === 'PROJECT_DIRECTOR' || user.role === 'SUPER_ADMIN') &&
+      isCreator
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   if (user.role !== 'PM' && user.role !== 'SITE_SUPERVISOR') return false;
-  return (
-    po.proposalStatus === 'NEEDS_INFO' &&
-    Boolean(po.missingInfoRequest && po.missingInfoRequest.fields.length > 0)
-  );
+  return true;
 }
 
 /**

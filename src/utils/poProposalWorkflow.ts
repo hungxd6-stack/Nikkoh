@@ -3,6 +3,8 @@ import {
   PoPartnerType,
   Project,
   PurchaseOrder,
+  RoleId,
+  UserAccount,
 } from '../types/nikkoh';
 import {
   buildWorkScopeSummaryFromLaborItems,
@@ -77,6 +79,227 @@ export const MISSING_INFO_OPTIONS: MissingInfoOption[] = [
 
 export function getMissingInfoLabel(key: MissingInfoFieldKey): string {
   return MISSING_INFO_OPTIONS.find((o) => o.key === key)?.label ?? key;
+}
+
+export function getPoMissingFields(
+  po:
+    | Pick<PurchaseOrder, 'missingFields' | 'missingInfoRequest'>
+    | null
+    | undefined
+): MissingInfoFieldKey[] {
+  if (!po) return [];
+  const raw =
+    Array.isArray(po.missingFields) && po.missingFields.length > 0
+      ? po.missingFields
+      : Array.isArray(po.missingInfoRequest?.fields)
+      ? po.missingInfoRequest!.fields
+      : [];
+  return Array.from(new Set(raw)) as MissingInfoFieldKey[];
+}
+
+export function getPoSupplementNote(
+  po:
+    | Pick<PurchaseOrder, 'supplementNote' | 'missingInfoRequest'>
+    | null
+    | undefined
+): string {
+  if (!po) return '';
+  return (po.supplementNote ?? po.missingInfoRequest?.note ?? '').trim();
+}
+
+export function getPoSupplementRequestedBy(
+  po:
+    | Pick<PurchaseOrder, 'supplementRequestedBy' | 'missingInfoRequest'>
+    | null
+    | undefined
+): string {
+  if (!po) return 'Purchasing';
+  return (
+    po.supplementRequestedBy?.trim() ||
+    po.missingInfoRequest?.requestedByName?.trim() ||
+    'Purchasing'
+  );
+}
+
+export function getPoSupplementRequestedAt(
+  po:
+    | Pick<PurchaseOrder, 'supplementRequestedAt' | 'missingInfoRequest'>
+    | null
+    | undefined
+): string | undefined {
+  if (!po) return undefined;
+  return po.supplementRequestedAt || po.missingInfoRequest?.requestedAt;
+}
+
+export function isPoNeedsSupplement(
+  po:
+    | Pick<PurchaseOrder, 'proposalStatus' | 'missingFields' | 'missingInfoRequest'>
+    | null
+    | undefined
+): boolean {
+  if (!po) return false;
+  return (
+    (po.proposalStatus === 'NEEDS_SUPPLEMENT' || po.proposalStatus === 'NEEDS_INFO') &&
+    getPoMissingFields(po).length > 0
+  );
+}
+
+export function isPoSupplementedReadyForPo(
+  po: Pick<PurchaseOrder, 'proposalStatus'> | null | undefined
+): boolean {
+  return po?.proposalStatus === 'READY_FOR_PO';
+}
+
+/**
+ * Xác định người trực tiếp khởi tạo đề xuất / hồ sơ PO (ưu tiên proposalSubmittedById,
+ * kế tiếp fieldPoProposal.createdById, cuối cùng createdById nếu không phải Purchasing tự lập).
+ */
+export function resolvePoSupplementCreatorId(
+  project: Pick<Project, 'fieldPoProposals'> | null | undefined,
+  po:
+    | Pick<
+        PurchaseOrder,
+        'proposalSubmittedById' | 'linkedFieldProposalId' | 'createdById' | 'createdByRole'
+      >
+    | null
+    | undefined
+): string | null {
+  if (!po) return null;
+  if (po.proposalSubmittedById?.trim()) {
+    return po.proposalSubmittedById.trim();
+  }
+  if (po.linkedFieldProposalId && project?.fieldPoProposals) {
+    const linked = project.fieldPoProposals.find(
+      (p) => p.id === po.linkedFieldProposalId
+    );
+    if (linked?.createdById?.trim()) {
+      return linked.createdById.trim();
+    }
+  }
+  if (po.createdById?.trim() && po.createdByRole !== 'PURCHASING') {
+    return po.createdById.trim();
+  }
+  return null;
+}
+
+export interface PoSupplementRecipients {
+  targetUserIds: string[];
+  targetRoles: RoleId[];
+}
+
+/**
+ * Phân tuyến người nhận yêu cầu bổ sung (NEEDS_SUPPLEMENT) từ Purchasing theo loại đối tác:
+ * - Trường hợp 1 — Nhà thầu phụ (`SUBCONTRACTOR`):
+ *   Chỉ gửi cho PM phụ trách chính (`project.leadPmId`) và người khởi tạo nếu là GĐDA/Giám đốc.
+ *   Tuyệt đối KHÔNG gửi cho Giám sát (`SITE_SUPERVISOR`).
+ * - Trường hợp 2 — Nhân công / Tổ thợ (`LABOR`) hoặc Nhà cung cấp vật tư ngoài (`SUPPLIER`):
+ *   Gửi cho người trực tiếp tạo đề xuất (`createdById` / `proposalSubmittedById` — Giám sát hoặc PM)
+ *   đồng thời luôn thông báo cho PM phụ trách dự án (`project.leadPmId`).
+ */
+export function resolvePoSupplementRecipients(
+  project: Pick<
+    Project,
+    'leadPmId' | 'directorId' | 'createdById' | 'teamMemberIds' | 'fieldPoProposals'
+  >,
+  po: Pick<
+    PurchaseOrder,
+    | 'partnerType'
+    | 'proposalSubmittedById'
+    | 'linkedFieldProposalId'
+    | 'createdById'
+    | 'createdByRole'
+  >,
+  users: Pick<UserAccount, 'id' | 'role' | 'status'>[] = []
+): PoSupplementRecipients {
+  const userById = new Map(users.map((u) => [u.id, u]));
+  const isSupervisorUser = (uid: string): boolean => {
+    const u = userById.get(uid);
+    return u?.role === 'SITE_SUPERVISOR';
+  };
+  const isLeaderUser = (uid: string): boolean => {
+    const u = userById.get(uid);
+    if (u) return u.role === 'PROJECT_DIRECTOR' || u.role === 'SUPER_ADMIN';
+    return (
+      (uid === po.createdById &&
+        (po.createdByRole === 'PROJECT_DIRECTOR' || po.createdByRole === 'SUPER_ADMIN')) ||
+      uid === project.directorId
+    );
+  };
+
+  const creatorId = resolvePoSupplementCreatorId(project, po);
+  const recipientIds = new Set<string>();
+
+  if (po.partnerType === 'SUBCONTRACTOR') {
+    // Trường hợp 1: Nhà thầu phụ -> Chỉ PM phụ trách chính (leadPmId) + người khởi tạo nếu là GĐDA / Giám đốc
+    if (project.leadPmId?.trim() && !isSupervisorUser(project.leadPmId.trim())) {
+      recipientIds.add(project.leadPmId.trim());
+    }
+    if (creatorId && !isSupervisorUser(creatorId) && isLeaderUser(creatorId)) {
+      recipientIds.add(creatorId);
+    }
+    // Fallback an toàn nếu dự án chưa gán leadPmId: tìm PM trong team hoặc GĐDA phụ trách (tuyệt đối không gửi Giám sát)
+    if (recipientIds.size === 0) {
+      for (const memberId of project.teamMemberIds ?? []) {
+        const u = userById.get(memberId);
+        if (u?.role === 'PM' && u.status === 'ACTIVE') {
+          recipientIds.add(u.id);
+        }
+      }
+      if (recipientIds.size === 0 && project.directorId?.trim()) {
+        recipientIds.add(project.directorId.trim());
+      }
+    }
+
+    const roles = new Set<RoleId>(['PM']);
+    for (const uid of recipientIds) {
+      const r = userById.get(uid)?.role;
+      if (r && r !== 'SITE_SUPERVISOR') {
+        roles.add(r);
+      }
+    }
+
+    return {
+      targetUserIds: Array.from(recipientIds),
+      targetRoles: Array.from(roles),
+    };
+  }
+
+  // Trường hợp 2: Nhân công / Tổ thợ (LABOR) hoặc Nhà cung cấp vật tư ngoài (SUPPLIER)
+  if (project.leadPmId?.trim()) {
+    recipientIds.add(project.leadPmId.trim());
+  }
+  if (creatorId) {
+    const creator = userById.get(creatorId);
+    if (!creator || creator.role !== 'PURCHASING') {
+      recipientIds.add(creatorId);
+    }
+  }
+  if (recipientIds.size === 0) {
+    for (const memberId of project.teamMemberIds ?? []) {
+      const u = userById.get(memberId);
+      if (u?.role === 'PM' && u.status === 'ACTIVE') {
+        recipientIds.add(u.id);
+      }
+    }
+  }
+
+  const roles = new Set<RoleId>(['PM']);
+  for (const uid of recipientIds) {
+    const r = userById.get(uid)?.role;
+    if (r) roles.add(r);
+  }
+  if (
+    creatorId &&
+    !userById.has(creatorId) &&
+    po.createdByRole === 'SITE_SUPERVISOR'
+  ) {
+    roles.add('SITE_SUPERVISOR');
+  }
+
+  return {
+    targetUserIds: Array.from(recipientIds),
+    targetRoles: Array.from(roles),
+  };
 }
 
 export interface SmartPoProposalInput {
@@ -299,14 +522,36 @@ export function resolveThreeStepProgress(
   const anyCompletedDntt = poReqs.some((r) => r.status === 'COMPLETED');
 
   // Special status: Purchasing requested missing info from PM/GS
-  if (po.proposalStatus === 'NEEDS_INFO') {
+  if (
+    po.proposalStatus === 'NEEDS_SUPPLEMENT' ||
+    po.proposalStatus === 'NEEDS_INFO'
+  ) {
+    const missingCount = getPoMissingFields(po).length;
+    const isSubcontractor = po.partnerType === 'SUBCONTRACTOR';
     return {
       poState: 'warning',
       contractState: fin.needsContract ? 'pending' : 'na',
       contractLabel: fin.needsContract ? contractLabel : 'HĐ',
       dnttState: po.isPaidFromAdvance ? 'na' : 'pending',
-      statusText: 'Chờ PM/GS bổ sung thông tin',
+      statusText:
+        missingCount > 0
+          ? isSubcontractor
+            ? `Chờ PM bổ sung thông tin (${missingCount} mục)`
+            : `Chờ PM/GS bổ sung thông tin (${missingCount} mục)`
+          : 'Chờ PM/GS bổ sung thông tin',
       statusTone: 'rose',
+    };
+  }
+
+  // Special status: PM/GS has submitted supplemental info -> back to Purchasing
+  if (po.proposalStatus === 'READY_FOR_PO' && po.status === 'DRAFT') {
+    return {
+      poState: 'active',
+      contractState: fin.needsContract ? 'pending' : 'na',
+      contractLabel: fin.needsContract ? contractLabel : 'HĐ',
+      dnttState: po.isPaidFromAdvance ? 'na' : 'pending',
+      statusText: 'Đã bổ sung — Chờ Purchasing xử lý',
+      statusTone: 'sky',
     };
   }
 
