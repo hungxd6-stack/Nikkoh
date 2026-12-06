@@ -1478,6 +1478,8 @@ export function updateLinkedContract(
     contractNumber?: string;
     hdtcData?: HdtcContractData;
     hdgktgData?: HdgktgContractData;
+    contractCustomText?: string;
+    contractBaselineText?: string;
   },
   nowIso = new Date().toISOString()
 ): PoMutationResult {
@@ -1545,6 +1547,15 @@ export function updateLinkedContract(
     track('boqItems', 'Phụ lục 01 / Bảng kê HĐGKTG', JSON.stringify(prev?.boqItems ?? []), JSON.stringify(next.boqItems));
   }
 
+  if (updates.contractCustomText !== undefined) {
+    track(
+      'contractCustomText',
+      'Nội dung toàn văn Hợp đồng (Track Changes)',
+      existing.contractCustomText ? `${existing.contractCustomText.length} ký tự` : '(Mẫu chuẩn)',
+      updates.contractCustomText ? `${updates.contractCustomText.length} ký tự` : '(Mẫu chuẩn)'
+    );
+  }
+
   const hasAnyEdit = editedKeys.size > (existing.contractPostCompletionEditedFields?.length ?? 0) || changedFields.length > 0;
 
   const updated: PurchaseOrder = {
@@ -1555,6 +1566,18 @@ export function updateLinkedContract(
         : existing.contractNumber,
     hdtcData: updates.hdtcData ?? existing.hdtcData,
     hdgktgData: updates.hdgktgData ?? existing.hdgktgData,
+    contractCustomText:
+      updates.contractCustomText !== undefined
+        ? updates.contractCustomText || undefined
+        : existing.contractCustomText,
+    contractBaselineText:
+      updates.contractBaselineText !== undefined
+        ? updates.contractBaselineText || undefined
+        : existing.contractBaselineText,
+    contractCustomUpdatedBy:
+      updates.contractCustomText !== undefined ? actor.name : existing.contractCustomUpdatedBy,
+    contractCustomUpdatedAt:
+      updates.contractCustomText !== undefined ? nowIso : existing.contractCustomUpdatedAt,
     contractPostCompletionEditedFields: Array.from(editedKeys),
     contractApprovedForPrint: hasAnyEdit ? false : existing.contractApprovedForPrint,
     contractReviewStatus:
