@@ -63,6 +63,10 @@ import {
   writeProjectFormDraft,
 } from '../utils/formDraftStorage';
 import {
+  isFieldValid,
+  resolveFieldIndicatorMode,
+} from '../utils/poFieldValidation';
+import {
   getMissingInfoLabel,
   MissingInfoFieldKey,
 } from '../utils/poProposalWorkflow';
@@ -178,35 +182,57 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       ? 'border-rose-500 bg-rose-50/70 ring-1 ring-rose-300'
       : base;
 
+  const isPoPaidLocked = Boolean(
+    editingPo &&
+      (editingPo.installments.some((i) => i.isPaid) ||
+        (project.paymentRequests ?? []).some(
+          (r) => r.poId === editingPo.id && r.status === 'PAID'
+        ))
+  );
+
+  const renderFormatHint = (hint: string | null) =>
+    hint ? (
+      <p className="mt-1 text-[10px] font-semibold text-rose-600 leading-tight">
+        {hint}
+      </p>
+    ) : null;
+
   const renderFieldLabelRow = (
     labelText: React.ReactNode,
     isValid: boolean,
     missingKey?: MissingInfoFieldKey,
-    testIdSuffix?: string
+    testIdSuffix?: string,
+    opts?: { isOptional?: boolean }
   ) => {
     const staged = Boolean(missingKey && flaggedMissingFields.includes(missingKey));
     const alreadyRequested = Boolean(missingKey && serverMissingSet.has(missingKey));
+    const indicatorMode = resolveFieldIndicatorMode({
+      isValid,
+      isOptional: opts?.isOptional,
+      canRequestMissing: Boolean(canFlagMissingInfo && missingKey),
+      isPaidLocked: isPoPaidLocked,
+    });
     return (
       <div className="mb-1 flex items-center justify-between gap-1.5">
         <label className="font-semibold text-slate-700 leading-snug min-w-0">
           {labelText}
         </label>
         <div className="inline-flex items-center gap-1 shrink-0">
-          {isValid && !staged && !alreadyRequested && (
+          {indicatorMode === 'check' && (
             <span
               data-testid={testIdSuffix ? `field-check-${testIdSuffix}` : undefined}
-              title="Đã có đủ thông tin hợp lệ"
+              title="Thông tin hợp lệ"
               className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"
             >
               <Check className="h-3 w-3 stroke-[3]" />
             </span>
           )}
-          {alreadyRequested && !staged && (
+          {indicatorMode === 'bosung' && alreadyRequested && !staged && (
             <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase text-rose-700">
               Cần bổ sung
             </span>
           )}
-          {canFlagMissingInfo && missingKey && (
+          {indicatorMode === 'bosung' && missingKey && (
             <button
               type="button"
               data-testid={testIdSuffix ? `field-bosung-${testIdSuffix}` : undefined}
@@ -1519,17 +1545,6 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </div>
           )}
 
-          {isEditedAfterCompletion && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold">PO này đã có chỉnh sửa sau khi Hoàn thành</p>
-                <p className="text-[11px] mt-0.5">
-                  Các mục đã thay đổi đang được tô vàng trên bản in PDF. Bấm &quot;Hoàn thành&quot; sau khi rà soát để xác nhận bản chính thức mới.
-                </p>
-              </div>
-            </div>
-          )}
 
           {showAuditHistory && editingPo && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2">
@@ -1801,7 +1816,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               <div>
                 {renderFieldLabelRow(
                   'Đính kèm Báo giá có xác nhận (PDF / Ảnh)',
-                  Boolean(refAttachmentUrl),
+                  isFieldValid('attachment', refAttachmentUrl).isValid,
                   'QUOTATION_FILE',
                   'quotation'
                 )}
@@ -1849,7 +1864,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   partnerType === 'LABOR'
                     ? 'Họ và tên người nhận khoán (Bên B) *'
                     : 'Tên Nhà cung cấp / Nhà thầu phụ *',
-                  partnerName.trim().length > 0,
+                  isFieldValid('text', partnerName).isValid,
                   'CONTACT_TAX',
                   'partnerName'
                 )}
@@ -1867,13 +1882,14 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   }
                   className={`w-full px-3 pr-8 py-2 rounded-lg border ${flaggedInputCls('CONTACT_TAX')}`}
                 />
+                {renderFormatHint(isFieldValid('text', partnerName).errorHint)}
               </div>
 
               {partnerType === 'LABOR' && (
                 <div>
                   {renderFieldLabelRow(
                     'Ngày sinh (theo CCCD) *',
-                    partnerDob.trim().length >= 8,
+                    isFieldValid('date', partnerDob).isValid,
                     'CCCD_INFO',
                     'partnerDob'
                   )}
@@ -1885,15 +1901,17 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     placeholder="dd/mm/yyyy (VD: 15/08/1988)"
                     className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls('CCCD_INFO')}`}
                   />
+                  {renderFormatHint(isFieldValid('date', partnerDob).errorHint)}
                 </div>
               )}
 
               <div>
                 {renderFieldLabelRow(
                   'Người liên hệ (Attention)',
-                  partnerAttention.trim().length > 0,
+                  isFieldValid('text', partnerAttention).isValid,
                   'CONTACT_TAX',
-                  'partnerAttention'
+                  'partnerAttention',
+                  { isOptional: partnerType === 'LABOR' }
                 )}
                 <input
                   type="text"
@@ -1906,7 +1924,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               <div>
                 {renderFieldLabelRow(
                   <>Số điện thoại liên hệ (Mobile) {partnerType === 'LABOR' ? '*' : ''}</>,
-                  partnerMobile.replace(/\D/g, '').length >= 9,
+                  isFieldValid('mobile', partnerMobile).isValid,
                   'CONTACT_TAX',
                   'partnerMobile'
                 )}
@@ -1918,28 +1936,34 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   placeholder="0904..."
                   className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls('CONTACT_TAX')}`}
                 />
+                {renderFormatHint(isFieldValid('mobile', partnerMobile).errorHint)}
               </div>
               <div>
                 {renderFieldLabelRow(
                   'Email',
-                  partnerEmail.includes('@'),
-                  'CONTACT_TAX',
-                  'partnerEmail'
+                  isFieldValid('email', partnerEmail).isValid,
+                  undefined,
+                  'partnerEmail',
+                  { isOptional: true }
                 )}
                 <input
                   type="email"
                   value={partnerEmail}
                   onChange={(e) => setPartnerEmail(e.target.value)}
                   placeholder="contact@partner.vn"
-                  className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls('CONTACT_TAX')}`}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
                 />
+                {renderFormatHint(isFieldValid('email', partnerEmail).errorHint)}
               </div>
               <div>
                 {renderFieldLabelRow(
                   partnerType === 'LABOR'
                     ? 'Mã số thuế cá nhân (Tự điền theo số CCCD)'
                     : 'Mã số thuế / ĐKDN',
-                  partnerTaxCode.trim().length >= 10,
+                  isFieldValid(
+                    partnerType === 'LABOR' ? 'cccd' : 'taxCode',
+                    partnerTaxCode
+                  ).isValid,
                   partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX',
                   'partnerTaxCode'
                 )}
@@ -1953,13 +1977,19 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   placeholder={partnerType === 'LABOR' ? 'Tự động theo 12 số CCCD' : '010xxxxxxx'}
                   className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls(partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX')}`}
                 />
+                {renderFormatHint(
+                  isFieldValid(
+                    partnerType === 'LABOR' ? 'cccd' : 'taxCode',
+                    partnerTaxCode
+                  ).errorHint
+                )}
               </div>
               <div className="sm:col-span-2">
                 {renderFieldLabelRow(
                   partnerType === 'LABOR'
                     ? 'Địa chỉ thường trú (theo CCCD) *'
                     : 'Địa chỉ doanh nghiệp',
-                  partnerAddress.trim().length > 0,
+                  isFieldValid('text', partnerAddress).isValid,
                   partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX',
                   'partnerAddress'
                 )}
@@ -1975,6 +2005,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   }
                   className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls(partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX')}`}
                 />
+                {renderFormatHint(isFieldValid('text', partnerAddress).errorHint)}
               </div>
 
               {partnerType !== 'LABOR' ? (
@@ -2008,7 +2039,8 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     <span className="font-bold text-amber-900">
                       Thông tin Căn cước công dân &amp; Ảnh CCCD 2 mặt (Bắt buộc cho Nhân công để lập HĐGKTG)
                     </span>,
-                    Boolean(partnerIdCardFrontUrl && partnerIdCardBackUrl),
+                    isFieldValid('attachment', partnerIdCardFrontUrl).isValid &&
+                      isFieldValid('attachment', partnerIdCardBackUrl).isValid,
                     'CCCD_IMAGES',
                     'cccdImages'
                   )}
@@ -2016,7 +2048,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     <div>
                       {renderFieldLabelRow(
                         'Số CCCD (12 chữ số) *',
-                        /^\d{12}$/.test(partnerIdCard.replace(/\s+/g, '')),
+                        isFieldValid('cccd', partnerIdCard).isValid,
                         'CCCD_INFO',
                         'cccdNumber'
                       )}
@@ -2029,16 +2061,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         placeholder="0010xxxxxxxx (12 số)"
                         className={`w-full px-3 py-2 rounded-lg border bg-white font-mono-tabular font-semibold ${flaggedInputCls('CCCD_INFO')}`}
                       />
-                      {partnerIdCard.trim() && !/^\d{12}$/.test(partnerIdCard.replace(/\s+/g, '')) && (
-                        <p className="text-[10px] text-rose-700 font-semibold mt-1">
-                          Số CCCD phải gồm đúng 12 chữ số.
-                        </p>
-                      )}
+                      {renderFormatHint(isFieldValid('cccd', partnerIdCard).errorHint)}
                     </div>
                     <div>
                       {renderFieldLabelRow(
                         'Ngày cấp CCCD *',
-                        partnerIdCardDate.trim().length >= 8,
+                        isFieldValid('date', partnerIdCardDate).isValid,
                         'CCCD_INFO',
                         'cccdDate'
                       )}
@@ -2050,11 +2078,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         placeholder="dd/mm/yyyy"
                         className={`w-full px-3 py-2 rounded-lg border bg-white font-mono-tabular ${flaggedInputCls('CCCD_INFO')}`}
                       />
+                      {renderFormatHint(isFieldValid('date', partnerIdCardDate).errorHint)}
                     </div>
                     <div>
                       {renderFieldLabelRow(
                         'Nơi cấp CCCD *',
-                        partnerIdCardPlace.trim().length > 0,
+                        isFieldValid('text', partnerIdCardPlace).isValid,
                         'CCCD_INFO',
                         'cccdPlace'
                       )}
@@ -2066,6 +2095,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         placeholder={DEFAULT_CCCD_ISSUE_PLACE}
                         className={`w-full px-3 py-2 rounded-lg border bg-white ${flaggedInputCls('CCCD_INFO')}`}
                       />
+                      {renderFormatHint(isFieldValid('text', partnerIdCardPlace).errorHint)}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -2388,7 +2418,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 <div>
                   {renderFieldLabelRow(
                     'Tóm tắt Phạm vi công việc trên PO / Hợp đồng *',
-                    workScope.trim().length > 0,
+                    isFieldValid('text', workScope).isValid,
                     'WORK_SCOPE',
                     'workScopeLabor'
                   )}
@@ -2403,6 +2433,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     placeholder="Tự động tổng hợp từ các hạng mục công việc bên trên..."
                     className={`w-full px-3 py-2 rounded-lg border font-semibold ${flaggedInputCls('WORK_SCOPE')}`}
                   />
+                  {renderFormatHint(isFieldValid('text', workScope).errorHint)}
                 </div>
               </div>
             ) : (
@@ -2410,7 +2441,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 <div className="sm:col-span-3">
                   {renderFieldLabelRow(
                     'Phạm vi công việc / Nội dung đặt hàng *',
-                    workScope.trim().length > 0,
+                    isFieldValid('text', workScope).isValid,
                     'WORK_SCOPE',
                     'workScope'
                   )}
@@ -2878,7 +2909,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               <div>
                 {renderFieldLabelRow(
                   <>Số tài khoản (SỐ TK) {partnerType === 'LABOR' ? '*' : ''}</>,
-                  bankAccountNumber.trim().length >= 6,
+                  isFieldValid('bankAccount', bankAccountNumber).isValid,
                   'BANK_INFO',
                   'bankAccount'
                 )}
@@ -2890,11 +2921,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   placeholder="040 100..."
                   className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls('BANK_INFO')}`}
                 />
+                {renderFormatHint(isFieldValid('bankAccount', bankAccountNumber).errorHint)}
               </div>
               <div>
                 {renderFieldLabelRow(
                   <>Tại Ngân hàng (TẠI NH) {partnerType === 'LABOR' ? '*' : ''}</>,
-                  bankName.trim().length >= 2,
+                  isFieldValid('text', bankName).isValid,
                   'BANK_INFO',
                   'bankName'
                 )}
@@ -2906,11 +2938,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   placeholder="VIETCOMBANK - CN..."
                   className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls('BANK_INFO')}`}
                 />
+                {renderFormatHint(isFieldValid('text', bankName).errorHint)}
               </div>
               <div>
                 {renderFieldLabelRow(
                   <>Tên chủ tài khoản (TÊN TK) {partnerType === 'LABOR' ? '*' : ''}</>,
-                  bankAccountHolder.trim().length > 0,
+                  isFieldValid('text', bankAccountHolder).isValid,
                   'BANK_INFO',
                   'bankHolder'
                 )}
@@ -2925,6 +2958,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   placeholder="TÊN CHỦ TÀI KHOẢN"
                   className={`w-full px-3 py-2 rounded-lg border uppercase ${flaggedInputCls('BANK_INFO')}`}
                 />
+                {renderFormatHint(isFieldValid('text', bankAccountHolder).errorHint)}
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">

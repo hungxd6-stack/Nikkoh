@@ -2,12 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
+  ExternalLink,
   FileCheck2,
   FileDown,
   FileSpreadsheet,
   FileText,
+  History,
+  Layers,
   Loader2,
+  Lock,
+  Paperclip,
+  Pencil,
+  Plus,
   Receipt,
+  Save,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,6 +31,7 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
+import { formatVND } from '../utils/formatters';
 import {
   buildPaymentRequestPdfFilename,
   ConfirmPaymentRequestPaidPayload,
@@ -39,14 +48,21 @@ import {
   resolveUnifiedPoHeader,
   UnifiedPoTabId,
 } from '../utils/unifiedPoWorkspace';
+import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import { LinkedContractModal } from './LinkedContractModal';
+import { PaidRedStamp } from './PaidRedStamp';
 import { PaymentRequestPdfModal } from './PaymentRequestPdfModal';
 import {
   PurchaseOrderFormHandle,
   PurchaseOrderFormModal,
 } from './PurchaseOrderFormModal';
-import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import { PurchaseOrderPdfModal } from './PurchaseOrderPdfModal';
+
+type UnifiedRibbonTabId =
+  | UnifiedPoTabId
+  | 'ADDENDUMS'
+  | 'HISTORY'
+  | 'ATTACHMENTS';
 
 interface UnifiedPoWorkspaceModalProps {
   project: Project;
@@ -66,6 +82,9 @@ interface UnifiedPoWorkspaceModalProps {
   isAccountant: boolean;
   canDelete?: boolean;
   onClose: () => void;
+  onCreateNewPo?: () => void;
+  onCreateAddendumPo?: (basePo: PurchaseOrder) => void;
+  onSelectPo?: (targetPo: PurchaseOrder, tab?: UnifiedPoTabId) => void;
   onSavePo: (
     payload: UpsertPurchaseOrderPayload
   ) =>
@@ -136,6 +155,22 @@ interface UnifiedPoWorkspaceModalProps {
       };
 }
 
+function isImageUrl(url: string, name?: string): boolean {
+  const probe = `${url} ${name ?? ''}`.toLowerCase();
+  if (probe.startsWith('data:image/')) return true;
+  return /\.(png|jpe?g|webp|gif|bmp)(\?|$|\s)/.test(probe);
+}
+
+function formatDateShort(raw?: string): string {
+  if (!raw) return '—';
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    const [y, m, d] = trimmed.slice(0, 10).split('-');
+    return `${d}/${m}/${y}`;
+  }
+  return trimmed;
+}
+
 export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = ({
   project,
   currentUser,
@@ -153,6 +188,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   isAccountant,
   canDelete = false,
   onClose,
+  onCreateNewPo,
+  onCreateAddendumPo,
+  onSelectPo,
   onSavePo,
   onCompletePo,
   onDeletePo,
@@ -168,13 +206,16 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onConfirmPaymentRequestPaid,
   onRequestMissingInfo,
 }) => {
-  const [poSubMode, setPoSubMode] = useState<'FORM' | 'PREVIEW'>('FORM');
-  const [activeTab, setActiveTab] = useState<UnifiedPoTabId>(initialTab);
+  // Mặc định: PO đã lưu luôn mở thẳng Bản văn bản hoàn thiện A4; PO mới chưa lưu mở form nhập liệu
+  const [isEditingMode, setIsEditingMode] = useState<boolean>(!editingPo);
+  const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(initialTab);
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
   );
   const [liveDraftPo, setLiveDraftPo] = useState<PurchaseOrder | null>(editingPo);
-  const [busyAction, setBusyAction] = useState<'SUBMIT' | 'PRINT' | null>(null);
+  const [busyAction, setBusyAction] = useState<'SAVE' | 'SUBMIT' | 'PRINT' | null>(
+    null
+  );
   const [printTarget, setPrintTarget] = useState<UnifiedPoTabId | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [banner, setBanner] = useState<{
@@ -188,9 +229,36 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   // Sync editingPo updates from store into liveDraftPo metadata
   useEffect(() => {
     if (editingPo) {
-      setLiveDraftPo((prev) => (prev && prev.id === editingPo.id ? { ...prev, ...editingPo } : editingPo));
+      setLiveDraftPo((prev) =>
+        prev && prev.id === editingPo.id ? { ...prev, ...editingPo } : editingPo
+      );
     }
   }, [editingPo]);
+
+  const effectivePo = liveDraftPo ?? editingPo;
+  const isUnsavedDraft = !editingPo;
+  const header = useMemo(() => resolveUnifiedPoHeader(effectivePo), [effectivePo]);
+  const paymentRequests = project.paymentRequests ?? [];
+
+  // Khóa cứng 100% khi PO đã có thanh toán (bất kỳ đợt isPaid hoặc ĐNTT status === 'PAID')
+  const isPaidLocked = Boolean(
+    effectivePo &&
+      editingPo &&
+      (effectivePo.installments.some((i) => i.isPaid) ||
+        paymentRequests.some(
+          (r) => r.poId === effectivePo.id && r.status === 'PAID'
+        ))
+  );
+
+  // Nếu vừa xác nhận thanh toán xong, ép thoát chế độ sửa ngay lập tức
+  useEffect(() => {
+    if (isPaidLocked && isEditingMode) {
+      setIsEditingMode(false);
+    }
+    if (isPaidLocked && confirmDelete) {
+      setConfirmDelete(false);
+    }
+  }, [isPaidLocked, isEditingMode, confirmDelete]);
 
   // Body print class + Escape to close
   useEffect(() => {
@@ -204,11 +272,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [onClose]);
-
-  const effectivePo = liveDraftPo ?? editingPo;
-  const isUnsavedDraft = !editingPo;
-  const header = useMemo(() => resolveUnifiedPoHeader(effectivePo), [effectivePo]);
-  const paymentRequests = project.paymentRequests ?? [];
 
   const installments = effectivePo?.installments ?? [];
   const activeInstallmentId = useMemo(() => {
@@ -237,6 +300,74 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     [effectivePo]
   );
 
+  // Danh sách PO liên quan cùng đối tác (Tab Phát sinh & Phụ lục)
+  const relatedPartnerPos = useMemo(() => {
+    if (!effectivePo) return [];
+    const normName = (effectivePo.partnerName || '').trim().toLowerCase();
+    return (project.purchaseOrders ?? []).filter((candidate) => {
+      if (
+        effectivePo.linkedContractorId &&
+        candidate.linkedContractorId &&
+        candidate.linkedContractorId === effectivePo.linkedContractorId
+      ) {
+        return true;
+      }
+      return (
+        normName.length > 0 &&
+        (candidate.partnerName || '').trim().toLowerCase() === normName
+      );
+    });
+  }, [project.purchaseOrders, effectivePo]);
+
+  // Danh sách file đính kèm (Báo giá + CCCD 2 mặt)
+  const attachments = useMemo(() => {
+    if (!effectivePo) return [];
+    const items: Array<{
+      id: string;
+      label: string;
+      name: string;
+      url: string;
+      isImage: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    const pushIf = (id: string, label: string, url?: string, name?: string) => {
+      if (!url || !url.trim() || seen.has(url.trim())) return;
+      seen.add(url.trim());
+      items.push({
+        id,
+        label,
+        name: name?.trim() || label,
+        url: url.trim(),
+        isImage: isImageUrl(url.trim(), name),
+      });
+    };
+    pushIf(
+      'quotation',
+      'File Báo giá (AI OCR)',
+      effectivePo.quotationFileUrl,
+      effectivePo.quotationFileName
+    );
+    pushIf(
+      'ref-attachment',
+      'Tài liệu tham chiếu / Báo giá',
+      effectivePo.refAttachmentUrl,
+      effectivePo.refAttachmentName
+    );
+    pushIf(
+      'cccd-front',
+      'CCCD — Mặt trước',
+      effectivePo.partnerIdCardFrontUrl,
+      'CCCD mặt trước'
+    );
+    pushIf(
+      'cccd-back',
+      'CCCD — Mặt sau',
+      effectivePo.partnerIdCardBackUrl,
+      'CCCD mặt sau'
+    );
+    return items;
+  }, [effectivePo]);
+
   // Clean print orchestration: renders ONLY the requested document sheet inside `@media print`
   const triggerIndependentPdfPrint = (target: UnifiedPoTabId) => {
     if (!effectivePo) return;
@@ -252,7 +383,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         type: 'err',
         text: effectivePo.isPaidFromAdvance
           ? 'PO chi từ quỹ Tạm ứng công trường — không lập Phiếu ĐNTT.'
-          : 'Vui lòng thêm ít nhất 1 đợt thanh toán ở Thẻ ① PO để xuất Phiếu ĐNTT.',
+          : 'Vui lòng thêm ít nhất 1 đợt thanh toán ở Tab PO để xuất Phiếu ĐNTT.',
       });
       return;
     }
@@ -286,8 +417,37 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     });
   };
 
+  // Nút [ Lưu ] trên thanh đáy khi đang ở chế độ Sửa
+  const handleSaveDraftClick = async () => {
+    if (isPaidLocked || !formActionRef.current) return;
+    setBanner(null);
+    setBusyAction('SAVE');
+    try {
+      const saved = await formActionRef.current.validateAndSave();
+      if (!saved) {
+        setActiveTab('PO');
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        setBanner({
+          type: 'err',
+          text: 'Vui lòng kiểm tra các trường thông tin bắt buộc còn thiếu hoặc sai định dạng.',
+        });
+        return;
+      }
+      setLiveDraftPo(saved);
+      setIsEditingMode(false);
+      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      setBanner({
+        type: 'ok',
+        text: 'Đã lưu hồ sơ PO thành công và cập nhật bản in A4.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   // Primary Footer Action: Management / Purchasing -> Hoàn tất & Gửi Kế toán
   const handleCompleteAndSendToAccountant = async () => {
+    if (isPaidLocked) return;
     setBanner(null);
     setBusyAction('SUBMIT');
     try {
@@ -295,11 +455,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       if (formActionRef.current) {
         savedPo = await formActionRef.current.validateAndSave();
         if (!savedPo) {
+          setIsEditingMode(true);
           setActiveTab('PO');
           scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
           setBanner({
             type: 'err',
-            text: 'Vui lòng hoàn thiện đầy đủ thông tin bắt buộc ở Thẻ ① ĐƠN ĐẶT HÀNG (PO) trước khi gửi Kế toán.',
+            text: 'Vui lòng hoàn thiện đầy đủ thông tin bắt buộc ở Tab PO trước khi gửi Kế toán.',
           });
           setBusyAction(null);
           return;
@@ -314,7 +475,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         return;
       }
 
-      // 1. Hoàn tất PO
       if (onCompletePo) {
         const poRes = await onCompletePo(savedPo.id);
         if (poRes && poRes.ok === false) {
@@ -327,13 +487,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         }
       }
 
-      // 2. Hoàn tất & gửi Hợp đồng (nếu bắt buộc)
       const savedFin = computePoFinancials(savedPo);
       if (savedFin.needsContract && onCompleteLinkedContract) {
         await onCompleteLinkedContract(savedPo.id);
       }
 
-      // 3. Hoàn tất & gửi ĐNTT đợt đang chọn (nếu không chi từ tạm ứng)
       if (!savedPo.isPaidFromAdvance && onCompletePaymentRequest) {
         const targetInstId =
           activeInstallmentId || savedPo.installments?.[0]?.id || null;
@@ -349,9 +507,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         }
       }
 
+      setIsEditingMode(false);
       setBanner({
         type: 'ok',
-        text: 'Đã hoàn tất & gửi trọn bộ hồ sơ (PO / Hợp đồng / ĐNTT) sang Kế toán! Bạn có thể tải PDF sạch ngay bằng 3 nút bên dưới.',
+        text: 'Đã hoàn tất & gửi trọn bộ hồ sơ (PO / Hợp đồng / ĐNTT) sang Kế toán!',
       });
     } finally {
       setBusyAction(null);
@@ -367,7 +526,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       setBanner({
         type: 'ok',
-        text: 'Kiểm tra số tiền thực chi, ngày chi và số UNC bên dưới rồi bấm "Xác nhận đã thanh toán hoàn tất".',
+        text: 'Kiểm tra số tiền thực chi, ngày chi và số UNC rồi bấm "Xác nhận đã thanh toán".',
       });
       return;
     }
@@ -381,12 +540,80 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const isAllPaid = Boolean(
-    livePaymentRequest && livePaymentRequest.status === 'PAID'
-  );
+  const switchTab = (tab: UnifiedRibbonTabId) => {
+    setActiveTab(tab);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
+  };
 
-  const tabButtonBase =
-    'shrink-0 sm:flex-1 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-3 rounded-lg text-[11px] sm:text-[13px] font-bold tracking-tight transition-all cursor-pointer border whitespace-nowrap';
+  const isLabor = effectivePo?.partnerType === 'LABOR';
+  const taxOrCccdLabel = isLabor ? 'CCCD' : 'MST';
+  const taxOrCccdValue =
+    (isLabor
+      ? effectivePo?.partnerIdCard || effectivePo?.partnerTaxCode
+      : effectivePo?.partnerTaxCode) || '—';
+
+  const ribbonTabs: Array<{
+    id: UnifiedRibbonTabId;
+    testId: string;
+    label: string;
+    badge?: string | number;
+    icon: React.ReactNode;
+    activeClass: string;
+  }> = [
+    {
+      id: 'PO',
+      testId: 'unified-tab-po',
+      label: 'ĐƠN ĐẶT HÀNG (PO)',
+      icon: <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />,
+      activeClass: 'bg-slate-900 text-white border-slate-900 shadow-sm',
+    },
+    {
+      id: 'CONTRACT',
+      testId: 'unified-tab-contract',
+      label: `HỢP ĐỒNG (${header.contractLabel})`,
+      icon: <FileText className="w-3.5 h-3.5 shrink-0" />,
+      activeClass: 'bg-amber-500 text-slate-950 border-amber-600 shadow-sm',
+    },
+    {
+      id: 'DNTT',
+      testId: 'unified-tab-dntt',
+      label: 'PHIẾU ĐNTT',
+      badge: installments.length > 1 ? `${installments.length} đợt` : undefined,
+      icon: <Receipt className="w-3.5 h-3.5 shrink-0" />,
+      activeClass: 'bg-emerald-600 text-white border-emerald-700 shadow-sm',
+    },
+    {
+      id: 'ADDENDUMS',
+      testId: 'unified-tab-addendums',
+      label: 'PHÁT SINH & PHỤ LỤC',
+      badge: relatedPartnerPos.length > 1 ? relatedPartnerPos.length : undefined,
+      icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
+      activeClass: 'bg-sky-700 text-white border-sky-800 shadow-sm',
+    },
+    {
+      id: 'HISTORY',
+      testId: 'unified-tab-history',
+      label: 'LỊCH SỬ THANH TOÁN',
+      badge:
+        installments.filter((i) => i.isPaid).length > 0
+          ? `${installments.filter((i) => i.isPaid).length}/${installments.length}`
+          : undefined,
+      icon: <History className="w-3.5 h-3.5 shrink-0" />,
+      activeClass: 'bg-indigo-700 text-white border-indigo-800 shadow-sm',
+    },
+    {
+      id: 'ATTACHMENTS',
+      testId: 'unified-tab-attachments',
+      label: 'ĐÍNH KÈM (BÁO GIÁ / CCCD)',
+      badge: attachments.length > 0 ? attachments.length : undefined,
+      icon: <Paperclip className="w-3.5 h-3.5 shrink-0" />,
+      activeClass: 'bg-slate-700 text-white border-slate-800 shadow-sm',
+    },
+  ];
+
+  const paidTotalAmount = installments
+    .filter((i) => i.isPaid)
+    .reduce((sum, i) => sum + i.amount, 0);
 
   const modalNode = (
     <div
@@ -394,221 +621,878 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       role="dialog"
       aria-modal="true"
       aria-label={`Hồ sơ đặt hàng & thanh toán: ${header.partnerTitle}`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-[85] bg-slate-900/70 backdrop-blur-[1px] flex items-center justify-center p-1.5 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
+      className="fixed inset-0 z-[85] w-screen h-screen bg-slate-100 flex flex-col overflow-hidden print:static print:h-auto print:w-auto print:bg-white print:block print:overflow-visible print-only-sheet"
     >
-      <div className="bg-white rounded-xl sm:rounded-2xl w-full max-w-5xl h-[95vh] sm:h-[93vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200/80 print:h-auto print:max-w-none print:rounded-none print:border-0 print:shadow-none print:block print-only-sheet">
-        {/* ================= TẦNG 1: HEADER CỐ ĐỊNH TRÊN CÙNG ================= */}
-        <header className="no-print bg-slate-900 text-white px-3 sm:px-6 py-3 sm:py-3.5 shrink-0 border-b border-slate-800">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2
-                  data-testid="unified-po-header-title"
-                  className="text-xs sm:text-base font-extrabold tracking-tight text-white leading-snug break-words"
-                >
-                  HỒ SƠ ĐẶT HÀNG &amp; THANH TOÁN:{' '}
-                  <span className="text-amber-300">{header.partnerTitle}</span>{' '}
-                  <span className="text-slate-300 font-semibold">
-                    ({header.categoryLabel})
-                  </span>
-                </h2>
-                {effectivePo && (
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-semibold shrink-0 ${
-                      isAllPaid
-                        ? 'bg-emerald-500 text-white'
-                        : effectivePo.status === 'COMPLETED'
-                        ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
-                        : 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
-                    }`}
-                  >
-                    {isAllPaid
-                      ? 'Đã thanh toán'
-                      : effectivePo.status === 'COMPLETED'
-                      ? 'Đã gửi Kế toán'
-                      : isUnsavedDraft
-                      ? 'Đang lập mới'
-                      : 'Bản nháp'}
-                  </span>
-                )}
-              </div>
-              <p
-                data-testid="unified-po-header-subtitle"
-                className="text-[11px] sm:text-xs text-slate-300 mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-tabular"
-              >
-                <span>Mã PO: {header.poCodeDisplay}</span>
-                <span className="text-slate-600">·</span>
-                <span className="text-emerald-300 font-semibold">
-                  {header.amountSummary}
-                </span>
-              </p>
-            </div>
-
-            <button
-              type="button"
-              data-testid="unified-po-close-btn"
-              onClick={onClose}
-              aria-label="Đóng cửa sổ hồ sơ 3-trong-1"
-              className="shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 min-h-[36px] rounded-lg bg-slate-800 hover:bg-slate-700 text-white border border-slate-500/80 text-xs font-bold cursor-pointer transition-colors"
-            >
-              <X className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Đóng</span>
-            </button>
-          </div>
-        </header>
-
-        {/* ================= TẦNG 2: THANH 3 THẺ CHUYỂN ĐỔI TRỰC TIẾP ================= */}
-        <div className="no-print bg-slate-100 border-b border-slate-200 px-3 sm:px-6 py-2.5 shrink-0">
+      {/* ================= TẦNG 1: TOP RIBBON 6 TAB NGHIỆP VỤ + THOÁT ================= */}
+      <header className="no-print bg-slate-900 text-white px-3 sm:px-5 py-2 shrink-0 border-b border-slate-800">
+        <div className="flex items-center justify-between gap-2">
           <div
             role="tablist"
-            aria-label="Bộ hồ sơ 3-trong-1"
-            className="flex items-stretch gap-2 overflow-x-auto pb-0.5 sm:pb-0"
+            aria-label="Hồ sơ đặt hàng & thanh toán 6 tab"
+            className="flex items-center gap-1.5 overflow-x-auto flex-1 py-0.5"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'PO'}
-              data-testid="unified-tab-po"
-              onClick={() => {
-                setActiveTab('PO');
-                scrollContainerRef.current?.scrollTo({ top: 0 });
-              }}
-              className={`${tabButtonBase} ${
-                activeTab === 'PO'
-                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>① ĐƠN ĐẶT HÀNG (PO)</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'CONTRACT'}
-              data-testid="unified-tab-contract"
-              onClick={() => {
-                setActiveTab('CONTRACT');
-                scrollContainerRef.current?.scrollTo({ top: 0 });
-              }}
-              className={`${tabButtonBase} ${
-                activeTab === 'CONTRACT'
-                  ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-50 hover:text-slate-900'
-              }`}
-            >
-              <FileText className="w-4 h-4 shrink-0" />
-              <span>② HỢP ĐỒNG ({header.contractLabel})</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'DNTT'}
-              data-testid="unified-tab-dntt"
-              onClick={() => {
-                setActiveTab('DNTT');
-                scrollContainerRef.current?.scrollTo({ top: 0 });
-              }}
-              className={`${tabButtonBase} ${
-                activeTab === 'DNTT'
-                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50 hover:text-slate-900'
-              }`}
-            >
-              <Receipt className="w-4 h-4 shrink-0" />
-              <span>③ PHIẾU ĐNTT</span>
-              {installments.length > 1 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular ${
-                    activeTab === 'DNTT'
-                      ? 'bg-emerald-700 text-emerald-100'
-                      : 'bg-slate-200 text-slate-700'
+            {ribbonTabs.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={tab.testId}
+                  onClick={() => switchTab(tab.id)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-bold tracking-tight border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? tab.activeClass
+                      : 'bg-slate-800/80 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white'
                   }`}
                 >
-                  {installments.length} đợt
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {tab.badge !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono-tabular ${
+                        active
+                          ? 'bg-black/20 text-current'
+                          : 'bg-slate-700 text-slate-200'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="unified-po-close-btn"
+            onClick={onClose}
+            aria-label="Thoát cửa sổ hồ sơ"
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg bg-slate-800 hover:bg-rose-700 text-white border border-slate-600 text-xs font-bold cursor-pointer transition-colors"
+          >
+            <X className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Thoát</span>
+          </button>
+        </div>
+      </header>
+
+      {/* ================= TẦNG 2: LƯỚI THÔNG TIN PHẲNG 3 CỘT CỐ ĐỊNH ================= */}
+      <section
+        data-testid="unified-info-grid-3col"
+        className="no-print bg-white border-b border-slate-200 px-3 sm:px-5 py-2 shrink-0 text-[11px]"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-1.5">
+          {/* Cột 1: Đối tác, Phân loại, MST/CCCD, Địa chỉ */}
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Đối tác:</span>
+              <span
+                data-testid="unified-po-header-title"
+                className="font-extrabold text-slate-900 text-xs truncate"
+              >
+                {header.partnerTitle}
+              </span>
+              <span className="text-slate-500 shrink-0">
+                ({header.categoryLabel})
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">
+                {taxOrCccdLabel}:
+              </span>
+              <span className="font-mono-tabular font-semibold text-slate-800 truncate">
+                {taxOrCccdValue}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Địa chỉ:</span>
+              <span className="text-slate-700 truncate">
+                {effectivePo?.partnerAddress || '—'}
+              </span>
+            </div>
+          </div>
+
+          {/* Cột 2: Số PO, SĐT, Số TK, Ngân hàng */}
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Số PO:</span>
+              <span className="font-mono-tabular font-bold text-slate-900 truncate">
+                {header.poCodeDisplay}
+              </span>
+              <span className="text-slate-400">·</span>
+              <span className="text-slate-500 shrink-0">SĐT:</span>
+              <span className="font-mono-tabular text-slate-800 truncate">
+                {effectivePo?.partnerMobile || '—'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Số TK:</span>
+              <span className="font-mono-tabular font-semibold text-slate-800 truncate">
+                {effectivePo?.bankAccountNumber || '—'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Ngân hàng:</span>
+              <span className="text-slate-700 truncate">
+                {effectivePo?.bankName || '—'}
+              </span>
+            </div>
+          </div>
+
+          {/* Cột 3: Giá trị / Nguồn chi / Ngày lập / Trạng thái */}
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Giá trị:</span>
+              <span
+                data-testid="unified-po-header-subtitle"
+                className="font-mono-tabular font-bold text-emerald-700 truncate"
+              >
+                {header.amountSummary}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Nguồn chi:</span>
+              <span className="text-slate-800 truncate">
+                {effectivePo?.isPaidFromAdvance
+                  ? 'Tạm ứng công trường'
+                  : 'Thanh toán trực tiếp (ĐNTT)'}
+              </span>
+              <span className="text-slate-400">·</span>
+              <span className="text-slate-500 shrink-0">
+                {formatDateShort(effectivePo?.poDate)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-slate-500 shrink-0 w-16">Trạng thái:</span>
+              <span
+                data-testid="unified-po-status-badge"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+                  isPaidLocked
+                    ? 'bg-emerald-600 text-white'
+                    : effectivePo?.status === 'COMPLETED'
+                    ? 'bg-sky-100 text-sky-900 border border-sky-300'
+                    : 'bg-amber-100 text-amber-900 border border-amber-300'
+                }`}
+              >
+                {isPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                {isPaidLocked
+                  ? 'Đã thanh toán'
+                  : effectivePo?.status === 'COMPLETED'
+                  ? 'Đã gửi Kế toán'
+                  : isUnsavedDraft
+                  ? 'Đang lập mới'
+                  : 'Bản nháp'}
+              </span>
+              {!isPaidLocked && isEditingMode && !isUnsavedDraft && (
+                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 text-[10px] font-bold">
+                  Đang chỉnh sửa
                 </span>
               )}
-            </button>
+            </div>
           </div>
         </div>
+      </section>
 
-        {/* Feedback Banner */}
-        {banner && (
-          <div
-            data-testid="unified-po-feedback-banner"
-            className={`no-print px-4 sm:px-6 py-2.5 text-xs font-semibold border-b flex items-center justify-between gap-2 shrink-0 ${
-              banner.type === 'ok'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            }`}
+      {/* Feedback Banner */}
+      {banner && (
+        <div
+          data-testid="unified-po-feedback-banner"
+          className={`no-print px-4 sm:px-6 py-2 text-xs font-semibold border-b flex items-center justify-between gap-2 shrink-0 ${
+            banner.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button
+            type="button"
+            onClick={() => setBanner(null)}
+            aria-label="Đóng thông báo"
+            className="p-0.5 rounded hover:bg-black/5 cursor-pointer shrink-0"
           >
-            <span>{banner.text}</span>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              aria-label="Đóng thông báo"
-              className="p-0.5 rounded hover:bg-black/5 cursor-pointer shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* ================= TẦNG 3: KHU VỰC NỘI DUNG CHÍNH (MẶC ĐỊNH BẢN IN A4) ================= */}
+      <main
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto bg-slate-200/70 print:overflow-visible print:bg-white"
+      >
+        {/* FORM NHẬP LIỆU PO: chỉ hiển thị khi đang ở chế độ Sửa (!isPaidLocked && isEditingMode); mount ẩn để giữ live draft sync */}
+        {!isPaidLocked && (
+          <div
+            className={
+              activeTab === 'PO' && isEditingMode
+                ? 'block no-print max-w-5xl mx-auto my-3 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden'
+                : 'hidden no-print'
+            }
+          >
+            <PurchaseOrderFormModal
+              embedded
+              project={project}
+              currentUser={currentUser}
+              partnerDirectory={partnerDirectory}
+              editingPo={editingPo}
+              prefillContractor={prefillContractor}
+              prefillFieldProposal={prefillFieldProposal}
+              restrictedPartnerTypes={restrictedPartnerTypes}
+              onClose={onClose}
+              onSave={onSavePo}
+              onCompletePo={onCompletePo}
+              onMarkInstallmentPaid={onMarkInstallmentPaid}
+              onRequestMissingInfo={onRequestMissingInfo}
+              onOpenPrintPreview={() => triggerIndependentPdfPrint('PO')}
+              onOpenLinkedContract={() => switchTab('CONTRACT')}
+              onOpenPaymentRequest={(_po, instId) => {
+                setSelectedInstallmentId(instId);
+                switchTab('DNTT');
+              }}
+              onLiveDraftChange={setLiveDraftPo}
+              formActionRef={formActionRef}
+            />
           </div>
         )}
 
-        {/* ================= NỘI DUNG CUỘN GIỮA MODAL ================= */}
-        <div
-          ref={scrollContainerRef}
-          className="flex-1 overflow-y-auto bg-slate-100/70 print:overflow-visible print:bg-white"
-        >
-          {/* TAB ①: FORM PO ĐẦY ĐỦ (Luôn mount ẩn để bảo toàn 100% state & live sync sang Tab ② & ③) */}
-          <div className={activeTab === 'PO' ? 'block no-print' : 'hidden no-print'}>
-            {effectivePo && (
-              <div className="px-4 sm:px-5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
-                  <button
-                    type="button"
-                    data-testid="unified-po-submode-form"
-                    onClick={() => setPoSubMode('FORM')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                      poSubMode === 'FORM'
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Nhập liệu &amp; Rà soát (✓ / BỔ SUNG)
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="unified-po-submode-preview"
-                    onClick={() => setPoSubMode('PREVIEW')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
-                      poSubMode === 'PREVIEW'
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    Xem bản in PO (A4 + Dấu ĐÃ THANH TOÁN)
-                  </button>
+        {/* TAB 1 — BẢN VĂN BẢN HOÀN THIỆN PO (A4) — MẶC ĐỊNH KHI MỞ PO ĐÃ LƯU */}
+        {effectivePo && activeTab === 'PO' && (!isEditingMode || isPaidLocked) && (
+          <div className="no-print py-3 px-2 sm:px-4">
+            <PurchaseOrderPdfModal
+              embedded
+              project={project}
+              po={effectivePo}
+              companyLogoUrl={companyLogoUrl}
+              canManage={canManage && !isPaidLocked}
+              onClose={onClose}
+            />
+          </div>
+        )}
+
+        {/* BẢN IN PO SẠCH (Chỉ hiển thị khi bấm "Tải PDF: PO") */}
+        {effectivePo && printTarget === 'PO' && (
+          <div className="hidden print:block">
+            <PurchaseOrderPdfModal
+              embedded
+              project={project}
+              po={effectivePo}
+              companyLogoUrl={companyLogoUrl}
+              canManage={false}
+              onClose={onClose}
+            />
+          </div>
+        )}
+
+        {/* TAB 2 — HỢP ĐỒNG (HĐGKTG / HĐTC — BẢN IN A4) */}
+        {effectivePo && (activeTab === 'CONTRACT' || printTarget === 'CONTRACT') && (
+          <div
+            className={
+              printTarget === 'CONTRACT'
+                ? 'block'
+                : activeTab === 'CONTRACT'
+                ? 'block no-print'
+                : 'hidden'
+            }
+          >
+            {fin?.needsContract ? (
+              <LinkedContractModal
+                embedded
+                isUnsavedDraft={isUnsavedDraft}
+                project={project}
+                po={effectivePo}
+                currentUser={currentUser}
+                canManage={canManage && !isPaidLocked}
+                onClose={onClose}
+                onSaveContract={async (updates) => {
+                  if (isPaidLocked) {
+                    return {
+                      ok: false,
+                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                    };
+                  }
+                  if (!editingPo || !onUpdateLinkedContract) {
+                    return {
+                      ok: false,
+                      error:
+                        'Vui lòng lưu PO trước khi lưu chỉnh sửa hợp đồng.',
+                    };
+                  }
+                  return onUpdateLinkedContract(editingPo.id, updates);
+                }}
+                onCompleteContract={async () => {
+                  if (isPaidLocked) {
+                    return {
+                      ok: false,
+                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                    };
+                  }
+                  if (!editingPo || !onCompleteLinkedContract) {
+                    return { ok: false, error: 'Chưa có PO đã lưu để gửi hợp đồng.' };
+                  }
+                  return onCompleteLinkedContract(editingPo.id);
+                }}
+                onAccountantApprovePrint={
+                  !isPaidLocked && editingPo && onAccountantApproveContractPrint
+                    ? () => onAccountantApproveContractPrint(editingPo.id)
+                    : undefined
+                }
+                onAccountantReturn={
+                  !isPaidLocked && editingPo && onAccountantReturnContract
+                    ? (reason) => onAccountantReturnContract(editingPo.id, reason)
+                    : undefined
+                }
+              />
+            ) : (
+              <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-2">
+                <FileCheck2 className="w-10 h-10 text-slate-400 mx-auto" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Không yêu cầu lập Hợp đồng
+                </h3>
+                <p className="text-xs text-slate-600">
+                  PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ{' '}
+                  <span className="font-semibold">5.000.000 VNĐ</span> trở xuống chỉ
+                  cần Đơn đặt hàng (PO) và Phiếu ĐNTT.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3 — PHIẾU ĐNTT (BẢN IN A4) */}
+        {effectivePo && (activeTab === 'DNTT' || printTarget === 'DNTT') && (
+          <div
+            className={
+              printTarget === 'DNTT'
+                ? 'block'
+                : activeTab === 'DNTT'
+                ? 'block no-print'
+                : 'hidden'
+            }
+          >
+            {!effectivePo.isPaidFromAdvance && installments.length > 1 && (
+              <div className="no-print px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-slate-500 font-semibold mr-1">
+                  Đợt thanh toán:
+                </span>
+                {installments.map((inst, idx) => {
+                  const active = inst.id === activeInstallmentId;
+                  return (
+                    <button
+                      key={inst.id}
+                      type="button"
+                      onClick={() => setSelectedInstallmentId(inst.id)}
+                      className={`px-3 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border ${
+                        active
+                          ? 'bg-emerald-600 text-white border-emerald-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {inst.label || `Đợt ${idx + 1}`} ({inst.percent}%)
+                      {inst.isPaid ? ' ✓' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {livePaymentRequest ? (
+              <PaymentRequestPdfModal
+                embedded
+                isUnsavedDraft={isUnsavedDraft}
+                project={project}
+                paymentRequest={livePaymentRequest}
+                currentUser={currentUser}
+                companyLogoUrl={companyLogoUrl}
+                canEdit={canEditDntt && !isPaidLocked}
+                onClose={onClose}
+                onSaveDetails={async (reqId, updates) => {
+                  if (isPaidLocked) {
+                    return {
+                      ok: false,
+                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                    };
+                  }
+                  if (!editingPo || !onUpsertPaymentRequest) {
+                    return {
+                      ok: false,
+                      error: 'Vui lòng lưu PO trước khi sửa ĐNTT.',
+                    };
+                  }
+                  return onUpsertPaymentRequest(reqId, updates);
+                }}
+                onCompleteRequest={async (reqId) => {
+                  if (isPaidLocked) {
+                    return {
+                      ok: false,
+                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                    };
+                  }
+                  if (!editingPo || !onCompletePaymentRequest) {
+                    return { ok: false, error: 'Chưa có phiếu ĐNTT đã lưu.' };
+                  }
+                  return onCompletePaymentRequest(reqId);
+                }}
+                onAccountantApprovePrint={
+                  !isPaidLocked && editingPo && onAccountantApprovePaymentRequestPrint
+                    ? (reqId) => onAccountantApprovePaymentRequestPrint(reqId)
+                    : undefined
+                }
+                onAccountantReturn={
+                  !isPaidLocked && editingPo && onAccountantReturnPaymentRequest
+                    ? (reqId, reason) =>
+                        onAccountantReturnPaymentRequest(reqId, reason)
+                    : undefined
+                }
+                onConfirmPaid={async (reqId, payload) => {
+                  if (!editingPo || !onConfirmPaymentRequestPaid) {
+                    return {
+                      ok: false,
+                      error: 'Chưa kết nối thao tác xác nhận thanh toán ĐNTT.',
+                    };
+                  }
+                  return onConfirmPaymentRequestPaid(reqId, payload);
+                }}
+                onOpenRemainderRequest={(remainderId) => {
+                  const rem = paymentRequests.find((r) => r.id === remainderId);
+                  if (rem?.installmentId) {
+                    setSelectedInstallmentId(rem.installmentId);
+                  }
+                }}
+              />
+            ) : (
+              <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-2">
+                <Receipt className="w-10 h-10 text-slate-400 mx-auto" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  {effectivePo.isPaidFromAdvance
+                    ? 'PO chi từ quỹ Tạm ứng công trường'
+                    : 'Chưa có đợt thanh toán'}
+                </h3>
+                <p className="text-xs text-slate-600">
+                  {effectivePo.isPaidFromAdvance
+                    ? 'Khoản chi này được đối trừ trực tiếp vào Sổ Tạm ứng & Hoàn ứng công trường nên không lập Phiếu ĐNTT.'
+                    : 'Bấm nút Sửa bên dưới để bổ sung ít nhất 1 đợt thanh toán.'}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4 — PHÁT SINH & PHỤ LỤC */}
+        {activeTab === 'ADDENDUMS' && (
+          <div className="no-print max-w-5xl mx-auto my-4 px-3 sm:px-4 space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Danh sách PO &amp; Phụ lục phát sinh — {header.partnerTitle}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Tổng cộng {relatedPartnerPos.length} đơn đặt hàng cùng đối tác trong dự án
+                  </p>
                 </div>
+                {!isPaidLocked && canManage && effectivePo && onCreateAddendumPo && (
+                  <button
+                    type="button"
+                    onClick={() => onCreateAddendumPo(effectivePo)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tạo PO phát sinh / phụ lục</span>
+                  </button>
+                )}
+              </div>
+
+              {relatedPartnerPos.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Chưa có đơn đặt hàng nào được lưu cho đối tác này.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                      <tr>
+                        <th className="py-2.5 px-4">Mã PO</th>
+                        <th className="py-2.5 px-4">Nội dung công việc</th>
+                        <th className="py-2.5 px-4">Ngày lập</th>
+                        <th className="py-2.5 px-4 text-right">Giá trị</th>
+                        <th className="py-2.5 px-4 text-right">Đã chi</th>
+                        <th className="py-2.5 px-4">Trạng thái</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {relatedPartnerPos.map((poItem) => {
+                        const itemFin = computePoFinancials(poItem);
+                        const itemPaid = poItem.installments
+                          .filter((i) => i.isPaid)
+                          .reduce((s, i) => s + i.amount, 0);
+                        const isCurrent = editingPo?.id === poItem.id;
+                        const itemIsPaid =
+                          poItem.installments.some((i) => i.isPaid) ||
+                          paymentRequests.some(
+                            (r) => r.poId === poItem.id && r.status === 'PAID'
+                          );
+                        return (
+                          <tr
+                            key={poItem.id}
+                            onClick={() => {
+                              if (!isCurrent && onSelectPo) {
+                                onSelectPo(poItem, 'PO');
+                              }
+                            }}
+                            className={`transition-colors ${
+                              isCurrent
+                                ? 'bg-amber-50/70 font-semibold'
+                                : onSelectPo
+                                ? 'hover:bg-slate-50 cursor-pointer'
+                                : ''
+                            }`}
+                          >
+                            <td className="py-2.5 px-4 font-mono-tabular whitespace-nowrap">
+                              <span
+                                className={
+                                  !isCurrent && onSelectPo
+                                    ? 'text-blue-700 hover:underline font-bold'
+                                    : 'text-slate-900 font-bold'
+                                }
+                              >
+                                {poItem.poNumber}
+                              </span>
+                              {poItem.isAddendum && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">
+                                  Phát sinh
+                                </span>
+                              )}
+                              {isCurrent && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[10px] font-bold">
+                                  Đang mở
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-700 max-w-xs truncate">
+                              {poItem.workScope || '—'}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono-tabular text-slate-600 whitespace-nowrap">
+                              {formatDateShort(poItem.poDate)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap">
+                              {formatVND(itemFin.totalAmount)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono-tabular text-emerald-700 whitespace-nowrap">
+                              {formatVND(itemPaid)}
+                            </td>
+                            <td className="py-2.5 px-4 whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  itemIsPaid
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : poItem.status === 'COMPLETED'
+                                    ? 'bg-sky-100 text-sky-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {itemIsPaid
+                                  ? 'Đã thanh toán'
+                                  : poItem.status === 'COMPLETED'
+                                  ? 'Đã gửi Kế toán'
+                                  : 'Bản nháp'}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5 — LỊCH SỬ THANH TOÁN & CHỈNH SỬA */}
+        {activeTab === 'HISTORY' && (
+          <div className="no-print max-w-5xl mx-auto my-4 px-3 sm:px-4 space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Tiến độ &amp; Lịch sử Thanh toán ({installments.length} đợt)
+                </h3>
+                <div className="text-xs font-mono-tabular text-slate-700">
+                  Đã chi:{' '}
+                  <span className="font-bold text-emerald-700">
+                    {formatVND(paidTotalAmount)}
+                  </span>
+                  {fin && (
+                    <>
+                      {' / '}
+                      <span className="font-bold text-slate-900">
+                        {formatVND(fin.totalAmount)}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {installments.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Chưa có đợt thanh toán nào.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                      <tr>
+                        <th className="py-2.5 px-4">Đợt</th>
+                        <th className="py-2.5 px-4 text-right">Tỷ lệ</th>
+                        <th className="py-2.5 px-4 text-right">Số tiền</th>
+                        <th className="py-2.5 px-4">Ngày chi</th>
+                        <th className="py-2.5 px-4">Số UNC / Chứng từ</th>
+                        <th className="py-2.5 px-4 text-right">Xác nhận</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {installments.map((inst, idx) => {
+                        const matchedPr = paymentRequests.find(
+                          (r) =>
+                            r.poId === effectivePo?.id &&
+                            r.installmentId === inst.id
+                        );
+                        const instPaid =
+                          inst.isPaid || matchedPr?.status === 'PAID';
+                        const paidDate = inst.paidDate || matchedPr?.paidDate;
+                        const voucher =
+                          inst.voucherNumber || matchedPr?.voucherNumber;
+                        return (
+                          <tr key={inst.id} className="align-middle">
+                            <td className="py-3 px-4 font-semibold text-slate-900">
+                              {inst.label || `Đợt ${idx + 1}`}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-tabular text-slate-700">
+                              {inst.percent}%
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-tabular font-bold text-slate-900">
+                              {formatVND(inst.amount)}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-slate-700">
+                              {formatDateShort(paidDate)}
+                            </td>
+                            <td className="py-3 px-4 font-mono-tabular text-slate-700">
+                              {voucher || '—'}
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              {instPaid ? (
+                                <PaidRedStamp
+                                  size="sm"
+                                  paidDate={paidDate}
+                                  voucherNumber={voucher}
+                                />
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                                  Chưa thanh toán
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Nhật ký chỉnh sửa PO */}
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Nhật ký thao tác hồ sơ
+                </h3>
+              </div>
+              {!effectivePo?.editHistory || effectivePo.editHistory.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Chưa có lịch sử chỉnh sửa sau khi lập.
+                </div>
+              ) : (
+                <ul className="divide-y divide-slate-100 text-xs">
+                  {effectivePo.editHistory.map((log, i) => (
+                    <li
+                      key={log.id || i}
+                      className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-bold text-slate-900">
+                          {log.editedBy || 'Hệ thống'}
+                        </span>
+                        <span className="text-slate-600">
+                          {' '}
+                          — Sửa {log.fieldLabel}:{' '}
+                          <span className="line-through text-slate-400">
+                            {log.oldValue || '—'}
+                          </span>{' '}
+                          →{' '}
+                          <span className="font-semibold text-slate-800">
+                            {log.newValue || '—'}
+                          </span>
+                        </span>
+                      </div>
+                      <span className="font-mono-tabular text-[11px] text-slate-500 shrink-0">
+                        {formatDateShort(log.editedAt)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 6 — ĐÍNH KÈM (BÁO GIÁ / CCCD) */}
+        {activeTab === 'ATTACHMENTS' && (
+          <div className="no-print max-w-5xl mx-auto my-4 px-3 sm:px-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Chứng từ đính kèm ({attachments.length})
+                </h3>
+              </div>
+
+              {attachments.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-500 space-y-2">
+                  <Paperclip className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p>Chưa có file báo giá hoặc ảnh CCCD đính kèm cho hồ sơ này.</p>
+                </div>
+              ) : (
+                <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex flex-col"
+                    >
+                      <div className="px-3.5 py-2 bg-white border-b border-slate-200 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 truncate">
+                            {att.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {att.name}
+                          </div>
+                        </div>
+                        <a
+                          href={att.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Mở file</span>
+                        </a>
+                      </div>
+                      {att.isImage ? (
+                        <a
+                          href={att.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block p-2 bg-slate-100"
+                        >
+                          <img
+                            src={att.url}
+                            alt={att.label}
+                            className="w-full max-h-64 object-contain rounded border border-slate-200 bg-white"
+                          />
+                        </a>
+                      ) : (
+                        <div className="p-6 text-center text-xs text-slate-600 flex flex-col items-center justify-center gap-2">
+                          <FileText className="w-8 h-8 text-slate-400" />
+                          <span className="truncate max-w-full">{att.name}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* ================= TẦNG 4: THANH CÔNG CỤ ĐÁY 1 HÀNG DUY NHẤT ================= */}
+      <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-5 py-2 shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
+        <div className="flex items-center justify-between gap-2 overflow-x-auto">
+          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa (ẨN 100% KHI ĐÃ THANH TOÁN) */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isPaidLocked ? (
+              <span
+                data-testid="unified-paid-lock-badge"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Đã thanh toán — Đã khóa chỉnh sửa</span>
+              </span>
+            ) : (
+              <>
+                {onCreateNewPo && canManage && (
+                  <button
+                    type="button"
+                    data-testid="unified-new-btn"
+                    onClick={onCreateNewPo}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Nhập mới</span>
+                  </button>
+                )}
+
+                {canManage && isEditingMode && (
+                  <button
+                    type="button"
+                    data-testid="unified-save-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleSaveDraftClick()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {busyAction === 'SAVE' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>Lưu</span>
+                  </button>
+                )}
+
+                {canManage && !isEditingMode && (
+                  <button
+                    type="button"
+                    data-testid="unified-edit-btn"
+                    onClick={() => {
+                      setIsEditingMode(true);
+                      if (activeTab !== 'PO') {
+                        setActiveTab('PO');
+                      }
+                      scrollContainerRef.current?.scrollTo({ top: 0 });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span>Sửa</span>
+                  </button>
+                )}
+
                 {editingPo && canDelete && onDeletePo && (
                   !confirmDelete ? (
                     <button
                       type="button"
                       data-testid="unified-po-delete-btn"
                       onClick={() => setConfirmDelete(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Xóa PO này</span>
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Xóa</span>
                     </button>
                   ) : (
-                    <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-300 px-3 py-1 rounded-lg">
+                    <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
                       <span className="text-rose-900 font-semibold text-[11px]">
-                        Xác nhận xóa PO &amp; đồng bộ KT-02?
+                        Xóa PO?
                       </span>
                       <button
                         type="button"
@@ -628,322 +1512,90 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     </div>
                   )
                 )}
-              </div>
-            )}
-            <div className={poSubMode === 'FORM' ? 'block' : 'hidden'}>
-              <PurchaseOrderFormModal
-                embedded
-                project={project}
-                currentUser={currentUser}
-                partnerDirectory={partnerDirectory}
-                editingPo={editingPo}
-                prefillContractor={prefillContractor}
-                prefillFieldProposal={prefillFieldProposal}
-                restrictedPartnerTypes={restrictedPartnerTypes}
-                onClose={onClose}
-                onSave={onSavePo}
-                onCompletePo={onCompletePo}
-                onMarkInstallmentPaid={onMarkInstallmentPaid}
-                onRequestMissingInfo={onRequestMissingInfo}
-                onOpenPrintPreview={() => triggerIndependentPdfPrint('PO')}
-                onOpenLinkedContract={() => setActiveTab('CONTRACT')}
-                onOpenPaymentRequest={(_po, instId) => {
-                  setSelectedInstallmentId(instId);
-                  setActiveTab('DNTT');
-                }}
-                onLiveDraftChange={setLiveDraftPo}
-                formActionRef={formActionRef}
-              />
-            </div>
-            {effectivePo && poSubMode === 'PREVIEW' && (
-              <PurchaseOrderPdfModal
-                embedded
-                project={project}
-                po={effectivePo}
-                companyLogoUrl={companyLogoUrl}
-                canManage={canManage}
-                onClose={onClose}
-              />
+              </>
             )}
           </div>
 
-          {/* BẢN IN PO SẠCH (Chỉ hiển thị khi bấm nút "Tải PDF: PO") */}
-          {effectivePo && printTarget === 'PO' && (
-            <div className="hidden print:block">
-              <PurchaseOrderPdfModal
-                embedded
-                project={project}
-                po={effectivePo}
-                companyLogoUrl={companyLogoUrl}
-                canManage={canManage}
-                onClose={onClose}
-              />
-            </div>
-          )}
-
-          {/* TAB ②: XEM TRƯỚC HỢP ĐỒNG (HĐGKTG / HĐTC — Times New Roman + Sửa trực tiếp ô vàng) */}
-          {effectivePo && (activeTab === 'CONTRACT' || printTarget === 'CONTRACT') && (
-            <div
-              className={
-                printTarget === 'CONTRACT'
-                  ? 'block'
-                  : activeTab === 'CONTRACT'
-                  ? 'block no-print'
-                  : 'hidden'
-              }
+          {/* Nhóm giữa: 3 nút tải PDF độc lập (Luôn hiển thị) */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="unified-pdf-po-btn"
+              disabled={!effectivePo || busyAction !== null}
+              onClick={() => triggerIndependentPdfPrint('PO')}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[36px] rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
             >
-              {fin?.needsContract ? (
-                <LinkedContractModal
-                  embedded
-                  isUnsavedDraft={isUnsavedDraft}
-                  project={project}
-                  po={effectivePo}
-                  currentUser={currentUser}
-                  canManage={canManage}
-                  onClose={onClose}
-                  onSaveContract={async (updates) => {
-                    if (!editingPo || !onUpdateLinkedContract) {
-                      return {
-                        ok: false,
-                        error:
-                          'Vui lòng bấm "Hoàn tất & Gửi Kế toán" để lưu PO trước khi lưu chỉnh sửa hợp đồng.',
-                      };
-                    }
-                    return onUpdateLinkedContract(editingPo.id, updates);
-                  }}
-                  onCompleteContract={async () => {
-                    if (!editingPo || !onCompleteLinkedContract) {
-                      return {
-                        ok: false,
-                        error: 'Chưa có PO đã lưu để gửi hợp đồng.',
-                      };
-                    }
-                    return onCompleteLinkedContract(editingPo.id);
-                  }}
-                  onAccountantApprovePrint={
-                    editingPo && onAccountantApproveContractPrint
-                      ? () => onAccountantApproveContractPrint(editingPo.id)
-                      : undefined
-                  }
-                  onAccountantReturn={
-                    editingPo && onAccountantReturnContract
-                      ? (reason) => onAccountantReturnContract(editingPo.id, reason)
-                      : undefined
-                  }
-                />
-              ) : (
-                <div className="p-8 sm:p-12 text-center bg-white m-4 rounded-xl border border-slate-200 space-y-2">
-                  <FileCheck2 className="w-10 h-10 text-slate-400 mx-auto" />
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Không yêu cầu lập Hợp đồng
-                  </h3>
-                  <p className="text-xs text-slate-600 max-w-md mx-auto">
-                    PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ{' '}
-                    <span className="font-semibold">5.000.000 VNĐ</span> trở xuống chỉ
-                    cần Đơn đặt hàng (PO) và Phiếu ĐNTT. (Nhóm Nhân công / Tổ thợ luôn
-                    bắt buộc lập HĐGKTG ở mọi giá trị).
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
+              <FileDown className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              <span>Tải PDF: PO</span>
+            </button>
 
-          {/* TAB ③: XEM TRƯỚC PHIẾU ĐNTT */}
-          {effectivePo && (activeTab === 'DNTT' || printTarget === 'DNTT') && (
-            <div
-              className={
-                printTarget === 'DNTT'
-                  ? 'block'
-                  : activeTab === 'DNTT'
-                  ? 'block no-print'
-                  : 'hidden'
-              }
+            <button
+              type="button"
+              data-testid="unified-pdf-contract-btn"
+              disabled={!effectivePo || !header.needsContract || busyAction !== null}
+              onClick={() => triggerIndependentPdfPrint('CONTRACT')}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[36px] rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
             >
-              {/* Bộ chọn đợt thanh toán khi PO có nhiều hơn 1 đợt */}
-              {!effectivePo.isPaidFromAdvance && installments.length > 1 && (
-                <div className="no-print px-4 sm:px-6 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-slate-500 font-semibold mr-1">
-                    Chọn đợt thanh toán:
-                  </span>
-                  {installments.map((inst, idx) => {
-                    const active = inst.id === activeInstallmentId;
-                    return (
-                      <button
-                        key={inst.id}
-                        type="button"
-                        onClick={() => setSelectedInstallmentId(inst.id)}
-                        className={`px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                        }`}
-                      >
-                        {inst.label || `Đợt ${idx + 1}`} ({inst.percent}%)
-                        {inst.isPaid ? ' ✓' : ''}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <FileDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>Tải PDF: Hợp đồng</span>
+            </button>
 
-              {livePaymentRequest ? (
-                <PaymentRequestPdfModal
-                  embedded
-                  isUnsavedDraft={isUnsavedDraft}
-                  project={project}
-                  paymentRequest={livePaymentRequest}
-                  currentUser={currentUser}
-                  companyLogoUrl={companyLogoUrl}
-                  canEdit={canEditDntt}
-                  onClose={onClose}
-                  onSaveDetails={async (reqId, updates) => {
-                    if (!editingPo || !onUpsertPaymentRequest) {
-                      return {
-                        ok: false,
-                        error:
-                          'Vui lòng bấm "Hoàn tất & Gửi Kế toán" để lưu PO trước khi sửa ĐNTT.',
-                      };
-                    }
-                    return onUpsertPaymentRequest(reqId, updates);
-                  }}
-                  onCompleteRequest={async (reqId) => {
-                    if (!editingPo || !onCompletePaymentRequest) {
-                      return { ok: false, error: 'Chưa có phiếu ĐNTT đã lưu.' };
-                    }
-                    return onCompletePaymentRequest(reqId);
-                  }}
-                  onAccountantApprovePrint={
-                    editingPo && onAccountantApprovePaymentRequestPrint
-                      ? (reqId) => onAccountantApprovePaymentRequestPrint(reqId)
-                      : undefined
-                  }
-                  onAccountantReturn={
-                    editingPo && onAccountantReturnPaymentRequest
-                      ? (reqId, reason) =>
-                          onAccountantReturnPaymentRequest(reqId, reason)
-                      : undefined
-                  }
-                  onConfirmPaid={async (reqId, payload) => {
-                    if (!editingPo || !onConfirmPaymentRequestPaid) {
-                      return {
-                        ok: false,
-                        error: 'Chưa kết nối thao tác xác nhận thanh toán ĐNTT.',
-                      };
-                    }
-                    return onConfirmPaymentRequestPaid(reqId, payload);
-                  }}
-                  onOpenRemainderRequest={(remainderId) => {
-                    const rem = paymentRequests.find((r) => r.id === remainderId);
-                    if (rem?.installmentId) {
-                      setSelectedInstallmentId(rem.installmentId);
-                    }
-                  }}
-                />
-              ) : (
-                <div className="p-8 sm:p-12 text-center bg-white m-4 rounded-xl border border-slate-200 space-y-2">
-                  <Receipt className="w-10 h-10 text-slate-400 mx-auto" />
-                  <h3 className="text-sm font-bold text-slate-900">
-                    {effectivePo.isPaidFromAdvance
-                      ? 'PO chi từ quỹ Tạm ứng công trường'
-                      : 'Chưa có đợt thanh toán'}
-                  </h3>
-                  <p className="text-xs text-slate-600 max-w-md mx-auto">
-                    {effectivePo.isPaidFromAdvance
-                      ? 'Khoản chi này được đối trừ trực tiếp vào Sổ Tạm ứng & Hoàn ứng công trường nên không lập Phiếu Đề nghị Thanh toán (ĐNTT).'
-                      : 'Quay lại Thẻ ① ĐƠN ĐẶT HÀNG (PO) để bổ sung ít nhất 1 đợt thanh toán.'}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+            <button
+              type="button"
+              data-testid="unified-pdf-dntt-btn"
+              disabled={!livePaymentRequest || busyAction !== null}
+              onClick={() => triggerIndependentPdfPrint('DNTT')}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[36px] rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-950 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+              <span>Tải PDF: ĐNTT</span>
+            </button>
+          </div>
 
-        {/* ================= TẦNG 3: THANH CÔNG CỤ ĐÁY MODAL (FOOTER CỐ ĐỊNH) ================= */}
-        <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-6 py-2.5 sm:py-3 shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.04)]">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-            {/* Bên trái: 3 nút tải PDF độc lập */}
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {/* Nhóm phải: Hành động chính (ẨN KHI ĐÃ THANH TOÁN) + Thoát */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isPaidLocked && isAccountant && canConfirmPaid && (
               <button
                 type="button"
-                data-testid="unified-pdf-po-btn"
-                disabled={!effectivePo || busyAction !== null}
-                onClick={() => triggerIndependentPdfPrint('PO')}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[38px] rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-50 transition-colors whitespace-nowrap"
+                data-testid="unified-primary-action-btn"
+                disabled={busyAction !== null || !livePaymentRequest}
+                onClick={() => void handleAccountantPrimaryClick()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
               >
-                <FileDown className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                <span>Tải PDF: PO</span>
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Xác nhận thanh toán</span>
               </button>
+            )}
 
+            {!isPaidLocked && !(isAccountant && canConfirmPaid) && canManage && (
               <button
                 type="button"
-                data-testid="unified-pdf-contract-btn"
-                disabled={!effectivePo || !header.needsContract || busyAction !== null}
-                title={
-                  header.needsContract
-                    ? 'Tải PDF Hợp đồng sạch (tự động bỏ 100% nền highlight vàng #FEF08A)'
-                    : 'PO này không yêu cầu lập Hợp đồng'
-                }
-                onClick={() => triggerIndependentPdfPrint('CONTRACT')}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[38px] rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                data-testid="unified-primary-action-btn"
+                disabled={busyAction !== null}
+                onClick={() => void handleCompleteAndSendToAccountant()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-60 whitespace-nowrap"
               >
-                <FileDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>Tải PDF: Hợp đồng (Sạch)</span>
-              </button>
-
-              <button
-                type="button"
-                data-testid="unified-pdf-dntt-btn"
-                disabled={!livePaymentRequest || busyAction !== null}
-                title={
-                  livePaymentRequest
-                    ? 'Tải PDF Phiếu Đề nghị Thanh toán'
-                    : 'Không có Phiếu ĐNTT khả dụng'
-                }
-                onClick={() => triggerIndependentPdfPrint('DNTT')}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[38px] rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-950 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-              >
-                <FileDown className="w-3.5 h-3.5 text-sky-700 shrink-0" />
-                <span>Tải PDF: ĐNTT</span>
-              </button>
-            </div>
-
-            {/* Bên phải: 1 nút hành động chính nổi bật */}
-            <div className="flex items-center justify-end shrink-0">
-              {isAccountant && canConfirmPaid ? (
-                <button
-                  type="button"
-                  data-testid="unified-primary-action-btn"
-                  disabled={busyAction !== null || isAllPaid || !livePaymentRequest}
-                  onClick={() => void handleAccountantPrimaryClick()}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 min-h-[40px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-[13px] font-extrabold tracking-wide shadow-sm cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-                >
+                {busyAction === 'SUBMIT' ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
                   <Check className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isAllPaid
-                      ? 'ĐÃ THANH TOÁN HOÀN TẤT'
-                      : 'XÁC NHẬN ĐÃ THANH TOÁN'}
-                  </span>
-                </button>
-              ) : canManage ? (
-                <button
-                  type="button"
-                  data-testid="unified-primary-action-btn"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleCompleteAndSendToAccountant()}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 min-h-[40px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-[13px] font-extrabold tracking-wide shadow-sm cursor-pointer disabled:opacity-60 transition-colors whitespace-nowrap"
-                >
-                  {busyAction === 'SUBMIT' ? (
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  ) : (
-                    <Check className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>HOÀN TẤT &amp; GỬI KẾ TOÁN</span>
-                </button>
-              ) : null}
-            </div>
+                )}
+                <span>Hoàn tất &amp; Gửi Kế toán</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="unified-footer-close-btn"
+              onClick={onClose}
+              className="inline-flex items-center gap-1 px-3 py-2 min-h-[36px] rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <X className="w-3.5 h-3.5 shrink-0" />
+              <span>Thoát</span>
+            </button>
           </div>
-        </footer>
-      </div>
+        </div>
+      </footer>
     </div>
   );
 
