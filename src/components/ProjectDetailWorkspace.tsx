@@ -424,6 +424,8 @@ interface ProjectDetailWorkspaceProps {
       contractNumber?: string;
       hdtcData?: HdtcContractData;
       hdgktgData?: HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteLinkedContract?: (

@@ -1576,16 +1576,18 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
             </button>
             <button
               type="button"
+              data-testid="smart-po-submit-gui-btn"
               onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
               disabled={isSubmitting || isUploadingQuote || isRunningQuoteOcr}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+              aria-label="GỬI đề xuất PO lên Purchasing"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-6 py-2 text-xs font-extrabold tracking-wide uppercase text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
             >
               {isSubmitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <CheckCircle2 className="h-4 w-4" />
               )}
-              Gửi lên Purchasing
+              GỬI
             </button>
           </div>
         </div>

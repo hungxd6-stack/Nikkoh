@@ -620,16 +620,18 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
           </button>
           <button
             type="button"
+            data-testid="supplement-submit-gui-btn"
             onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
             disabled={submitting || uploading}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+            aria-label="GỬI thông tin bổ sung lên Purchasing"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-5 py-1.5 text-xs font-extrabold uppercase tracking-wide text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
           >
             {submitting || uploading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <CheckCircle2 className="h-3.5 w-3.5" />
             )}
-            Gửi bổ sung
+            GỬI
           </button>
         </div>
       </div>

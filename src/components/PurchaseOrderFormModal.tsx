@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   FileCheck2,
   FileText,
@@ -10,6 +11,7 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  Send,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -60,6 +62,12 @@ import {
   readProjectFormDraft,
   writeProjectFormDraft,
 } from '../utils/formDraftStorage';
+import {
+  getMissingInfoLabel,
+  MissingInfoFieldKey,
+} from '../utils/poProposalWorkflow';
+import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
+import { PaidRedStamp } from './PaidRedStamp';
 import { CurrencyInput } from './CurrencyInput';
 import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
 import { extractCccdFromImages } from '../services/cccdOcrService';
@@ -104,6 +112,12 @@ interface PurchaseOrderFormModalProps {
   onLiveDraftChange?: (po: PurchaseOrder) => void;
   /** Ref điều khiển lưu/validate từ thanh footer của UnifiedPoWorkspaceModal */
   formActionRef?: React.MutableRefObject<PurchaseOrderFormHandle | null>;
+  /** Purchasing bấm nút BỔ SUNG cạnh từng trường dữ liệu -> gửi yêu cầu cho PM/Giám sát */
+  onRequestMissingInfo?: (
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
@@ -124,10 +138,120 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   embedded = false,
   onLiveDraftChange,
   formActionRef,
+  onRequestMissingInfo,
 }) => {
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
+  const canFlagMissingInfo = Boolean(
+    editingPo &&
+      onRequestMissingInfo &&
+      ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PURCHASING'].includes(currentUser.role)
+  );
+  const [flaggedMissingFields, setFlaggedMissingFields] = useState<MissingInfoFieldKey[]>([]);
+  const [missingNoteInput, setMissingNoteInput] = useState('');
+  const [sendingMissingReq, setSendingMissingReq] = useState(false);
+  const [missingReqBanner, setMissingReqBanner] = useState<string | null>(null);
+  const [confirmingInstId, setConfirmingInstId] = useState<string | null>(null);
+  const [confirmingInstBusy, setConfirmingInstBusy] = useState(false);
+  const [confirmingInstError, setConfirmingInstError] = useState<string | null>(null);
+
+  const serverMissingSet = useMemo(() => {
+    if (editingPo?.proposalStatus !== 'NEEDS_INFO') return new Set<MissingInfoFieldKey>();
+    return new Set<MissingInfoFieldKey>(
+      (editingPo.missingInfoRequest?.fields ?? []) as MissingInfoFieldKey[]
+    );
+  }, [editingPo?.proposalStatus, editingPo?.missingInfoRequest?.fields]);
+
+  const toggleFlagMissingField = (key: MissingInfoFieldKey) => {
+    setMissingReqBanner(null);
+    setFlaggedMissingFields((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const isFieldFlagged = (key?: MissingInfoFieldKey) =>
+    Boolean(key && (flaggedMissingFields.includes(key) || serverMissingSet.has(key)));
+
+  const flaggedInputCls = (key?: MissingInfoFieldKey, base = 'border-slate-300') =>
+    isFieldFlagged(key)
+      ? 'border-rose-500 bg-rose-50/70 ring-1 ring-rose-300'
+      : base;
+
+  const renderFieldLabelRow = (
+    labelText: React.ReactNode,
+    isValid: boolean,
+    missingKey?: MissingInfoFieldKey,
+    testIdSuffix?: string
+  ) => {
+    const staged = Boolean(missingKey && flaggedMissingFields.includes(missingKey));
+    const alreadyRequested = Boolean(missingKey && serverMissingSet.has(missingKey));
+    return (
+      <div className="mb-1 flex items-center justify-between gap-1.5">
+        <label className="font-semibold text-slate-700 leading-snug min-w-0">
+          {labelText}
+        </label>
+        <div className="inline-flex items-center gap-1 shrink-0">
+          {isValid && !staged && !alreadyRequested && (
+            <span
+              data-testid={testIdSuffix ? `field-check-${testIdSuffix}` : undefined}
+              title="Đã có đủ thông tin hợp lệ"
+              className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-100 text-emerald-700"
+            >
+              <Check className="h-3 w-3 stroke-[3]" />
+            </span>
+          )}
+          {alreadyRequested && !staged && (
+            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase text-rose-700">
+              Cần bổ sung
+            </span>
+          )}
+          {canFlagMissingInfo && missingKey && (
+            <button
+              type="button"
+              data-testid={testIdSuffix ? `field-bosung-${testIdSuffix}` : undefined}
+              onClick={() => toggleFlagMissingField(missingKey)}
+              className={`rounded border px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase tracking-wide transition-colors cursor-pointer ${
+                staged
+                  ? 'border-rose-600 bg-rose-600 text-white'
+                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700'
+              }`}
+              title={
+                staged
+                  ? 'Bỏ chọn yêu cầu bổ sung trường này'
+                  : 'Đánh dấu yêu cầu PM / Giám sát bổ sung trường này'
+              }
+            >
+              {staged ? '✓ BỔ SUNG' : 'BỔ SUNG'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const handleSendInlineMissingRequest = async () => {
+    if (!editingPo || !onRequestMissingInfo || flaggedMissingFields.length === 0) return;
+    setSendingMissingReq(true);
+    setErrorMsg(null);
+    const res = await onRequestMissingInfo(
+      editingPo.id,
+      flaggedMissingFields,
+      missingNoteInput.trim()
+    );
+    setSendingMissingReq(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể gửi yêu cầu bổ sung thông tin.');
+      return;
+    }
+    setMissingReqBanner(
+      `Đã gửi yêu cầu bổ sung (${flaggedMissingFields
+        .map((k) => getMissingInfoLabel(k))
+        .join(', ')}) cho PM / Giám sát!`
+    );
+    setFlaggedMissingFields([]);
+    setMissingNoteInput('');
+  };
   const openAdvances = useMemo(
     () => getDisbursedOpenAdvancesForUser(project),
     [project]
@@ -1150,17 +1274,28 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     onClose();
   };
 
-  const handleConfirmInstallmentPaid = async (instId: string) => {
+  const handleConfirmInstallmentPaid = async (
+    instId: string,
+    override?: { paidDate: string; voucherNumber: string }
+  ) => {
     if (!editingPo || !onMarkInstallmentPaid) return;
+    const finalDate = override?.paidDate || payDateInput || todayIso;
+    const finalVoucher =
+      override?.voucherNumber !== undefined ? override.voucherNumber : payVoucherInput;
+    setConfirmingInstBusy(true);
+    setConfirmingInstError(null);
     setErrorMsg(null);
     const res = await onMarkInstallmentPaid(
       editingPo.id,
       instId,
-      payDateInput || todayIso,
-      payVoucherInput
+      finalDate,
+      finalVoucher
     );
+    setConfirmingInstBusy(false);
     if (res && res.ok === false) {
-      setErrorMsg(res.error || 'Không thể xác nhận thanh toán đợt chi.');
+      const msg = res.error || 'Không thể xác nhận thanh toán đợt chi.';
+      setConfirmingInstError(msg);
+      setErrorMsg(msg);
       return;
     }
     setInstallments((prev) =>
@@ -1169,14 +1304,15 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           ? {
               ...i,
               isPaid: true,
-              paidDate: payDateInput || todayIso,
-              voucherNumber: payVoucherInput.trim(),
+              paidDate: finalDate,
+              voucherNumber: finalVoucher.trim(),
               paidByName: currentUser.name,
             }
           : i
       )
     );
     setPayingInstId(null);
+    setConfirmingInstId(null);
     setPayVoucherInput('');
   };
 
@@ -1421,6 +1557,114 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </div>
           )}
 
+          {/* Inline Purchasing "BỔ SUNG" Request Bar (sticky when >= 1 field flagged) */}
+          {missingReqBanner && (
+            <div
+              data-testid="inline-missing-req-success"
+              className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                {missingReqBanner}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMissingReqBanner(null)}
+                className="p-0.5 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {editingPo?.proposalStatus === 'NEEDS_INFO' &&
+            editingPo.missingInfoRequest &&
+            flaggedMissingFields.length === 0 && (
+              <div
+                data-testid="po-form-needs-info-banner"
+                className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex items-start gap-2.5"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-bold">
+                    Đang chờ PM/Giám sát bổ sung ({editingPo.missingInfoRequest.requestedByName}):
+                  </p>
+                  <p className="mt-0.5">
+                    {(editingPo.missingInfoRequest.fields ?? [])
+                      .map((k) => getMissingInfoLabel(k as MissingInfoFieldKey))
+                      .join(' · ')}
+                  </p>
+                  {editingPo.missingInfoRequest.note && (
+                    <p className="mt-0.5 italic text-rose-700">
+                      “{editingPo.missingInfoRequest.note}”
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {canFlagMissingInfo && flaggedMissingFields.length > 0 && (
+            <div
+              data-testid="inline-bosung-bar"
+              className="sticky top-0 z-20 rounded-xl border-2 border-rose-400 bg-rose-50 p-3 shadow-md space-y-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-extrabold text-rose-900 inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  Đã chọn {flaggedMissingFields.length} mục cần PM / Giám sát bổ sung:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFlaggedMissingFields([])}
+                  className="text-[11px] font-semibold text-rose-700 hover:underline cursor-pointer"
+                >
+                  Bỏ chọn tất cả
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {flaggedMissingFields.map((key) => (
+                  <span
+                    key={key}
+                    className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-800"
+                  >
+                    {getMissingInfoLabel(key)}
+                    <button
+                      type="button"
+                      onClick={() => toggleFlagMissingField(key)}
+                      className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  type="text"
+                  data-testid="inline-bosung-note-input"
+                  value={missingNoteInput}
+                  onChange={(e) => setMissingNoteInput(e.target.value)}
+                  placeholder="Ghi chú thêm cho PM/Giám sát (tùy chọn)..."
+                  className="flex-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                />
+                <button
+                  type="button"
+                  data-testid="inline-bosung-send-btn"
+                  disabled={sendingMissingReq}
+                  onClick={() => void handleSendInlineMissingRequest()}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-extrabold text-white shadow-xs hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {sendingMissingReq ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  Gửi yêu cầu bổ sung cho PM/Giám sát
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 1. Partner Type & Smart PO Number */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1555,10 +1799,13 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Đính kèm Báo giá có xác nhận (PDF / Ảnh)
-                </label>
-                <div className="flex items-center gap-2">
+                {renderFieldLabelRow(
+                  'Đính kèm Báo giá có xác nhận (PDF / Ảnh)',
+                  Boolean(refAttachmentUrl),
+                  'QUOTATION_FILE',
+                  'quotation'
+                )}
+                <div className={`flex items-center gap-2 rounded-lg ${isFieldFlagged('QUOTATION_FILE') ? 'border border-rose-500 bg-rose-50/70 p-1.5' : ''}`}>
                   <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer shrink-0">
                     <Upload className="w-3.5 h-3.5" />
                     <span>
@@ -1598,11 +1845,14 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className={partnerType === 'LABOR' ? '' : 'sm:col-span-2'}>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  {partnerType === 'LABOR'
+                {renderFieldLabelRow(
+                  partnerType === 'LABOR'
                     ? 'Họ và tên người nhận khoán (Bên B) *'
-                    : 'Tên Nhà cung cấp / Nhà thầu phụ *'}
-                </label>
+                    : 'Tên Nhà cung cấp / Nhà thầu phụ *',
+                  partnerName.trim().length > 0,
+                  'CONTACT_TAX',
+                  'partnerName'
+                )}
                 <PartnerAutocompleteInput
                   required
                   value={partnerName}
@@ -1615,67 +1865,84 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       ? 'Gõ tên để chọn từ Danh bạ hoặc nhập mới (VD: Nguyễn Văn A)'
                       : 'Gõ tên để chọn từ Danh bạ hoặc nhập mới...'
                   }
-                  className="w-full px-3 pr-8 py-2 rounded-lg border border-slate-300"
+                  className={`w-full px-3 pr-8 py-2 rounded-lg border ${flaggedInputCls('CONTACT_TAX')}`}
                 />
               </div>
 
               {partnerType === 'LABOR' && (
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Ngày sinh (theo CCCD) *
-                  </label>
+                  {renderFieldLabelRow(
+                    'Ngày sinh (theo CCCD) *',
+                    partnerDob.trim().length >= 8,
+                    'CCCD_INFO',
+                    'partnerDob'
+                  )}
                   <input
                     type="text"
                     data-testid="po-labor-dob-input"
                     value={partnerDob}
                     onChange={(e) => setPartnerDob(e.target.value)}
                     placeholder="dd/mm/yyyy (VD: 15/08/1988)"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                    className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls('CCCD_INFO')}`}
                   />
                 </div>
               )}
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Người liên hệ (Attention)
-                </label>
+                {renderFieldLabelRow(
+                  'Người liên hệ (Attention)',
+                  partnerAttention.trim().length > 0,
+                  'CONTACT_TAX',
+                  'partnerAttention'
+                )}
                 <input
                   type="text"
                   value={partnerAttention}
                   onChange={(e) => setPartnerAttention(e.target.value)}
                   placeholder="VD: Mr Thắng"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls('CONTACT_TAX')}`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Số điện thoại liên hệ (Mobile) {partnerType === 'LABOR' ? '*' : ''}
-                </label>
+                {renderFieldLabelRow(
+                  <>Số điện thoại liên hệ (Mobile) {partnerType === 'LABOR' ? '*' : ''}</>,
+                  partnerMobile.replace(/\D/g, '').length >= 9,
+                  'CONTACT_TAX',
+                  'partnerMobile'
+                )}
                 <input
                   type="text"
                   data-testid="po-partner-mobile-input"
                   value={partnerMobile}
                   onChange={(e) => setPartnerMobile(e.target.value)}
                   placeholder="0904..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                  className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls('CONTACT_TAX')}`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Email</label>
+                {renderFieldLabelRow(
+                  'Email',
+                  partnerEmail.includes('@'),
+                  'CONTACT_TAX',
+                  'partnerEmail'
+                )}
                 <input
                   type="email"
                   value={partnerEmail}
                   onChange={(e) => setPartnerEmail(e.target.value)}
                   placeholder="contact@partner.vn"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls('CONTACT_TAX')}`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  {partnerType === 'LABOR'
+                {renderFieldLabelRow(
+                  partnerType === 'LABOR'
                     ? 'Mã số thuế cá nhân (Tự điền theo số CCCD)'
-                    : 'Mã số thuế / ĐKDN'}
-                </label>
+                    : 'Mã số thuế / ĐKDN',
+                  partnerTaxCode.trim().length >= 10,
+                  partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX',
+                  'partnerTaxCode'
+                )}
                 <input
                   type="text"
                   value={partnerTaxCode}
@@ -1684,15 +1951,18 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     setPartnerTaxCode(e.target.value);
                   }}
                   placeholder={partnerType === 'LABOR' ? 'Tự động theo 12 số CCCD' : '010xxxxxxx'}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                  className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls(partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX')}`}
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">
-                  {partnerType === 'LABOR'
+                {renderFieldLabelRow(
+                  partnerType === 'LABOR'
                     ? 'Địa chỉ thường trú (theo CCCD) *'
-                    : 'Địa chỉ doanh nghiệp'}
-                </label>
+                    : 'Địa chỉ doanh nghiệp',
+                  partnerAddress.trim().length > 0,
+                  partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX',
+                  'partnerAddress'
+                )}
                 <input
                   type="text"
                   data-testid="po-partner-address-input"
@@ -1703,7 +1973,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       ? 'Số nhà, Thôn/Xóm/Tổ dân phố, Xã/Phường, Tỉnh/Thành phố...'
                       : 'Địa chỉ xuất hóa đơn / cư trú...'
                   }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls(partnerType === 'LABOR' ? 'CCCD_INFO' : 'CONTACT_TAX')}`}
                 />
               </div>
 
@@ -1733,15 +2003,23 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
                 </>
               ) : (
-                <div className="sm:col-span-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3.5 space-y-3">
-                  <p className="font-bold text-amber-900">
-                    Thông tin Căn cước công dân &amp; Ảnh CCCD 2 mặt (Bắt buộc cho Nhân công để lập HĐGKTG)
-                  </p>
+                <div className={`sm:col-span-2 rounded-lg border p-3.5 space-y-3 ${isFieldFlagged('CCCD_IMAGES') ? 'border-rose-500 bg-rose-50/70' : 'border-amber-200 bg-amber-50/60'}`}>
+                  {renderFieldLabelRow(
+                    <span className="font-bold text-amber-900">
+                      Thông tin Căn cước công dân &amp; Ảnh CCCD 2 mặt (Bắt buộc cho Nhân công để lập HĐGKTG)
+                    </span>,
+                    Boolean(partnerIdCardFrontUrl && partnerIdCardBackUrl),
+                    'CCCD_IMAGES',
+                    'cccdImages'
+                  )}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">
-                        Số CCCD (12 chữ số) *
-                      </label>
+                      {renderFieldLabelRow(
+                        'Số CCCD (12 chữ số) *',
+                        /^\d{12}$/.test(partnerIdCard.replace(/\s+/g, '')),
+                        'CCCD_INFO',
+                        'cccdNumber'
+                      )}
                       <input
                         type="text"
                         required
@@ -1749,7 +2027,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         value={partnerIdCard}
                         onChange={(e) => handlePartnerIdCardChange(e.target.value)}
                         placeholder="0010xxxxxxxx (12 số)"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-semibold"
+                        className={`w-full px-3 py-2 rounded-lg border bg-white font-mono-tabular font-semibold ${flaggedInputCls('CCCD_INFO')}`}
                       />
                       {partnerIdCard.trim() && !/^\d{12}$/.test(partnerIdCard.replace(/\s+/g, '')) && (
                         <p className="text-[10px] text-rose-700 font-semibold mt-1">
@@ -1758,29 +2036,35 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       )}
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">
-                        Ngày cấp CCCD *
-                      </label>
+                      {renderFieldLabelRow(
+                        'Ngày cấp CCCD *',
+                        partnerIdCardDate.trim().length >= 8,
+                        'CCCD_INFO',
+                        'cccdDate'
+                      )}
                       <input
                         type="text"
                         data-testid="po-labor-cccd-date-input"
                         value={partnerIdCardDate}
                         onChange={(e) => setPartnerIdCardDate(e.target.value)}
                         placeholder="dd/mm/yyyy"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                        className={`w-full px-3 py-2 rounded-lg border bg-white font-mono-tabular ${flaggedInputCls('CCCD_INFO')}`}
                       />
                     </div>
                     <div>
-                      <label className="block font-semibold text-slate-700 mb-1">
-                        Nơi cấp CCCD *
-                      </label>
+                      {renderFieldLabelRow(
+                        'Nơi cấp CCCD *',
+                        partnerIdCardPlace.trim().length > 0,
+                        'CCCD_INFO',
+                        'cccdPlace'
+                      )}
                       <input
                         type="text"
                         data-testid="po-labor-cccd-place-input"
                         value={partnerIdCardPlace}
                         onChange={(e) => setPartnerIdCardPlace(e.target.value)}
                         placeholder={DEFAULT_CCCD_ISSUE_PLACE}
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        className={`w-full px-3 py-2 rounded-lg border bg-white ${flaggedInputCls('CCCD_INFO')}`}
                       />
                     </div>
                   </div>
@@ -2102,9 +2386,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Tóm tắt Phạm vi công việc trên PO / Hợp đồng *
-                  </label>
+                  {renderFieldLabelRow(
+                    'Tóm tắt Phạm vi công việc trên PO / Hợp đồng *',
+                    workScope.trim().length > 0,
+                    'WORK_SCOPE',
+                    'workScopeLabor'
+                  )}
                   <input
                     type="text"
                     required
@@ -2114,23 +2401,26 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       setWorkScope(e.target.value);
                     }}
                     placeholder="Tự động tổng hợp từ các hạng mục công việc bên trên..."
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                    className={`w-full px-3 py-2 rounded-lg border font-semibold ${flaggedInputCls('WORK_SCOPE')}`}
                   />
                 </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-3">
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Phạm vi công việc / Nội dung đặt hàng *
-                  </label>
+                  {renderFieldLabelRow(
+                    'Phạm vi công việc / Nội dung đặt hàng *',
+                    workScope.trim().length > 0,
+                    'WORK_SCOPE',
+                    'workScope'
+                  )}
                   <input
                     type="text"
                     required
                     value={workScope}
                     onChange={(e) => setWorkScope(e.target.value)}
                     placeholder="VD: CUNG CẤP VÀ LẮP ĐẶT ĐỒ NỘI THẤT"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-semibold"
+                    className={`w-full px-3 py-2 rounded-lg border font-semibold ${flaggedInputCls('WORK_SCOPE')}`}
                   />
                 </div>
 
@@ -2482,60 +2772,36 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                         </span>
                       )}
                       {inst.isPaid ? (
-                        <span className="text-emerald-800 font-semibold font-mono-tabular">
-                          Đã chi ngày {formatDateVN(inst.paidDate || '')}
-                          {inst.voucherNumber ? ` · CT: ${inst.voucherNumber}` : ''}
-                          {inst.paidByName ? ` · ${inst.paidByName}` : ''}
-                        </span>
+                        <div className="inline-flex flex-wrap items-center gap-2">
+                          <PaidRedStamp
+                            paidDate={inst.paidDate}
+                            voucherNumber={inst.voucherNumber}
+                            size="sm"
+                          />
+                          {inst.paidByName && (
+                            <span className="text-[11px] text-slate-600">
+                              ({inst.paidByName})
+                            </span>
+                          )}
+                        </div>
                       ) : (
                         editingPo &&
                         canConfirmPaid &&
                         onMarkInstallmentPaid && (
-                          <>
-                            {payingInstId === inst.id ? (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <input
-                                  type="date"
-                                  value={payDateInput}
-                                  onChange={(e) => setPayDateInput(e.target.value)}
-                                  className="px-2 py-1 rounded border border-slate-300 bg-white font-mono-tabular"
-                                />
-                                <input
-                                  type="text"
-                                  value={payVoucherInput}
-                                  onChange={(e) => setPayVoucherInput(e.target.value)}
-                                  placeholder="Số UNC / Chứng từ"
-                                  className="px-2 py-1 rounded border border-slate-300 bg-white"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => void handleConfirmInstallmentPaid(inst.id)}
-                                  className="px-2.5 py-1 rounded bg-emerald-700 text-white font-semibold cursor-pointer"
-                                >
-                                  Lưu đã chi
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setPayingInstId(null)}
-                                  className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-600 cursor-pointer"
-                                >
-                                  Hủy
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPayingInstId(inst.id);
-                                  setPayDateInput(todayIso);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 font-semibold cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Xác nhận đã chi
-                              </button>
-                            )}
-                          </>
+                          <button
+                            type="button"
+                            data-testid={`po-inst-confirm-paid-btn-${inst.id}`}
+                            onClick={() => {
+                              setConfirmingInstError(null);
+                              setPayDateInput(todayIso);
+                              setPayVoucherInput('');
+                              setConfirmingInstId(inst.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 font-semibold cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Xác nhận đã chi
+                          </button>
                         )
                       )}
                     </div>
@@ -2610,35 +2876,44 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Số tài khoản (SỐ TK) {partnerType === 'LABOR' ? '*' : ''}
-                </label>
+                {renderFieldLabelRow(
+                  <>Số tài khoản (SỐ TK) {partnerType === 'LABOR' ? '*' : ''}</>,
+                  bankAccountNumber.trim().length >= 6,
+                  'BANK_INFO',
+                  'bankAccount'
+                )}
                 <input
                   type="text"
                   data-testid="po-bank-account-input"
                   value={bankAccountNumber}
                   onChange={(e) => setBankAccountNumber(e.target.value)}
                   placeholder="040 100..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                  className={`w-full px-3 py-2 rounded-lg border font-mono-tabular ${flaggedInputCls('BANK_INFO')}`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Tại Ngân hàng (TẠI NH) {partnerType === 'LABOR' ? '*' : ''}
-                </label>
+                {renderFieldLabelRow(
+                  <>Tại Ngân hàng (TẠI NH) {partnerType === 'LABOR' ? '*' : ''}</>,
+                  bankName.trim().length >= 2,
+                  'BANK_INFO',
+                  'bankName'
+                )}
                 <input
                   type="text"
                   data-testid="po-bank-name-input"
                   value={bankName}
                   onChange={(e) => setBankName(e.target.value)}
                   placeholder="VIETCOMBANK - CN..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                  className={`w-full px-3 py-2 rounded-lg border ${flaggedInputCls('BANK_INFO')}`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Tên chủ tài khoản (TÊN TK) {partnerType === 'LABOR' ? '*' : ''}
-                </label>
+                {renderFieldLabelRow(
+                  <>Tên chủ tài khoản (TÊN TK) {partnerType === 'LABOR' ? '*' : ''}</>,
+                  bankAccountHolder.trim().length > 0,
+                  'BANK_INFO',
+                  'bankHolder'
+                )}
                 <input
                   type="text"
                   data-testid="po-bank-holder-input"
@@ -2648,7 +2923,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     setBankAccountHolder(e.target.value);
                   }}
                   placeholder="TÊN CHỦ TÀI KHOẢN"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 uppercase"
+                  className={`w-full px-3 py-2 rounded-lg border uppercase ${flaggedInputCls('BANK_INFO')}`}
                 />
               </div>
               <div>
@@ -2868,6 +3143,46 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Popup cảnh báo xác nhận chống bấm nhầm cho Kế toán khi chi trực tiếp từng đợt trên PO */}
+      {(() => {
+        const targetInst = confirmingInstId
+          ? financialPreview.installments.find((i) => i.id === confirmingInstId) ??
+            installments.find((i) => i.id === confirmingInstId)
+          : null;
+        if (!targetInst || !editingPo) return null;
+        const amt = Number(
+          'computedAmount' in targetInst
+            ? targetInst.computedAmount
+            : targetInst.amount
+        ) || 0;
+        return (
+          <AccountantPaymentConfirmModal
+            isOpen={Boolean(confirmingInstId)}
+            busy={confirmingInstBusy}
+            error={confirmingInstError}
+            info={{
+              partnerName: partnerName || editingPo.partnerName,
+              poNumber: formatPoDisplayNumber(editingPo.poNumber, editingPo.revision),
+              installmentLabel: targetInst.label,
+              amount: amt,
+              bankAccountNumber: bankAccountNumber || editingPo.bankAccountNumber,
+              bankName: bankName || editingPo.bankName,
+              beneficiaryName: bankAccountHolder || editingPo.bankAccountHolder,
+              initialPaidDate: payDateInput || todayIso,
+              initialVoucherNumber: payVoucherInput,
+              allowEditDateAndVoucher: true,
+            }}
+            onCancel={() => {
+              setConfirmingInstId(null);
+              setConfirmingInstError(null);
+            }}
+            onConfirm={(res) =>
+              void handleConfirmInstallmentPaid(targetInst.id, res)
+            }
+          />
+        );
+      })()}
     </div>
   );
 };

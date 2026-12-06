@@ -1342,6 +1342,11 @@ export interface PurchaseOrder {
   paymentStages?: PoPaymentInstallment[];
   hdtcData?: HdtcContractData;
   hdgktgData?: HdgktgContractData;
+  /** Toàn văn hợp đồng chỉnh sửa tự do & bản gốc đối chiếu Track Changes (tương thích dữ liệu cũ) */
+  contractCustomText?: string;
+  contractBaselineText?: string;
+  contractCustomUpdatedBy?: string;
+  contractCustomUpdatedAt?: string;
   editHistory: PoEditAuditLog[];
   linkedKt02EntryId?: string;
   linkedContractorId?: string;

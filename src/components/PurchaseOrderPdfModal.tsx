@@ -14,6 +14,7 @@ import {
   getWarrantyModeLabel,
 } from '../utils/purchaseOrders';
 import { NikkohLogo } from './NikkohLogo';
+import { PaidRedStamp } from './PaidRedStamp';
 
 interface PurchaseOrderPdfModalProps {
   project: Project;
@@ -541,9 +542,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       ( Bằng chữ: {inst.amountInWords} )
                     </span>
                     {inst.isPaid && (
-                      <span className="ml-1.5 text-[10px] font-bold text-emerald-700">
-                        [Đã chi {formatDateVN(inst.paidDate || '')}]
-                      </span>
+                      <PaidRedStamp
+                        paidDate={inst.paidDate}
+                        voucherNumber={inst.voucherNumber}
+                        size="sm"
+                        className="ml-2 align-middle"
+                      />
                     )}
                   </span>
                 </div>
@@ -643,15 +647,29 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
             <div className="bg-[#D9E1F2] border-b border-slate-400 py-1.5 text-center font-extrabold uppercase tracking-wide text-[11.5px]">
               TERMS OF PAYMENT/ ĐIỀU KIỆN THANH TOÁN
             </div>
-            <div className="p-3 space-y-1 text-[11.5px]">
+            <div className="p-3 space-y-2 text-[11.5px]">
               {fin.installments.map((inst) => (
-                <p key={inst.id} className={highlightClass('installments')}>
-                  - <strong>{inst.label}</strong> ({inst.percent}% —{' '}
-                  <span className="font-mono-tabular font-semibold">
-                    {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
-                  </span>
-                  ): {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
-                </p>
+                <div
+                  key={inst.id}
+                  data-testid={`po-term-installment-${inst.id}`}
+                  className={`flex items-center justify-between gap-3 ${highlightClass('installments')}`}
+                >
+                  <p className="flex-1 min-w-0">
+                    - <strong>{inst.label}</strong> ({inst.percent}% —{' '}
+                    <span className="font-mono-tabular font-semibold">
+                      {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                    </span>
+                    ): {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
+                  </p>
+                  {inst.isPaid && (
+                    <PaidRedStamp
+                      paidDate={inst.paidDate}
+                      voucherNumber={inst.voucherNumber}
+                      size="sm"
+                      className="shrink-0"
+                    />
+                  )}
+                </div>
               ))}
               {po.termsNote && <p>- Ghi chú thêm: {po.termsNote}</p>}
             </div>

@@ -3942,6 +3942,8 @@ export default function App() {
       contractNumber?: string;
       hdtcData?: HdtcContractData;
       hdgktgData?: HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
     }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };

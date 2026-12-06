@@ -29,6 +29,8 @@ import {
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { CurrencyInput } from './CurrencyInput';
 import { NikkohLogo } from './NikkohLogo';
+import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
+import { PaidRedStamp } from './PaidRedStamp';
 
 interface PaymentRequestPdfModalProps {
   project: Project;
@@ -169,6 +171,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const [acctPayDate, setAcctPayDate] = useState<string>(todayIso);
   const [acctVoucherNo, setAcctVoucherNo] = useState<string>('');
   const [acctAdjNote, setAcctAdjNote] = useState<string>('');
+  const [showPayConfirmModal, setShowPayConfirmModal] = useState<boolean>(false);
 
   useEffect(() => {
     setProjectTitleHeader(paymentRequest.projectTitleHeader);
@@ -405,14 +408,20 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     );
   };
 
-  const handleConfirmAccountantPaid = async () => {
+  const handleConfirmAccountantPaid = async (override?: {
+    paidDate: string;
+    voucherNumber: string;
+  }) => {
+    const finalDate = override?.paidDate || acctPayDate || todayIso;
+    const finalVoucher =
+      override?.voucherNumber !== undefined ? override.voucherNumber : acctVoucherNo;
     setSaving(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     const res = await onConfirmPaid(paymentRequest.id, {
       paidAmount: canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount,
-      paidDate: acctPayDate || todayIso,
-      voucherNumber: acctVoucherNo,
+      paidDate: finalDate,
+      voucherNumber: finalVoucher,
       adjustmentNote: acctAdjNote,
     });
     setSaving(false);
@@ -420,6 +429,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       setErrorMsg(res.error || 'Không thể xác nhận đã thanh toán ĐNTT.');
       return;
     }
+    setShowPayConfirmModal(false);
     if (res.remainderPaymentRequest) {
       setCreatedRemainderReq(res.remainderPaymentRequest);
       setSuccessMsg(
@@ -1064,11 +1074,14 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     type="button"
                     disabled={saving}
                     data-testid="dntt-confirm-paid-btn"
-                    onClick={() => void handleConfirmAccountantPaid()}
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setShowPayConfirmModal(true);
+                    }}
                     className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-60"
                   >
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Xác nhận đã thanh toán hoàn tất</span>
+                    <span>Xác nhận đã thanh toán</span>
                   </button>
                 </div>
               </div>
@@ -1145,14 +1158,23 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </div>
               </div>
 
-            {/* Title */}
-            <div className="text-center mb-5">
+            {/* Title + Red ĐÃ THANH TOÁN Stamp when paid */}
+            <div className="relative text-center mb-5">
               <h2 className="text-[18px] font-bold tracking-wide uppercase">
                 REQUEST FOR PAYMENT
               </h2>
               <h3 className="text-[16px] font-bold uppercase mt-0.5">
                 ĐỀ NGHỊ THANH TOÁN
               </h3>
+              {isPaid && (
+                <div className="mt-2 sm:mt-0 sm:absolute sm:right-0 sm:top-1/2 sm:-translate-y-1/2">
+                  <PaidRedStamp
+                    paidDate={paymentRequest.paidDate}
+                    voucherNumber={paymentRequest.voucherNumber}
+                    size="lg"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Project / WorkScope Header Banner */}
@@ -1508,6 +1530,31 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Popup cảnh báo chống bấm nhầm cho Kế toán */}
+      <AccountantPaymentConfirmModal
+        isOpen={showPayConfirmModal}
+        busy={saving}
+        error={errorMsg}
+        info={{
+          partnerName: partnerName || paymentRequest.partnerName,
+          poNumber: paymentRequest.poNumberDisplay,
+          dnttNumber: paymentRequest.requestNumber,
+          installmentLabel: paymentRequest.installmentLabel,
+          amount: canAdjustAmount ? acctPayAmount : paymentRequest.requestedAmount,
+          bankAccountNumber: bankAccountNumber || paymentRequest.bankAccountNumber,
+          bankName: bankName || paymentRequest.bankName,
+          beneficiaryName: beneficiaryName || paymentRequest.beneficiaryName,
+          initialPaidDate: acctPayDate || todayIso,
+          initialVoucherNumber: acctVoucherNo,
+          extraNotice:
+            canAdjustAmount && acctRemainderPreview > 0 && acctPayAmount > 0
+              ? `Chi một phần theo thực tế: phần còn lại ${formatVND(acctRemainderPreview)} sẽ tự động tách thành đợt bổ sung trên PO & ĐNTT.`
+              : undefined,
+        }}
+        onCancel={() => setShowPayConfirmModal(false)}
+        onConfirm={(res) => void handleConfirmAccountantPaid(res)}
+      />
     </div>
   );
 

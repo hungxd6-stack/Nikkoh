@@ -112,6 +112,8 @@ interface ProjectPurchaseOrdersTabProps {
       contractNumber?: string;
       hdtcData?: HdtcContractData;
       hdgktgData?: HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteLinkedContract?: (
@@ -1561,6 +1563,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           onUpdateLinkedContract={
             onUpdateLinkedContract
               ? (poId, updates) => onUpdateLinkedContract(project.id, poId, updates)
+              : undefined
+          }
+          onRequestMissingInfo={
+            onRequestPoMissingInfo
+              ? (poId, fields, note) =>
+                  onRequestPoMissingInfo(project.id, poId, fields, note)
               : undefined
           }
           onCompleteLinkedContract={

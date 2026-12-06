@@ -45,6 +45,7 @@ import {
   PurchaseOrderFormHandle,
   PurchaseOrderFormModal,
 } from './PurchaseOrderFormModal';
+import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import { PurchaseOrderPdfModal } from './PurchaseOrderPdfModal';
 
 interface UnifiedPoWorkspaceModalProps {
@@ -86,7 +87,14 @@ interface UnifiedPoWorkspaceModalProps {
       contractNumber?: string;
       hdtcData?: HdtcContractData;
       hdgktgData?: HdgktgContractData;
+      contractCustomText?: string;
+      contractBaselineText?: string;
     }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestMissingInfo?: (
+    poId: string,
+    fields: MissingInfoFieldKey[],
+    note: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteLinkedContract?: (
     poId: string
@@ -158,7 +166,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onAccountantApprovePaymentRequestPrint,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
+  onRequestMissingInfo,
 }) => {
+  const [poSubMode, setPoSubMode] = useState<'FORM' | 'PREVIEW'>('FORM');
   const [activeTab, setActiveTab] = useState<UnifiedPoTabId>(initialTab);
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
@@ -556,64 +566,105 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         >
           {/* TAB ①: FORM PO ĐẦY ĐỦ (Luôn mount ẩn để bảo toàn 100% state & live sync sang Tab ② & ③) */}
           <div className={activeTab === 'PO' ? 'block no-print' : 'hidden no-print'}>
-            {editingPo && canDelete && onDeletePo && (
-              <div className="px-4 sm:px-5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-end gap-2 text-xs">
-                {!confirmDelete ? (
+            {effectivePo && (
+              <div className="px-4 sm:px-5 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
                   <button
                     type="button"
-                    data-testid="unified-po-delete-btn"
-                    onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
+                    data-testid="unified-po-submode-form"
+                    onClick={() => setPoSubMode('FORM')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                      poSubMode === 'FORM'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Xóa PO này</span>
+                    Nhập liệu &amp; Rà soát (✓ / BỔ SUNG)
                   </button>
-                ) : (
-                  <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-300 px-3 py-1 rounded-lg">
-                    <span className="text-rose-900 font-semibold text-[11px]">
-                      Xác nhận xóa PO &amp; đồng bộ KT-02?
-                    </span>
+                  <button
+                    type="button"
+                    data-testid="unified-po-submode-preview"
+                    onClick={() => setPoSubMode('PREVIEW')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                      poSubMode === 'PREVIEW'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Xem bản in PO (A4 + Dấu ĐÃ THANH TOÁN)
+                  </button>
+                </div>
+                {editingPo && canDelete && onDeletePo && (
+                  !confirmDelete ? (
                     <button
                       type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                      data-testid="unified-po-delete-btn"
+                      onClick={() => setConfirmDelete(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold cursor-pointer"
                     >
-                      Hủy
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa PO này</span>
                     </button>
-                    <button
-                      type="button"
-                      data-testid="unified-po-delete-confirm-btn"
-                      onClick={() => void onDeletePo(editingPo.id)}
-                      className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      Xóa ngay
-                    </button>
-                  </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-2 bg-rose-50 border border-rose-300 px-3 py-1 rounded-lg">
+                      <span className="text-rose-900 font-semibold text-[11px]">
+                        Xác nhận xóa PO &amp; đồng bộ KT-02?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="unified-po-delete-confirm-btn"
+                        onClick={() => void onDeletePo(editingPo.id)}
+                        className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Xóa ngay
+                      </button>
+                    </div>
+                  )
                 )}
               </div>
             )}
-            <PurchaseOrderFormModal
-              embedded
-              project={project}
-              currentUser={currentUser}
-              partnerDirectory={partnerDirectory}
-              editingPo={editingPo}
-              prefillContractor={prefillContractor}
-              prefillFieldProposal={prefillFieldProposal}
-              restrictedPartnerTypes={restrictedPartnerTypes}
-              onClose={onClose}
-              onSave={onSavePo}
-              onCompletePo={onCompletePo}
-              onMarkInstallmentPaid={onMarkInstallmentPaid}
-              onOpenPrintPreview={() => triggerIndependentPdfPrint('PO')}
-              onOpenLinkedContract={() => setActiveTab('CONTRACT')}
-              onOpenPaymentRequest={(_po, instId) => {
-                setSelectedInstallmentId(instId);
-                setActiveTab('DNTT');
-              }}
-              onLiveDraftChange={setLiveDraftPo}
-              formActionRef={formActionRef}
-            />
+            <div className={poSubMode === 'FORM' ? 'block' : 'hidden'}>
+              <PurchaseOrderFormModal
+                embedded
+                project={project}
+                currentUser={currentUser}
+                partnerDirectory={partnerDirectory}
+                editingPo={editingPo}
+                prefillContractor={prefillContractor}
+                prefillFieldProposal={prefillFieldProposal}
+                restrictedPartnerTypes={restrictedPartnerTypes}
+                onClose={onClose}
+                onSave={onSavePo}
+                onCompletePo={onCompletePo}
+                onMarkInstallmentPaid={onMarkInstallmentPaid}
+                onRequestMissingInfo={onRequestMissingInfo}
+                onOpenPrintPreview={() => triggerIndependentPdfPrint('PO')}
+                onOpenLinkedContract={() => setActiveTab('CONTRACT')}
+                onOpenPaymentRequest={(_po, instId) => {
+                  setSelectedInstallmentId(instId);
+                  setActiveTab('DNTT');
+                }}
+                onLiveDraftChange={setLiveDraftPo}
+                formActionRef={formActionRef}
+              />
+            </div>
+            {effectivePo && poSubMode === 'PREVIEW' && (
+              <PurchaseOrderPdfModal
+                embedded
+                project={project}
+                po={effectivePo}
+                companyLogoUrl={companyLogoUrl}
+                canManage={canManage}
+                onClose={onClose}
+              />
+            )}
           </div>
 
           {/* BẢN IN PO SẠCH (Chỉ hiển thị khi bấm nút "Tải PDF: PO") */}
