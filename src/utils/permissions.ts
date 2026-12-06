@@ -1,6 +1,7 @@
 import {
   Project,
   ProjectTabStatus,
+  PurchaseOrder,
   QuestRoleSlot,
   RoleId,
   UserAccount,
@@ -422,6 +423,55 @@ export function canManagePurchaseOrders(user: UserAccount, project: Project): bo
     user.role === 'PURCHASING' ||
     user.role === 'QS' ||
     user.role === 'ADMIN'
+  );
+}
+
+/**
+ * Khóa chặt quyền Lập, Sửa và Xóa PO / Hợp đồng / ĐNTT bên trong Popup 4 tầng:
+ * CHỈ DUY NHẤT `PURCHASING` và `SUPER_ADMIN` (Giám đốc) — và chỉ khi chưa bị khóa thanh toán.
+ * PM, Giám sát (SITE_SUPERVISOR), GĐDA (PROJECT_DIRECTOR) và Kế toán (ACCOUNTANT) đều trả về `false`.
+ */
+export function canEditOrDeletePoContract(
+  user: Pick<UserAccount, 'role'>,
+  isPaidLocked: boolean = false
+): boolean {
+  return (
+    (user.role === 'PURCHASING' || user.role === 'SUPER_ADMIN') &&
+    !isPaidLocked
+  );
+}
+
+/**
+ * Kiểm tra quyền mở 1 hồ sơ PO trong Popup Full Màn Hình:
+ * - Đối tác bên ngoài: chặn hoàn toàn.
+ * - Giám sát công trình (`SITE_SUPERVISOR`): CHỈ được mở Tổ thợ (`LABOR`) và Vật tư ngoài (`SUPPLIER`),
+ *   ẩn hoàn toàn gói Nhà thầu phụ (`SUBCONTRACTOR`).
+ */
+export function canUserOpenPoInWorkspace(
+  user: Pick<UserAccount, 'role'>,
+  po: Pick<PurchaseOrder, 'partnerType'>
+): boolean {
+  if (isExternalClientRole(user.role)) return false;
+  if (user.role === 'SITE_SUPERVISOR') {
+    return po.partnerType === 'LABOR' || po.partnerType === 'SUPPLIER';
+  }
+  return true;
+}
+
+/**
+ * Quyền bổ sung thông tin có điều kiện cho `PM` và `SITE_SUPERVISOR`:
+ * CHỈ mở khóa đúng các ô được Purchasing bấm `BỔ SUNG` (`proposalStatus === 'NEEDS_INFO'`).
+ */
+export function canPmOrSupervisorSupplementPo(
+  user: Pick<UserAccount, 'role'>,
+  po: Pick<PurchaseOrder, 'proposalStatus' | 'missingInfoRequest'> | null | undefined,
+  isPaidLocked: boolean = false
+): boolean {
+  if (isPaidLocked || !po) return false;
+  if (user.role !== 'PM' && user.role !== 'SITE_SUPERVISOR') return false;
+  return (
+    po.proposalStatus === 'NEEDS_INFO' &&
+    Boolean(po.missingInfoRequest && po.missingInfoRequest.fields.length > 0)
   );
 }
 
