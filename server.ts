@@ -84,7 +84,7 @@ async function generateWithModelFallback<T>(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '18mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   app.post('/api/extract-cccd', async (req, res) => {
     try {
@@ -296,6 +296,7 @@ async function startServer() {
                 taxCodeOrId: { type: Type.STRING },
                 phone: { type: Type.STRING },
                 email: { type: Type.STRING },
+                refCode: { type: Type.STRING },
                 items: {
                   type: Type.ARRAY,
                   items: {
@@ -313,6 +314,7 @@ async function startServer() {
                 vatPercent: { type: Type.NUMBER },
                 vatAmount: { type: Type.NUMBER },
                 totalAmount: { type: Type.NUMBER },
+                paymentTerms: { type: Type.STRING },
                 bankAccountNumber: { type: Type.STRING },
                 bankName: { type: Type.STRING },
                 bankAccountHolder: { type: Type.STRING },
