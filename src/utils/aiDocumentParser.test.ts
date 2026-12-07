@@ -1,0 +1,269 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CCCD_VISION_PROMPT,
+  GEMINI_VISION_MODEL,
+  MISSING_GEMINI_KEY_MESSAGE,
+  imageSourceToBase64,
+  parseCccdWithGeminiVision,
+  parseGeminiJsonText,
+  parseQuotationWithGeminiVision,
+  resolveGeminiApiKey,
+} from './aiDocumentParser';
+import { sanitizeExtractedCccdData } from './cccdOcr';
+
+test('GEMINI_VISION_MODEL uses gemini-2.5-flash and CCCD prompt covers both old & new ID templates', () => {
+  assert.equal(GEMINI_VISION_MODEL, 'gemini-2.5-flash');
+  assert.match(CCCD_VISION_PROMPT, /CĂN CƯỚC CÔNG DÂN/i);
+  assert.match(CCCD_VISION_PROMPT, /Cục Cảnh sát quản lý hành chính về trật tự xã hội/i);
+  assert.match(CCCD_VISION_PROMPT, /CĂN CƯỚC.*màu đỏ/i);
+  assert.match(CCCD_VISION_PROMPT, /Nơi cư trú/i);
+  assert.match(CCCD_VISION_PROMPT, /BỘ CÔNG AN/);
+});
+
+test('resolveGeminiApiKey resolves process.env GEMINI_API_KEY and VITE_GEMINI_API_KEY in order', () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevVite = process.env.VITE_GEMINI_API_KEY;
+  try {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.VITE_GEMINI_API_KEY;
+    assert.equal(resolveGeminiApiKey(), '');
+
+    process.env.VITE_GEMINI_API_KEY = '  vercel-test-key  ';
+    assert.equal(resolveGeminiApiKey(), 'vercel-test-key');
+
+    process.env.GEMINI_API_KEY = '  studio-test-key  ';
+    assert.equal(resolveGeminiApiKey(), 'studio-test-key');
+  } finally {
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevVite === undefined) delete process.env.VITE_GEMINI_API_KEY;
+    else process.env.VITE_GEMINI_API_KEY = prevVite;
+  }
+});
+
+test('imageSourceToBase64 converts Data URLs, raw Base64, Blobs, and Supabase Storage HTTPS URLs', async () => {
+  const sampleBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  const expectedBase64 = Buffer.from(sampleBytes).toString('base64');
+
+  // 1. Data URL
+  const fromDataUrl = await imageSourceToBase64(`data:image/png;base64,${expectedBase64}`);
+  assert.deepEqual(fromDataUrl, { mimeType: 'image/png', data: expectedBase64 });
+
+  // 2. Raw base64 (long enough >= 32 chars)
+  const rawLong = Buffer.from('0123456789abcdef0123456789abcdef').toString('base64');
+  const fromRaw = await imageSourceToBase64(rawLong, 'image/jpeg');
+  assert.deepEqual(fromRaw, { mimeType: 'image/jpeg', data: rawLong });
+
+  // 3. Blob / File
+  const blob = new Blob([sampleBytes], { type: 'image/webp' });
+  const fromBlob = await imageSourceToBase64(blob);
+  assert.deepEqual(fromBlob, { mimeType: 'image/webp', data: expectedBase64 });
+
+  // 4. Supabase Storage URL with application/octet-stream header -> inferred from .png
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response(sampleBytes, {
+        status: 200,
+        headers: { 'content-type': 'application/octet-stream' },
+      })) as typeof fetch;
+
+    const fromSupabase = await imageSourceToBase64(
+      'https://xyz.supabase.co/storage/v1/object/public/cccd/front-card.png?token=abc'
+    );
+    assert.deepEqual(fromSupabase, { mimeType: 'image/png', data: expectedBase64 });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('parseGeminiJsonText extracts clean JSON from raw and markdown-fenced outputs', () => {
+  assert.deepEqual(parseGeminiJsonText('{"fullName":"NGUYỄN VĂN A","idNumber":"012345678901"}'), {
+    fullName: 'NGUYỄN VĂN A',
+    idNumber: '012345678901',
+  });
+
+  const fenced = '```json\n{"fullName":"TRẦN THỊ B","issuePlace":"BỘ CÔNG AN"}\n```';
+  assert.deepEqual(parseGeminiJsonText(fenced), {
+    fullName: 'TRẦN THỊ B',
+    issuePlace: 'BỘ CÔNG AN',
+  });
+});
+
+test('sanitizeExtractedCccdData preserves all 6 fields for both old chip CCCD and new 2024 ID card', () => {
+  const oldChip = sanitizeExtractedCccdData({
+    fullName: 'Nguyễn Văn Hùng',
+    idNumber: '079 088 012 345',
+    dateOfBirth: '1988-08-15',
+    permanentAddress: '123 Lê Lợi, Quận 1, TP. Hồ Chí Minh',
+    issueDate: '12-05-2021',
+    issuePlace: 'Cục Cảnh sát quản lý hành chính về trật tự xã hội',
+  });
+  assert.equal(oldChip.fullName, 'NGUYỄN VĂN HÙNG');
+  assert.equal(oldChip.idNumber, '079088012345');
+  assert.equal(oldChip.dateOfBirth, '15/08/1988');
+  assert.equal(oldChip.permanentAddress, '123 Lê Lợi, Quận 1, TP. Hồ Chí Minh');
+  assert.equal(oldChip.issueDate, '12/05/2021');
+  assert.equal(oldChip.issuePlace, 'Cục Cảnh sát quản lý hành chính về trật tự xã hội');
+
+  const new2024Card = sanitizeExtractedCccdData({
+    fullName: 'Trần Minh Anh',
+    idNumber: '001095004567',
+    dateOfBirth: '03/11/1995',
+    permanentAddress: '45 Nguyễn Trãi, Thanh Xuân, Hà Nội',
+    issueDate: '20/07/2024',
+    issuePlace: 'BỘ CÔNG AN',
+  });
+  assert.equal(new2024Card.fullName, 'TRẦN MINH ANH');
+  assert.equal(new2024Card.idNumber, '001095004567');
+  assert.equal(new2024Card.dateOfBirth, '03/11/1995');
+  assert.equal(new2024Card.permanentAddress, '45 Nguyễn Trãi, Thanh Xuân, Hà Nội');
+  assert.equal(new2024Card.issueDate, '20/07/2024');
+  assert.equal(new2024Card.issuePlace, 'BỘ CÔNG AN');
+});
+
+test('parseCccdWithGeminiVision falls back cleanly to direct Gemini Vision REST on static Vercel (404 backend) and returns explicit missing-key message when unconfigured', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevVite = process.env.VITE_GEMINI_API_KEY;
+  const sampleDataUrl = `data:image/jpeg;base64,${Buffer.from('fake-jpeg-bytes-for-testing-123456').toString('base64')}`;
+
+  try {
+    // Case A: Backend returns 404 (static Vercel) and no API key configured -> exact Vercel message
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.VITE_GEMINI_API_KEY;
+    globalThis.fetch = (async () =>
+      new Response('Not Found', { status: 404, headers: { 'content-type': 'text/html' } })) as typeof fetch;
+
+    const missingResult = await parseCccdWithGeminiVision({ frontUrl: sampleDataUrl });
+    assert.equal(missingResult.ok, false);
+    assert.equal(missingResult.error, MISSING_GEMINI_KEY_MESSAGE);
+
+    // Case B: Backend returns 404, VITE_GEMINI_API_KEY is set -> calls Gemini Vision REST directly
+    process.env.VITE_GEMINI_API_KEY = 'test-vercel-key';
+    let calledUrl = '';
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/extract-cccd') {
+        return new Response('<html>SPA fallback</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      calledUrl = url;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      fullName: 'Lê Hoàng Long',
+                      idNumber: '079090001122',
+                      dateOfBirth: '10/04/1990',
+                      permanentAddress: '88 Võ Văn Tần, Quận 3, TP.HCM',
+                      issueDate: '15/08/2024',
+                      issuePlace: 'BỘ CÔNG AN',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const directResult = await parseCccdWithGeminiVision({
+      frontUrl: sampleDataUrl,
+      backUrl: sampleDataUrl,
+    });
+    assert.equal(directResult.ok, true);
+    assert.match(calledUrl, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent/);
+    assert.equal(directResult.data?.fullName, 'LÊ HOÀNG LONG');
+    assert.equal(directResult.data?.idNumber, '079090001122');
+    assert.equal(directResult.data?.issuePlace, 'BỘ CÔNG AN');
+    assert.equal(directResult.filledCount, 6);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevVite === undefined) delete process.env.VITE_GEMINI_API_KEY;
+    else process.env.VITE_GEMINI_API_KEY = prevVite;
+  }
+});
+
+test('parseQuotationWithGeminiVision supports Supabase URL and direct Gemini Vision fallback', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevVite = process.env.VITE_GEMINI_API_KEY;
+
+  try {
+    delete process.env.GEMINI_API_KEY;
+    process.env.VITE_GEMINI_API_KEY = 'test-vercel-quote-key';
+    const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('https://demo.supabase.co/')) {
+        return new Response(pdfBytes, {
+          status: 200,
+          headers: { 'content-type': 'application/pdf' },
+        });
+      }
+      if (url === '/api/extract-quotation') {
+        return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      partnerName: 'Công ty TNHH Nội thất Thiên An',
+                      taxCodeOrId: '0312345678',
+                      phone: '0909123456',
+                      items: [
+                        {
+                          name: 'Thi công vách gỗ MDF chống ẩm',
+                          quantity: 20,
+                          unit: 'm2',
+                          unitPrice: 1200000,
+                          totalAmount: 24000000,
+                        },
+                      ],
+                      preTaxAmount: 24000000,
+                      vatPercent: 8,
+                      vatAmount: 1920000,
+                      totalAmount: 25920000,
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const quoteResult = await parseQuotationWithGeminiVision(
+      'https://demo.supabase.co/storage/v1/object/public/quotes/thien-an.pdf'
+    );
+    assert.equal(quoteResult.ok, true);
+    assert.equal(quoteResult.data?.partnerName, 'Công ty TNHH Nội thất Thiên An');
+    assert.equal(quoteResult.data?.totalAmount, 25920000);
+    assert.equal(quoteResult.data?.items.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevVite === undefined) delete process.env.VITE_GEMINI_API_KEY;
+    else process.env.VITE_GEMINI_API_KEY = prevVite;
+  }
+});
