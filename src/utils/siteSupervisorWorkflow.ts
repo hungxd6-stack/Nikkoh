@@ -1409,15 +1409,3 @@ export function reconcileSiteAdvanceDifference(
     advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
   };
 }
-
-// Verified runtime exports (23 functions):
-// accountantDisburseSiteAdvance, buildNextAdvanceCode, computeAdvanceReconciliation,
-// createFieldPoProposal, createSiteAdvanceRequest, getDisbursedOpenAdvancesForProject,
-// getDisbursedOpenAdvancesForUser, getOpenAdvanceExpenseIds, getOpenAdvanceKt02Ids,
-// isConstructionAdvanceExpense, isConstructionAdvanceKt02Entry,
-// isFieldProposalReturnedToSupervisor, isFieldProposalWaitingPmApproval,
-// markFieldPoProposalLinkedToPo, reconcileSiteAdvanceDifference, rejectFieldPoProposal,
-// requestFieldPoProposalSupplement, resubmitFieldPoProposal,
-// reviewFieldPoProposalAdvanceByPm, reviewFieldPoProposalByPm, reviewSiteAdvanceByPm,
-// submitSiteAdvanceSettlement, syncConstructionAdvancesToSiteAdvances
-
