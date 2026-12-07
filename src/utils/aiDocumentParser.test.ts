@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CCCD_VISION_PROMPT,
+  GEMINI_VISION_FALLBACK_MODEL,
   GEMINI_VISION_MODEL,
   MISSING_GEMINI_KEY_MESSAGE,
   imageSourceToBase64,
@@ -12,8 +13,9 @@ import {
 } from './aiDocumentParser';
 import { sanitizeExtractedCccdData } from './cccdOcr';
 
-test('GEMINI_VISION_MODEL uses gemini-2.5-flash and CCCD prompt covers both old & new ID templates', () => {
-  assert.equal(GEMINI_VISION_MODEL, 'gemini-2.5-flash');
+test('GEMINI_VISION_MODEL uses gemini-3.5-flash-lite with gemini-3.5-flash fallback and covers both old & new ID templates', () => {
+  assert.equal(GEMINI_VISION_MODEL, 'gemini-3.5-flash-lite');
+  assert.equal(GEMINI_VISION_FALLBACK_MODEL, 'gemini-3.5-flash');
   assert.match(CCCD_VISION_PROMPT, /CĂN CƯỚC CÔNG DÂN/i);
   assert.match(CCCD_VISION_PROMPT, /Cục Cảnh sát quản lý hành chính về trật tự xã hội/i);
   assert.match(CCCD_VISION_PROMPT, /CĂN CƯỚC.*màu đỏ/i);
@@ -182,11 +184,60 @@ test('parseCccdWithGeminiVision falls back cleanly to direct Gemini Vision REST 
       backUrl: sampleDataUrl,
     });
     assert.equal(directResult.ok, true);
-    assert.match(calledUrl, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent/);
+    assert.match(
+      calledUrl,
+      /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/
+    );
     assert.equal(directResult.data?.fullName, 'LÊ HOÀNG LONG');
     assert.equal(directResult.data?.idNumber, '079090001122');
     assert.equal(directResult.data?.issuePlace, 'BỘ CÔNG AN');
     assert.equal(directResult.filledCount, 6);
+
+    // Case C: Primary model (gemini-3.5-flash-lite) fails -> automatically falls back to gemini-3.5-flash
+    const attemptedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/extract-cccd') {
+        return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
+      }
+      attemptedUrls.push(url);
+      if (url.includes('/models/gemini-3.5-flash-lite:')) {
+        return new Response(
+          JSON.stringify({ error: { code: 503, message: 'Model overloaded' } }),
+          { status: 503, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      fullName: 'Phạm Quốc Bảo',
+                      idNumber: '001089003344',
+                      dateOfBirth: '22/09/1989',
+                      permanentAddress: '12 Hàng Bài, Hoàn Kiếm, Hà Nội',
+                      issueDate: '01/08/2024',
+                      issuePlace: 'BỘ CÔNG AN',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const fallbackResult = await parseCccdWithGeminiVision({ frontUrl: sampleDataUrl });
+    assert.equal(fallbackResult.ok, true);
+    assert.equal(attemptedUrls.length, 2);
+    assert.match(attemptedUrls[0], /\/models\/gemini-3\.5-flash-lite:generateContent/);
+    assert.match(attemptedUrls[1], /\/models\/gemini-3\.5-flash:generateContent/);
+    assert.equal(fallbackResult.data?.fullName, 'PHẠM QUỐC BẢO');
   } finally {
     globalThis.fetch = originalFetch;
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
