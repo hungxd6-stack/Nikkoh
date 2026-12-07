@@ -328,4 +328,273 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       `Expected purchaseOrders badge >= 2 for delegated accountant, got ${badges.purchaseOrders}`
     );
   });
+
+  it('extracts all 11 real 34-column (A..AH) Nikkoh Form KT-02 items with merged C..H, blank STT, exact Col U paid (no Col J doubling), and idempotent re-import cleanup', () => {
+    // Helper tạo hàng 34 cột (A=0 .. AH=33) đúng cấu trúc Form KT-02 thực tế của Nikkoh
+    const makeRow = (cells: Record<number, unknown>): unknown[] => {
+      const r: unknown[] = new Array(34).fill('');
+      for (const [idxStr, val] of Object.entries(cells)) {
+        r[Number(idxStr)] = val;
+      }
+      return r;
+    };
+
+    // Các chỉ số cột thực tế:
+    // A=0 (STT), C..H=2..7 (Gộp tên nhà thầu / nội dung), I=8 (GIÁ TRỊ THEO HĐ / BG / PO),
+    // J=9 (Tạm ứng Lần 1), U=20 (ĐÃ THANH TOÁN), V=21 (CÒN LẠI), AF..AH=31..33 (GHI CHÚ)
+    const aoa: unknown[][] = [
+      makeRow({ 2: 'FORM KT-02 THANH TOÁN CÔNG NỢ CÁC NHÀ THẦU' }),
+      makeRow({ 2: 'DỰ ÁN: Văn phòng Nikkoh Thực Tế 11 Khoản Mục' }),
+      // Header chính + sub-header
+      makeRow({
+        0: 'STT',
+        2: 'TÊN NHÀ THẦU / HẠNG MỤC CÔNG VIỆC',
+        8: 'GIÁ TRỊ THEO HĐ / BG / PO',
+        9: 'TÌNH HÌNH THANH TOÁN',
+        20: 'ĐÃ THANH TOÁN',
+        21: 'CÒN LẠI',
+        31: 'GHI CHÚ',
+      }),
+      makeRow({
+        9: 'Tạm ứng Lần 1',
+        11: 'Thanh toán Lần 2',
+        13: 'Thanh toán Lần 3',
+        20: 'Tổng đã TT',
+      }),
+      // Dòng đánh số cột (-1, -2, -3...)
+      makeRow({
+        0: '-1',
+        2: '-2',
+        8: '-3',
+        9: '-4',
+        20: '-5',
+        21: '-6',
+        31: '-7',
+      }),
+
+      // 1. NHÂN CÔNG DÁN TẤM TIÊU ÂM (8.800.000, sub-row TẤM TIÊU ÂM, CHƯA TT)
+      makeRow({ 0: 1, 2: 'NHÂN CÔNG DÁN TẤM TIÊU ÂM', 8: 8_800_000, 20: 0, 21: 8_800_000, 31: 'CHƯA TT' }),
+      makeRow({ 2: 'TẤM TIÊU ÂM' }),
+
+      // 2. PSI VIỆT NAM (25.920.000, sub-row Thi công hoarding, ĐÃ TT)
+      makeRow({ 0: 2, 2: 'PSI VIỆT NAM', 8: 25_920_000, 9: 25_920_000, 20: 25_920_000, 21: 0, 31: 'ĐÃ TT' }),
+      makeRow({ 3: 'Thi công hoarding' }),
+
+      // 3. HỒ SƠ OHS (2.000.000, ĐÃ TT)
+      makeRow({ 0: 3, 2: 'HỒ SƠ OHS', 8: 2_000_000, 9: 2_000_000, 20: 2_000_000, 21: 0, 31: 'ĐÃ TT' }),
+
+      // 4. CT TNHH QUẢNG CÁO VÀ DV TM NGÂN ANH (95.152.320, Col J = 20.055.600 & Col U = 20.055.600 -> PHẢI ra đúng 20.055.600, KHÔNG nhân đôi!)
+      makeRow({
+        0: 4,
+        2: 'CT TNHH QUẢNG CÁO VÀ DV TM NGÂN ANH',
+        8: 95_152_320,
+        9: 20_055_600,
+        20: 20_055_600,
+        21: 75_096_720,
+        31: 'ĐÃ TT LẦN 1',
+      }),
+      makeRow({ 2: 'Thi công bảng hiệu & trang trí' }),
+
+      // 5. NGUYỄN THỊ HOÀ (TRỐNG STT ở Cột A, 5.333.333, sub-row Nhân công vệ sinh, CHƯA TT - TNCN 10%)
+      makeRow({ 2: 'NGUYỄN THỊ HOÀ', 8: 5_333_333, 20: 0, 21: 5_333_333, 31: 'CHƯA TT', 33: 'TNCN 10%' }),
+      makeRow({ 2: 'Nhân công vệ sinh' }),
+
+      // 6. PHẠM VĂN MINH (10.000.000, sub-row CHI PHÍ CÔNG TRƯỜNG, quyết toán 500.000, còn lại 9.500.000, CHƯA HOÀN ỨNG)
+      makeRow({
+        0: 6,
+        2: 'PHẠM VĂN MINH',
+        8: 10_000_000,
+        20: 500_000,
+        21: 9_500_000,
+        31: 'CHƯA HOÀN ỨNG',
+        32: 'Quyết toán 500.000',
+      }),
+      makeRow({ 2: 'CHI PHÍ CÔNG TRƯỜNG' }),
+
+      // 7. CÔNG TY HÀ VINH (40.197.600, sub-row THI CÔNG ĐIỆN, CHƯA TT)
+      makeRow({ 0: 7, 2: 'CÔNG TY HÀ VINH', 8: 40_197_600, 20: 0, 21: 40_197_600, 31: 'CHƯA TT' }),
+      makeRow({ 2: 'THI CÔNG ĐIỆN' }),
+
+      // 8. ĐỘI BẢO VỆ (1.000.000, ĐÃ TT)
+      makeRow({ 0: 8, 2: 'ĐỘI BẢO VỆ', 8: 1_000_000, 9: 1_000_000, 20: 1_000_000, 21: 0, 31: 'ĐÃ TT' }),
+
+      // 9. CHI PHÍ THI CÔNG TOÀ NHÀ (3.400.000, sub-row CHI PHÍ TOÀ NHÀ, ĐÃ TT)
+      makeRow({ 0: 9, 2: 'CHI PHÍ THI CÔNG TOÀ NHÀ', 8: 3_400_000, 9: 3_400_000, 20: 3_400_000, 21: 0, 31: 'ĐÃ TT' }),
+      makeRow({ 2: 'CHI PHÍ TOÀ NHÀ' }),
+
+      // 10. CHI PHÍ LÃI VAY (172.863, sub-row KHOẢN VAY TRẢ NGÂN ANH, ĐÃ TT)
+      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: 172_863, 9: 172_863, 20: 172_863, 21: 0, 31: 'ĐÃ TT' }),
+      makeRow({ 2: 'KHOẢN VAY TRẢ NGÂN ANH' }),
+
+      // 11. BẢO HIỂM DBV (17.050.000, sub-row BH CT, ĐÃ TT)
+      makeRow({ 0: 11, 2: 'BẢO HIỂM DBV', 8: 17_050_000, 9: 17_050_000, 20: 17_050_000, 21: 0, 31: 'ĐÃ TT' }),
+      makeRow({ 2: 'BH CT' }),
+
+      // Dòng TỔNG CỘNG -> kết thúc danh sách 11 khoản mục
+      makeRow({ 2: 'TỔNG CỘNG', 8: 209_026_116, 20: 70_098_463, 21: 138_927_653 }),
+
+      // Dòng Hợp đồng Chủ đầu tư nằm sau TỔNG CỘNG vẫn được đọc chuẩn
+      makeRow({ 2: 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 8: 320_000_000, 20: 256_000_000, 21: 64_000_000 }),
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'KT-02');
+    const arrBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+    const parsed = parseKt02ExcelWorkbook(arrBuf, 'KT02_Nikkoh_11_Items.xlsx');
+
+    // 1. Đọc chính xác đủ 11/11 khoản mục (không thiếu NGUYỄN THỊ HOÀ dù trống STT, không dính TỔNG CỘNG)
+    assert.equal(parsed.items.length, 11);
+
+    const byName = (needle: string) => {
+      const found = parsed.items.find((it) => it.vendorName.includes(needle));
+      assert.ok(found, `Missing expected KT-02 item containing "${needle}"`);
+      return found;
+    };
+
+    // Kiểm tra từng giá trị Col I (chỉ đọc 1 lần, không nhân đôi) và nội dung sub-row C..H
+    const item1 = byName('NHÂN CÔNG DÁN TẤM TIÊU ÂM');
+    assert.equal(item1.contractTotal, 8_800_000);
+    assert.equal(item1.paidAmount, 0);
+    assert.equal(item1.paymentStatus, 'UNPAID');
+    assert.equal(item1.workScope, 'TẤM TIÊU ÂM');
+
+    const item2 = byName('PSI VIỆT NAM');
+    assert.equal(item2.contractTotal, 25_920_000);
+    assert.equal(item2.paidAmount, 25_920_000);
+    assert.equal(item2.paymentStatus, 'PAID_100');
+    assert.equal(item2.workScope, 'Thi công hoarding');
+
+    const item3 = byName('HỒ SƠ OHS');
+    assert.equal(item3.contractTotal, 2_000_000);
+    assert.equal(item3.paidAmount, 2_000_000);
+    assert.equal(item3.paymentStatus, 'PAID_100');
+    assert.equal(item3.classification, 'OTHER');
+
+    // NGÂN ANH: Col J = 20.055.600 & Col U = 20.055.600 -> paidAmount PHẢI đúng 20.055.600 (KHÔNG nhân đôi thành 40.111.200!)
+    const item4 = byName('NGÂN ANH');
+    assert.equal(item4.contractTotal, 95_152_320);
+    assert.equal(item4.paidAmount, 20_055_600);
+    assert.equal(item4.remainingAmount, 75_096_720);
+    assert.equal(item4.paymentStatus, 'PARTIAL_PAID');
+
+    // NGUYỄN THỊ HOÀ (trống STT): Gross 5.333.333 -> Net 4.800.000 + TNCN 10% = 533.333, CHƯA TT
+    const item5 = byName('NGUYỄN THỊ HOÀ');
+    assert.equal(item5.contractTotal, 5_333_333);
+    assert.equal(item5.classification, 'LABOR');
+    assert.equal(item5.isTncn10, true);
+    assert.equal(item5.laborNetAmount, 4_800_000);
+    assert.equal(item5.laborTncnTax, 533_333);
+    assert.equal(item5.paidAmount, 0);
+    assert.equal(item5.paymentStatus, 'UNPAID');
+    assert.equal(item5.workScope, 'Nhân công vệ sinh');
+
+    // PHẠM VĂN MINH: Tạm ứng 10.000.000, quyết toán 500.000, còn treo 9.500.000
+    const item6 = byName('PHẠM VĂN MINH');
+    assert.equal(item6.classification, 'SITE_ADVANCE');
+    assert.equal(item6.advanceDisbursed, 10_000_000);
+    assert.equal(item6.advanceSettled, 500_000);
+    assert.equal(item6.advanceRemaining, 9_500_000);
+    assert.equal(item6.workScope, 'CHI PHÍ CÔNG TRƯỜNG');
+
+    const item7 = byName('CÔNG TY HÀ VINH');
+    assert.equal(item7.contractTotal, 40_197_600);
+    assert.equal(item7.paidAmount, 0);
+    assert.equal(item7.paymentStatus, 'UNPAID');
+    assert.equal(item7.workScope, 'THI CÔNG ĐIỆN');
+
+    const item8 = byName('ĐỘI BẢO VỆ');
+    assert.equal(item8.contractTotal, 1_000_000);
+    assert.equal(item8.paymentStatus, 'PAID_100');
+
+    const item9 = byName('CHI PHÍ THI CÔNG TOÀ NHÀ');
+    assert.equal(item9.contractTotal, 3_400_000);
+    assert.equal(item9.paymentStatus, 'PAID_100');
+    assert.equal(item9.workScope, 'CHI PHÍ TOÀ NHÀ');
+
+    const item10 = byName('CHI PHÍ LÃI VAY');
+    assert.equal(item10.contractTotal, 172_863);
+    assert.equal(item10.paymentStatus, 'PAID_100');
+    assert.equal(item10.workScope, 'KHOẢN VAY TRẢ NGÂN ANH');
+
+    const item11 = byName('BẢO HIỂM DBV');
+    assert.equal(item11.contractTotal, 17_050_000);
+    assert.equal(item11.paymentStatus, 'PAID_100');
+    assert.equal(item11.workScope, 'BH CT');
+
+    // Hợp đồng CĐT sau dòng TỔNG CỘNG
+    assert.equal(parsed.clientContract.found, true);
+    assert.equal(parsed.clientContract.contractValue, 320_000_000);
+    assert.equal(parsed.clientContract.paidAmount, 256_000_000);
+    assert.equal(parsed.clientContract.remainingAmount, 64_000_000);
+
+    // 2. Test nạp 2 lần liên tiếp (Re-Import) -> chống trùng lặp 100%, giữ nguyên dữ liệu nhập tay cũ!
+    const actor: Pick<UserAccount, 'id' | 'name' | 'role'> = {
+      id: 'u-admin',
+      name: 'Nguyễn Giám Đốc',
+      role: 'SUPER_ADMIN',
+    };
+    const baseProject = buildMinimalProject();
+
+    // Lần 1
+    const firstPass = applyKt02ExcelImportToProject(
+      baseProject,
+      parsed,
+      parsed.items,
+      { applyClientContract: true, importDate: '2026-04-10' },
+      actor,
+      '2026-04-10T09:00:00.000Z'
+    );
+    assert.equal(firstPass.summary.removedOldKt02Count, 0);
+    assert.equal(firstPass.summary.removedOldPoCount, 0);
+    assert.equal(firstPass.summary.removedOldAdvanceCount, 0);
+    // 6 mục ĐÃ TT + 4 mục cần tạo PO (3 CHƯA TT + 1 ĐÃ TT LẦN 1) = 10 dòng KT-02 mới (+ 1 dòng nhập tay cũ = 11)
+    assert.equal(firstPass.summary.paidCount, 6);
+    assert.equal(firstPass.summary.pendingPoCount, 4);
+    assert.equal(firstPass.summary.siteAdvanceCount, 1);
+    assert.equal((firstPass.updatedProject.kt02Entries ?? []).length, 1 + 10);
+    assert.equal((firstPass.updatedProject.purchaseOrders ?? []).length, 4);
+    assert.equal((firstPass.updatedProject.siteAdvances ?? []).length, 1);
+
+    // Kiểm tra PO Ngân Anh Đợt 1 = 20.055.600 (đã TT), Đợt 2 = 75.096.720 (chưa TT)
+    const nganAnhPo = (firstPass.updatedProject.purchaseOrders ?? []).find((po) =>
+      po.partnerName.includes('NGÂN ANH')
+    );
+    assert.ok(nganAnhPo);
+    assert.equal(nganAnhPo.installments.length, 2);
+    assert.equal(nganAnhPo.installments[0].isPaid, true);
+    assert.equal(nganAnhPo.installments[0].amount, 20_055_600);
+    assert.equal(nganAnhPo.installments[1].isPaid, false);
+    assert.equal(nganAnhPo.installments[1].amount, 75_096_720);
+
+    // Kiểm tra Tạm ứng PHẠM VĂN MINH: disbursed 10tr, manualSpentAmount 500k
+    const minhAdv = firstPass.updatedProject.siteAdvances![0];
+    assert.equal(minhAdv.holderName, 'PHẠM VĂN MINH');
+    assert.equal(minhAdv.disbursedAmount, 10_000_000);
+    assert.equal(minhAdv.manualSpentAmount, 500_000);
+    assert.equal(minhAdv.status, 'DISBURSED_OPEN');
+
+    // Lần 2 (Re-Import đè cùng file) -> tự dọn sạch 10 KT-02, 4 PO, 1 Tạm ứng import cũ, KHÔNG nhân đôi, GIỮ NGUYÊN bản ghi nhập tay!
+    const secondPass = applyKt02ExcelImportToProject(
+      firstPass.updatedProject,
+      parsed,
+      parsed.items,
+      { applyClientContract: true, importDate: '2026-04-11' },
+      actor,
+      '2026-04-11T10:00:00.000Z'
+    );
+    assert.equal(secondPass.summary.removedOldKt02Count, 10);
+    assert.equal(secondPass.summary.removedOldPoCount, 4);
+    assert.equal(secondPass.summary.removedOldAdvanceCount, 1);
+    assert.equal((secondPass.updatedProject.kt02Entries ?? []).length, 1 + 10);
+    assert.equal((secondPass.updatedProject.purchaseOrders ?? []).length, 4);
+    assert.equal((secondPass.updatedProject.siteAdvances ?? []).length, 1);
+    assert.ok(
+      (secondPass.updatedProject.kt02Entries ?? []).some(
+        (e) => e.id === 'kt02-existing-keep'
+      ),
+      'Manual pre-existing KT-02 entry must be preserved across re-imports'
+    );
+  });
 });
