@@ -1,0 +1,315 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
+import { computeKt02RowMetrics } from './kt02';
+import {
+  completePaymentRequest,
+  confirmPaymentRequestPaid,
+  syncPaymentRequestsWithPurchaseOrders,
+  upsertPaymentRequestDetails,
+} from './paymentRequests';
+import { evaluatePurchaseOrdersTabAlerts } from './projectAlerts';
+import { computePoFinancials } from './purchaseOrders';
+import { normalizeLegacyProject } from './questBoard';
+
+const mkUser = (id: string, role: UserAccount['role'], name = id): UserAccount => ({
+  id,
+  name,
+  email: `${id}@nikkoh.vn`,
+  passwordHash: 'nk1$test$test',
+  role,
+  status: 'ACTIVE',
+  createdBy: 'u-sa',
+  createdAt: '2026-01-01',
+  phone: '0900',
+  salary: 20_000_000,
+  onTimeRate: 95,
+  qaScore: 95,
+  completedCount: 2,
+  specialty: 'Interior',
+});
+
+const mkPo = (overrides: Partial<PurchaseOrder> = {}): PurchaseOrder => ({
+  id: 'po-tav-01',
+  poNumber: '2026.06.10 - TAV - NIKKOH - NK-2026-969 - 00',
+  revision: 0,
+  poDate: '2026-06-10',
+  partnerType: 'SUBCONTRACTOR',
+  partnerCode: 'TAV',
+  partnerName: 'CÔNG TY CP NỘI THẤT TAV',
+  partnerAttention: 'Mr Thắng',
+  partnerAddress: 'Hà Nội',
+  partnerEmail: 'tav@example.vn',
+  partnerMobile: '0904000111',
+  partnerTaxCode: '0109998888',
+  refText: 'BG-05',
+  workScope: 'Thi công nội thất tầng 8',
+  preTaxAmount: 200_000_000,
+  vatPercent: 0,
+  contractNumber: '1006/2026/HĐTC/NIKKOH - TAV',
+  installments: [
+    {
+      id: 'inst-1',
+      label: 'Đợt 1 - Tạm ứng',
+      percent: 50,
+      amount: 100_000_000,
+      dueCondition: 'Sau khi ký hợp đồng',
+      paymentDays: 7,
+      isPaid: false,
+    },
+    {
+      id: 'inst-2',
+      label: 'Đợt 2',
+      percent: 50,
+      amount: 100_000_000,
+      dueCondition: 'Sau khi hoàn thành lắp đặt',
+      paymentDays: 10,
+      isPaid: false,
+    },
+  ],
+  bankAccountNumber: '0401000999888',
+  bankName: 'VIETCOMBANK - CN THĂNG LONG',
+  bankAccountHolder: 'CONG TY CP NOI THAT TAV',
+  startDate: '2026-06-15',
+  endDate: '2026-07-30',
+  warrantyMode: 'RETENTION',
+  warrantyRetentionPercent: 5,
+  warrantyMonths: 12,
+  status: 'COMPLETED',
+  postCompletionEditedFields: [],
+  contractStatus: 'COMPLETED',
+  contractPostCompletionEditedFields: [],
+  hdtcData: {
+    contractDate: '2026-06-12',
+    boqItems: [],
+  },
+  editHistory: [],
+  createdById: 'u-pur',
+  createdByName: 'Lê Thu Mua',
+  createdByRole: 'PURCHASING',
+  createdAt: '2026-06-10T08:00:00.000Z',
+  updatedAt: '2026-06-10T08:00:00.000Z',
+  ...overrides,
+});
+
+const mkProject = (pos: PurchaseOrder[]): Project => ({
+  id: 'p-test',
+  code: 'NK-2026-969',
+  name: 'RMIT Tầng 8',
+  client: 'RMIT',
+  location: 'Hà Nội',
+  startDate: '2026-06-01',
+  endDate: '2026-08-30',
+  contractValue: 1_500_000_000,
+  estimatedSubcontractorCost: 500_000_000,
+  suppliers: [],
+  estimatedMaterialCost: 200_000_000,
+  managementCost: 50_000_000,
+  diplomaticCost: 10_000_000,
+  expectedProfitMargin: 25,
+  bonusPoolRate: 12,
+  isDirectPM: false,
+  isAutoSmallProject: false,
+  directPMNote: '',
+  createdById: 'u-sa',
+  createdByRole: 'SUPER_ADMIN',
+  stage: 'IN_EXECUTION',
+  directorId: 'u-gd1',
+  rejectedDirectorIds: [],
+  teamMemberIds: ['u-gd1', 'u-pm1', 'u-pur', 'u-kt'],
+  leadPmId: 'u-pm1',
+  questSlots: [],
+  expenses: [],
+  kt02Entries: [],
+  contractVariations: [],
+  materials: [],
+  sampleHeader: {
+    docCode: 'NK-SMP',
+    revision: 'Rev.01',
+    issueDate: '2026-06-01',
+    designer: 'Nikkoh',
+    drawingBasis: 'TK',
+    contactPerson: '',
+  },
+  samples: [],
+  scheduleTasks: [],
+  handoverAccepted: false,
+  purchaseOrders: pos,
+});
+
+test('Auto-creates ĐNTT per PO installment and migrates existing running projects cleanly', () => {
+  const po = mkPo();
+  const rawLegacy = mkProject([po]);
+  delete rawLegacy.paymentRequests;
+
+  const migrated = normalizeLegacyProject(rawLegacy);
+  assert.equal(migrated.paymentRequests?.length, 2);
+
+  const req1 = migrated.paymentRequests![0];
+  assert.equal(req1.projectTitleHeader, 'Thi công nội thất tầng 8 - RMIT Tầng 8');
+  assert.equal(req1.basisType, 'CONTRACT');
+  assert.equal(req1.contractNumber, '1006/2026/HĐTC/NIKKOH - TAV');
+  assert.equal(req1.contractDate, '2026-06-12');
+  assert.equal(req1.partnerName, 'CÔNG TY CP NỘI THẤT TAV');
+  assert.equal(req1.contractTotalAmount, 200_000_000);
+  assert.equal(req1.requestedAmount, 100_000_000);
+  assert.equal(req1.actualPaymentAmount, 100_000_000);
+  assert.equal(req1.bankAccountNumber, '0401000999888');
+  assert.equal(req1.status, 'DRAFT');
+
+  // Idempotent second run produces no duplicates
+  const migratedAgain = normalizeLegacyProject(migrated);
+  assert.equal(migratedAgain.paymentRequests?.length, 2);
+
+  // Small PO <= 5M falls back to PO basis directly
+  const smallPo = mkPo({
+    id: 'po-small',
+    poNumber: '2026.06.11 - NCC - NIKKOH - NK-2026-969 - 01',
+    preTaxAmount: 4_000_000,
+    vatPercent: 0,
+    contractNumber: '',
+    installments: [
+      {
+        id: 'inst-small-1',
+        label: 'Đợt 1 - Thanh toán 100%',
+        percent: 100,
+        amount: 4_000_000,
+        dueCondition: 'Giao hàng',
+        isPaid: false,
+      },
+    ],
+  });
+  const smallSync = syncPaymentRequestsWithPurchaseOrders(mkProject([smallPo]));
+  assert.equal(smallSync.paymentRequests[0].basisType, 'PO');
+  assert.equal(smallSync.paymentRequests[0].contractNumber, smallPo.poNumber);
+});
+
+test('Completing ĐNTT clears draft state, triggers Accountant alert, and tracks post-completion edits', () => {
+  const pur = mkUser('u-pur', 'PURCHASING', 'Lê Thu Mua');
+  const proj = normalizeLegacyProject(mkProject([mkPo()]));
+  const reqId = proj.paymentRequests![0].id;
+
+  const doneRes = completePaymentRequest(proj.paymentRequests!, pur, reqId, '2026-06-15T09:00:00.000Z');
+  assert.equal(doneRes.ok, true);
+  assert.equal(doneRes.paymentRequest!.status, 'COMPLETED');
+  assert.equal(doneRes.paymentRequest!.postCompletionEditedFields.length, 0);
+
+  // Alerts should highlight the COMPLETED ĐNTT for Accountant
+  const alerts = evaluatePurchaseOrdersTabAlerts({
+    ...proj,
+    paymentRequests: doneRes.paymentRequests,
+  });
+  assert.ok(alerts.some((a) => a.id === `dntt-pending-paid-${reqId}` && a.severity === 'danger'));
+
+  // Edit after completion -> highlights changed fields & writes editHistory
+  const editRes = upsertPaymentRequestDetails(
+    doneRes.paymentRequests!,
+    pur,
+    reqId,
+    { note: 'Bổ sung hóa đơn GTGT bản gốc' },
+    '2026-06-15T10:00:00.000Z'
+  );
+  assert.equal(editRes.ok, true);
+  assert.ok(editRes.paymentRequest!.postCompletionEditedFields.includes('note'));
+  assert.equal(editRes.paymentRequest!.editHistory.length, 1);
+  assert.equal(editRes.paymentRequest!.editHistory[0].fieldKey, 'note');
+});
+
+test('Accountant partial payment (100M -> 30M) splits 70M remainder row on PO without changing poNumber and syncs KT-02', () => {
+  const pur = mkUser('u-pur', 'PURCHASING', 'Lê Thu Mua');
+  const acct = mkUser('u-kt', 'ACCOUNTANT', 'Nguyễn Kế Toán');
+  const project = normalizeLegacyProject(mkProject([mkPo()]));
+  const req2 = project.paymentRequests![1]; // Đợt 2: 100.000.000 VNĐ
+
+  const done = completePaymentRequest(project.paymentRequests!, pur, req2.id);
+  const completedProj: Project = { ...project, paymentRequests: done.paymentRequests };
+
+  // Accountant pays only 30.000.000 VNĐ instead of 100.000.000 VNĐ
+  const payRes = confirmPaymentRequestPaid(
+    completedProj,
+    acct,
+    req2.id,
+    {
+      paidAmount: 30_000_000,
+      paidDate: '2026-06-20',
+      voucherNumber: 'UNC-2026-088',
+      adjustmentNote: 'Chi đợt 1 theo cân đối ngân sách',
+    },
+    '2026-06-20T14:00:00.000Z'
+  );
+
+  assert.equal(payRes.ok, true);
+  const updated = payRes.project!;
+  const updatedPo = updated.purchaseOrders![0];
+
+  // Original PO number & revision MUST NOT change
+  assert.equal(updatedPo.poNumber, '2026.06.10 - TAV - NIKKOH - NK-2026-969 - 00');
+  assert.equal(updatedPo.revision, 0);
+
+  // PO now has 3 installments: Đợt 1 (100M unpaid), Đợt 2 (30M paid), Đợt 2 (Bổ sung phần còn lại) (70M unpaid)
+  assert.equal(updatedPo.installments.length, 3);
+  assert.equal(updatedPo.installments[1].isPaid, true);
+  assert.equal(updatedPo.installments[1].amount, 30_000_000);
+  assert.equal(updatedPo.installments[2].label, 'Đợt 2 (Bổ sung phần còn lại)');
+  assert.equal(updatedPo.installments[2].amount, 70_000_000);
+  assert.equal(updatedPo.installments[2].isPaid, false);
+  assert.equal(updatedPo.installments[2].isRemainderSplit, true);
+
+  // PO financial summary accurately shows paidTotal = 30M & remaining = 160M (incl retention)
+  const fin = computePoFinancials(updatedPo);
+  assert.equal(fin.paidTotal, 30_000_000);
+
+  // Remainder ĐNTT is auto-created and ready to open
+  assert.ok(payRes.remainderPaymentRequest);
+  assert.equal(payRes.remainderPaymentRequest!.requestedAmount, 70_000_000);
+  assert.equal(payRes.remainderPaymentRequest!.status, 'DRAFT');
+
+  // KT-02 reflects Paid = 30M and Remaining debt accurately
+  const kt02Row = updated.kt02Entries!.find((e) => e.purchaseOrderId === updatedPo.id)!;
+  assert.ok(kt02Row);
+  const kt02Metrics = computeKt02RowMetrics(kt02Row);
+  assert.equal(kt02Metrics.paidTotal, 30_000_000);
+  assert.equal(kt02Metrics.remainingTotal, 170_000_000);
+  assert.equal(kt02Metrics.remainingPayableNow, 160_000_000); // after 5% retention (10M)
+
+  // Recursive partial split: Accountant pays 20M of the 70M remainder -> leaves 50M
+  const remReqId = payRes.remainderPaymentRequest!.id;
+  const payRes2 = confirmPaymentRequestPaid(
+    updated,
+    acct,
+    remReqId,
+    {
+      paidAmount: 20_000_000,
+      paidDate: '2026-06-25',
+      voucherNumber: 'UNC-2026-099',
+    },
+    '2026-06-25T14:00:00.000Z'
+  );
+  assert.equal(payRes2.ok, true);
+  const updatedPo2 = payRes2.project!.purchaseOrders![0];
+  assert.equal(updatedPo2.installments.length, 4);
+  assert.equal(updatedPo2.installments[2].isPaid, true);
+  assert.equal(updatedPo2.installments[2].amount, 20_000_000);
+  assert.equal(updatedPo2.installments[3].label, 'Đợt 2 (Bổ sung phần còn lại)');
+  assert.equal(updatedPo2.installments[3].amount, 50_000_000);
+  assert.equal(computePoFinancials(updatedPo2).paidTotal, 50_000_000);
+});
+
+test('Rejects unauthorized adjustment or overpayment above requested installment amount', () => {
+  const pm = mkUser('u-pm1', 'PM', 'PM');
+  const acct = mkUser('u-kt', 'ACCOUNTANT', 'Kế toán');
+  const project = normalizeLegacyProject(mkProject([mkPo()]));
+  const reqId = project.paymentRequests![0].id;
+
+  const pmAttempt = confirmPaymentRequestPaid(project, pm, reqId, {
+    paidAmount: 50_000_000,
+    paidDate: '2026-06-20',
+  });
+  assert.equal(pmAttempt.ok, false);
+
+  const overPay = confirmPaymentRequestPaid(project, acct, reqId, {
+    paidAmount: 150_000_000,
+    paidDate: '2026-06-20',
+  });
+  assert.equal(overPay.ok, false);
+});
