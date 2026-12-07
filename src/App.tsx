@@ -203,11 +203,11 @@ import {
   upsertPurchaseOrder,
 } from './utils/purchaseOrders';
 import {
-  CreateFieldPoProposalPayload,
-  CreateSiteAdvancePayload,
-  DisburseSiteAdvancePayload,
-  PmFieldProposalReviewDecision,
-  SubmitSiteAdvanceSettlementPayload,
+  type CreateFieldPoProposalPayload,
+  type CreateSiteAdvancePayload,
+  type DisburseSiteAdvancePayload,
+  type PmFieldProposalReviewDecision,
+  type SubmitSiteAdvanceSettlementPayload,
   accountantDisburseSiteAdvance,
   computeAdvanceReconciliation,
   createFieldPoProposal,
@@ -309,6 +309,12 @@ import {
   syncPartnerFromPurchaseOrder,
   upsertDirectoryPartner,
 } from './utils/partnerDirectory';
+import {
+  applyKt02ExcelImportToProject,
+  isProjectPastEndDate,
+  syncImportedKt02PartnersToDirectory,
+} from './utils/kt02ExcelImporter';
+import type { Kt02ImportConfirmPayload } from './components/Kt02ExcelImportModal';
 
 type NavSection = 'overview' | 'projects' | 'quest' | 'warehouse' | 'partners' | 'accounts';
 
@@ -985,20 +991,97 @@ export default function App() {
     }
   };
 
-  const handleCreateProject = (newProj: Project) => {
+  const handleCreateProject = (
+    newProj: Project,
+    kt02ImportPayload?: Kt02ImportConfirmPayload
+  ) => {
+    const actor = currentUser ?? {
+      id: newProj.createdById,
+      name: 'Quản trị',
+      role: 'SUPER_ADMIN' as RoleId,
+    };
     const syncedProj: Project = {
       ...newProj,
       kt02Entries: syncContractorsToKt02Entries(
         newProj.contractors,
         newProj.kt02Entries,
-        currentUser ?? { id: newProj.createdById, name: 'Quản trị', role: 'SUPER_ADMIN' }
+        actor
       ),
     };
+
+    const nextDirectory =
+      kt02ImportPayload && kt02ImportPayload.items.length > 0
+        ? syncImportedKt02PartnersToDirectory(
+            state.partnerDirectory ?? [],
+            kt02ImportPayload.items,
+            actor,
+            syncedProj.code
+          )
+        : null;
 
     updateState((prev) => ({
       ...prev,
       projects: [syncedProj, ...prev.projects],
+      ...(nextDirectory ? { partnerDirectory: nextDirectory } : {}),
     }));
+
+    if (nextDirectory) {
+      saveLocalPartnerDirectory(nextDirectory);
+    }
+
+    if (kt02ImportPayload) {
+      void updateDuAnDirect(syncedProj);
+      const selectedItems = kt02ImportPayload.items.filter(
+        (it) => it.selected && it.contractTotal > 0
+      );
+      const paidCnt = selectedItems.filter(
+        (it) => it.classification !== 'SITE_ADVANCE' && it.paymentStatus === 'PAID_100'
+      ).length;
+      const pendingPoCnt = selectedItems.filter(
+        (it) => it.classification !== 'SITE_ADVANCE' && it.paymentStatus !== 'PAID_100'
+      ).length;
+      const advCnt = selectedItems.filter(
+        (it) => it.classification === 'SITE_ADVANCE'
+      ).length;
+      const acctDelegated = isAccountantPoDelegated(syncedProj, state.users);
+      const targetRoles: RoleId[] = acctDelegated
+        ? ['ACCOUNTANT', 'PURCHASING', 'PM', 'SUPER_ADMIN']
+        : ['PURCHASING', 'PM', 'SUPER_ADMIN', 'ACCOUNTANT'];
+      const targetUserIds = Array.from(
+        new Set(
+          [
+            syncedProj.leadPmId,
+            ...state.users
+              .filter(
+                (u) =>
+                  u.status === 'ACTIVE' &&
+                  (u.role === 'SUPER_ADMIN' ||
+                    u.role === 'PURCHASING' ||
+                    (acctDelegated && u.role === 'ACCOUNTANT'))
+              )
+              .map((u) => u.id),
+          ].filter((x): x is string => Boolean(x))
+        )
+      );
+      const firstCreatedPo = (syncedProj.purchaseOrders ?? [])[0];
+      dispatchAppNotification({
+        id: `n-kt02-create-imp-${syncedProj.id}-${Date.now()}`,
+        title: `Đã Import Form KT-02 khởi tạo dự án ${syncedProj.code}`,
+        message: `${actor.name} vừa nạp dữ liệu KT-02 (${selectedItems.length} mục: ${paidCnt} ĐÃ TT, ${pendingPoCnt} PO cần lập hồ sơ, ${advCnt} tạm ứng chưa hoàn) cho dự án "${syncedProj.name}".${
+          pendingPoCnt > 0
+            ? ` ${acctDelegated ? 'Kế toán kiêm nhiệm PO' : 'Purchasing'} vui lòng kiểm tra Tab Đặt hàng (PO).`
+            : ''
+        }`,
+        type: pendingPoCnt > 0 ? 'warning' : 'success',
+        targetRoles,
+        targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+        projectId: syncedProj.id,
+        targetTab: pendingPoCnt > 0 ? 'purchaseOrders' : 'expenses',
+        targetEntityId: firstCreatedPo?.id,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
 
     if (syncedProj.stage === 'WAITING_DIRECTOR_APPROVAL') {
       dispatchAppNotification({
@@ -1058,6 +1141,103 @@ export default function App() {
     setSelectedProjectId(null);
     setNavSection('projects');
     setProjectInitialTab(getProjectTabStatus(syncedProj));
+  };
+
+  const handleImportKt02Excel = async (
+    projectId: string,
+    payload: Kt02ImportConfirmPayload
+  ): Promise<{ ok: boolean; error?: string; message?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa đăng nhập tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    if (!isProjectPastEndDate(target.endDate)) {
+      return {
+        ok: false,
+        error:
+          'Chỉ được phép Import Excel KT-02 cho các dự án đã qua ngày kết thúc (endDate < hôm nay).',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const { updatedProject, summary } = applyKt02ExcelImportToProject(
+      target,
+      payload.parseResult,
+      payload.items,
+      payload.options,
+      currentUser,
+      nowIso
+    );
+
+    const nextDirectory = syncImportedKt02PartnersToDirectory(
+      state.partnerDirectory ?? [],
+      payload.items,
+      currentUser,
+      updatedProject.code,
+      nowIso
+    );
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+      partnerDirectory: nextDirectory,
+    }));
+    saveLocalPartnerDirectory(nextDirectory);
+
+    const dbRes = await updateDuAnDirect(updatedProject);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error:
+          dbRes.error ||
+          'Đã nạp dữ liệu cục bộ nhưng lỗi đồng bộ lên Supabase (du_an). Vui lòng thử lại.',
+      };
+    }
+
+    const acctDelegated = isAccountantPoDelegated(updatedProject, state.users);
+    const poHandlerTitle = acctDelegated ? 'Kế toán kiêm nhiệm PO' : 'Purchasing';
+    const targetRoles: RoleId[] = acctDelegated
+      ? ['ACCOUNTANT', 'PURCHASING', 'PM', 'SUPER_ADMIN']
+      : ['PURCHASING', 'PM', 'SUPER_ADMIN', 'ACCOUNTANT'];
+    const targetUserIds = Array.from(
+      new Set(
+        [
+          updatedProject.leadPmId,
+          updatedProject.directorId,
+          ...state.users
+            .filter(
+              (u) =>
+                u.status === 'ACTIVE' &&
+                (u.role === 'SUPER_ADMIN' ||
+                  u.role === 'PURCHASING' ||
+                  (acctDelegated && u.role === 'ACCOUNTANT'))
+            )
+            .map((u) => u.id),
+        ].filter((x): x is string => Boolean(x))
+      )
+    );
+
+    dispatchAppNotification({
+      id: `n-kt02-imp-${updatedProject.id}-${Date.now()}`,
+      title:
+        summary.pendingPoCount > 0
+          ? `Import KT-02 tạo ${summary.pendingPoCount} PO cần xử lý — ${updatedProject.code}`
+          : `Đã nạp ${summary.totalSelected} mục từ Form KT-02 — ${updatedProject.code}`,
+      message: `${currentUser.name} đã Import File Excel "${payload.parseResult.fileName}" vào dự án "${updatedProject.name}": ${summary.paidCount} khoản ĐÃ TT, ${summary.pendingPoCount} khoản tạo PO mới (${poHandlerTitle}), ${summary.siteAdvanceCount} tạm ứng chưa hoàn ứng${
+        summary.clientContractUpdated ? ', đã cập nhật HĐ CĐT' : ''
+      }.`,
+      type: summary.pendingPoCount > 0 ? 'warning' : 'success',
+      targetRoles,
+      targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+      projectId: updatedProject.id,
+      targetTab: summary.pendingPoCount > 0 ? 'purchaseOrders' : 'expenses',
+      targetEntityId: summary.createdPoIds[0] || summary.createdKt02Ids[0],
+      createdAt: nowIso,
+      read: false,
+    });
+
+    const summaryMsg = `Đã nạp thành công ${summary.totalSelected} mục từ "${payload.parseResult.fileName}" (${summary.paidCount} ĐÃ TT · ${summary.pendingPoCount} PO mới tới ${poHandlerTitle} · ${summary.siteAdvanceCount} tạm ứng) và đồng bộ Supabase.`;
+    return { ok: true, message: summaryMsg };
   };
 
   const handleApproveProjectByDirector = (projectId: string) => {
@@ -7343,6 +7523,7 @@ export default function App() {
               onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}
               onAccountantReturnPaymentRequest={handleAccountantReturnPaymentRequest}
               onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
+              onImportKt02Excel={handleImportKt02Excel}
               onCreateFieldPoProposal={handleCreateFieldPoProposal}
               onRejectFieldPoProposal={handleRejectFieldPoProposal}
               onReviewFieldPoProposalAdvance={handleReviewFieldPoProposalAdvance}

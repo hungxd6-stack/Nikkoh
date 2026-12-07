@@ -153,6 +153,7 @@ import { ClientDailyReportA4View } from './client/ClientDailyReportA4View';
 import { ClientMaterialsA3View } from './client/ClientMaterialsA3View';
 import { ClientScheduleA3View } from './client/ClientScheduleA3View';
 import { ProjectExpensesTab } from './tabs/ProjectExpensesTab';
+import type { Kt02ImportConfirmPayload } from './Kt02ExcelImportModal';
 import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectPurchaseOrdersTab } from './tabs/ProjectPurchaseOrdersTab';
 import { ProjectScheduleTab } from './tabs/ProjectScheduleTab';
@@ -494,6 +495,12 @@ interface ProjectDetailWorkspaceProps {
         error?: string;
         remainderPaymentRequest?: PaymentRequest;
       };
+  onImportKt02Excel?: (
+    projectId: string,
+    payload: Kt02ImportConfirmPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; message?: string }>
+    | { ok: boolean; error?: string; message?: string };
   onCreateFieldPoProposal?: (
     projectId: string,
     payload: CreateFieldPoProposalPayload
@@ -757,6 +764,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onAccountantApprovePaymentRequestPrint,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
+  onImportKt02Excel,
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
   onReviewFieldPoProposalAdvance,
@@ -2630,6 +2638,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
+          onImportKt02Excel={onImportKt02Excel}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onOpenPoWorkspace={(opts) => {
             setExpenseWorkspaceTarget({

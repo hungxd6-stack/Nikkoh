@@ -4,9 +4,12 @@ import {
   Award,
   BarChart3,
   Check,
+  CheckCircle2,
   Clock,
+  FileSpreadsheet,
   RotateCcw,
   ShieldAlert,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
@@ -53,6 +56,14 @@ import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
 import { ContractorTablePanel } from './ContractorTablePanel';
 import { CurrencyInput } from './CurrencyInput';
 import { StaffKpiHistoryModal } from './StaffKpiHistoryModal';
+import {
+  Kt02ExcelImportModal,
+  type Kt02ImportConfirmPayload,
+} from './Kt02ExcelImportModal';
+import {
+  applyKt02ExcelImportToProject,
+  isProjectPastEndDate,
+} from '../utils/kt02ExcelImporter';
 
 interface ProjectCreateModalProps {
   currentUser: UserAccount;
@@ -61,7 +72,10 @@ interface ProjectCreateModalProps {
   acceptanceRecords?: AcceptanceRecord[];
   partnerDirectory?: DirectoryPartner[];
   onClose: () => void;
-  onCreateProject: (project: Project) => void;
+  onCreateProject: (
+    project: Project,
+    kt02ImportPayload?: Kt02ImportConfirmPayload
+  ) => void;
 }
 
 const RECRUITABLE_ROLES: RoleId[] = [
@@ -104,6 +118,16 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     d.setDate(d.getDate() + 60);
     return d.toISOString().slice(0, 10);
   });
+  const [showKt02ImportModal, setShowKt02ImportModal] = useState(false);
+  const [stagedKt02Import, setStagedKt02Import] =
+    useState<Kt02ImportConfirmPayload | null>(null);
+  const isEndedProject = useMemo(() => isProjectPastEndDate(endDate), [endDate]);
+
+  useEffect(() => {
+    if (!isEndedProject && stagedKt02Import) {
+      setStagedKt02Import(null);
+    }
+  }, [isEndedProject, stagedKt02Import]);
 
   // 4 Core Financial Inputs (step=1, min=0)
   const [contractValue, setContractValue] = useState<number>(1_800_000_000);
@@ -697,6 +721,26 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         : {}),
     };
 
+    const finalizeAndCreate = (baseProj: Project) => {
+      const activeImport =
+        isEndedProject && stagedKt02Import ? stagedKt02Import : undefined;
+      let finalProj = baseProj;
+      if (activeImport) {
+        const applied = applyKt02ExcelImportToProject(
+          baseProj,
+          activeImport.parseResult,
+          activeImport.items,
+          activeImport.options,
+          currentUser,
+          nowIso
+        );
+        finalProj = applied.updatedProject;
+      }
+      clearCreateDraft();
+      onCreateProject(finalProj, activeImport);
+      onClose();
+    };
+
     // Flow 1: SUPER_ADMIN creates -> Activates immediately
     if (isSuperAdmin) {
       if (effectiveDirectPM) {
@@ -717,9 +761,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           leadPmId: null,
           questSlots,
         };
-        clearCreateDraft();
-        onCreateProject(proj);
-        onClose();
+        finalizeAndCreate(proj);
         return;
       }
 
@@ -737,9 +779,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           leadPmId: null,
           questSlots,
         };
-        clearCreateDraft();
-        onCreateProject(proj);
-        onClose();
+        finalizeAndCreate(proj);
         return;
       }
 
@@ -755,9 +795,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         leadPmId: null,
         questSlots: buildQuestSlots(enabledRoles, nowIso),
       };
-      clearCreateDraft();
-      onCreateProject(proj);
-      onClose();
+      finalizeAndCreate(proj);
       return;
     }
 
@@ -774,9 +812,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       leadPmId: null,
       questSlots,
     };
-    clearCreateDraft();
-    onCreateProject(proj);
-    onClose();
+    finalizeAndCreate(proj);
   };
 
   const kpiModalStaff = kpiModalStaffId
@@ -919,6 +955,117 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                     />
                   </div>
                 </div>
+
+                {/* CHỈ HIỂN THỊ KHI DỰ ÁN ĐÃ QUA NGÀY KẾT THÚC (endDate < ngày hiện tại) */}
+                {isEndedProject && (
+                  <div
+                    data-testid="create-project-kt02-import-card"
+                    className={`rounded-xl border p-4 transition-colors ${
+                      stagedKt02Import
+                        ? 'border-emerald-300 bg-emerald-50/70'
+                        : 'border-amber-300 bg-amber-50/70'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${
+                            stagedKt02Import
+                              ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
+                              : 'bg-white border-amber-300 text-amber-700'
+                          }`}
+                        >
+                          {stagedKt02Import ? (
+                            <CheckCircle2 className="h-5 w-5" />
+                          ) : (
+                            <FileSpreadsheet className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-bold text-slate-900">
+                            {stagedKt02Import
+                              ? `Đã gắn File Excel Form KT-02: ${stagedKt02Import.parseResult.fileName}`
+                              : '📥 Tải lên File Excel Form KT-02 để nhập nhanh dữ liệu dự án đã kết thúc'}
+                          </div>
+                          {stagedKt02Import ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-emerald-900">
+                              <span>
+                                Đã chọn:{' '}
+                                <strong>
+                                  {stagedKt02Import.items.filter((i) => i.selected).length}
+                                </strong>{' '}
+                                dòng
+                              </span>
+                              <span>
+                                ĐÃ TT:{' '}
+                                <strong>
+                                  {
+                                    stagedKt02Import.items.filter(
+                                      (i) =>
+                                        i.selected &&
+                                        i.classification !== 'SITE_ADVANCE' &&
+                                        i.paymentStatus === 'PAID_100'
+                                    ).length
+                                  }
+                                </strong>
+                              </span>
+                              <span>
+                                Tạo PO công nợ:{' '}
+                                <strong>
+                                  {
+                                    stagedKt02Import.items.filter(
+                                      (i) =>
+                                        i.selected &&
+                                        i.classification !== 'SITE_ADVANCE' &&
+                                        i.paymentStatus !== 'PAID_100'
+                                    ).length
+                                  }
+                                </strong>
+                              </span>
+                              <span>
+                                Tạm ứng chưa hoàn:{' '}
+                                <strong>
+                                  {
+                                    stagedKt02Import.items.filter(
+                                      (i) =>
+                                        i.selected && i.classification === 'SITE_ADVANCE'
+                                    ).length
+                                  }
+                                </strong>
+                              </span>
+                            </div>
+                          ) : (
+                            <p className="mt-0.5 text-xs text-amber-900/90">
+                              Dự án có ngày kết thúc trong quá khứ — bạn có thể tải ngay bảng Excel Form KT-02 để hệ thống tự nạp toàn bộ công nợ, PO cần xử lý, tạm ứng chưa hoàn và Hợp đồng CĐT.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {stagedKt02Import && (
+                          <button
+                            type="button"
+                            onClick={() => setStagedKt02Import(null)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            title="Gỡ file KT-02 đã gắn"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Bỏ file
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="create-project-open-kt02-import-btn"
+                          onClick={() => setShowKt02ImportModal(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <FileSpreadsheet className="h-4 w-4" />
+                          {stagedKt02Import ? 'Đối soát lại / Đổi file' : 'Import File Excel KT-02'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </section>
 
               {/* 2. Khối Dự toán Tài chính & Quỹ thưởng (Chỉ giữ 4 trường cốt lõi) */}
@@ -1302,6 +1449,28 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           staff={kpiModalStaff}
           kpi={kpiModalSummary}
           onClose={() => setKpiModalStaffId(null)}
+        />
+      )}
+
+      {showKt02ImportModal && (
+        <Kt02ExcelImportModal
+          isOpen={showKt02ImportModal}
+          onClose={() => setShowKt02ImportModal(false)}
+          projectLabel={name.trim() || 'Dự án mới (đã kết thúc)'}
+          mode="create"
+          onConfirmImport={(payload) => {
+            setStagedKt02Import(payload);
+            if (!name.trim() && payload.parseResult.detectedProjectName) {
+              setName(payload.parseResult.detectedProjectName);
+            }
+            if (
+              payload.options.applyClientContract &&
+              payload.parseResult.clientContract.found &&
+              payload.parseResult.clientContract.contractValue > 0
+            ) {
+              setContractValue(Math.round(payload.parseResult.clientContract.contractValue));
+            }
+          }}
         />
       )}
     </>

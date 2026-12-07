@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   FileCheck2,
+  FileSpreadsheet,
   FileText,
   History,
   Lock,
@@ -65,8 +66,14 @@ import {
   canManagePurchaseOrders,
   canRecordInternalNonPoExpense,
   canViewSensitiveFinancials,
+  isAccountantPoDelegated,
   isRestrictedExpensesTabViewer,
 } from '../../utils/permissions';
+import { isProjectPastEndDate } from '../../utils/kt02ExcelImporter';
+import {
+  Kt02ExcelImportModal,
+  type Kt02ImportConfirmPayload,
+} from '../Kt02ExcelImportModal';
 import {
   formatAuditDateTimeVN,
   getTransferableTargetProjects,
@@ -365,6 +372,12 @@ interface ProjectExpensesTabProps {
       completedDate?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onImportKt02Excel?: (
+    projectId: string,
+    payload: Kt02ImportConfirmPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; message?: string }>
+    | { ok: boolean; error?: string; message?: string };
 }
 
 export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
@@ -421,6 +434,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onAccountantApprovePaymentRequestPrint,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
+  onImportKt02Excel,
 }) => {
   const isAccountant = canAccountantEditKt02(currentUser);
   const isLeaderApprover = canLeaderApproveKt02(currentUser, project);
@@ -438,6 +452,17 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   );
   const canAccountantRecordTaxOrInternal =
     (isAccountant || isSuperAdmin) && !isProjectSettlementLocked;
+  const canShowKt02Import = useMemo(
+    () =>
+      isProjectPastEndDate(project.endDate) &&
+      !isProjectSettlementLocked &&
+      Boolean(onImportKt02Excel) &&
+      ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT', 'PURCHASING'].includes(
+        currentUser.role
+      ),
+    [project.endDate, isProjectSettlementLocked, onImportKt02Excel, currentUser.role]
+  );
+  const [showKt02ImportModal, setShowKt02ImportModal] = useState(false);
 
   const DIRECT_ACCOUNTING_CATEGORIES = useMemo(
     () =>
@@ -1666,6 +1691,19 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               </button>
             )}
 
+            {canShowKt02Import && (
+              <button
+                type="button"
+                data-testid="import-kt02-excel-btn"
+                onClick={() => setShowKt02ImportModal(true)}
+                title="Import nhanh dữ liệu công nợ & thanh toán từ File Excel Form KT-02 (chỉ mở cho dự án đã qua ngày kết thúc)"
+                className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold leading-tight cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                <span>Import Excel KT-02</span>
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="export-kt02-excel-btn"
@@ -1996,9 +2034,18 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                 </span>
                               </div>
                               <div className="text-[11px] leading-snug text-slate-600">
-                                {isFullyPaid
-                                  ? 'Đã thanh toán 100%'
-                                  : renderStatusText(entry, pipeline)}
+                                {isFullyPaid && entry.isSettled ? (
+                                  <span
+                                    data-testid={`kt02-paid-stamp-${entry.id}`}
+                                    className="inline-flex items-center rounded border-2 border-rose-600 bg-rose-50 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-700"
+                                  >
+                                    ĐÃ THANH TOÁN
+                                  </span>
+                                ) : isFullyPaid ? (
+                                  'Đã thanh toán 100%'
+                                ) : (
+                                  renderStatusText(entry, pipeline)
+                                )}
                               </div>
                             </div>
                           )}
@@ -4477,6 +4524,32 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </div>
         );
       })()}
+
+      {showKt02ImportModal && onImportKt02Excel && (
+        <Kt02ExcelImportModal
+          isOpen={showKt02ImportModal}
+          onClose={() => setShowKt02ImportModal(false)}
+          projectLabel={`${project.code} — ${project.name}`}
+          mode="existing"
+          isAccountantDelegated={isAccountantPoDelegated(project, users)}
+          onConfirmImport={async (payload) => {
+            const res = await onImportKt02Excel(project.id, payload);
+            if (res && !res.ok) {
+              setFeedback({
+                type: 'err',
+                text: res.error || 'Không thể nạp dữ liệu KT-02 lên máy chủ.',
+              });
+            } else {
+              setFeedback({
+                type: 'ok',
+                text:
+                  res?.message ||
+                  'Đã nạp thành công dữ liệu từ File Excel Form KT-02 và đồng bộ Supabase.',
+              });
+            }
+          }}
+        />
+      )}
     </div>
   );
 };
