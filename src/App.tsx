@@ -206,6 +206,7 @@ import {
   CreateFieldPoProposalPayload,
   CreateSiteAdvancePayload,
   DisburseSiteAdvancePayload,
+  PmFieldProposalReviewDecision,
   SubmitSiteAdvanceSettlementPayload,
   accountantDisburseSiteAdvance,
   computeAdvanceReconciliation,
@@ -214,7 +215,10 @@ import {
   markFieldPoProposalLinkedToPo,
   reconcileSiteAdvanceDifference,
   rejectFieldPoProposal,
+  requestFieldPoProposalSupplement,
+  resubmitFieldPoProposal,
   reviewFieldPoProposalAdvanceByPm,
+  reviewFieldPoProposalByPm,
   reviewSiteAdvanceByPm,
   submitSiteAdvanceSettlement,
   syncConstructionAdvancesToSiteAdvances,
@@ -3746,54 +3750,38 @@ export default function App() {
       };
     });
 
-    if (res.proposal.status === 'PENDING_PM_ADVANCE_APPROVAL') {
-      const linkedAdvDesc =
-        syncedAdvances.find((a) => a.id === res.proposal!.linkedAdvanceId)?.description ||
-        'Tạm ứng công trường';
-      dispatchAppNotification({
-        id: `n-field-po-adv-pm-${res.proposal.id}`,
-        title: `Đề xuất trừ quỹ Tạm ứng công trường chờ PM duyệt — ${project.code}`,
-        message: `${currentUser.name} gửi yêu cầu chi "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)} từ khoản tạm ứng "${linkedAdvDesc}". PM vui lòng Duyệt trừ tạm ứng hoặc Chuyển Purchasing đi tiền mới.`,
-        type: 'warning',
-        targetRoles: ['PM', 'SUPER_ADMIN'],
-        targetUserIds: [project.leadPmId ?? '', project.createdById].filter(Boolean),
-        projectId,
-        targetTab: 'purchaseOrders',
-        targetEntityId: res.proposal.id,
-        targetSubTab: 'PO',
-        createdAt: new Date().toISOString(),
-        read: false,
-      });
-    } else {
-      const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
-      const activeAccountantIds = acctDelegated
-        ? state.users
-            .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
-            .map((u) => u.id)
-        : [];
-      dispatchAppNotification({
-        id: `n-field-po-prop-${res.proposal.id}`,
-        title: acctDelegated
-          ? `Đề xuất Tổ thợ / Vật tư ngoài (Chuyển Kế toán kiêm nhiệm) — ${project.code}`
-          : `Đề xuất Tổ thợ / Vật tư ngoài (Nguồn mới) gửi Purchasing — ${project.code}`,
-        message: `${currentUser.name} gửi đề xuất "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)} · Yêu cầu ${
-          acctDelegated ? 'Kế toán kiêm nhiệm' : 'Purchasing'
-        } lập PO, Hợp đồng (nếu > 5 triệu) & ĐNTT mới.`,
-        type: 'warning',
-        targetRoles: acctDelegated
-          ? ['ACCOUNTANT', 'PURCHASING', 'PM', 'SUPER_ADMIN']
-          : ['PURCHASING', 'PM', 'SUPER_ADMIN'],
-        targetUserIds: Array.from(
-          new Set([project.leadPmId ?? '', project.createdById, ...activeAccountantIds].filter(Boolean))
-        ),
-        projectId,
-        targetTab: 'purchaseOrders',
-        targetEntityId: res.proposal.id,
-        targetSubTab: 'PO',
-        createdAt: new Date().toISOString(),
-        read: false,
-      });
-    }
+    // BẮT BUỘC gửi PM phụ trách dự án (project.leadPmId) phê duyệt trước (và SUPER_ADMIN nếu chưa có PM)
+    const linkedAdvDesc = res.proposal.isPaidFromAdvance
+      ? syncedAdvances.find((a) => a.id === res.proposal!.linkedAdvanceId)?.description ||
+        'Tạm ứng công trường'
+      : '';
+    const pmTargetRoles: RoleId[] = project.leadPmId
+      ? ['PM']
+      : ['PM', 'SUPER_ADMIN'];
+    const pmTargetUserIds = project.leadPmId
+      ? [project.leadPmId]
+      : state.users
+          .filter((u) => u.status === 'ACTIVE' && u.role === 'SUPER_ADMIN')
+          .map((u) => u.id);
+
+    dispatchAppNotification({
+      id: `n-field-po-pm-approve-${res.proposal.id}`,
+      title: res.proposal.isPaidFromAdvance
+        ? `Đề xuất Tổ thợ / Vật tư ngoài (Trừ tạm ứng) chờ PM duyệt — ${project.code}`
+        : `Đề xuất Tổ thợ / Vật tư ngoài chờ PM phê duyệt — ${project.code}`,
+      message: `${currentUser.name} gửi đề xuất "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)}${
+        linkedAdvDesc ? ` từ quỹ tạm ứng "${linkedAdvDesc}"` : ''
+      }. PM phụ trách vui lòng kiểm tra & phê duyệt trước khi chuyển Purchasing / Kế toán.`,
+      type: 'warning',
+      targetRoles: pmTargetRoles,
+      targetUserIds: Array.from(new Set(pmTargetUserIds.filter(Boolean))),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: res.proposal.id,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
     return { ok: true };
   };
 
@@ -3831,23 +3819,26 @@ export default function App() {
       targetRoles: ['SITE_SUPERVISOR'],
       targetUserIds: [res.proposal.createdById].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: proposalId,
+      targetSubTab: 'PO',
       createdAt: new Date().toISOString(),
       read: false,
     });
     return { ok: true };
   };
 
-  const handleReviewFieldPoProposalAdvance = async (
+  const handleReviewFieldPoProposalByPm = async (
     projectId: string,
     proposalId: string,
-    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    decision: PmFieldProposalReviewDecision,
     note?: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
-    const res = reviewFieldPoProposalAdvanceByPm(
+    const res = reviewFieldPoProposalByPm(
       project,
       currentUser,
       proposalId,
@@ -3872,17 +3863,68 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
-    if (decision === 'APPROVE_ADVANCE') {
+    if (decision === 'REQUEST_REVISION') {
+      dispatchAppNotification({
+        id: `n-field-po-pm-rev-${proposalId}-${Date.now()}`,
+        title: `PM yêu cầu chỉnh sửa đề xuất "${res.proposal.partnerName}" — ${project.code}`,
+        message: `${currentUser.name} yêu cầu chỉnh sửa đề xuất "${res.proposal.partnerName}" (${formatVND(res.proposal.amount)}): ${res.proposal.pmRevisionReason || note || ''}. Vui lòng mở phiếu để chỉnh sửa và gửi lại.`,
+        type: 'danger',
+        targetRoles: ['SITE_SUPERVISOR'],
+        targetUserIds: [res.proposal.createdById].filter(Boolean),
+        projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: proposalId,
+        targetSubTab: 'PO',
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+      return { ok: true };
+    }
+
+    const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
+    const nextRoleLabel = acctDelegated ? 'Kế toán (Kiêm PO)' : 'Purchasing';
+    const activeAccountantIds = acctDelegated
+      ? state.users
+          .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+          .map((u) => u.id)
+      : [];
+    const targetRoles: RoleId[] = acctDelegated
+      ? ['ACCOUNTANT', 'PURCHASING', 'SITE_SUPERVISOR', 'SUPER_ADMIN']
+      : ['PURCHASING', 'SITE_SUPERVISOR', 'SUPER_ADMIN'];
+    const targetUserIds = Array.from(
+      new Set(
+        [res.proposal.createdById, project.leadPmId ?? '', ...activeAccountantIds].filter(
+          Boolean
+        )
+      )
+    );
+
+    if (decision === 'APPROVE_REDIRECT_NEW_FUND') {
+      dispatchAppNotification({
+        id: `n-field-po-pm-redir-${proposalId}-${Date.now()}`,
+        title: `PM duyệt & chuyển nguồn mới gửi ${nextRoleLabel} — ${project.code}`,
+        message: `${currentUser.name} đã duyệt đề xuất "${res.proposal.partnerName}" (${formatVND(res.proposal.amount)}) và chuyển sang luồng Nguồn tiền mới. ${nextRoleLabel} vui lòng lập PO & ĐNTT.${note?.trim() ? ` Ghi chú PM: ${note.trim()}` : ''}`,
+        type: 'warning',
+        targetRoles,
+        targetUserIds,
+        projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: proposalId,
+        targetSubTab: 'PO',
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else if (res.proposal.isPaidFromAdvance) {
       const linkedAdvDesc =
         syncedAdvances.find((a) => a.id === res.proposal!.linkedAdvanceId)?.description ||
         'Tạm ứng công trường';
       dispatchAppNotification({
         id: `n-field-po-pm-ok-${proposalId}-${Date.now()}`,
-        title: `PM đã duyệt trừ Tạm ứng — Purchasing lập PO lưu hồ sơ (${project.code})`,
-        message: `${currentUser.name} đã duyệt chi ${formatVND(res.proposal.amount)} cho "${res.proposal.partnerName}" từ quỹ tạm ứng "${linkedAdvDesc}". Purchasing vui lòng lập PO lưu hồ sơ (KHÔNG lập ĐNTT mới).`,
+        title: `PM đã duyệt trừ Tạm ứng — ${nextRoleLabel} lập PO lưu hồ sơ (${project.code})`,
+        message: `${currentUser.name} đã duyệt chi ${formatVND(res.proposal.amount)} cho "${res.proposal.partnerName}" từ quỹ tạm ứng "${linkedAdvDesc}". ${nextRoleLabel} vui lòng lập PO lưu hồ sơ (KHÔNG lập ĐNTT).`,
         type: 'success',
-        targetRoles: ['PURCHASING', 'SITE_SUPERVISOR', 'SUPER_ADMIN'],
-        targetUserIds: [res.proposal.createdById, project.leadPmId ?? ''].filter(Boolean),
+        targetRoles,
+        targetUserIds,
         projectId,
         targetTab: 'purchaseOrders',
         targetEntityId: proposalId,
@@ -3892,12 +3934,12 @@ export default function App() {
       });
     } else {
       dispatchAppNotification({
-        id: `n-field-po-pm-redir-${proposalId}-${Date.now()}`,
-        title: `Chuyển nguồn thanh toán mới gửi Purchasing — ${project.code}`,
-        message: `${currentUser.name} không trừ quỹ tạm ứng cho "${res.proposal.partnerName}" (${formatVND(res.proposal.amount)}) và đã chuyển sang luồng Nguồn tiền mới. Purchasing vui lòng lập PO & ĐNTT mới.${note?.trim() ? ` Ghi chú PM: ${note.trim()}` : ''}`,
-        type: 'warning',
-        targetRoles: ['PURCHASING', 'SITE_SUPERVISOR', 'SUPER_ADMIN'],
-        targetUserIds: [res.proposal.createdById, project.leadPmId ?? ''].filter(Boolean),
+        id: `n-field-po-pm-approved-${proposalId}-${Date.now()}`,
+        title: `PM đã phê duyệt đề xuất "${res.proposal.partnerName}" — Chuyển ${nextRoleLabel} (${project.code})`,
+        message: `${currentUser.name} đã phê duyệt đề xuất "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)}. ${nextRoleLabel} vui lòng lập PO, Hợp đồng (nếu > 5 triệu) & ĐNTT.`,
+        type: 'success',
+        targetRoles,
+        targetUserIds,
         projectId,
         targetTab: 'purchaseOrders',
         targetEntityId: proposalId,
@@ -3907,6 +3949,170 @@ export default function App() {
       });
     }
     return { ok: true };
+  };
+
+  const handleRequestFieldPoProposalSupplement = async (
+    projectId: string,
+    proposalId: string,
+    missingFields: string[],
+    note: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = requestFieldPoProposalSupplement(
+      project,
+      currentUser,
+      proposalId,
+      missingFields,
+      note,
+      state.users
+    );
+    if (!res.ok || !res.proposal || !res.proposals) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      fieldPoProposals: res.proposals,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const missingSummary = (res.proposal.missingFields ?? []).join(', ');
+    dispatchAppNotification({
+      id: `n-field-po-supp-${proposalId}-${Date.now()}`,
+      title: `Yêu cầu BỔ SUNG hồ sơ đề xuất "${res.proposal.partnerName}" — ${project.code}`,
+      message: `${currentUser.name} yêu cầu bổ sung cho "${res.proposal.partnerName}": ${[
+        missingSummary,
+        res.proposal.supplementNote,
+      ]
+        .filter(Boolean)
+        .join(' · ')}. Vui lòng mở phiếu cập nhật và gửi lại.`,
+      type: 'danger',
+      targetRoles: ['SITE_SUPERVISOR', 'PM'],
+      targetUserIds: Array.from(
+        new Set([res.proposal.createdById, project.leadPmId ?? ''].filter(Boolean))
+      ),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: proposalId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleResubmitFieldPoProposal = async (
+    projectId: string,
+    proposalId: string,
+    payload: CreateFieldPoProposalPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = resubmitFieldPoProposal(project, currentUser, proposalId, payload);
+    if (!res.ok || !res.proposal || !res.proposals) {
+      return { ok: false, error: res.error };
+    }
+
+    const syncedAdvances = syncConstructionAdvancesToSiteAdvances(project);
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: syncedAdvances,
+      fieldPoProposals: res.proposals,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => {
+      const nextDirectory = syncPartnerFromFieldProposal(
+        prev.partnerDirectory ?? [],
+        currentUser,
+        res.proposal!,
+        project.code || project.name
+      );
+      saveLocalPartnerDirectory(nextDirectory);
+      return {
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+        partnerDirectory: nextDirectory,
+      };
+    });
+
+    if (res.proposal.status === 'PENDING_PURCHASING') {
+      const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
+      const nextRoleLabel = acctDelegated ? 'Kế toán (Kiêm PO)' : 'Purchasing';
+      const activeAccountantIds = acctDelegated
+        ? state.users
+            .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+            .map((u) => u.id)
+        : [];
+      dispatchAppNotification({
+        id: `n-field-po-resub-purch-${proposalId}-${Date.now()}`,
+        title: `Đã bổ sung hồ sơ đề xuất "${res.proposal.partnerName}" — Chờ ${nextRoleLabel} (${project.code})`,
+        message: `${currentUser.name} đã bổ sung đủ thông tin cho đề xuất "${res.proposal.partnerName}" (${formatVND(res.proposal.amount)}). ${nextRoleLabel} vui lòng tiếp tục lập PO & Hợp đồng.`,
+        type: 'info',
+        targetRoles: acctDelegated
+          ? ['ACCOUNTANT', 'PURCHASING', 'PM', 'SUPER_ADMIN']
+          : ['PURCHASING', 'PM', 'SUPER_ADMIN'],
+        targetUserIds: Array.from(
+          new Set([project.leadPmId ?? '', ...activeAccountantIds].filter(Boolean))
+        ),
+        projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: proposalId,
+        targetSubTab: 'PO',
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    } else {
+      const pmTargetRoles: RoleId[] = project.leadPmId
+        ? ['PM']
+        : ['PM', 'SUPER_ADMIN'];
+      const pmTargetUserIds = project.leadPmId
+        ? [project.leadPmId]
+        : state.users
+            .filter((u) => u.status === 'ACTIVE' && u.role === 'SUPER_ADMIN')
+            .map((u) => u.id);
+      dispatchAppNotification({
+        id: `n-field-po-resub-pm-${proposalId}-${Date.now()}`,
+        title: `Giám sát đã chỉnh sửa & gửi lại đề xuất "${res.proposal.partnerName}" chờ PM duyệt — ${project.code}`,
+        message: `${currentUser.name} đã cập nhật lại đề xuất "${res.proposal.partnerName}" (${formatVND(res.proposal.amount)}) và gửi lại PM phụ trách phê duyệt.`,
+        type: 'warning',
+        targetRoles: pmTargetRoles,
+        targetUserIds: Array.from(new Set(pmTargetUserIds.filter(Boolean))),
+        projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: proposalId,
+        targetSubTab: 'PO',
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+    return { ok: true };
+  };
+
+  const handleReviewFieldPoProposalAdvance = async (
+    projectId: string,
+    proposalId: string,
+    decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
+    note?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    return handleReviewFieldPoProposalByPm(
+      projectId,
+      proposalId,
+      decision === 'APPROVE_ADVANCE' ? 'APPROVE' : 'APPROVE_REDIRECT_NEW_FUND',
+      note
+    );
   };
 
   const handleCreateSiteAdvance = async (
@@ -7140,6 +7346,9 @@ export default function App() {
               onCreateFieldPoProposal={handleCreateFieldPoProposal}
               onRejectFieldPoProposal={handleRejectFieldPoProposal}
               onReviewFieldPoProposalAdvance={handleReviewFieldPoProposalAdvance}
+              onReviewFieldPoProposalByPm={handleReviewFieldPoProposalByPm}
+              onRequestFieldPoProposalSupplement={handleRequestFieldPoProposalSupplement}
+              onResubmitFieldPoProposal={handleResubmitFieldPoProposal}
               onCreateSiteAdvance={handleCreateSiteAdvance}
               onReviewSiteAdvance={handleReviewSiteAdvance}
               onDisburseSiteAdvance={handleDisburseSiteAdvance}

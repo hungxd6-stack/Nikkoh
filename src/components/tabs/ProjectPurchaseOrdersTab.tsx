@@ -47,7 +47,10 @@ import {
   getEffectiveContractReviewStatus,
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
-import { CreateFieldPoProposalPayload } from '../../utils/siteSupervisorWorkflow';
+import {
+  CreateFieldPoProposalPayload,
+  PmFieldProposalReviewDecision,
+} from '../../utils/siteSupervisorWorkflow';
 import {
   canLeaderApproveOtherExpense,
   CreateThreeFlowExpensePayload,
@@ -68,6 +71,7 @@ import {
   isPoSupplementedReadyForPo,
   MissingInfoFieldKey,
 } from '../../utils/poProposalWorkflow';
+import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
 import { ThreeStepPoProgress } from '../PartnerDocumentTray';
@@ -188,6 +192,23 @@ interface ProjectPurchaseOrdersTabProps {
     decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalByPm?: (
+    projectId: string,
+    proposalId: string,
+    decision: PmFieldProposalReviewDecision,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestFieldPoProposalSupplement?: (
+    projectId: string,
+    proposalId: string,
+    missingFields: string[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onResubmitFieldPoProposal?: (
+    projectId: string,
+    proposalId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateThreeFlowExpense?: (
     projectId: string,
     payload: CreateThreeFlowExpensePayload
@@ -286,6 +307,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
   onReviewFieldPoProposalAdvance,
+  onReviewFieldPoProposalByPm,
+  onRequestFieldPoProposalSupplement,
+  onResubmitFieldPoProposal,
   onCreateThreeFlowExpense,
   onLeaderReviewOtherExpense,
   onAccountantCheckTh3Docs,
@@ -325,6 +349,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [prefillFieldProposal, setPrefillFieldProposal] =
     useState<FieldPoProposal | null>(null);
   const [fieldProposalModalOpen, setFieldProposalModalOpen] = useState(false);
+  const [viewingProposalId, setViewingProposalId] = useState<string | null>(null);
+  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
   const [rejectingProposal, setRejectingProposal] = useState<FieldPoProposal | null>(null);
   const [rejectProposalReason, setRejectProposalReason] = useState('');
   const [activeOtherExpenseId, setActiveOtherExpenseId] = useState<string | null>(null);
@@ -458,9 +484,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           }
         } else {
           scrollToAndHighlightDomId(`alert-target-field-proposal-${proposal.id}`);
-          if (canStrictEditOrDeletePo) {
-            openUnifiedWorkspace({ proposal, tab: 'PO' });
-          }
+          setViewingProposalId(proposal.id);
         }
       }
     } else if (deepLinkRequest.actionKind === 'OPEN_OTHER_EXPENSE' && entityId) {
@@ -579,6 +603,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         ? (project.expenses ?? []).find((e) => e.id === activeOtherExpenseId) ?? null
         : null,
     [activeOtherExpenseId, project.expenses]
+  );
+  const viewingProposal = useMemo(
+    () =>
+      viewingProposalId
+        ? (project.fieldPoProposals ?? []).find((p) => p.id === viewingProposalId) ??
+          null
+        : null,
+    [viewingProposalId, project.fieldPoProposals]
+  );
+  const editingProposal = useMemo(
+    () =>
+      editingProposalId
+        ? (project.fieldPoProposals ?? []).find((p) => p.id === editingProposalId) ??
+          null
+        : null,
+    [editingProposalId, project.fieldPoProposals]
   );
 
   const openCreateNew = (contractor?: ProjectContractor) => {
@@ -1162,6 +1202,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 <tbody className="divide-y divide-slate-100">
                   {filteredRows.map((row) => {
                     const po = row.kind === 'PO' ? row.po : undefined;
+                    const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
                     const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
                     const isDraftProposal =
                       po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
@@ -1170,10 +1211,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     const missingCount = getPoMissingFields(po).length;
                     const isReadyForPo =
                       isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
+                    const isPropWaitingPm = Boolean(
+                      prop &&
+                        (prop.status === 'PENDING_PM_APPROVAL' ||
+                          prop.status === 'PENDING_PM_ADVANCE_APPROVAL')
+                    );
+                    const isPropPmRevision = prop?.status === 'PM_REVISION_REQUESTED';
+                    const isPropNeedsSupp = prop?.status === 'NEEDS_SUPPLEMENT';
+                    const isPropApprovedWaitingPo = prop?.status === 'PENDING_PURCHASING';
 
                     const handleRowClick = () => {
                       if (po) {
                         openEditPo(po, 'PO');
+                        return;
+                      }
+                      if (prop) {
+                        setViewingProposalId(prop.id);
                         return;
                       }
                       if (row.kind === 'OTHER_EXPENSE' && row.expense) {
@@ -1190,12 +1243,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         data-testid={`po-unified-row-${row.id}`}
                         onClick={handleRowClick}
                         className={`group align-middle transition-colors cursor-pointer ${
-                          isNeedsInfo
+                          isNeedsInfo || isPropNeedsSupp
                             ? 'bg-orange-50/75 hover:bg-orange-100/75'
-                            : isReadyForPo
+                            : isPropPmRevision
+                            ? 'bg-rose-50/70 hover:bg-rose-100/70'
+                            : isReadyForPo || isPropApprovedWaitingPo
                             ? 'bg-emerald-50/45 hover:bg-emerald-50/80'
-                            : isDraftProposal
-                            ? 'bg-amber-50/40 hover:bg-amber-50/80'
+                            : isDraftProposal || isPropWaitingPm
+                            ? 'bg-amber-50/45 hover:bg-amber-50/85'
                             : row.hasWarningHighlight
                             ? 'bg-amber-50/30 hover:bg-amber-50/65'
                             : 'hover:bg-blue-50/40'
@@ -1213,6 +1268,26 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             <span className="text-[11px] font-medium text-slate-500">
                               · {row.categoryLabel}
                             </span>
+                            {isPropWaitingPm && (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                Chờ PM phê duyệt
+                              </span>
+                            )}
+                            {isPropPmRevision && (
+                              <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                                ↩ PM yêu cầu sửa lại
+                              </span>
+                            )}
+                            {isPropNeedsSupp && (
+                              <span className="inline-flex items-center rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                                ⚠️ Yêu cầu bổ sung ({(prop?.missingFields ?? []).length || 1} mục)
+                              </span>
+                            )}
+                            {isPropApprovedWaitingPo && (
+                              <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                                PM đã duyệt — Chờ lập PO
+                              </span>
+                            )}
                             {isNeedsInfo && (
                               <span
                                 data-testid={`po-needs-supplement-badge-${row.id}`}
@@ -1279,6 +1354,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             <div className="lg:hidden divide-y divide-slate-200">
               {filteredRows.map((row) => {
                 const po = row.kind === 'PO' ? row.po : undefined;
+                const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
                 const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
                 const isDraftProposal =
                   po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
@@ -1287,10 +1363,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 const missingCount = getPoMissingFields(po).length;
                 const isReadyForPo =
                   isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
+                const isPropWaitingPm = Boolean(
+                  prop &&
+                    (prop.status === 'PENDING_PM_APPROVAL' ||
+                      prop.status === 'PENDING_PM_ADVANCE_APPROVAL')
+                );
+                const isPropPmRevision = prop?.status === 'PM_REVISION_REQUESTED';
+                const isPropNeedsSupp = prop?.status === 'NEEDS_SUPPLEMENT';
+                const isPropApprovedWaitingPo = prop?.status === 'PENDING_PURCHASING';
 
                 const handleCardClick = () => {
                   if (po) {
                     openEditPo(po, 'PO');
+                    return;
+                  }
+                  if (prop) {
+                    setViewingProposalId(prop.id);
                     return;
                   }
                   if (row.kind === 'OTHER_EXPENSE' && row.expense) {
@@ -1306,12 +1394,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     id={`${row.domId}-mobile`}
                     onClick={handleCardClick}
                     className={`p-3.5 space-y-2 text-xs cursor-pointer transition-colors ${
-                      isNeedsInfo
+                      isNeedsInfo || isPropNeedsSupp
                         ? 'bg-orange-50/70 active:bg-orange-100/70'
-                        : isReadyForPo
+                        : isPropPmRevision
+                        ? 'bg-rose-50/70 active:bg-rose-100/70'
+                        : isReadyForPo || isPropApprovedWaitingPo
                         ? 'bg-emerald-50/45 active:bg-emerald-100/60'
-                        : isDraftProposal
-                        ? 'bg-amber-50/35 active:bg-amber-100/50'
+                        : isDraftProposal || isPropWaitingPm
+                        ? 'bg-amber-50/40 active:bg-amber-100/60'
                         : 'bg-white active:bg-blue-50/40'
                     }`}
                   >
@@ -1321,6 +1411,26 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           <span className="font-bold text-sm text-slate-900 hover:text-blue-600 hover:underline">
                             {row.partnerName}
                           </span>
+                          {isPropWaitingPm && (
+                            <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                              Chờ PM phê duyệt
+                            </span>
+                          )}
+                          {isPropPmRevision && (
+                            <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
+                              ↩ PM yêu cầu sửa lại
+                            </span>
+                          )}
+                          {isPropNeedsSupp && (
+                            <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
+                              ⚠️ Yêu cầu bổ sung ({(prop?.missingFields ?? []).length || 1} mục)
+                            </span>
+                          )}
+                          {isPropApprovedWaitingPo && (
+                            <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                              PM đã duyệt — Chờ lập PO
+                            </span>
+                          )}
                           {isNeedsInfo && (
                             <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
                               ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
@@ -1538,25 +1648,127 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         />
       )}
 
-      {/* MODAL: Field PO Proposal (for Supervisor fallback) */}
-      {fieldProposalModalOpen && onCreateFieldPoProposal && (
-        <FieldPoProposalModal
+      {/* MODAL: Field PO Proposal Detail Viewer (Mở cho TẤT CẢ các vai trò) */}
+      {viewingProposal && (
+        <FieldPoProposalDetailModal
           project={project}
+          proposal={viewingProposal}
           currentUser={currentUser}
-          partnerDirectory={partnerDirectory}
-          onClose={() => setFieldProposalModalOpen(false)}
-          onSubmit={async (payload) => {
-            const res = await onCreateFieldPoProposal(project.id, payload);
-            if (res.ok) {
-              setFeedback({
-                type: 'ok',
-                text: 'Đã gửi đề xuất thanh toán Tổ thợ / Vật tư ngoài sang Purchasing.',
-              });
-            }
-            return res;
-          }}
+          users={users}
+          linkedPo={
+            viewingProposal.linkedPoId
+              ? pos.find((p) => p.id === viewingProposal.linkedPoId) ?? null
+              : pos.find((p) => p.linkedFieldProposalId === viewingProposal.id) ?? null
+          }
+          onClose={() => setViewingProposalId(null)}
+          onPmReview={
+            onReviewFieldPoProposalByPm
+              ? async (proposalId, decision, note) => {
+                  const res = await onReviewFieldPoProposalByPm(
+                    project.id,
+                    proposalId,
+                    decision,
+                    note
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text:
+                        decision === 'REQUEST_REVISION'
+                          ? `Đã gửi yêu cầu chỉnh sửa đề xuất "${viewingProposal.partnerName}" về Giám sát.`
+                          : `Đã phê duyệt đề xuất "${viewingProposal.partnerName}" và chuyển sang ${
+                              accountantDelegationInfo.isDelegated
+                                ? 'Kế toán (Kiêm PO)'
+                                : 'Purchasing'
+                            }.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onRequestSupplement={
+            onRequestFieldPoProposalSupplement
+              ? async (proposalId, missingFields, note) => {
+                  const res = await onRequestFieldPoProposalSupplement(
+                    project.id,
+                    proposalId,
+                    missingFields,
+                    note
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã gửi yêu cầu BỔ SUNG thông tin cho "${viewingProposal.partnerName}" về Giám sát & PM.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCreatePoFromProposal={
+            canStrictEditOrDeletePo
+              ? (prop) => openCreateFromProposal(prop)
+              : undefined
+          }
+          onEditAndResubmit={
+            onResubmitFieldPoProposal
+              ? (prop) => setEditingProposalId(prop.id)
+              : undefined
+          }
+          onOpenLinkedPo={(linked) => openEditPo(linked, 'PO')}
         />
       )}
+
+      {/* MODAL: Field PO Proposal Create / Edit & Resubmit */}
+      {(fieldProposalModalOpen || Boolean(editingProposal)) &&
+        (editingProposal ? Boolean(onResubmitFieldPoProposal) : Boolean(onCreateFieldPoProposal)) && (
+          <FieldPoProposalModal
+            key={editingProposal ? `edit-${editingProposal.id}` : 'create-field-proposal'}
+            project={project}
+            currentUser={currentUser}
+            partnerDirectory={partnerDirectory}
+            editingProposal={editingProposal}
+            onClose={() => {
+              setFieldProposalModalOpen(false);
+              setEditingProposalId(null);
+            }}
+            onSubmit={async (payload) => {
+              if (editingProposal && onResubmitFieldPoProposal) {
+                const res = await onResubmitFieldPoProposal(
+                  project.id,
+                  editingProposal.id,
+                  payload
+                );
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text:
+                      editingProposal.status === 'NEEDS_SUPPLEMENT'
+                        ? `Đã cập nhật bổ sung "${payload.partnerName}" và gửi lại ${
+                            accountantDelegationInfo.isDelegated
+                              ? 'Kế toán (Kiêm PO)'
+                              : 'Purchasing'
+                          }.`
+                        : `Đã chỉnh sửa đề xuất "${payload.partnerName}" và gửi lại PM phê duyệt.`,
+                  });
+                }
+                return res;
+              }
+              if (!onCreateFieldPoProposal) {
+                return { ok: false, error: 'Chưa kết nối thao tác gửi đề xuất.' };
+              }
+              const res = await onCreateFieldPoProposal(project.id, payload);
+              if (res.ok) {
+                setFeedback({
+                  type: 'ok',
+                  text: 'Đã gửi đề xuất Tổ thợ / Vật tư ngoài chờ PM phụ trách phê duyệt.',
+                });
+              }
+              return res;
+            }}
+          />
+        )}
 
       {/* MODAL: Quick Other Expense / Reimbursement */}
       {otherExpenseModalOpen && onCreateThreeFlowExpense && (

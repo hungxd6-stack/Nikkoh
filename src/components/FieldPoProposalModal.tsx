@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   DirectoryPartner,
+  FieldPoProposal,
   FieldPoProposalTargetType,
   Project,
   UserAccount,
@@ -48,6 +49,7 @@ interface FieldPoProposalModalProps {
   project: Project;
   currentUser: UserAccount;
   partnerDirectory?: DirectoryPartner[];
+  editingProposal?: FieldPoProposal | null;
   onClose: () => void;
   onSubmit: (
     payload: CreateFieldPoProposalPayload
@@ -73,9 +75,11 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   project,
   currentUser,
   partnerDirectory = [],
+  editingProposal = null,
   onClose,
   onSubmit,
 }) => {
+  const isEditMode = Boolean(editingProposal);
   const openAdvances = useMemo(
     () => getDisbursedOpenAdvancesForProject(project, currentUser.id),
     [project, currentUser.id]
@@ -84,35 +88,38 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   const draftKey = buildProjectDraftKey('field_po', project.id);
   const savedDraft = useMemo(
     () =>
-      readProjectFormDraft<{
-        targetType?: FieldPoProposalTargetType;
-        partnerName?: string;
-        partnerDob?: string;
-        partnerAddress?: string;
-        workScope?: string;
-        amount?: number;
-        phone?: string;
-        idCardNumber?: string;
-        idCardDate?: string;
-        idCardPlace?: string;
-        idCardFrontUrl?: string;
-        idCardFrontName?: string;
-        idCardBackUrl?: string;
-        idCardBackName?: string;
-        bankAccountNumber?: string;
-        bankAccountHolder?: string;
-        bankName?: string;
-        laborWorkItems?: DraftLaborRow[];
-        hasInvoice?: boolean;
-        isPaidFromAdvance?: boolean;
-        linkedAdvanceId?: string;
-      }>(draftKey),
-    [draftKey]
+      isEditMode
+        ? null
+        : readProjectFormDraft<{
+            targetType?: FieldPoProposalTargetType;
+            partnerName?: string;
+            partnerDob?: string;
+            partnerAddress?: string;
+            workScope?: string;
+            amount?: number;
+            phone?: string;
+            idCardNumber?: string;
+            idCardDate?: string;
+            idCardPlace?: string;
+            idCardFrontUrl?: string;
+            idCardFrontName?: string;
+            idCardBackUrl?: string;
+            idCardBackName?: string;
+            bankAccountNumber?: string;
+            bankAccountHolder?: string;
+            bankName?: string;
+            laborWorkItems?: DraftLaborRow[];
+            hasInvoice?: boolean;
+            isPaidFromAdvance?: boolean;
+            linkedAdvanceId?: string;
+          }>(draftKey),
+    [draftKey, isEditMode]
   );
 
   const [draftRestored, setDraftRestored] = useState<boolean>(() =>
     Boolean(
-      savedDraft &&
+      !isEditMode &&
+        savedDraft &&
         (savedDraft.partnerName ||
           savedDraft.workScope ||
           savedDraft.amount ||
@@ -120,37 +127,51 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     )
   );
   const [targetType, setTargetType] = useState<FieldPoProposalTargetType>(
-    savedDraft?.targetType ?? 'LABOR'
+    editingProposal?.targetType ?? savedDraft?.targetType ?? 'LABOR'
   );
-  const [partnerName, setPartnerName] = useState(savedDraft?.partnerName ?? '');
-  const [partnerDob, setPartnerDob] = useState(savedDraft?.partnerDob ?? '');
+  const [partnerName, setPartnerName] = useState(
+    editingProposal?.partnerName ?? savedDraft?.partnerName ?? ''
+  );
+  const [partnerDob, setPartnerDob] = useState(
+    editingProposal?.partnerDob ?? savedDraft?.partnerDob ?? ''
+  );
   const [partnerAddress, setPartnerAddress] = useState(
-    savedDraft?.partnerAddress ?? ''
+    editingProposal?.partnerAddress ?? savedDraft?.partnerAddress ?? ''
   );
-  const [workScope, setWorkScope] = useState(savedDraft?.workScope ?? '');
+  const [workScope, setWorkScope] = useState(
+    editingProposal?.workScope ?? savedDraft?.workScope ?? ''
+  );
   const [workScopeTouched, setWorkScopeTouched] = useState(
-    Boolean(savedDraft?.workScope)
+    Boolean(editingProposal?.workScope || savedDraft?.workScope)
   );
-  const [amount, setAmount] = useState<number>(savedDraft?.amount ?? 0);
-  const [phone, setPhone] = useState(savedDraft?.phone ?? '');
+  const [amount, setAmount] = useState<number>(
+    editingProposal?.amount ?? savedDraft?.amount ?? 0
+  );
+  const [phone, setPhone] = useState(
+    editingProposal?.phone ?? savedDraft?.phone ?? ''
+  );
   const [idCardNumber, setIdCardNumber] = useState(
-    savedDraft?.idCardNumber ?? ''
+    editingProposal?.idCardNumber ?? savedDraft?.idCardNumber ?? ''
   );
-  const [idCardDate, setIdCardDate] = useState(savedDraft?.idCardDate ?? '');
+  const [idCardDate, setIdCardDate] = useState(
+    editingProposal?.idCardDate ?? savedDraft?.idCardDate ?? ''
+  );
   const [idCardPlace, setIdCardPlace] = useState(
-    savedDraft?.idCardPlace ?? DEFAULT_CCCD_ISSUE_PLACE
+    editingProposal?.idCardPlace ??
+      savedDraft?.idCardPlace ??
+      DEFAULT_CCCD_ISSUE_PLACE
   );
   const [idCardFrontUrl, setIdCardFrontUrl] = useState(
-    savedDraft?.idCardFrontUrl ?? ''
+    editingProposal?.idCardFrontUrl ?? savedDraft?.idCardFrontUrl ?? ''
   );
   const [idCardFrontName, setIdCardFrontName] = useState(
-    savedDraft?.idCardFrontName ?? ''
+    editingProposal?.idCardFrontName ?? savedDraft?.idCardFrontName ?? ''
   );
   const [idCardBackUrl, setIdCardBackUrl] = useState(
-    savedDraft?.idCardBackUrl ?? ''
+    editingProposal?.idCardBackUrl ?? savedDraft?.idCardBackUrl ?? ''
   );
   const [idCardBackName, setIdCardBackName] = useState(
-    savedDraft?.idCardBackName ?? ''
+    editingProposal?.idCardBackName ?? savedDraft?.idCardBackName ?? ''
   );
   const cccdFrontFileRef = useRef<File | null>(null);
   const cccdBackFileRef = useRef<File | null>(null);
@@ -160,36 +181,61 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     text: string;
   } | null>(null);
   const quoteFileRef = useRef<File | null>(null);
-  const [quoteFileName, setQuoteFileName] = useState('');
+  const [quoteFileName, setQuoteFileName] = useState(
+    editingProposal?.quotationName ?? ''
+  );
+  const [quoteFileUrl, setQuoteFileUrl] = useState(
+    editingProposal?.quotationUrl ?? ''
+  );
   const [isScanningQuote, setIsScanningQuote] = useState(false);
   const [quoteOcrNotice, setQuoteOcrNotice] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const [bankAccountNumber, setBankAccountNumber] = useState(
-    savedDraft?.bankAccountNumber ?? ''
+    editingProposal?.bankAccountNumber ?? savedDraft?.bankAccountNumber ?? ''
   );
   const [bankAccountHolder, setBankAccountHolder] = useState(
-    savedDraft?.bankAccountHolder ?? ''
+    editingProposal?.bankAccountHolder ?? savedDraft?.bankAccountHolder ?? ''
   );
   const [bankHolderTouched, setBankHolderTouched] = useState(
-    Boolean(savedDraft?.bankAccountHolder)
+    Boolean(editingProposal?.bankAccountHolder || savedDraft?.bankAccountHolder)
   );
-  const [bankName, setBankName] = useState(savedDraft?.bankName ?? '');
-  const [laborRows, setLaborRows] = useState<DraftLaborRow[]>(() =>
-    savedDraft?.laborWorkItems && savedDraft.laborWorkItems.length > 0
+  const [bankName, setBankName] = useState(
+    editingProposal?.bankName ?? savedDraft?.bankName ?? ''
+  );
+  const [laborRows, setLaborRows] = useState<DraftLaborRow[]>(() => {
+    if (
+      editingProposal?.laborWorkItems &&
+      editingProposal.laborWorkItems.length > 0
+    ) {
+      return editingProposal.laborWorkItems.map((it) => ({
+        id: it.id,
+        name: it.name,
+        quantity: it.quantity,
+        unit: it.unit,
+        acceptanceCriteria: it.acceptanceCriteria,
+        netAmount: it.netAmount,
+        deadline: it.deadline,
+        criteriaTouched: Boolean(it.acceptanceCriteria),
+      }));
+    }
+    return savedDraft?.laborWorkItems && savedDraft.laborWorkItems.length > 0
       ? savedDraft.laborWorkItems
-      : [createEmptyLaborRow(1)]
-  );
+      : [createEmptyLaborRow(1)];
+  });
 
   const [hasInvoice, setHasInvoice] = useState<boolean>(
-    savedDraft?.hasInvoice ?? false
+    editingProposal?.hasInvoice ?? savedDraft?.hasInvoice ?? false
   );
   const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(
-    savedDraft?.isPaidFromAdvance ?? false
+    editingProposal?.isPaidFromAdvance ?? savedDraft?.isPaidFromAdvance ?? false
   );
   const [linkedAdvanceId, setLinkedAdvanceId] = useState<string>(
-    savedDraft?.linkedAdvanceId ?? openAdvances[0]?.id ?? ''
+    editingProposal?.linkedAdvanceId ??
+      savedDraft?.linkedAdvanceId ??
+      openAdvances[0]?.id ??
+      ''
   );
 
   const [uploadingSide, setUploadingSide] = useState<'front' | 'back' | null>(
@@ -209,6 +255,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
   );
 
   useEffect(() => {
+    if (isEditMode) return;
     if (
       !partnerName &&
       !workScope &&
@@ -396,7 +443,15 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     setIsScanningQuote(true);
     setQuoteOcrNotice(null);
     try {
-      const res = await extractQuotationFromFile(file, file.name);
+      const [uploadRes, res] = await Promise.all([
+        uploadFileToNikkohStorage(file, 'field-proposals', project.id).catch(
+          () => ({ ok: false as const, publicUrl: '' })
+        ),
+        extractQuotationFromFile(file, file.name),
+      ]);
+      if (uploadRes.ok && uploadRes.publicUrl) {
+        setQuoteFileUrl(uploadRes.publicUrl);
+      }
       if (!res.ok || !res.data) {
         setQuoteOcrNotice({
           type: 'error',
@@ -583,6 +638,8 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       idCardFrontName,
       idCardBackUrl,
       idCardBackName,
+      quotationUrl: quoteFileUrl || undefined,
+      quotationName: quoteFileName || undefined,
       bankAccountNumber:
         targetType === 'LABOR' ? bankAccountNumber.trim() : undefined,
       bankAccountHolder:
@@ -598,10 +655,12 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     setSaving(false);
 
     if (!res.ok) {
-      setErrorMsg(res.error || 'Không thể gửi đề xuất sang Purchasing.');
+      setErrorMsg(res.error || 'Không thể gửi đề xuất phê duyệt.');
       return;
     }
-    clearProjectFormDraft(draftKey);
+    if (!isEditMode) {
+      clearProjectFormDraft(draftKey);
+    }
     onClose();
   };
 
@@ -610,17 +669,25 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       data-testid="field-po-proposal-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi Purchasing)"
+      aria-label={
+        isEditMode
+          ? 'Chỉnh sửa & Gửi lại Đề xuất Tổ thợ / Vật tư ngoài'
+          : 'Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi PM duyệt)'
+      }
       className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
     >
       <div className="w-full max-w-4xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden my-4">
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 text-white px-5 py-3.5">
           <div>
             <h3 className="text-sm font-bold">
-              Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi Purchasing)
+              {isEditMode
+                ? 'Chỉnh sửa & Gửi lại Đề xuất Tổ thợ / Vật tư ngoài'
+                : 'Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi PM phê duyệt)'}
             </h3>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Purchasing sẽ kiểm tra hồ sơ CCCD &amp; nguồn chi để lập Đơn đặt hàng (PO) và Hợp đồng chuẩn cho dự án.
+              {isEditMode && editingProposal?.status === 'NEEDS_SUPPLEMENT'
+                ? 'Cập nhật đầy đủ thông tin theo yêu cầu BỔ SUNG để chuyển lại Purchasing / Kế toán lập PO.'
+                : 'Phiếu sẽ gửi PM phụ trách dự án phê duyệt trước khi chuyển sang Purchasing / Kế toán lập PO & Hợp đồng.'}
             </p>
           </div>
           <button
@@ -636,7 +703,49 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
           onSubmit={handleSubmit}
           className="p-5 space-y-4 text-xs max-h-[82vh] overflow-y-auto"
         >
-          {draftRestored && (
+          {editingProposal?.status === 'PM_REVISION_REQUESTED' && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-rose-950 space-y-1">
+              <div className="font-bold text-rose-800 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  PM {editingProposal.pmReviewedByName || ''} yêu cầu chỉnh sửa lại đề xuất:
+                </span>
+              </div>
+              <p className="pl-5 text-rose-900 font-semibold">
+                {editingProposal.pmRevisionReason || editingProposal.pmReviewNote}
+              </p>
+            </div>
+          )}
+
+          {editingProposal?.status === 'NEEDS_SUPPLEMENT' && (
+            <div className="rounded-lg border border-orange-300 bg-orange-50 px-3.5 py-2.5 text-orange-950 space-y-1">
+              <div className="font-bold text-orange-900 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {editingProposal.supplementRequestedBy || 'Purchasing'} yêu cầu BỔ SUNG:
+                </span>
+              </div>
+              {(editingProposal.missingFields ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pl-5">
+                  {(editingProposal.missingFields ?? []).map((f) => (
+                    <span
+                      key={f}
+                      className="rounded border border-orange-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-orange-900"
+                    >
+                      • {f}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {editingProposal.supplementNote && (
+                <p className="pl-5 text-orange-900 font-semibold">
+                  Ghi chú: {editingProposal.supplementNote}
+                </p>
+              )}
+            </div>
+          )}
+
+          {draftRestored && !isEditMode && (
             <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sky-900 flex items-center justify-between gap-2">
               <span className="font-medium">
                 Đã tự động khôi phục bản nháp chưa lưu của dự án này.
@@ -1539,10 +1648,10 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               />
               <div>
                 <div className="font-bold">
-                  2. Nguồn tiền mới (Đẩy thẳng Purchasing làm PO &amp; ĐNTT)
+                  2. Nguồn tiền mới (PM duyệt → Purchasing lập PO &amp; ĐNTT)
                 </div>
                 <div className="text-[11px] text-slate-600 mt-0.5">
-                  Đẩy trực tiếp sang Purchasing lập Đơn đặt hàng (PO), Hợp đồng (nếu có) và ĐNTT để Kế toán chi tiền mới.
+                  Phiếu sẽ qua PM phụ trách dự án phê duyệt, sau đó chuyển sang Purchasing / Kế toán lập PO, Hợp đồng (nếu có) và ĐNTT để chi tiền mới.
                 </div>
               </div>
             </label>
@@ -1569,9 +1678,13 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
               <span>
                 {saving
                   ? 'Đang gửi...'
+                  : isEditMode
+                  ? editingProposal?.status === 'NEEDS_SUPPLEMENT'
+                    ? 'Cập nhật & Gửi lại Purchasing'
+                    : 'Cập nhật & Gửi lại PM duyệt'
                   : isPaidFromAdvance
                   ? 'Gửi PM duyệt trừ tạm ứng'
-                  : 'Gửi thẳng Purchasing làm PO & ĐNTT'}
+                  : 'Gửi PM phê duyệt'}
               </span>
             </button>
           </div>

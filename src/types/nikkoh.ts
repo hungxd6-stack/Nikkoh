@@ -941,10 +941,22 @@ export interface Project {
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';
 export type FieldPoProposalStatus =
+  | 'PENDING_PM_APPROVAL'
   | 'PENDING_PM_ADVANCE_APPROVAL'
+  | 'PM_REVISION_REQUESTED'
+  | 'NEEDS_SUPPLEMENT'
   | 'PENDING_PURCHASING'
   | 'PO_CREATED'
   | 'REJECTED';
+
+export interface FieldPoProposalHistoryEntry {
+  at: string;
+  actorId?: string;
+  actorName: string;
+  actorRole: RoleId;
+  action: string;
+  note?: string;
+}
 
 export interface LaborWorkItem {
   id: string;
@@ -975,6 +987,8 @@ export interface FieldPoProposal {
   idCardFrontName?: string;
   idCardBackUrl: string;
   idCardBackName?: string;
+  quotationUrl?: string;
+  quotationName?: string;
   bankAccountNumber?: string;
   bankAccountHolder?: string;
   bankName?: string;
@@ -983,15 +997,27 @@ export interface FieldPoProposal {
   laborTncnTax?: number;
   laborTotalGross?: number;
   hasInvoice: boolean;
-  /** true = Chi từ khoản Tạm ứng công trường (chờ PM duyệt trừ tạm ứng -> Purchasing lập PO lưu hồ sơ, KHÔNG lập ĐNTT); false = Nguồn tiền mới (đẩy thẳng Purchasing làm PO & ĐNTT) */
+  /** true = Chi từ khoản Tạm ứng công trường (chờ PM duyệt trừ tạm ứng -> Purchasing lập PO lưu hồ sơ, KHÔNG lập ĐNTT); false = Nguồn tiền mới (chờ PM phê duyệt -> Purchasing lập PO & ĐNTT) */
   isPaidFromAdvance: boolean;
   linkedAdvanceId?: string;
   status: FieldPoProposalStatus;
+  pmReviewedById?: string;
+  pmReviewedByName?: string;
+  pmReviewedAt?: string;
+  pmReviewNote?: string;
+  pmRevisionReason?: string;
   pmAdvanceDecision?: 'APPROVED_ADVANCE' | 'REDIRECTED_TO_NEW_FUND';
   pmAdvanceReviewedById?: string;
   pmAdvanceReviewedByName?: string;
   pmAdvanceReviewedAt?: string;
   pmAdvanceNote?: string;
+  missingFields?: string[];
+  supplementNote?: string;
+  supplementRequestedBy?: string;
+  supplementRequestedAt?: string;
+  supplementedAt?: string;
+  supplementedByName?: string;
+  history?: FieldPoProposalHistoryEntry[];
   linkedPoId?: string;
   linkedPoNumberDisplay?: string;
   rejectionReason?: string;

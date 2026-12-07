@@ -115,6 +115,7 @@ import {
   CreateFieldPoProposalPayload,
   CreateSiteAdvancePayload,
   DisburseSiteAdvancePayload,
+  PmFieldProposalReviewDecision,
   SubmitSiteAdvanceSettlementPayload,
 } from '../utils/siteSupervisorWorkflow';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
@@ -508,6 +509,23 @@ interface ProjectDetailWorkspaceProps {
     decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onReviewFieldPoProposalByPm?: (
+    projectId: string,
+    proposalId: string,
+    decision: PmFieldProposalReviewDecision,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestFieldPoProposalSupplement?: (
+    projectId: string,
+    proposalId: string,
+    missingFields: string[],
+    note: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onResubmitFieldPoProposal?: (
+    projectId: string,
+    proposalId: string,
+    payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateSiteAdvance?: (
     projectId: string,
     payload: CreateSiteAdvancePayload
@@ -742,6 +760,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCreateFieldPoProposal,
   onRejectFieldPoProposal,
   onReviewFieldPoProposalAdvance,
+  onReviewFieldPoProposalByPm,
+  onRequestFieldPoProposalSupplement,
+  onResubmitFieldPoProposal,
   onCreateSiteAdvance,
   onReviewSiteAdvance,
   onDisburseSiteAdvance,
@@ -2528,6 +2549,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onCreateFieldPoProposal={onCreateFieldPoProposal}
           onRejectFieldPoProposal={onRejectFieldPoProposal}
           onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
+          onReviewFieldPoProposalByPm={onReviewFieldPoProposalByPm}
+          onRequestFieldPoProposalSupplement={onRequestFieldPoProposalSupplement}
+          onResubmitFieldPoProposal={onResubmitFieldPoProposal}
           onCreateThreeFlowExpense={onCreateThreeFlowExpense}
           onLeaderReviewOtherExpense={onLeaderReviewOtherExpense}
           onAccountantCheckTh3Docs={onAccountantCheckTh3Docs}

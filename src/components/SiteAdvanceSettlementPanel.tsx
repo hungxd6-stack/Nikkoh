@@ -1025,7 +1025,9 @@ export const SiteAdvanceSettlementPanel: React.FC<
                     {(() => {
                       const pendingForThisAdv = (project.fieldPoProposals ?? []).filter(
                         (p) =>
-                          p.status === 'PENDING_PM_ADVANCE_APPROVAL' &&
+                          (p.status === 'PENDING_PM_APPROVAL' ||
+                            p.status === 'PENDING_PM_ADVANCE_APPROVAL') &&
+                          p.isPaidFromAdvance === true &&
                           p.linkedAdvanceId === adv.id
                       );
                       if (pendingForThisAdv.length === 0) return null;
