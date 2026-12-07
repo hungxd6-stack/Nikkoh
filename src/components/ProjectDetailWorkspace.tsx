@@ -112,11 +112,11 @@ import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import type { PoSupplementPatch } from './PoMissingInfoModal';
 import {
   computeAdvanceReconciliation,
-  type CreateFieldPoProposalPayload,
-  type CreateSiteAdvancePayload,
-  type DisburseSiteAdvancePayload,
-  type PmFieldProposalReviewDecision,
-  type SubmitSiteAdvanceSettlementPayload,
+  CreateFieldPoProposalPayload,
+  CreateSiteAdvancePayload,
+  DisburseSiteAdvancePayload,
+  PmFieldProposalReviewDecision,
+  SubmitSiteAdvanceSettlementPayload,
 } from '../utils/siteSupervisorWorkflow';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
 import { evaluateWorkspaceTabPendingCounts } from '../utils/projectAlerts';

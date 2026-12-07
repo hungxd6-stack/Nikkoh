@@ -22,7 +22,7 @@ import { formatDateVN, formatVND } from '../utils/formatters';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
   computeAdvanceReconciliation,
-  type CreateFieldPoProposalPayload,
+  CreateFieldPoProposalPayload,
   getDisbursedOpenAdvancesForProject,
 } from '../utils/siteSupervisorWorkflow';
 import {

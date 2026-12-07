@@ -47,7 +47,7 @@ import {
   getEffectiveContractReviewStatus,
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
-import type {
+import {
   CreateFieldPoProposalPayload,
   PmFieldProposalReviewDecision,
 } from '../../utils/siteSupervisorWorkflow';

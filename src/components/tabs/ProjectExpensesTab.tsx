@@ -112,7 +112,7 @@ import { ThreeStepPoProgress } from '../PartnerDocumentTray';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
-import type {
+import {
   CreateFieldPoProposalPayload,
   CreateSiteAdvancePayload,
   DisburseSiteAdvancePayload,

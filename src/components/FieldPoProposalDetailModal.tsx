@@ -36,7 +36,7 @@ import {
 import {
   isFieldProposalReturnedToSupervisor,
   isFieldProposalWaitingPmApproval,
-  type PmFieldProposalReviewDecision,
+  PmFieldProposalReviewDecision,
   syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
 
