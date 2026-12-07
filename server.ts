@@ -4,6 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  CCCD_VISION_PROMPT,
+  GEMINI_VISION_MODEL,
+  MISSING_GEMINI_KEY_MESSAGE,
+  QUOTATION_VISION_PROMPT,
+  parseGeminiJsonText,
+} from './src/utils/aiDocumentParser';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,7 +19,11 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    ''
+  ).trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
@@ -85,8 +96,8 @@ async function startServer() {
       if (!ai) {
         return res.status(503).json({
           ok: false,
-          error:
-            'Chưa cấu hình khóa Gemini API trên máy chủ (Settings > Secrets). Vui lòng nhập tay thông tin CCCD.',
+          code: 'MISSING_API_KEY',
+          error: MISSING_GEMINI_KEY_MESSAGE,
         });
       }
 
@@ -114,23 +125,11 @@ async function startServer() {
         });
       }
 
-      parts.push({
-        text: [
-          'Hãy trích xuất chính xác thông tin từ ảnh Căn cước công dân (CCCD) Việt Nam gắn chip hoặc thẻ Căn cước mới.',
-          'Trả về JSON đúng schema gồm 6 trường:',
-          '1. fullName: Họ và tên IN HOA có dấu chuẩn tiếng Việt (ví dụ: NGUYỄN VĂN NAM).',
-          '2. idNumber: Số CCCD / Định danh cá nhân gồm đúng 12 chữ số (chỉ gồm chữ số 0-9, không khoảng trắng).',
-          '3. dateOfBirth: Ngày sinh định dạng dd/mm/yyyy (ví dụ: 15/08/1988).',
-          '4. permanentAddress: Địa chỉ Nơi thường trú đầy đủ theo mặt trước CCCD (hoặc mặt sau đối với mẫu thẻ Căn cước 2024).',
-          '5. issueDate: Ngày cấp CCCD đọc từ mặt sau định dạng dd/mm/yyyy (ví dụ: 12/05/2021).',
-          '6. issuePlace: Nơi cấp CCCD đọc từ mặt sau (ví dụ: Cục Cảnh sát quản lý hành chính về trật tự xã hội hoặc Bộ Công an).',
-          'QUY TẮC BẮT BUỘC: Nếu ảnh bị mờ, lóa, che khuất hoặc thiếu mặt trước/sau khiến không đọc chắc chắn trường nào thì trả về chuỗi rỗng "" cho trường đó. Tuyệt đối KHÔNG bịa hoặc đoán thông tin.',
-        ].join('\n'),
-      });
+      parts.push({ text: CCCD_VISION_PROMPT });
 
       const response = await generateWithRetry(() =>
         ai.models.generateContent({
-          model: 'gemini-2.5-flash',
+          model: GEMINI_VISION_MODEL,
           contents: { parts },
           config: {
             responseMimeType: 'application/json',
@@ -151,15 +150,17 @@ async function startServer() {
                 },
                 permanentAddress: {
                   type: Type.STRING,
-                  description: 'Địa chỉ nơi thường trú đầy đủ, hoặc "" nếu không đọc được.',
+                  description:
+                    'Địa chỉ nơi thường trú / Nơi cư trú đầy đủ (mặt trước với CCCD cũ hoặc mặt sau với thẻ Căn cước mới), hoặc "" nếu không đọc được.',
                 },
                 issueDate: {
                   type: Type.STRING,
-                  description: 'Ngày cấp CCCD định dạng dd/mm/yyyy, hoặc "" nếu không đọc được.',
+                  description: 'Ngày cấp CCCD định dạng dd/mm/yyyy ở mặt sau, hoặc "" nếu không đọc được.',
                 },
                 issuePlace: {
                   type: Type.STRING,
-                  description: 'Nơi cấp CCCD, hoặc "" nếu không đọc được.',
+                  description:
+                    'Nơi cấp ở mặt sau (Cục Cảnh sát quản lý hành chính về trật tự xã hội hoặc BỘ CÔNG AN), hoặc "" nếu không đọc được.',
                 },
               },
             },
@@ -168,15 +169,7 @@ async function startServer() {
       );
 
       const rawText = (response.text ?? '{}').trim();
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(rawText) as Record<string, unknown>;
-      } catch {
-        const match = rawText.match(/\{[\s\S]*\}/);
-        if (match) {
-          parsed = JSON.parse(match[0]) as Record<string, unknown>;
-        }
-      }
+      const parsed = parseGeminiJsonText(rawText);
 
       const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
       const cleanIdDigits = str(parsed.idNumber).replace(/\D/g, '');
@@ -248,8 +241,8 @@ async function startServer() {
       if (!ai) {
         return res.status(503).json({
           ok: false,
-          error:
-            'Chưa cấu hình khóa Gemini API trên máy chủ (Settings > Secrets). Vui lòng nhập tay thông tin báo giá.',
+          code: 'MISSING_API_KEY',
+          error: MISSING_GEMINI_KEY_MESSAGE,
         });
       }
 
@@ -275,32 +268,11 @@ async function startServer() {
         });
       }
 
-      parts.push({
-        text: [
-          'Bạn là chuyên viên Purchasing xây dựng & nội thất của công ty Nikkoh.',
-          'Hãy đọc kỹ file báo giá và trích xuất chính xác toàn bộ thông tin sang JSON đúng schema:',
-          '- partnerName: Tên đơn vị / nhà thầu / nhà cung cấp hoặc họ tên cá nhân/tổ thợ gửi báo giá.',
-          '- contactName: Tên người liên hệ / người báo giá / đại diện.',
-          '- address: Địa chỉ đơn vị / địa chỉ thường trú.',
-          '- taxCodeOrId: Mã số thuế (MST) hoặc Số CCCD 12 số (nếu là cá nhân/tổ thợ).',
-          '- phone: Số điện thoại liên hệ.',
-          '- email: Địa chỉ email.',
-          '- items: Danh sách các hạng mục công việc / vật tư gồm: name (tên hạng mục), quantity (số lượng/khối lượng dạng số), unit (đơn vị tính: m2, md, cái, bộ, gói...), unitPrice (đơn giá VNĐ dạng số nguyên), totalAmount (thành tiền VNĐ dạng số nguyên).',
-          '- preTaxAmount: Tổng giá trị trước thuế (VNĐ, số nguyên).',
-          '- vatPercent: Thuế suất VAT (%) dạng số (0, 5, 8, hoặc 10). Nếu báo giá không ghi VAT hoặc ghi chưa gồm VAT thì để 0.',
-          '- vatAmount: Tiền thuế VAT (VNĐ, số nguyên).',
-          '- totalAmount: Tổng giá trị thanh toán sau thuế (VNĐ, số nguyên).',
-          '- bankAccountNumber: Số tài khoản ngân hàng (chỉ gồm số).',
-          '- bankName: Tên ngân hàng & chi nhánh.',
-          '- bankAccountHolder: Tên chủ tài khoản thụ hưởng.',
-          '- notes: Ghi chú ngắn về điều kiện thanh toán / tiến độ / bảo hành (nếu có).',
-          'QUY TẮC: Không bịa thông tin. Trường nào không có trong báo giá thì trả về "" (chuỗi rỗng) hoặc 0 (số).',
-        ].join('\n'),
-      });
+      parts.push({ text: QUOTATION_VISION_PROMPT });
 
       const response = await generateWithRetry(() =>
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: GEMINI_VISION_MODEL,
           contents: { parts },
           config: {
             responseMimeType: 'application/json',
@@ -341,15 +313,7 @@ async function startServer() {
       );
 
       const rawText = (response.text ?? '{}').trim();
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(rawText) as Record<string, unknown>;
-      } catch {
-        const match = rawText.match(/\{[\s\S]*\}/);
-        if (match) {
-          parsed = JSON.parse(match[0]) as Record<string, unknown>;
-        }
-      }
+      const parsed = parseGeminiJsonText(rawText);
 
       return res.json({
         ok: true,
