@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   CCCD_VISION_PROMPT,
-  GEMINI_VISION_MODEL,
+  GEMINI_VISION_MODELS,
   MISSING_GEMINI_KEY_MESSAGE,
   QUOTATION_VISION_PROMPT,
   parseGeminiJsonText,
@@ -53,17 +53,28 @@ function normalizeBase64(raw: string): string {
   return raw.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').trim();
 }
 
-async function generateWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+async function generateWithModelFallback<T>(
+  fn: (model: string) => Promise<T>
+): Promise<T> {
   let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (let i = 0; i < GEMINI_VISION_MODELS.length; i++) {
+    const model = GEMINI_VISION_MODELS[i];
+    const hasFallback = i < GEMINI_VISION_MODELS.length - 1;
     try {
-      return await fn();
+      return await fn(model);
     } catch (err) {
       lastError = err;
       const status = (err as { status?: number })?.status;
-      if (attempt < maxAttempts && (status === 429 || (status && status >= 500))) {
-        await new Promise((r) => setTimeout(r, 600 * attempt));
+      const message = err instanceof Error ? err.message : '';
+      if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(message)) {
+        throw err;
+      }
+      if (hasFallback) {
         continue;
+      }
+      if (status === 429 || (status && status >= 500)) {
+        await new Promise((r) => setTimeout(r, 600));
+        return await fn(model);
       }
       throw err;
     }
@@ -127,9 +138,9 @@ async function startServer() {
 
       parts.push({ text: CCCD_VISION_PROMPT });
 
-      const response = await generateWithRetry(() =>
+      const response = await generateWithModelFallback((model) =>
         ai.models.generateContent({
-          model: GEMINI_VISION_MODEL,
+          model,
           contents: { parts },
           config: {
             responseMimeType: 'application/json',
@@ -270,9 +281,9 @@ async function startServer() {
 
       parts.push({ text: QUOTATION_VISION_PROMPT });
 
-      const response = await generateWithRetry(() =>
+      const response = await generateWithModelFallback((model) =>
         ai.models.generateContent({
-          model: GEMINI_VISION_MODEL,
+          model,
           contents: { parts },
           config: {
             responseMimeType: 'application/json',

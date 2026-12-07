@@ -17,7 +17,7 @@ interface ImagePayloadInput {
   data: string;
 }
 
-const GEMINI_VISION_MODEL = 'gemini-2.5-flash';
+const GEMINI_VISION_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'] as const;
 
 const MISSING_GEMINI_KEY_MESSAGE =
   'Chưa cấu hình VITE_GEMINI_API_KEY trên Vercel Settings — Vui lòng thêm biến môi trường hoặc nhập tay';
@@ -153,26 +153,44 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
 
     parts.push({ text: CCCD_VISION_PROMPT });
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_VISION_MODEL,
-      contents: { parts },
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            fullName: { type: Type.STRING },
-            idNumber: { type: Type.STRING },
-            dateOfBirth: { type: Type.STRING },
-            permanentAddress: { type: Type.STRING },
-            issueDate: { type: Type.STRING },
-            issuePlace: { type: Type.STRING },
+    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
+    let lastErr: unknown;
+    for (let i = 0; i < GEMINI_VISION_MODELS.length; i++) {
+      const model = GEMINI_VISION_MODELS[i];
+      try {
+        response = await ai.models.generateContent({
+          model,
+          contents: { parts },
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                fullName: { type: Type.STRING },
+                idNumber: { type: Type.STRING },
+                dateOfBirth: { type: Type.STRING },
+                permanentAddress: { type: Type.STRING },
+                issueDate: { type: Type.STRING },
+                issuePlace: { type: Type.STRING },
+              },
+            },
           },
-        },
-      },
-    });
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : '';
+        const status = (err as { status?: number })?.status;
+        if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+          throw err;
+        }
+        if (i === GEMINI_VISION_MODELS.length - 1) {
+          throw lastErr;
+        }
+      }
+    }
 
-    const parsed = parseJsonResponse(response.text ?? '{}');
+    const parsed = parseJsonResponse(response?.text ?? '{}');
     const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
     const cleanIdDigits = str(parsed.idNumber).replace(/\D/g, '');
 
