@@ -318,3 +318,97 @@ test('parseQuotationWithGeminiVision supports Supabase URL and direct Gemini Vis
     else process.env.VITE_GEMINI_API_KEY = prevVite;
   }
 });
+
+test('imageSourceToBase64 & parseQuotationWithGeminiVision force application/pdf for scanned PDF magic bytes (%PDF) even with generic MIME and extract full stamped quotation fields', async () => {
+  const originalFetch = globalThis.fetch;
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevVite = process.env.VITE_GEMINI_API_KEY;
+
+  try {
+    delete process.env.GEMINI_API_KEY;
+    process.env.VITE_GEMINI_API_KEY = 'test-scanned-pdf-key';
+
+    // %PDF-1.7 scanned PDF bytes served with application/octet-stream and no .pdf extension
+    const scannedPdfBytes = new Uint8Array([
+      37, 80, 68, 70, 45, 49, 46, 55, 10, 37, 226, 227, 207, 211, 10, 49, 32, 48, 32, 111, 98, 106,
+    ]);
+    const genericPdfFile = new File([scannedPdfBytes], 'bao-gia-nam-thinh-scan', {
+      type: 'application/octet-stream',
+    });
+
+    const detected = await imageSourceToBase64(genericPdfFile);
+    assert.ok(detected);
+    assert.equal(detected.mimeType, 'application/pdf');
+    assert.ok(detected.data.startsWith('JVBERi'));
+
+    let capturedInlineMime = '';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/extract-quotation') {
+        return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
+      }
+      const parsedBody = JSON.parse(String(init?.body || '{}')) as {
+        contents?: Array<{ parts?: Array<{ inlineData?: { mimeType?: string } }> }>;
+      };
+      const inlinePart = parsedBody.contents?.[0]?.parts?.find((p) => p.inlineData);
+      capturedInlineMime = inlinePart?.inlineData?.mimeType || '';
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      partnerName: 'CÔNG TY TNHH NAM THỊNH',
+                      taxCodeOrId: '0106789123',
+                      address: 'Số 18 Nguyễn Xiển, Thanh Xuân, Hà Nội',
+                      phone: '0988777666',
+                      contactName: 'Nguyễn Văn Nam',
+                      refCode: 'BG-NT/2026-08',
+                      items: [
+                        {
+                          name: 'Cung cấp & lắp đặt kính cường lực 10mm',
+                          quantity: 35,
+                          unit: 'm2',
+                          unitPrice: 950000,
+                          totalAmount: 33250000,
+                        },
+                      ],
+                      preTaxAmount: 33250000,
+                      vatPercent: 8,
+                      vatAmount: 2660000,
+                      totalAmount: 35910000,
+                      paymentTerms: 'Tạm ứng 50% khi đặt hàng, thanh toán 50% sau khi nghiệm thu',
+                      bankAccountNumber: '0011004567890',
+                      bankName: 'Vietcombank CN Sở Giao Dịch',
+                      bankAccountHolder: 'CONG TY TNHH NAM THINH',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const res = await parseQuotationWithGeminiVision(genericPdfFile, 'bao-gia-nam-thinh-scan');
+    assert.equal(res.ok, true);
+    assert.equal(capturedInlineMime, 'application/pdf');
+    assert.equal(res.data?.partnerName, 'CÔNG TY TNHH NAM THỊNH');
+    assert.equal(res.data?.taxCodeOrId, '0106789123');
+    assert.equal(res.data?.refCode, 'BG-NT/2026-08');
+    assert.equal(res.data?.paymentTerms, 'Tạm ứng 50% khi đặt hàng, thanh toán 50% sau khi nghiệm thu');
+    assert.equal(res.data?.bankAccountNumber, '0011004567890');
+    assert.equal(res.data?.totalAmount, 35910000);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevVite === undefined) delete process.env.VITE_GEMINI_API_KEY;
+    else process.env.VITE_GEMINI_API_KEY = prevVite;
+  }
+});
+

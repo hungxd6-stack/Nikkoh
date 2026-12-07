@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   countExtractedQuotationFields,
+  parsePaymentInstallmentsFromText,
   sanitizeExtractedQuotationData,
   validateProposalRequiredFields,
 } from './quotationOcr';
@@ -188,3 +189,20 @@ test('groupPartnerPosAndDocs groups original PO and its addenda together', () =>
   assert.equal(grouped.pos[1].id, 'po-add-1');
   assert.equal(grouped.contracts.length, 2);
 });
+
+test('parsePaymentInstallmentsFromText converts Vietnamese payment schedule into structured PO installments', () => {
+  const twoStage = parsePaymentInstallmentsFromText(
+    'Tạm ứng 40% khi ký hợp đồng, thanh toán 60% còn lại sau khi nghiệm thu',
+    100000000
+  );
+  assert.ok(twoStage);
+  assert.equal(twoStage?.length, 2);
+  assert.equal(twoStage?.[0].percent, 40);
+  assert.equal(twoStage?.[0].amount, 40000000);
+  assert.equal(twoStage?.[1].percent, 60);
+  assert.equal(twoStage?.[1].amount, 60000000);
+
+  const invalid = parsePaymentInstallmentsFromText('Tạm ứng 30%, đợt 2 30%', 100000000);
+  assert.equal(invalid, null);
+});
+

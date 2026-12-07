@@ -15,6 +15,7 @@ export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-3.5-flash';
 export const GEMINI_VISION_MODELS = [
   GEMINI_VISION_MODEL,
   GEMINI_VISION_FALLBACK_MODEL,
+  'gemini-3.1-flash-lite',
 ] as const;
 
 export const MISSING_GEMINI_KEY_MESSAGE =
@@ -64,23 +65,25 @@ export const CCCD_VISION_PROMPT = [
 
 export const QUOTATION_VISION_PROMPT = [
   'Bạn là chuyên viên Purchasing xây dựng & nội thất của công ty Nikkoh.',
-  'Hãy đọc kỹ file báo giá và trích xuất chính xác toàn bộ thông tin sang JSON thuần đúng schema:',
-  '- partnerName: Tên đơn vị / nhà thầu / nhà cung cấp hoặc họ tên cá nhân/tổ thợ gửi báo giá.',
-  '- contactName: Tên người liên hệ / người báo giá / đại diện.',
-  '- address: Địa chỉ đơn vị / địa chỉ thường trú.',
+  'Hãy đọc kỹ tệp báo giá (kể cả file PDF scan từ máy in, ảnh chụp có đóng dấu mộc đỏ/chữ ký tay, hoặc bảng Excel) và trích xuất CHÍNH XÁC toàn bộ thông tin sang JSON thuần đúng schema:',
+  '- partnerName: Tên công ty / đơn vị / nhà thầu / nhà cung cấp hoặc họ tên cá nhân/tổ thợ gửi báo giá (đọc ở tiêu đề đầu trang hoặc dấu mộc đỏ).',
+  '- contactName: Tên người liên hệ / người báo giá / đại diện ký tên.',
+  '- address: Địa chỉ công ty / đơn vị / địa chỉ thường trú.',
   '- taxCodeOrId: Mã số thuế (MST) hoặc Số CCCD 12 số (nếu là cá nhân/tổ thợ).',
-  '- phone: Số điện thoại liên hệ.',
-  '- email: Địa chỉ email.',
-  '- items: Danh sách các hạng mục công việc / vật tư gồm: name (tên hạng mục), quantity (số lượng/khối lượng dạng số), unit (đơn vị tính: m2, md, cái, bộ, gói...), unitPrice (đơn giá VNĐ dạng số nguyên), totalAmount (thành tiền VNĐ dạng số nguyên).',
+  '- phone: Số điện thoại / Hotline liên hệ.',
+  '- email: Địa chỉ email (nếu có).',
+  '- refCode: Số báo giá và/hoặc ngày báo giá (ví dụ: "BG-05/2026 ngày 10/06/2026").',
+  '- items: Danh sách ĐẦY ĐỦ các hạng mục công việc / vật tư trong bảng báo giá gồm: name (tên hạng mục + quy cách ngắn), quantity (số lượng/khối lượng dạng số), unit (đơn vị tính: m2, md, cái, bộ, gói, tấm, cây...), unitPrice (đơn giá VNĐ dạng số nguyên), totalAmount (thành tiền VNĐ dạng số nguyên).',
   '- preTaxAmount: Tổng giá trị trước thuế (VNĐ, số nguyên).',
-  '- vatPercent: Thuế suất VAT (%) dạng số (0, 5, 8, hoặc 10). Nếu báo giá không ghi VAT hoặc ghi chưa gồm VAT thì để 0.',
+  '- vatPercent: Thuế suất VAT (%) dạng số (0, 5, 8, hoặc 10). Nếu báo giá ghi "chưa bao gồm VAT" hoặc không có VAT thì để 0.',
   '- vatAmount: Tiền thuế VAT (VNĐ, số nguyên).',
-  '- totalAmount: Tổng giá trị thanh toán sau thuế (VNĐ, số nguyên).',
-  '- bankAccountNumber: Số tài khoản ngân hàng (chỉ gồm số).',
+  '- totalAmount: Tổng cộng giá trị thanh toán sau thuế (VNĐ, số nguyên).',
+  '- paymentTerms: Hình thức & điều kiện thanh toán ghi trên báo giá (ví dụ: "Tạm ứng 50% khi đặt hàng, thanh toán 50% còn lại sau khi giao hàng/nghiệm thu").',
+  '- bankAccountNumber: Số tài khoản ngân hàng thụ hưởng (chỉ gồm số).',
   '- bankName: Tên ngân hàng & chi nhánh.',
-  '- bankAccountHolder: Tên chủ tài khoản thụ hưởng.',
-  '- notes: Ghi chú ngắn về điều kiện thanh toán / tiến độ / bảo hành (nếu có).',
-  'QUY TẮC: Trả về JSON thuần, không bọc markdown. Không bịa thông tin. Trường nào không có trong báo giá thì trả về "" (chuỗi rỗng) hoặc 0 (số).',
+  '- bankAccountHolder: Tên chủ tài khoản thụ hưởng (thường là tên công ty hoặc cá nhân gửi báo giá).',
+  '- notes: Ghi chú ngắn về thời gian giao hàng / tiến độ / bảo hành / hiệu lực báo giá (nếu có).',
+  'QUY TẮC: Trả về JSON thuần, không bọc markdown. Đọc kỹ các chữ số VNĐ dấu chấm/phẩy (ví dụ 12.500.000 -> 12500000). Không bịa thông tin. Trường nào không có trong báo giá thì trả về "" (chuỗi rỗng) hoặc 0 (số).',
 ].join('\n');
 
 const CCCD_REST_RESPONSE_SCHEMA = {
@@ -104,6 +107,7 @@ const QUOTATION_REST_RESPONSE_SCHEMA = {
     taxCodeOrId: { type: 'STRING' },
     phone: { type: 'STRING' },
     email: { type: 'STRING' },
+    refCode: { type: 'STRING' },
     items: {
       type: 'ARRAY',
       items: {
@@ -121,6 +125,7 @@ const QUOTATION_REST_RESPONSE_SCHEMA = {
     vatPercent: { type: 'NUMBER' },
     vatAmount: { type: 'NUMBER' },
     totalAmount: { type: 'NUMBER' },
+    paymentTerms: { type: 'STRING' },
     bankAccountNumber: { type: 'STRING' },
     bankName: { type: 'STRING' },
     bankAccountHolder: { type: 'STRING' },
@@ -216,6 +221,17 @@ function blobToBase64Data(blob: Blob): Promise<string> {
   });
 }
 
+function detectMimeFromBase64Signature(
+  base64Data: string,
+  currentMime: string
+): string {
+  // %PDF magic bytes in base64 always start with "JVBERi"
+  if (base64Data.startsWith('JVBERi')) {
+    return 'application/pdf';
+  }
+  return currentMime;
+}
+
 /**
  * Chuyển đổi mọi nguồn ảnh/PDF (File mới chọn, Blob, chuỗi Data URL Base64, chuỗi Base64 thuần,
  * hoặc URL Supabase Storage `https://...`) sang `{ mimeType, data }` sạch để gửi cho Gemini Vision (`inlineData`).
@@ -229,9 +245,13 @@ export async function imageSourceToBase64(
   if (typeof Blob !== 'undefined' && src instanceof Blob) {
     if (!src.size) return null;
     const fileName = 'name' in src && typeof src.name === 'string' ? src.name : '';
-    const mimeType = normalizeMimeType(src.type, fileName, fallbackMimeType);
     const data = await blobToBase64Data(src);
-    return data ? { mimeType, data } : null;
+    if (!data) return null;
+    const mimeType = detectMimeFromBase64Signature(
+      data,
+      normalizeMimeType(src.type, fileName, fallbackMimeType)
+    );
+    return { mimeType, data };
   }
 
   if (typeof src !== 'string') return null;
@@ -243,9 +263,13 @@ export async function imageSourceToBase64(
     /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([\s\S]+)$/i
   );
   if (dataUrlMatch) {
-    const mimeType = normalizeMimeType(dataUrlMatch[1], '', fallbackMimeType);
     const cleanData = dataUrlMatch[2].replace(/\s+/g, '');
-    return cleanData.length >= 16 ? { mimeType, data: cleanData } : null;
+    if (cleanData.length < 16) return null;
+    const mimeType = detectMimeFromBase64Signature(
+      cleanData,
+      normalizeMimeType(dataUrlMatch[1], '', fallbackMimeType)
+    );
+    return { mimeType, data: cleanData };
   }
 
   // 2. URL từ Supabase Storage / HTTP(S) / blob: / đường dẫn tương đối
@@ -261,9 +285,13 @@ export async function imageSourceToBase64(
       const blob = await res.blob();
       if (!blob.size) return null;
       const headerType = res.headers?.get?.('content-type') || blob.type;
-      const mimeType = normalizeMimeType(headerType, trimmed, fallbackMimeType);
       const data = await blobToBase64Data(blob);
-      return data ? { mimeType, data } : null;
+      if (!data) return null;
+      const mimeType = detectMimeFromBase64Signature(
+        data,
+        normalizeMimeType(headerType, trimmed, fallbackMimeType)
+      );
+      return { mimeType, data };
     } catch {
       return null;
     }
@@ -272,7 +300,10 @@ export async function imageSourceToBase64(
   // 3. Chuỗi Base64 thuần (không có prefix data:)
   const rawCandidate = trimmed.replace(/\s+/g, '');
   if (rawCandidate.length >= 32 && /^[A-Za-z0-9+/=]+$/.test(rawCandidate)) {
-    return { mimeType: fallbackMimeType, data: rawCandidate };
+    return {
+      mimeType: detectMimeFromBase64Signature(rawCandidate, fallbackMimeType),
+      data: rawCandidate,
+    };
   }
 
   return null;
@@ -595,20 +626,21 @@ export async function parseCccdWithGeminiVision(params: {
   }
 }
 
+function isSpreadsheetFileName(nameOrUrl: string): boolean {
+  const clean = (nameOrUrl || '').split('?')[0].split('#')[0].toLowerCase();
+  return clean.endsWith('.xlsx') || clean.endsWith('.xls') || clean.endsWith('.csv');
+}
+
 function isSpreadsheetFile(file: File): boolean {
-  const lower = (file.name || '').toLowerCase();
   return (
-    lower.endsWith('.xlsx') ||
-    lower.endsWith('.xls') ||
-    lower.endsWith('.csv') ||
+    isSpreadsheetFileName(file.name || '') ||
     file.type.includes('spreadsheet') ||
     file.type.includes('excel') ||
     file.type === 'text/csv'
   );
 }
 
-async function spreadsheetToText(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
+function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
   const workbook = XLSX.read(buf, { type: 'array' });
   const sections: string[] = [];
   for (const sheetName of workbook.SheetNames.slice(0, 4)) {
@@ -626,8 +658,13 @@ async function spreadsheetToText(file: File): Promise<string> {
   return sections.join('\n\n').slice(0, 60000);
 }
 
+async function spreadsheetToText(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  return arrayBufferToSpreadsheetText(buf);
+}
+
 /**
- * Đọc Báo giá tự động (PDF / Ảnh chụp / Excel / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-3.5-flash-lite`, dự phòng `gemini-3.5-flash`).
+ * Đọc Báo giá tự động (PDF Scan / Ảnh chụp / Excel .xls/.xlsx / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-3.5-flash-lite`, dự phòng `gemini-3.5-flash`).
  * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel.
  */
 export async function parseQuotationWithGeminiVision(
@@ -645,6 +682,26 @@ export async function parseQuotationWithGeminiVision(
 
     if (typeof File !== 'undefined' && source instanceof File && isSpreadsheetFile(source)) {
       spreadsheetText = await spreadsheetToText(source);
+      if (!spreadsheetText.trim()) {
+        return {
+          ok: false,
+          error: 'File Excel/CSV báo giá trống hoặc không đọc được dữ liệu.',
+        };
+      }
+    } else if (
+      typeof source === 'string' &&
+      /^(https?:\/\/|blob:|\/)/i.test(source.trim()) &&
+      (isSpreadsheetFileName(source) || isSpreadsheetFileName(fileName))
+    ) {
+      const res = await fetch(source.trim());
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: 'Không thể tải tệp Excel báo giá từ kho lưu trữ để đọc AI.',
+        };
+      }
+      const buf = await res.arrayBuffer();
+      spreadsheetText = arrayBufferToSpreadsheetText(buf);
       if (!spreadsheetText.trim()) {
         return {
           ok: false,

@@ -16,11 +16,13 @@ export interface ExtractedQuotationData {
   taxCodeOrId: string;
   phone: string;
   email: string;
+  refCode: string;
   items: QuotationExtractedItem[];
   preTaxAmount: number;
   vatPercent: number;
   vatAmount: number;
   totalAmount: number;
+  paymentTerms: string;
   bankAccountNumber: string;
   bankName: string;
   bankAccountHolder: string;
@@ -122,16 +124,82 @@ export function sanitizeExtractedQuotationData(
     taxCodeOrId: cleanText(raw?.taxCodeOrId).replace(/\s+/g, ''),
     phone: cleanText(raw?.phone),
     email: cleanText(raw?.email),
+    refCode: cleanText(raw?.refCode),
     items,
     preTaxAmount,
     vatPercent,
     vatAmount,
     totalAmount,
+    paymentTerms: cleanText(raw?.paymentTerms),
     bankAccountNumber: cleanText(raw?.bankAccountNumber).replace(/\s+/g, ''),
     bankName: cleanText(raw?.bankName),
     bankAccountHolder: cleanText(raw?.bankAccountHolder),
     notes: cleanText(raw?.notes),
   };
+}
+
+export interface ParsedPaymentInstallmentHint {
+  label: string;
+  percent: number;
+  amount: number;
+  dueCondition: string;
+  paymentDays: number;
+}
+
+/**
+ * Tự động phân tích chuỗi điều kiện thanh toán từ báo giá (VD: "Tạm ứng 50%, thanh toán 50% sau khi giao hàng")
+ * thành các đợt thanh toán chuẩn nếu tổng % = 100%.
+ */
+export function parsePaymentInstallmentsFromText(
+  paymentTerms: string,
+  totalAmount: number
+): ParsedPaymentInstallmentHint[] | null {
+  const text = (paymentTerms || '').trim();
+  if (!text) return null;
+
+  const pctMatches = Array.from(text.matchAll(/(\d{1,3}(?:[.,]\d+)?)\s*%/g))
+    .map((m) => Number(m[1].replace(',', '.')))
+    .filter((n) => Number.isFinite(n) && n > 0 && n <= 100);
+
+  if (pctMatches.length === 0 || pctMatches.length > 5) return null;
+
+  const sum = pctMatches.reduce((a, b) => a + b, 0);
+  if (Math.abs(sum - 100) > 0.5) return null;
+
+  const safeTotal = Math.max(0, Math.round(totalAmount));
+  if (pctMatches.length === 1 && Math.abs(pctMatches[0] - 100) <= 0.5) {
+    return [
+      {
+        label: 'Đợt 1 - Thanh toán 100%',
+        percent: 100,
+        amount: safeTotal,
+        dueCondition: text,
+        paymentDays: 7,
+      },
+    ];
+  }
+
+  let runningAmount = 0;
+  return pctMatches.map((pct, idx) => {
+    const isLast = idx === pctMatches.length - 1;
+    const amount = isLast
+      ? Math.max(0, safeTotal - runningAmount)
+      : Math.round((safeTotal * pct) / 100);
+    runningAmount += amount;
+    const label =
+      idx === 0
+        ? `Đợt 1 - Tạm ứng (${pct}%)`
+        : isLast
+        ? `Đợt ${idx + 1} - Quyết toán (${pct}%)`
+        : `Đợt ${idx + 1} - Thanh toán (${pct}%)`;
+    return {
+      label,
+      percent: pct,
+      amount,
+      dueCondition: text,
+      paymentDays: isLast ? 15 : 7,
+    };
+  });
 }
 
 export function countExtractedQuotationFields(data: ExtractedQuotationData): number {
@@ -142,8 +210,10 @@ export function countExtractedQuotationFields(data: ExtractedQuotationData): num
   if (data.taxCodeOrId) count++;
   if (data.email) count++;
   if (data.contactName) count++;
+  if (data.refCode) count++;
   if (data.items.length > 0) count++;
   if (data.preTaxAmount > 0 || data.totalAmount > 0) count++;
+  if (data.paymentTerms) count++;
   if (data.bankAccountNumber) count++;
   if (data.bankName) count++;
   return count;
