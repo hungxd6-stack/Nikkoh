@@ -5,7 +5,10 @@ import type { Project, UserAccount } from '../types/nikkoh';
 import {
   applyKt02ExcelImportToProject,
   isProjectPastEndDate,
+  locateKt02Columns,
+  parseKt02ExcelFile,
   parseKt02ExcelWorkbook,
+  parseMoney,
   syncImportedKt02PartnersToDirectory,
 } from './kt02ExcelImporter';
 import { computeKt02RowMetrics } from './kt02';
@@ -329,7 +332,17 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     );
   });
 
-  it('extracts all 11 real 34-column (A..AH) Nikkoh Form KT-02 items with merged C..H, blank STT, exact Col U paid (no Col J doubling), and idempotent re-import cleanup', () => {
+  it('normalizes currency values accurately with parseMoney and locates exact 34-column Nikkoh KT-02 coordinates (I=8, U=20, Z=25, AF=31) even with trap headers', () => {
+    assert.equal(parseMoney(95_152_320), 95_152_320);
+    assert.equal(parseMoney(5_333_333.4), 5_333_333);
+    assert.equal(parseMoney('8,800,000'), 8_800_000);
+    assert.equal(parseMoney('20.055.600'), 20_055_600);
+    assert.equal(parseMoney(' 172 863 '), 172_863);
+    assert.equal(parseMoney('CHƯA TT'), 0);
+    assert.equal(parseMoney(''), 0);
+  });
+
+  it('extracts all 11 real 34-column (A..AH) Nikkoh Form KT-02 items with Col Z settlement, strict 1-next-row workScope, blank STT, exact Col U paid (no Col J doubling), and idempotent re-import cleanup', () => {
     // Helper tạo hàng 34 cột (A=0 .. AH=33) đúng cấu trúc Form KT-02 thực tế của Nikkoh
     const makeRow = (cells: Record<number, unknown>): unknown[] => {
       const r: unknown[] = new Array(34).fill('');
@@ -339,9 +352,10 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       return r;
     };
 
-    // Các chỉ số cột thực tế:
-    // A=0 (STT), C..H=2..7 (Gộp tên nhà thầu / nội dung), I=8 (GIÁ TRỊ THEO HĐ / BG / PO),
-    // J=9 (Tạm ứng Lần 1), U=20 (ĐÃ THANH TOÁN), V=21 (CÒN LẠI), AF..AH=31..33 (GHI CHÚ)
+    // Các chỉ số cột thực tế (kèm cột bẫy SỐ HỢP ĐỒNG tại F=5 và TÌNH TRẠNG THANH TOÁN tại J=9):
+    // A=0 (STT), C..D=2..3 (Tên nhà thầu / nội dung), F=5 (SỐ HỢP ĐỒNG - bẫy),
+    // I=8 (GIÁ TRỊ THEO HĐ / BG / PO), J=9 (TÌNH TRẠNG THANH TOÁN / Tạm ứng Lần 1),
+    // U=20 (ĐÃ THANH TOÁN), V=21 (CÒN LẠI), Z=25 (GIÁ TRỊ QUYẾT TOÁN), AF..AH=31..33 (GHI CHÚ)
     const aoa: unknown[][] = [
       makeRow({ 2: 'FORM KT-02 THANH TOÁN CÔNG NỢ CÁC NHÀ THẦU' }),
       makeRow({ 2: 'DỰ ÁN: Văn phòng Nikkoh Thực Tế 11 Khoản Mục' }),
@@ -349,10 +363,12 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({
         0: 'STT',
         2: 'TÊN NHÀ THẦU / HẠNG MỤC CÔNG VIỆC',
+        5: 'SỐ HỢP ĐỒNG',
         8: 'GIÁ TRỊ THEO HĐ / BG / PO',
-        9: 'TÌNH HÌNH THANH TOÁN',
+        9: 'TÌNH TRẠNG THANH TOÁN',
         20: 'ĐÃ THANH TOÁN',
         21: 'CÒN LẠI',
+        25: 'GIÁ TRỊ QUYẾT TOÁN',
         31: 'GHI CHÚ',
       }),
       makeRow({
@@ -363,18 +379,20 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       }),
       // Dòng đánh số cột (-1, -2, -3...)
       makeRow({
-        0: '-1',
-        2: '-2',
-        8: '-3',
-        9: '-4',
-        20: '-5',
-        21: '-6',
-        31: '-7',
+        0: -1,
+        2: -2,
+        8: -3,
+        9: -4,
+        20: -5,
+        21: -6,
+        25: -7,
+        31: -8,
       }),
 
-      // 1. NHÂN CÔNG DÁN TẤM TIÊU ÂM (8.800.000, sub-row TẤM TIÊU ÂM, CHƯA TT)
-      makeRow({ 0: 1, 2: 'NHÂN CÔNG DÁN TẤM TIÊU ÂM', 8: 8_800_000, 20: 0, 21: 8_800_000, 31: 'CHƯA TT' }),
+      // 1. NHÂN CÔNG DÁN TẤM TIÊU ÂM (8.800.000, sub-row TẤM TIÊU ÂM + 1 dòng phụ thứ 2 KHÔNG được gộp vào!)
+      makeRow({ 0: 1, 2: 'NHÂN CÔNG DÁN TẤM TIÊU ÂM', 8: '8,800,000', 20: 0, 21: 8_800_000, 31: 'CHƯA TT' }),
       makeRow({ 2: 'TẤM TIÊU ÂM' }),
+      makeRow({ 2: 'Dòng ghi chú thừa i+2 tuyệt đối không gộp' }),
 
       // 2. PSI VIỆT NAM (25.920.000, sub-row Thi công hoarding, ĐÃ TT)
       makeRow({ 0: 2, 2: 'PSI VIỆT NAM', 8: 25_920_000, 9: 25_920_000, 20: 25_920_000, 21: 0, 31: 'ĐÃ TT' }),
@@ -387,11 +405,12 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({
         0: 4,
         2: 'CT TNHH QUẢNG CÁO VÀ DV TM NGÂN ANH',
+        5: 'HD-2025-NA',
         8: 95_152_320,
         9: 20_055_600,
         20: 20_055_600,
         21: 75_096_720,
-        31: 'ĐÃ TT LẦN 1',
+        31: 'ĐÃ TT LẦN 1 - Chờ Giám đốc duyệt đợt 2',
       }),
       makeRow({ 2: 'Thi công bảng hiệu & trang trí' }),
 
@@ -399,15 +418,15 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({ 2: 'NGUYỄN THỊ HOÀ', 8: 5_333_333, 20: 0, 21: 5_333_333, 31: 'CHƯA TT', 33: 'TNCN 10%' }),
       makeRow({ 2: 'Nhân công vệ sinh' }),
 
-      // 6. PHẠM VĂN MINH (10.000.000, sub-row CHI PHÍ CÔNG TRƯỜNG, quyết toán 500.000, còn lại 9.500.000, CHƯA HOÀN ỨNG)
+      // 6. PHẠM VĂN MINH (10.000.000, Col U đã ứng 10.000.000, Col Z GIÁ TRỊ QUYẾT TOÁN = 500.000 -> còn treo 9.500.000!)
       makeRow({
         0: 6,
         2: 'PHẠM VĂN MINH',
         8: 10_000_000,
-        20: 500_000,
-        21: 9_500_000,
+        20: 10_000_000,
+        21: 0,
+        25: 500_000,
         31: 'CHƯA HOÀN ỨNG',
-        32: 'Quyết toán 500.000',
       }),
       makeRow({ 2: 'CHI PHÍ CÔNG TRƯỜNG' }),
 
@@ -423,7 +442,7 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({ 2: 'CHI PHÍ TOÀ NHÀ' }),
 
       // 10. CHI PHÍ LÃI VAY (172.863, sub-row KHOẢN VAY TRẢ NGÂN ANH, ĐÃ TT)
-      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: 172_863, 9: 172_863, 20: 172_863, 21: 0, 31: 'ĐÃ TT' }),
+      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: '172.863', 9: 172_863, 20: 172_863, 21: 0, 31: 'ĐÃ TT' }),
       makeRow({ 2: 'KHOẢN VAY TRẢ NGÂN ANH' }),
 
       // 11. BẢO HIỂM DBV (17.050.000, sub-row BH CT, ĐÃ TT)
@@ -431,20 +450,27 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({ 2: 'BH CT' }),
 
       // Dòng TỔNG CỘNG -> kết thúc danh sách 11 khoản mục
-      makeRow({ 2: 'TỔNG CỘNG', 8: 209_026_116, 20: 70_098_463, 21: 138_927_653 }),
+      makeRow({ 2: 'TỔNG CỘNG', 8: 209_026_116, 20: 79_598_463, 21: 129_427_653 }),
 
       // Dòng Hợp đồng Chủ đầu tư nằm sau TỔNG CỘNG vẫn được đọc chuẩn
       makeRow({ 2: 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 8: 320_000_000, 20: 256_000_000, 21: 64_000_000 }),
     ];
+
+    // Kiểm tra tọa độ cột định vị được chính xác tuyệt đối
+    const detectedCols = locateKt02Columns(aoa);
+    assert.equal(detectedCols.colContractVal, 8);
+    assert.equal(detectedCols.colPaidVal, 20);
+    assert.equal(detectedCols.colSettlementVal, 25);
+    assert.equal(detectedCols.colNote, 31);
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'KT-02');
     const arrBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 
-    const parsed = parseKt02ExcelWorkbook(arrBuf, 'KT02_Nikkoh_11_Items.xlsx');
+    const parsed = parseKt02ExcelFile(arrBuf, 'KT02_Nikkoh_11_Items.xlsx');
 
-    // 1. Đọc chính xác đủ 11/11 khoản mục (không thiếu NGUYỄN THỊ HOÀ dù trống STT, không dính TỔNG CỘNG)
+    // 1. Đọc chính xác đủ 11/11 khoản mục (không thiếu NGUYỄN THỊ HOÀ dù trống STT, không dừng sớm trên ghi chú "Giám đốc", không dính TỔNG CỘNG)
     assert.equal(parsed.items.length, 11);
 
     const byName = (needle: string) => {
@@ -596,5 +622,29 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       ),
       'Manual pre-existing KT-02 entry must be preserved across re-imports'
     );
+
+    // Kiểm tra toàn bộ 5 khoản Chi phí khác (HỒ SƠ OHS, ĐỘI BẢO VỆ, CHI PHÍ THI CÔNG TOÀ NHÀ, CHI PHÍ LÃI VAY, BẢO HIỂM DBV) đều lưu đầy đủ vào Danh sách Chi phí & Công nợ (kt02Entries)
+    const kt02Names = (secondPass.updatedProject.kt02Entries ?? []).map((e) => e.vendorName);
+    for (const mustHave of [
+      'HỒ SƠ OHS',
+      'ĐỘI BẢO VỆ',
+      'CHI PHÍ THI CÔNG TOÀ NHÀ',
+      'CHI PHÍ LÃI VAY',
+      'BẢO HIỂM DBV',
+    ]) {
+      assert.ok(
+        kt02Names.includes(mustHave),
+        `Expected OTHER expense "${mustHave}" to be stored in project.kt02Entries`
+      );
+    }
+
+    // Danh bạ Nhà thầu chỉ đồng bộ 5 nhà thầu/nhân công thực thụ (không đẩy Tạm ứng & Chi phí nội bộ vào Danh bạ)
+    const syncedDir = syncImportedKt02PartnersToDirectory(
+      [],
+      parsed.items,
+      actor,
+      secondPass.updatedProject.code
+    );
+    assert.equal(syncedDir.length, 5);
   });
 });

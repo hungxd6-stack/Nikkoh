@@ -194,59 +194,48 @@ function normUpperAscii(input: unknown): string {
 }
 
 /**
- * Chuyển đổi an toàn giá trị ô Excel thành số tiền VND (số nguyên >= 0).
- * Hỗ trợ cả number trực tiếp, chuỗi có dấu phẩy/chấm ngăn hàng nghìn ("120,000,000" / "120.000.000"),
- * chuỗi có đơn vị "đ" / "VND", dấu ngoặc âm "(5,000,000)".
+ * Chuẩn hóa số tiền VND từ ô Excel (number hoặc chuỗi có dấu phẩy/chấm/khoảng trắng).
+ * - Nếu là number: trả về Math.round(Math.abs(val)).
+ * - Nếu là chuỗi: hỗ trợ số nguyên phân tách hàng nghìn ("8,800,000" / "8.800.000" / "20 055 600")
+ *   lẫn số thập phân 1-2 chữ số cuối ("1,234,567.89"), trả về 0 nếu không phải số.
  */
-export function parseExcelCurrency(cell: unknown): number {
-  if (typeof cell === 'number') {
-    return Number.isFinite(cell) ? Math.round(Math.abs(cell)) : 0;
+export function parseMoney(val: unknown): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? Math.round(Math.abs(val)) : 0;
   }
-  const raw = normText(cell);
+  if (val === null || val === undefined) return 0;
+  const raw = normText(val);
   if (!raw || raw === '-' || raw === '—' || raw === '–') return 0;
 
-  // Bỏ đơn vị tiền tệ và khoảng trắng
-  let cleaned = raw
+  // Bỏ đơn vị tiền tệ và dấu ngoặc âm kế toán
+  const cleanUnit = raw
     .replace(/vn[dđ]/gi, '')
-    .replace(/[đ₫]/gi, '')
-    .replace(/\s+/g, '');
+    .replace(/[đ₫()]/gi, '')
+    .trim();
 
-  // Nếu có chữ cái khác (vd: "Bao gồm VAT", "Chưa TT") -> không phải số tiền
-  if (/[a-zA-Z]/.test(cleaned)) return 0;
+  // Nếu còn chứa chữ cái (vd: "CHƯA TT", "Bao gồm VAT") -> không phải số tiền
+  if (/[a-zA-Z]/.test(cleanUnit)) return 0;
 
-  // Bỏ ngoặc âm kế toán
-  cleaned = cleaned.replace(/[()]/g, '');
-
-  // Trường hợp có cả dấu chấm và dấu phẩy
-  if (cleaned.includes('.') && cleaned.includes(',')) {
-    const lastDot = cleaned.lastIndexOf('.');
-    const lastComma = cleaned.lastIndexOf(',');
-    if (lastDot > lastComma) {
-      // 1,234,567.89 -> bỏ phẩy
-      cleaned = cleaned.replace(/,/g, '');
-    } else {
-      // 1.234.567,89 -> bỏ chấm, đổi phẩy sang chấm
-      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
-    }
-  } else if (cleaned.includes(',')) {
-    // Kiểm tra xem dấu phẩy có phải phân tách hàng nghìn không (vd: 12,000,000 hoặc 500,000)
-    const parts = cleaned.split(',');
-    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
-      cleaned = cleaned.replace(/,/g, '');
-    } else {
-      cleaned = cleaned.replace(',', '.');
-    }
-  } else if (cleaned.includes('.')) {
-    const parts = cleaned.split('.');
-    if (parts.length > 2 || (parts.length === 2 && parts[1].length === 3)) {
-      cleaned = cleaned.replace(/\./g, '');
-    }
+  // Hỗ trợ chuỗi có phần thập phân 1-2 chữ số (vd: "1,234,567.89" hoặc "1.234.567,89")
+  const compact = cleanUnit.replace(/\s+/g, '');
+  if (/^-?\d{1,3}(?:,\d{3})+\.\d{1,2}$/.test(compact)) {
+    const parsed = Number(compact.replace(/,/g, ''));
+    return Number.isFinite(parsed) ? Math.round(Math.abs(parsed)) : 0;
+  }
+  if (/^-?\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(compact)) {
+    const parsed = Number(compact.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(parsed) ? Math.round(Math.abs(parsed)) : 0;
   }
 
-  const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.round(Math.abs(parsed));
+  // Chuẩn chung theo Form KT-02: xóa toàn bộ dấu phẩy, dấu chấm, khoảng trắng rồi chuyển sang Number
+  const digitsOnly = cleanUnit.replace(/[,.\s]/g, '');
+  if (!digitsOnly || !/^-?\d+$/.test(digitsOnly)) return 0;
+  const parsed = Number(digitsOnly);
+  return Number.isFinite(parsed) ? Math.round(Math.abs(parsed)) : 0;
 }
+
+/** Alias giữ tương thích ngược với các module/test cũ */
+export const parseExcelCurrency = parseMoney;
 
 function isPureNumericLike(val: unknown): boolean {
   if (typeof val === 'number') return Number.isFinite(val);
@@ -273,31 +262,6 @@ function isColumnIndexNumberingRow(row: unknown[]): boolean {
   return indexTokenCount >= Math.ceil(nonEmpty.length * 0.65);
 }
 
-function isTotalOrSummaryRow(row: unknown[]): boolean {
-  const joined = row.map(normUpperAscii).join(' ');
-  if (
-    /\bHOP DONG CHU DAU TU\b/.test(joined) ||
-    /\bCHU DAU TU THANH TOAN\b/.test(joined) ||
-    /\bHD CHU DAU TU\b/.test(joined)
-  ) {
-    return false; // Được xử lý riêng ở phần Hợp đồng CĐT
-  }
-  return (
-    /\bTONG CONG\b/.test(joined) ||
-    /\bTONG CHI PHI\b/.test(joined) ||
-    /\bTONG HOP\b/.test(joined) ||
-    /\bTONG GIA TRI\b/.test(joined) ||
-    /\bCONG TONG\b/.test(joined) ||
-    /\bGRAND TOTAL\b/.test(joined) ||
-    /\bTOTAL\b/.test(joined) ||
-    /\bNGUOI LAP\b/.test(joined) ||
-    /\bKE TOAN TRUONG\b/.test(joined) ||
-    /\bGIAM DOC\b/.test(joined) ||
-    /\bCHU KY\b/.test(joined) ||
-    /\bNGAY\s+\d+\s+THANG\b/.test(joined)
-  );
-}
-
 function isClientContractRow(row: unknown[]): boolean {
   const joined = row.map(normUpperAscii).join(' ');
   return (
@@ -310,407 +274,358 @@ function isClientContractRow(row: unknown[]): boolean {
   );
 }
 
-function isSectionHeadingRow(row: unknown[], sttText: string, vendorText: string): boolean {
-  const upperVendor = normUpperAscii(vendorText);
-  // Các dòng tiêu đề mục lớn kiểu "I. NHÀ THẦU PHỤ", "II. TỔ THỢ", "A. CHI PHÍ VẬT TƯ"
-  if (/^[IVX]+\.?$/.test(sttText.toUpperCase()) || /^[A-D]\.$/.test(sttText.toUpperCase())) {
-    const nums = row.map(parseExcelCurrency).filter((n) => n >= 10000);
-    if (nums.length === 0) return true;
-  }
-  if (
-    !sttText &&
-    upperVendor &&
-    (/^(I|II|III|IV|V)\.\s/.test(upperVendor) ||
-      /^(A|B|C|D)\.\s/.test(upperVendor))
-  ) {
-    const nums = row.map(parseExcelCurrency).filter((n) => n >= 10000);
-    if (nums.length === 0) return true;
-  }
-  return false;
+/**
+ * Nhận diện hàng dừng "TỔNG CỘNG" / "TOTAL" (không bao giờ kích hoạt nhầm trên dòng CĐT hay ghi chú "Giám đốc").
+ */
+function isTotalOrSummaryRow(row: unknown[], maxScanCol?: number): boolean {
+  if (isClientContractRow(row)) return false;
+  const limit =
+    typeof maxScanCol === 'number' && maxScanCol > 0
+      ? Math.min(row.length, maxScanCol + 1)
+      : row.length;
+  const joined = row
+    .slice(0, limit)
+    .map(normUpperAscii)
+    .join(' ');
+  return (
+    /\bTONG CONG\b/.test(joined) ||
+    /\bTONG CHI PHI\b/.test(joined) ||
+    /\bTONG HOP\b/.test(joined) ||
+    /\bTONG GIA TRI\b/.test(joined) ||
+    /\bCONG TONG\b/.test(joined) ||
+    /\bGRAND TOTAL\b/.test(joined) ||
+    /\bTOTAL\b/.test(joined)
+  );
 }
 
 // ============================================================================
-// HEADER & COLUMN DETECTION
+// HEADER & COLUMN COORDINATE DETECTION
 // ============================================================================
 
-interface DetectedColumns {
+export interface Kt02DetectedColumns {
   headerRowIndex: number;
   dataStartRowIndex: number;
   sttCol: number;
   nameCol: number;
-  nameColStart: number;
-  nameColEnd: number;
-  scopeCol: number; // -1 nếu gộp chung cột với nameCol (kiểu 2 dòng / 1 nhà thầu)
-  contractCol: number;
-  variationCol: number;
-  settlementCol: number;
-  paidCols: number[];
-  remainingCol: number;
-  noteCols: number[];
-  vatCol: number;
+  scopeCol: number;
+  colContractVal: number;
+  colPaidVal: number;
+  colSettlementVal: number;
+  colRemainingVal: number;
+  colNote: number;
+  colVat: number;
 }
 
-function isSummaryPaidHeader(h: string): boolean {
+function isSummaryPaidCellHeader(h: string): boolean {
   if (!h) return false;
-  const isInstallment =
+  if (
     h.includes('TAM UNG') ||
     /\bLAN\s*\d/.test(h) ||
     /\bDOT\s*\d/.test(h) ||
     h.includes('THANH TOAN DOT') ||
     h.includes('THANH TOAN LAN') ||
     h.includes('UNG LAN') ||
-    h.includes('UNG DOT');
-  if (isInstallment) return false;
+    h.includes('UNG DOT') ||
+    h.includes('CHUA THANH TOAN') ||
+    h.includes('QUYET TOAN')
+  ) {
+    return false;
+  }
   return (
     h.includes('DA THANH TOAN') ||
     h.includes('TONG DA TT') ||
     h === 'DA TT' ||
-    h.includes('DA CHI') ||
     h.includes('TONG THANH TOAN')
   );
 }
 
-function isInstallmentPaidHeader(h: string): boolean {
-  if (!h) return false;
-  return (
-    h.includes('TAM UNG') ||
-    h.includes('THANH TOAN DOT') ||
-    h.includes('THANH TOAN LAN') ||
-    /\bDOT\s*\d/.test(h) ||
-    /\bLAN\s*\d/.test(h)
-  );
-}
+/**
+ * Tự động định vị chính xác tọa độ các cột trọng yếu từ dòng tiêu đề bảng Form KT-02:
+ * - Tìm hàng tiêu đề chứa "NHÀ THẦU" và "GIÁ TRỊ"
+ * - colContractVal: "GIÁ TRỊ THEO HĐ" (mặc định index 8 / Cột I)
+ * - colPaidVal: "ĐÃ THANH TOÁN" (mặc định index 20 / Cột U)
+ * - colSettlementVal: "GIÁ TRỊ QUYẾT TOÁN" (mặc định index 25 / Cột Z)
+ * - colNote: "GHI CHÚ" (mặc định index 31 / Cột AF)
+ */
+export function locateKt02Columns(rows: unknown[][]): Kt02DetectedColumns {
+  const scanLimit = Math.min(rows.length, 30);
+  let headerRowIndex = -1;
 
-function detectKt02Columns(rows: unknown[][]): DetectedColumns {
-  let bestHeaderRow = -1;
-  let bestScore = -1;
-
-  const scanLimit = Math.min(rows.length, 25);
+  // Ưu tiên 1: Tìm đúng hàng tiêu đề chứa đồng thời "NHÀ THẦU" và "GIÁ TRỊ"
   for (let r = 0; r < scanLimit; r++) {
-    const row = rows[r] ?? [];
-    let score = 0;
-    for (let c = 0; c < row.length; c++) {
-      const txt = normUpperAscii(row[c]);
-      if (!txt) continue;
-      if (txt === 'STT' || txt === 'TT' || txt === 'NO' || txt === 'NO.') score += 3;
-      if (
-        txt.includes('NHA THAU') ||
-        txt.includes('HANG MUC') ||
-        txt.includes('DOI TAC') ||
-        txt.includes('NOI DUNG') ||
-        txt.includes('TEN ') ||
-        txt.includes('KHOAN CHI')
-      ) {
-        score += 3;
-      }
-      if (
-        txt.includes('GIA TRI THEO HD') ||
-        txt.includes('GIA TRI HD') ||
-        txt.includes('GIA TRI HOP DONG') ||
-        txt.includes('HD / BG / PO') ||
-        txt.includes('HD/BG/PO') ||
-        txt.includes('BG / PO') ||
-        txt.includes('BG/PO') ||
-        txt.includes('HOP DONG') ||
-        txt.includes('THANH TIEN') ||
-        txt.includes('QUYET TOAN')
-      ) {
-        score += 3;
-      }
-      if (txt.includes('DA THANH TOAN') || txt.includes('DA TT') || txt.includes('THANH TOAN')) {
-        score += 2;
-      }
-      if (txt.includes('CON LAI') || txt.includes('PHAI TRA')) score += 2;
-      if (txt.includes('GHI CHU') || txt.includes('TINH TRANG') || txt.includes('TRANG THAI')) {
-        score += 2;
-      }
-    }
-    if (score > bestScore && score >= 5) {
-      bestScore = score;
-      bestHeaderRow = r;
+    const joined = (rows[r] ?? []).map(normUpperAscii).join(' ');
+    if (joined.includes('NHA THAU') && joined.includes('GIA TRI')) {
+      headerRowIndex = r;
+      break;
     }
   }
 
-  // Nếu không tìm thấy header chuẩn, dùng layout mặc định của Form KT-02 Nikkoh
-  if (bestHeaderRow < 0) {
+  // Ưu tiên 2 (Fallback cho file rút gọn): Hàng chứa ("NHÀ THẦU" / "HẠNG MỤC" / "ĐỐI TÁC") và ("GIÁ TRỊ" / "ĐÃ THANH TOÁN")
+  if (headerRowIndex < 0) {
+    for (let r = 0; r < scanLimit; r++) {
+      const joined = (rows[r] ?? []).map(normUpperAscii).join(' ');
+      const hasNameHdr =
+        joined.includes('NHA THAU') ||
+        joined.includes('HANG MUC') ||
+        joined.includes('DOI TAC') ||
+        joined.includes('KHOAN CHI');
+      const hasValHdr =
+        joined.includes('GIA TRI') ||
+        joined.includes('DA THANH TOAN') ||
+        joined.includes('THANH TIEN');
+      if (hasNameHdr && hasValHdr) {
+        headerRowIndex = r;
+        break;
+      }
+    }
+  }
+
+  if (headerRowIndex < 0) {
+    const maxColsGuess = rows.reduce((m, r) => Math.max(m, (r ?? []).length), 0);
+    const isWide = maxColsGuess >= 15;
     return {
       headerRowIndex: 0,
       dataStartRowIndex: 1,
       sttCol: 0,
-      nameCol: 1,
-      nameColStart: 1,
-      nameColEnd: 1,
+      nameCol: isWide ? 2 : 1,
       scopeCol: -1,
-      contractCol: 2,
-      variationCol: -1,
-      settlementCol: -1,
-      paidCols: [3],
-      remainingCol: 4,
-      noteCols: [5],
-      vatCol: -1,
+      colContractVal: isWide ? 8 : 2,
+      colPaidVal: isWide ? 20 : 3,
+      colSettlementVal: isWide ? 25 : -1,
+      colRemainingVal: isWide ? 21 : 4,
+      colNote: isWide ? 31 : 5,
+      colVat: -1,
     };
   }
 
-  // Gộp text của dòng header chính và tối đa 2 dòng sub-header ngay bên dưới (trừ dòng số -1, -2 hoặc dòng dữ liệu đã có số tiền/STT)
-  const mainRow = rows[bestHeaderRow] ?? [];
-  const subHeaderRows: unknown[][] = [];
+  // Gom dải hàng tiêu đề (hàng chính + tối đa 2 hàng sub-header ngay dưới chưa có số tiền/STT và không phải dòng -1, -2)
+  const headerBandIndices: number[] = [headerRowIndex];
   for (let offset = 1; offset <= 2; offset++) {
-    const candidate = rows[bestHeaderRow + offset];
+    const idx = headerRowIndex + offset;
+    const candidate = rows[idx];
     if (!candidate || candidate.length === 0) break;
     if (isColumnIndexNumberingRow(candidate)) break;
-    const hasMonetary = candidate.some((cell) => parseExcelCurrency(cell) >= 1000);
+    const hasMoney = candidate.some((cell) => parseMoney(cell) >= 1000);
     const hasNumericStt = /^\d{1,3}\.?$/.test(normText(candidate[0]));
-    if (hasMonetary || hasNumericStt) break;
-    const looksLikeSub = candidate.some((cell) => {
-      const t = normUpperAscii(cell);
-      return (
-        t.includes('DOT ') ||
-        t.includes('LAN ') ||
-        t.includes('TAM UNG') ||
-        t.includes('TRUOC THUE') ||
-        t.includes('SAU THUE') ||
-        t.includes('VAT') ||
-        t.includes('CONG VIEC') ||
-        t.includes('NHA THAU') ||
-        t.includes('DA TT') ||
-        t.includes('DA THANH TOAN') ||
-        t.includes('QUYET TOAN') ||
-        t.includes('TONG') ||
-        t.includes('NGAY') ||
-        t.includes('SO TIEN')
-      );
-    });
-    if (!looksLikeSub) break;
-    subHeaderRows.push(candidate);
+    if (hasMoney || hasNumericStt) break;
+    const joinedSub = candidate.map(normUpperAscii).join(' ');
+    const looksLikeHeaderSub =
+      joinedSub.includes('LAN ') ||
+      joinedSub.includes('DOT ') ||
+      joinedSub.includes('TAM UNG') ||
+      joinedSub.includes('DA TT') ||
+      joinedSub.includes('DA THANH TOAN') ||
+      joinedSub.includes('QUYET TOAN') ||
+      joinedSub.includes('CON LAI') ||
+      joinedSub.includes('GHI CHU') ||
+      joinedSub.includes('SO TIEN') ||
+      joinedSub.includes('NGAY') ||
+      joinedSub.includes('VAT') ||
+      joinedSub.includes('TONG');
+    if (!looksLikeHeaderSub) break;
+    headerBandIndices.push(idx);
+  }
+
+  // Kiểm tra thêm 1 hàng phía trên nếu tiêu đề gộp 2 tầng có chữ cột (vd: GHI CHÚ / GIÁ TRỊ QUYẾT TOÁN nằm trên 1 dòng)
+  const scanRowIndices = [...headerBandIndices];
+  if (headerRowIndex > 0) {
+    const above = rows[headerRowIndex - 1] ?? [];
+    const aboveJoined = above.map(normUpperAscii).join(' ');
+    const isTitleRow =
+      aboveJoined.includes('FORM KT') ||
+      aboveJoined.includes('DU AN') ||
+      aboveJoined.includes('CONG TRINH');
+    if (
+      !isTitleRow &&
+      (aboveJoined.includes('GIA TRI') ||
+        aboveJoined.includes('QUYET TOAN') ||
+        aboveJoined.includes('DA THANH TOAN') ||
+        aboveJoined.includes('GHI CHU'))
+    ) {
+      scanRowIndices.unshift(headerRowIndex - 1);
+    }
   }
 
   const maxCols = Math.max(
-    mainRow.length,
-    ...subHeaderRows.map((r) => r.length)
+    ...scanRowIndices.map((idx) => (rows[idx] ?? []).length),
+    0
   );
-  const ownHeaders: string[] = [];
-  const colHeaders: string[] = [];
-  let lastTopHeader = '';
+
+  // Ghép text riêng từng cột c (KHÔNG lan sang cột bên cạnh)
+  const colText: string[] = [];
   for (let c = 0; c < maxCols; c++) {
-    const top = normUpperAscii(mainRow[c]);
-    if (top) lastTopHeader = top;
-    const subs = subHeaderRows.map((sr) => normUpperAscii(sr[c])).filter(Boolean);
-    const subJoined = subs.join(' ').trim();
-    const own = [top, subJoined].filter(Boolean).join(' ').trim();
-    ownHeaders.push(own);
-    if (top && subJoined) {
-      colHeaders.push(`${top} ${subJoined}`);
-    } else if (subJoined && !top) {
-      colHeaders.push(`${lastTopHeader} ${subJoined}`.trim());
-    } else {
-      colHeaders.push(top);
-    }
+    const parts = scanRowIndices
+      .map((idx) => normUpperAscii((rows[idx] ?? [])[c]))
+      .filter(Boolean);
+    colText.push(parts.join(' ').trim());
   }
 
   let sttCol = -1;
   let nameCol = -1;
   let scopeCol = -1;
-  let contractCol = -1;
-  let variationCol = -1;
-  let settlementCol = -1;
-  const summaryPaidCols: number[] = [];
-  const installmentPaidCols: number[] = [];
-  let remainingCol = -1;
-  const noteCols: number[] = [];
-  let vatCol = -1;
+  let colContractVal = -1;
+  let colPaidVal = -1;
+  let colSettlementVal = -1;
+  let colRemainingVal = -1;
+  let colNote = -1;
+  let colVat = -1;
 
-  for (let c = 0; c < colHeaders.length; c++) {
-    const own = ownHeaders[c];
-    const h = colHeaders[c];
-    if (!h && !own) continue;
+  // Vòng 1: Khớp chính xác các cột trọng yếu
+  for (let c = 0; c < maxCols; c++) {
+    const h = colText[c];
+    if (!h) continue;
 
-    if (sttCol < 0 && (own === 'STT' || own === 'TT' || own === 'NO' || own === 'NO.')) {
+    if (sttCol < 0 && (h === 'STT' || h === 'TT' || h === 'NO' || h === 'NO.')) {
       sttCol = c;
       continue;
     }
 
     if (
       nameCol < 0 &&
-      (own.includes('NHA THAU') ||
-        own.includes('DOI TAC') ||
-        own.includes('DON VI') ||
-        own.includes('HANG MUC') ||
-        own.includes('NOI DUNG') ||
-        own.includes('KHOAN CHI'))
+      (h.includes('NHA THAU') ||
+        h.includes('DOI TAC') ||
+        h.includes('DON VI') ||
+        h.includes('HANG MUC') ||
+        h.includes('KHOAN CHI'))
     ) {
       nameCol = c;
       continue;
     }
 
+    // 1. Cột GIÁ TRỊ THEO HĐ / BG / PO (ưu tiên tuyệt đối, không bao giờ dính "SỐ HỢP ĐỒNG" hay "QUYẾT TOÁN")
+    if (
+      colContractVal < 0 &&
+      !h.includes('QUYET TOAN') &&
+      (h.includes('GIA TRI THEO HD') ||
+        h.includes('GIA TRI HD') ||
+        h.includes('GIA TRI HOP DONG') ||
+        h.includes('HD / BG / PO') ||
+        h.includes('HD/BG/PO') ||
+        h.includes('BG / PO') ||
+        h.includes('BG/PO') ||
+        h.includes('GIA TRI PO'))
+    ) {
+      colContractVal = c;
+      continue;
+    }
+
+    // 2. Cột GIÁ TRỊ QUYẾT TOÁN (Cột Z = index 25)
+    if (
+      colSettlementVal < 0 &&
+      (h.includes('GIA TRI QUYET TOAN') ||
+        h.includes('GIA TRI QT') ||
+        h.includes('QUYET TOAN'))
+    ) {
+      colSettlementVal = c;
+      continue;
+    }
+
+    // 3. Cột tổng ĐÃ THANH TOÁN (Cột U = index 20, tuyệt đối loại trừ Tạm ứng Lần 1 / Đợt 1..N)
+    if (colPaidVal < 0 && isSummaryPaidCellHeader(h)) {
+      colPaidVal = c;
+      continue;
+    }
+
+    // 4. Cột CÒN LẠI
+    if (
+      colRemainingVal < 0 &&
+      (h.includes('CON LAI') ||
+        h.includes('PHAI TRA') ||
+        h.includes('CON NO') ||
+        h.includes('DU NO') ||
+        h.includes('CHUA THANH TOAN'))
+    ) {
+      colRemainingVal = c;
+      continue;
+    }
+
+    // 5. Cột GHI CHÚ (Cột AF = index 31 — ưu tiên đúng chữ GHI CHÚ / NOTE, tránh nhóm cột TÌNH TRẠNG THANH TOÁN)
+    if (colNote < 0 && (h.includes('GHI CHU') || h === 'NOTE' || h.includes('NOTES'))) {
+      colNote = c;
+      continue;
+    }
+
+    // 6. Cột VAT riêng (nếu có)
+    if (colVat < 0 && (h === 'VAT' || h.includes('THUE VAT') || h.includes('THUE SUAT'))) {
+      colVat = c;
+      continue;
+    }
+  }
+
+  // Vòng 2: Fallback an toàn cho bảng rút gọn hoặc cột tiêu đề phụ
+  for (let c = 0; c < maxCols; c++) {
+    const h = colText[c];
+    if (!h) continue;
+    if (
+      colContractVal < 0 &&
+      !h.includes('QUYET TOAN') &&
+      !h.includes('DA THANH TOAN') &&
+      !h.includes('CON LAI') &&
+      !h.includes('PHAT SINH') &&
+      (h.includes('GIA TRI') || h.includes('THANH TIEN') || h.includes('TONG TIEN'))
+    ) {
+      colContractVal = c;
+    }
     if (
       nameCol >= 0 &&
       scopeCol < 0 &&
       c !== nameCol &&
-      !own.includes('GIA TRI') &&
-      (own.includes('NOI DUNG') ||
-        own.includes('HANG MUC') ||
-        own.includes('CONG VIEC') ||
-        own.includes('MO TA') ||
-        own.includes('DIEN GIAI'))
+      c !== colContractVal &&
+      !h.includes('GIA TRI') &&
+      (h.includes('NOI DUNG') || h.includes('CONG VIEC') || h.includes('DIEN GIAI'))
     ) {
       scopeCol = c;
-      continue;
     }
-
     if (
-      vatCol < 0 &&
-      (own === 'VAT' || own.includes('THUE VAT') || own.includes('THUE SUAT'))
+      colNote < 0 &&
+      c > Math.max(colPaidVal, colRemainingVal, colContractVal) &&
+      (h.includes('TINH TRANG') || h.includes('TRANG THAI'))
     ) {
-      vatCol = c;
-      continue;
-    }
-
-    if (variationCol < 0 && (own.includes('PHAT SINH') || own.includes('BO SUNG'))) {
-      variationCol = c;
-      continue;
-    }
-
-    // Ưu tiên nhận diện cột GIÁ TRỊ THEO HĐ / BG / PO (Cột I) trước cột Quyết toán
-    if (
-      contractCol < 0 &&
-      (own.includes('GIA TRI THEO HD') ||
-        own.includes('GIA TRI HD') ||
-        own.includes('GIA TRI HOP DONG') ||
-        own.includes('HD / BG / PO') ||
-        own.includes('HD/BG/PO') ||
-        own.includes('BG / PO') ||
-        own.includes('BG/PO') ||
-        own.includes('GIA TRI PO') ||
-        own.includes('HOP DONG') ||
-        own.includes('THANH TIEN') ||
-        own.includes('TONG TIEN'))
-    ) {
-      contractCol = c;
-      continue;
-    }
-
-    if (
-      settlementCol < 0 &&
-      (own.includes('QUYET TOAN') ||
-        own.includes('GIA TRI QT') ||
-        own.includes('DA HOAN UNG') ||
-        own.includes('SAU PHAT SINH'))
-    ) {
-      settlementCol = c;
-      continue;
-    }
-
-    // Tách bạch hoàn toàn Cột Tổng ĐÃ THANH TOÁN (Cột U) với các cột Tạm ứng Lần 1 (Cột J) / Đợt 1..N
-    if (isSummaryPaidHeader(own)) {
-      summaryPaidCols.push(c);
-      continue;
-    }
-
-    if (isInstallmentPaidHeader(own) || isInstallmentPaidHeader(h)) {
-      installmentPaidCols.push(c);
-      continue;
-    }
-
-    if (
-      remainingCol < 0 &&
-      (own.includes('CON LAI') ||
-        own.includes('PHAI TRA') ||
-        own.includes('CON NO') ||
-        own.includes('DU NO') ||
-        own.includes('CHUA THANH TOAN'))
-    ) {
-      remainingCol = c;
-      continue;
-    }
-
-    if (
-      own.includes('GHI CHU') ||
-      own.includes('TINH TRANG') ||
-      own.includes('TRANG THAI') ||
-      own.includes('NOTE')
-    ) {
-      noteCols.push(c);
-      continue;
+      colNote = c;
     }
   }
 
-  // Fallback hợp lý nếu một vài cột bị thiếu tiêu đề rõ ràng
+  const isWideNikkohSheet = maxCols >= 15;
   if (sttCol < 0) sttCol = 0;
-  if (nameCol < 0) nameCol = maxCols >= 15 ? 2 : sttCol + 1;
-  if (contractCol < 0) {
-    if (maxCols >= 15) {
-      contractCol = 8; // Cột I mặc định theo Form KT-02 Nikkoh
-    } else if (settlementCol >= 0) {
-      contractCol = settlementCol;
-    } else {
-      contractCol = (scopeCol >= 0 ? scopeCol : nameCol) + 1;
-    }
+  if (nameCol < 0) nameCol = isWideNikkohSheet ? 2 : 1;
+  if (colContractVal < 0) {
+    colContractVal = isWideNikkohSheet ? 8 : (scopeCol >= 0 ? scopeCol : nameCol) + 1;
+  }
+  if (colPaidVal < 0) {
+    colPaidVal = isWideNikkohSheet && maxCols > 20 ? 20 : colContractVal + 1;
+  }
+  if (colSettlementVal < 0 && isWideNikkohSheet && maxCols > 25 && 25 !== colPaidVal && 25 !== colNote) {
+    colSettlementVal = 25;
+  }
+  if (colRemainingVal < 0) {
+    colRemainingVal = colPaidVal + 1 < maxCols ? colPaidVal + 1 : -1;
+  }
+  if (colNote < 0) {
+    colNote = isWideNikkohSheet && maxCols > 31 ? 31 : Math.max(colRemainingVal, colPaidVal) + 1;
   }
 
-  // QUY TẮC CHỐNG NHÂN ĐÔI ĐÃ THANH TOÁN:
-  // Nếu có cột Tổng "ĐÃ THANH TOÁN" (vd: Cột U), CHỈ đọc duy nhất 1 cột đó — TUYỆT ĐỐI không cộng dồn Cột J (Tạm ứng Lần 1)
-  let paidCols: number[] = [];
-  if (summaryPaidCols.length > 0) {
-    const beforeRemaining =
-      remainingCol >= 0
-        ? summaryPaidCols.filter((c) => c < remainingCol)
-        : summaryPaidCols;
-    const chosenSummaryCol =
-      beforeRemaining.length > 0
-        ? beforeRemaining[beforeRemaining.length - 1]
-        : summaryPaidCols[summaryPaidCols.length - 1];
-    paidCols = [chosenSummaryCol];
-  } else if (installmentPaidCols.length > 0) {
-    paidCols = installmentPaidCols;
-  } else {
-    const candidate = (settlementCol >= 0 ? settlementCol : contractCol) + 1;
-    paidCols = [candidate];
-  }
-
-  if (remainingCol < 0) {
-    remainingCol = Math.max(...paidCols) + 1;
-  }
-  if (noteCols.length === 0) {
-    noteCols.push(remainingCol + 1);
-  }
-
-  // Xác định vùng cột tên Nhà thầu / Hạng mục (C..H trong Form KT-02 rộng, hoặc đúng cột nameCol trong bảng gọn)
-  let nameColStart = nameCol;
-  let nameColEnd = nameCol;
-  if (contractCol >= 4 && scopeCol < 0) {
-    nameColStart = Math.min(nameCol, 2); // Bắt đầu từ Cột C (index 2) hoặc nameCol nếu nhỏ hơn
-    if (nameColStart <= sttCol) nameColStart = sttCol + 1;
-    nameColEnd = Math.max(nameColStart, contractCol - 1); // Kéo hết tới Cột H (contractCol - 1)
-  } else if (scopeCol >= 0) {
-    nameColStart = nameCol;
-    nameColEnd = Math.max(nameCol, scopeCol - 1);
-  }
-
-  let dataStartRowIndex = bestHeaderRow + 1 + subHeaderRows.length;
-  // Bỏ qua các dòng trống và dòng đánh số cột (-1, -2, -3...) ngay sau tiêu đề
+  // Điểm bắt đầu đọc dữ liệu: ngay sau hàng tiêu đề & dòng đánh số cột (-1, -2, -3...)
+  let dataStartRowIndex = headerBandIndices[headerBandIndices.length - 1] + 1;
   while (
     dataStartRowIndex < rows.length &&
-    (rows[dataStartRowIndex].every((c) => !normText(c)) ||
-      isColumnIndexNumberingRow(rows[dataStartRowIndex]))
+    ((rows[dataStartRowIndex] ?? []).every((cell) => !normText(cell)) ||
+      isColumnIndexNumberingRow(rows[dataStartRowIndex] ?? []))
   ) {
     dataStartRowIndex += 1;
   }
 
   return {
-    headerRowIndex: bestHeaderRow,
+    headerRowIndex,
     dataStartRowIndex,
     sttCol,
     nameCol,
-    nameColStart,
-    nameColEnd,
     scopeCol,
-    contractCol,
-    variationCol,
-    settlementCol,
-    paidCols,
-    remainingCol,
-    noteCols,
-    vatCol,
+    colContractVal,
+    colPaidVal,
+    colSettlementVal,
+    colRemainingVal,
+    colNote,
+    colVat,
   };
 }
 
@@ -1022,37 +937,27 @@ function extractProjectNameFromTopRows(rows: unknown[][], limitRow: number): str
 
 function extractClientContractFromRow(
   row: unknown[],
-  cols: DetectedColumns
+  cols: Kt02DetectedColumns
 ): Kt02ClientContractSummary {
   const rawLabel = row
     .map(normText)
     .filter((t) => t && !isPureNumericLike(t))
     .join(' — ');
 
-  let contractValue = parseExcelCurrency(row[cols.contractCol]);
-  if (contractValue === 0 && cols.settlementCol >= 0) {
-    contractValue = parseExcelCurrency(row[cols.settlementCol]);
+  let contractValue = parseMoney(row[cols.colContractVal]);
+  if (contractValue === 0 && cols.colSettlementVal >= 0) {
+    contractValue = parseMoney(row[cols.colSettlementVal]);
   }
-  let paidAmount = cols.paidCols.reduce(
-    (sum, colIdx) => sum + parseExcelCurrency(row[colIdx]),
-    0
-  );
-  let remainingAmount = parseExcelCurrency(row[cols.remainingCol]);
+  let paidAmount = parseMoney(row[cols.colPaidVal]);
+  let remainingAmount =
+    cols.colRemainingVal >= 0 ? parseMoney(row[cols.colRemainingVal]) : 0;
 
   // Nếu cấu trúc dòng CĐT nằm lệch cột so với bảng nhà thầu -> trích các số tiền >= 100.000 theo thứ tự trái sang phải
   if (contractValue === 0 && paidAmount === 0) {
-    const monetaryValues = row
-      .map(parseExcelCurrency)
-      .filter((v) => v >= 100000);
-    if (monetaryValues.length >= 1) {
-      contractValue = monetaryValues[0];
-    }
-    if (monetaryValues.length >= 2) {
-      paidAmount = monetaryValues[1];
-    }
-    if (monetaryValues.length >= 3) {
-      remainingAmount = monetaryValues[2];
-    }
+    const monetaryValues = row.map(parseMoney).filter((v) => v >= 100000);
+    if (monetaryValues.length >= 1) contractValue = monetaryValues[0];
+    if (monetaryValues.length >= 2) paidAmount = monetaryValues[1];
+    if (monetaryValues.length >= 3) remainingAmount = monetaryValues[2];
   }
 
   if (contractValue > 0 && remainingAmount === 0 && paidAmount <= contractValue) {
@@ -1068,33 +973,65 @@ function extractClientContractFromRow(
   };
 }
 
-function extractMergedSpanText(
-  row: unknown[],
-  startCol: number,
-  endCol: number
-): string {
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  const safeEnd = Math.min(endCol, row.length - 1);
-  for (let c = Math.max(0, startCol); c <= safeEnd; c++) {
-    const txt = normText(row[c]);
-    if (!txt || isPureNumericLike(txt)) continue;
-    const key = normUpperAscii(txt);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    parts.push(txt);
+/**
+ * Lấy tên Nhà thầu / Khoản chi trên hàng dữ liệu:
+ * - Form KT-02 chuẩn (Cột I >= 4): ưu tiên đọc String(row[2] || row[3] || row[1] || '').trim(),
+ *   sau đó quét dự phòng các ô chữ còn lại trong vùng C..H trước cột giá trị.
+ * - Bảng rút gọn (Cột giá trị < 4): đọc đúng cột tên (nameCol / index 1).
+ */
+function extractPrimaryNameCell(row: unknown[], cols: Kt02DetectedColumns): string {
+  const pickIfText = (idx: number): string => {
+    if (idx < 0 || idx >= cols.colContractVal || idx >= row.length) return '';
+    const txt = normText(row[idx]);
+    if (!txt || isPureNumericLike(txt)) return '';
+    return txt;
+  };
+
+  if (cols.colContractVal >= 4) {
+    const direct = pickIfText(2) || pickIfText(3) || pickIfText(1);
+    if (direct) return direct;
+    for (let c = 4; c < cols.colContractVal; c++) {
+      const fallback = pickIfText(c);
+      if (fallback) return fallback;
+    }
+    return '';
   }
-  return parts.join(' ').trim();
+
+  return pickIfText(cols.nameCol) || pickIfText(1);
 }
 
-function extractRowNotesFromRight(row: unknown[], cols: DetectedColumns): string[] {
-  const startCol =
-    cols.noteCols.length > 0
-      ? Math.min(...cols.noteCols)
-      : Math.max(cols.remainingCol + 1, cols.contractCol + 1);
+/**
+ * Lấy Nội dung công việc ở hàng kế tiếp (rows[i + 1]) từ cột C hoặc D (hoặc cột tên trong bảng rút gọn).
+ */
+function extractSubWorkScopeCell(row: unknown[], cols: Kt02DetectedColumns): string {
+  const pickIfText = (idx: number): string => {
+    if (idx < 0 || idx >= cols.colContractVal || idx >= row.length) return '';
+    const txt = normText(row[idx]);
+    if (!txt || isPureNumericLike(txt)) return '';
+    return txt;
+  };
+
+  if (cols.colContractVal >= 4) {
+    const direct = pickIfText(2) || pickIfText(3) || pickIfText(1);
+    if (direct) return direct;
+    for (let c = 4; c < cols.colContractVal; c++) {
+      const fallback = pickIfText(c);
+      if (fallback) return fallback;
+    }
+    return '';
+  }
+
+  return pickIfText(cols.nameCol) || pickIfText(1);
+}
+
+/**
+ * Đọc toàn bộ ghi chú từ cột GHI CHÚ (colNote, vd: Cột AF = 31) tới hết hàng (AF..AH).
+ */
+function extractNoteTexts(row: unknown[], cols: Kt02DetectedColumns): string[] {
+  const startCol = Math.max(0, cols.colNote);
   const parts: string[] = [];
   const seen = new Set<string>();
-  for (let c = Math.max(0, startCol); c < row.length; c++) {
+  for (let c = startCol; c < row.length; c++) {
     const txt = normText(row[c]);
     if (!txt || isPureNumericLike(txt)) continue;
     const key = normUpperAscii(txt);
@@ -1111,7 +1048,7 @@ function parseSettledAmountFromAdvanceNote(note: string): number {
     /(?:quyet\s*toan|qt|da\s*chi|bill|chung\s*tu)\s*[:=-]?\s*([\d.,]+)\s*(tr|trieu|k|nghin|d|vnd)?/i
   );
   if (!match) return 0;
-  const rawNum = parseExcelCurrency(match[1]);
+  const rawNum = parseMoney(match[1]);
   if (rawNum <= 0) return 0;
   const unit = (match[2] || '').toLowerCase();
   if (unit === 'tr' || unit === 'trieu') return rawNum * 1_000_000;
@@ -1120,15 +1057,19 @@ function parseSettledAmountFromAdvanceNote(note: string): number {
 }
 
 /**
- * Hàm phân tích mảng 2 chiều (sheet rows) theo chuẩn Form KT-02 Nikkoh.
- * Tách riêng để unit test dễ dàng không phụ thuộc DOM/FileReader.
+ * Hàm phân tích mảng 2 chiều (sheet rows) theo chuẩn Form KT-02 Nikkoh:
+ * - Định vị chính xác colContractVal (Cột I), colPaidVal (Cột U), colSettlementVal (Cột Z), colNote (Cột AF)
+ * - Duyệt từng hàng độc lập từ sau dòng (-1, -2, -3...) cho tới trước "TỔNG CỘNG" / "TOTAL"
+ * - Chỉ nhận diện khoản mục khi rawName.length >= 3 VÀ contractAmount > 0
+ * - Chỉ nhìn duy nhất 1 hàng kế tiếp rows[i + 1] (nếu không có tiền) để lấy Nội dung công việc, tuyệt đối không gộp sang i + 2
+ * - Khởi tạo đối tượng độc lập hoàn toàn cho từng dòng
  */
 export function parseKt02SheetRows(
   rows: unknown[][],
   fileName = 'Form_KT02.xlsx',
   sheetName = 'KT-02'
 ): Kt02ExcelParseResult {
-  const cols = detectKt02Columns(rows);
+  const cols = locateKt02Columns(rows);
   const detectedProjectName = extractProjectNameFromTopRows(rows, cols.headerRowIndex);
   const warnings: string[] = [];
 
@@ -1140,49 +1081,16 @@ export function parseKt02SheetRows(
     found: false,
   };
 
-  interface RawPendingBlock {
-    stt: string;
-    vendorName: string;
-    workScopeParts: string[];
-    contractAmount: number;
-    variationAmount: number;
-    settlementAmount: number;
-    rawPaidAmount: number;
-    rawRemainingAmount: number;
-    noteParts: string[];
-    vatCellText: string;
-    sourceRowNumbers: number[];
-    subRowsMerged: number;
-  }
+  const items: Kt02ImportedRowItem[] = [];
+  const batchTs = Date.now();
 
-  const blocks: RawPendingBlock[] = [];
-  let currentBlock: RawPendingBlock | null = null;
-  let reachedTotalRow = false;
-
-  const flushCurrent = () => {
-    if (!currentBlock) return;
-    const hasName = Boolean(currentBlock.vendorName.trim());
-    const hasMoney =
-      currentBlock.contractAmount > 0 ||
-      currentBlock.settlementAmount > 0 ||
-      currentBlock.rawPaidAmount > 0 ||
-      currentBlock.rawRemainingAmount > 0;
-    if (hasName && hasMoney) {
-      blocks.push(currentBlock);
-    }
-    currentBlock = null;
-  };
-
-  for (let r = cols.dataStartRowIndex; r < rows.length; r++) {
-    const row = rows[r] ?? [];
-    const nonEmptyCells = row.map(normText).filter(Boolean);
-    if (nonEmptyCells.length === 0) continue;
-
+  for (let i = cols.dataStartRowIndex; i < rows.length; i++) {
+    const row = rows[i] ?? [];
+    if (row.every((cell) => !normText(cell))) continue;
     if (isColumnIndexNumberingRow(row)) continue;
 
-    // 1. Dòng Hợp đồng Chủ đầu tư thanh toán ở cuối bảng (luôn đọc kể cả sau TỔNG CỘNG)
+    // 1. Dòng Hợp đồng Chủ đầu tư thanh toán
     if (isClientContractRow(row)) {
-      flushCurrent();
       const parsedClient = extractClientContractFromRow(row, cols);
       if (parsedClient.found) {
         clientContract = parsedClient;
@@ -1190,164 +1098,109 @@ export function parseKt02SheetRows(
       continue;
     }
 
-    // 2. Dòng Tổng cộng / Ký duyệt -> kết thúc phần danh sách nhà thầu
-    if (isTotalOrSummaryRow(row)) {
-      flushCurrent();
-      reachedTotalRow = true;
-      continue;
-    }
-
-    if (reachedTotalRow) continue;
-
-    const sttText = normText(row[cols.sttCol]);
-    // Gom toàn bộ chữ từ vùng cột gộp C..H (nameColStart..nameColEnd)
-    const nameText = extractMergedSpanText(row, cols.nameColStart, cols.nameColEnd);
-    const scopeText = cols.scopeCol >= 0 ? normText(row[cols.scopeCol]) : '';
-
-    if (isSectionHeadingRow(row, sttText, nameText)) {
-      flushCurrent();
-      continue;
-    }
-
-    const rowContract = parseExcelCurrency(row[cols.contractCol]);
-    const rowVariation =
-      cols.variationCol >= 0 ? parseExcelCurrency(row[cols.variationCol]) : 0;
-    const rowSettlement =
-      cols.settlementCol >= 0 ? parseExcelCurrency(row[cols.settlementCol]) : 0;
-    const rowPaid = cols.paidCols.reduce(
-      (sum, idx) => sum + parseExcelCurrency(row[idx]),
-      0
-    );
-    const rowRemaining = parseExcelCurrency(row[cols.remainingCol]);
-    const rowNotes = extractRowNotesFromRight(row, cols);
-    const rowVatText = cols.vatCol >= 0 ? normText(row[cols.vatCol]) : '';
-
-    const hasNumericStt = /^\d{1,3}\.?$/.test(sttText);
-
-    // QUY TẮC 1: Hàng có tiền > 0 tại cột GIÁ TRỊ THEO HĐ / BG / PO (Cột I) LUÔN là 1 khoản mục chính mới
-    // (KHÔNG bắt buộc phải có số STT ở Cột A, xử lý chuẩn dòng thiếu STT như NGUYỄN THỊ HOÀ)
-    if (rowContract > 0) {
-      flushCurrent();
-      const effectiveVendor =
-        nameText || scopeText || `Khoản chi dòng ${r + 1}`;
-      currentBlock = {
-        stt: sttText || String(blocks.length + 1),
-        vendorName: effectiveVendor,
-        workScopeParts: scopeText && scopeText !== effectiveVendor ? [scopeText] : [],
-        contractAmount: rowContract,
-        variationAmount: rowVariation,
-        settlementAmount: rowSettlement,
-        rawPaidAmount: rowPaid,
-        rawRemainingAmount: rowRemaining,
-        noteParts: [...rowNotes],
-        vatCellText: rowVatText,
-        sourceRowNumbers: [r + 1],
-        subRowsMerged: 0,
-      };
-      continue;
-    }
-
-    // QUY TẮC 2: 1–2 hàng trống tiền tại Cột I ngay bên dưới hàng chính -> gộp chữ ở C..H làm Hạng mục thi công / Nội dung công việc
-    const hasSubRowText = Boolean(nameText || scopeText || rowNotes.length > 0);
-    if (
-      currentBlock &&
-      !hasNumericStt &&
-      currentBlock.subRowsMerged < 2 &&
-      hasSubRowText
-    ) {
-      if (nameText) currentBlock.workScopeParts.push(nameText);
-      if (scopeText) currentBlock.workScopeParts.push(scopeText);
-      if (rowVariation > 0 && currentBlock.variationAmount === 0) {
-        currentBlock.variationAmount = rowVariation;
-      }
-      if (rowSettlement > 0 && currentBlock.settlementAmount === 0) {
-        currentBlock.settlementAmount = rowSettlement;
-      }
-      if (rowPaid > 0 && currentBlock.rawPaidAmount === 0) {
-        currentBlock.rawPaidAmount = rowPaid;
-      }
-      if (rowRemaining > 0 && currentBlock.rawRemainingAmount === 0) {
-        currentBlock.rawRemainingAmount = rowRemaining;
-      }
-      if (rowNotes.length > 0) {
-        for (const n of rowNotes) {
-          if (!currentBlock.noteParts.includes(n)) {
-            currentBlock.noteParts.push(n);
+    // 2. Gặp "TỔNG CỘNG" / "TOTAL" -> dừng đọc danh sách nhà thầu ngay lập tức
+    // (chỉ quét riêng các dòng phía dưới để tìm Hợp đồng Chủ đầu tư thanh toán nếu có)
+    if (isTotalOrSummaryRow(row, cols.colContractVal)) {
+      for (let j = i + 1; j < rows.length; j++) {
+        const tailRow = rows[j] ?? [];
+        if (isClientContractRow(tailRow)) {
+          const parsedClient = extractClientContractFromRow(tailRow, cols);
+          if (parsedClient.found) {
+            clientContract = parsedClient;
           }
+          break;
         }
       }
-      if (rowVatText && !currentBlock.vatCellText) {
-        currentBlock.vatCellText = rowVatText;
-      }
-      currentBlock.sourceRowNumbers.push(r + 1);
-      currentBlock.subRowsMerged += 1;
+      break;
+    }
+
+    // 3. Lấy tên khoản mục & Giá trị theo HĐ/BG/PO của riêng hàng i
+    const rawName = extractPrimaryNameCell(row, cols);
+    const contractAmount = parseMoney(row[cols.colContractVal]);
+
+    // Điều kiện nhận diện khoản mục hợp lệ: tên >= 3 ký tự VÀ giá trị tiền > 0
+    if (rawName.length < 3 || contractAmount <= 0) {
       continue;
     }
 
-    // Fallback: Dòng có STT số & tiền ở cột khác (khi Cột I bỏ trống nhưng có giá trị quyết toán/đã chi)
-    const rowHasOtherMoney = rowSettlement > 0 || rowPaid > 0 || rowRemaining > 0;
-    if (hasNumericStt && (nameText || scopeText) && rowHasOtherMoney) {
-      flushCurrent();
-      currentBlock = {
-        stt: sttText,
-        vendorName: nameText || scopeText,
-        workScopeParts: scopeText && scopeText !== nameText ? [scopeText] : [],
-        contractAmount: rowSettlement > 0 ? rowSettlement : Math.max(rowPaid, rowRemaining),
-        variationAmount: rowVariation,
-        settlementAmount: rowSettlement,
-        rawPaidAmount: rowPaid,
-        rawRemainingAmount: rowRemaining,
-        noteParts: [...rowNotes],
-        vatCellText: rowVatText,
-        sourceRowNumbers: [r + 1],
-        subRowsMerged: 0,
-      };
+    const sttText = normText(row[cols.sttCol]);
+    let rawPaidAmount = parseMoney(row[cols.colPaidVal]);
+    let rawSettlementAmount =
+      cols.colSettlementVal >= 0 ? parseMoney(row[cols.colSettlementVal]) : 0;
+    let rawRemainingAmount =
+      cols.colRemainingVal >= 0 ? parseMoney(row[cols.colRemainingVal]) : 0;
+    const noteParts = extractNoteTexts(row, cols);
+    let vatCellText = cols.colVat >= 0 ? normText(row[cols.colVat]) : '';
+    let workScope = cols.scopeCol >= 0 ? normText(row[cols.scopeCol]) : '';
+    const sourceRowNumbers: number[] = [i + 1];
+
+    // 4. Chỉ kiểm tra DUY NHẤT 1 hàng kế tiếp rows[i + 1] để lấy Nội dung công việc
+    // Nếu rows[i + 1] có tiền tại colContractVal === 0 VÀ có chữ tại cột C/D -> gán làm workScope rồi nhảy qua i + 1 (không bao giờ gộp sang i + 2)
+    const nextRow = rows[i + 1];
+    if (
+      nextRow &&
+      !isClientContractRow(nextRow) &&
+      !isTotalOrSummaryRow(nextRow, cols.colContractVal) &&
+      !isColumnIndexNumberingRow(nextRow) &&
+      parseMoney(nextRow[cols.colContractVal]) === 0
+    ) {
+      const nextStt = normText(nextRow[cols.sttCol]);
+      const nextHasNumericStt = /^\d{1,3}\.?$/.test(nextStt);
+      const subText = extractSubWorkScopeCell(nextRow, cols);
+      if (!nextHasNumericStt && subText) {
+        workScope = workScope ? `${workScope} · ${subText}` : subText;
+        const subNotes = extractNoteTexts(nextRow, cols);
+        for (const n of subNotes) {
+          if (!noteParts.includes(n)) noteParts.push(n);
+        }
+        if (rawSettlementAmount === 0 && cols.colSettlementVal >= 0) {
+          rawSettlementAmount = parseMoney(nextRow[cols.colSettlementVal]);
+        }
+        if (rawPaidAmount === 0) {
+          rawPaidAmount = parseMoney(nextRow[cols.colPaidVal]);
+        }
+        if (rawRemainingAmount === 0 && cols.colRemainingVal >= 0) {
+          rawRemainingAmount = parseMoney(nextRow[cols.colRemainingVal]);
+        }
+        if (!vatCellText && cols.colVat >= 0) {
+          vatCellText = normText(nextRow[cols.colVat]);
+        }
+        sourceRowNumbers.push(i + 2);
+        i += 1; // Nhảy qua đúng 1 hàng phụ rows[i + 1]
+      }
     }
-  }
 
-  flushCurrent();
+    // 5. Khởi tạo đối tượng mới hoàn toàn độc lập cho từng khoản mục
+    const vendorName = rawName;
+    const resolvedWorkScope =
+      workScope.trim() || `Hạng mục thi công / chi phí — ${vendorName}`;
+    const rawNote = noteParts.join(' | ').trim();
+    const itemIndex = items.length + 1;
+    const itemStt = sttText || String(itemIndex);
 
-  // Chuyển từng block thành Kt02ImportedRowItem với phân loại & tự tính thuế thông minh
-  const items: Kt02ImportedRowItem[] = blocks.map((b, idx) => {
-    const vendorName = b.vendorName.trim();
-    const workScope =
-      b.workScopeParts.join(' · ').trim() ||
-      `Hạng mục thi công / cung cấp — ${vendorName}`;
-    const rawNote = b.noteParts.join(' | ').trim();
-
-    // Đọc đúng 1 lần duy nhất giá trị Hợp đồng / PO từ Cột I (không cộng đúp)
-    const baseTotal =
-      b.contractAmount > 0
-        ? b.contractAmount
-        : b.settlementAmount > 0
-        ? b.settlementAmount
-        : Math.max(b.rawPaidAmount + b.rawRemainingAmount, b.rawPaidAmount, b.rawRemainingAmount);
-
-    const { classification, isTncn10 } = classifyKt02Item(vendorName, workScope, rawNote);
-    const combinedUpper = normUpperAscii(`${vendorName} ${workScope} ${rawNote}`);
+    const { classification, isTncn10 } = classifyKt02Item(
+      vendorName,
+      resolvedWorkScope,
+      rawNote
+    );
+    const combinedUpper = normUpperAscii(
+      `${vendorName} ${resolvedWorkScope} ${rawNote}`
+    );
     const vatInfo =
       classification === 'LABOR' || classification === 'SITE_ADVANCE'
         ? { includesVat: false, vatPercent: 0 }
-        : detectVatInfo(combinedUpper, b.vatCellText);
+        : detectVatInfo(combinedUpper, vatCellText);
 
-    // Xử lý riêng cho Tổ thợ (TNCN 10%): Gross = baseTotal, Net = 90%, TNCN = 10%
-    // Ví dụ: NGUYỄN THỊ HOÀ Gross = 5.333.333 -> Net = 4.800.000, TNCN 10% = 533.333
-    const laborNetAmount =
-      classification === 'LABOR' && isTncn10 ? Math.round(baseTotal * 0.9) : 0;
-    const laborTncnTax =
-      classification === 'LABOR' && isTncn10 ? Math.max(0, baseTotal - laborNetAmount) : 0;
-
-    // Xử lý riêng cho Tạm ứng công trường chưa hoàn ứng (vd: PHẠM VĂN MINH ứng 10.000.000, quyết toán 500.000, chưa hoàn 9.500.000)
+    // Xử lý riêng cho Tạm ứng công trường chưa hoàn ứng (vd: PHẠM VĂN MINH ứng 10.000.000, Col Z quyết toán 500.000 -> còn treo 9.500.000)
     if (classification === 'SITE_ADVANCE') {
-      const advanceDisbursed =
-        b.contractAmount > 0 ? b.contractAmount : b.rawPaidAmount > 0 ? b.rawPaidAmount : baseTotal;
+      const advanceDisbursed = contractAmount;
       let advanceSettled = 0;
-      if (b.settlementAmount > 0 && b.settlementAmount <= advanceDisbursed) {
-        advanceSettled = b.settlementAmount;
-      } else if (b.rawRemainingAmount > 0 && b.rawRemainingAmount < advanceDisbursed) {
-        advanceSettled = advanceDisbursed - b.rawRemainingAmount;
-      } else if (b.rawPaidAmount > 0 && b.rawPaidAmount < advanceDisbursed) {
-        advanceSettled = b.rawPaidAmount;
+      if (rawSettlementAmount > 0 && rawSettlementAmount <= advanceDisbursed) {
+        advanceSettled = rawSettlementAmount;
+      } else if (rawRemainingAmount > 0 && rawRemainingAmount < advanceDisbursed) {
+        advanceSettled = advanceDisbursed - rawRemainingAmount;
+      } else if (rawPaidAmount > 0 && rawPaidAmount < advanceDisbursed) {
+        advanceSettled = rawPaidAmount;
       } else {
         const noteSettled = parseSettledAmountFromAdvanceNote(rawNote);
         if (noteSettled > 0 && noteSettled <= advanceDisbursed) {
@@ -1356,17 +1209,17 @@ export function parseKt02SheetRows(
       }
       const advanceRemaining = Math.max(0, advanceDisbursed - advanceSettled);
 
-      return {
-        id: `kt02-imp-${idx + 1}-${Date.now()}`,
-        stt: b.stt,
+      const advanceItem: Kt02ImportedRowItem = {
+        id: `kt02-imp-${itemIndex}-${batchTs}`,
+        stt: itemStt,
         vendorName,
-        workScope,
+        workScope: resolvedWorkScope,
         classification: 'SITE_ADVANCE',
         paymentStatus: advanceRemaining > 0 ? 'PARTIAL_PAID' : 'PAID_100',
         contractTotal: advanceDisbursed,
         variationAmount: 0,
         paidAmount: advanceDisbursed,
-        rawPaidAmount: b.rawPaidAmount,
+        rawPaidAmount,
         remainingAmount: advanceRemaining,
         rawNote,
         vatPercent: 0,
@@ -1378,15 +1231,27 @@ export function parseKt02SheetRows(
         advanceSettled,
         advanceRemaining,
         hasPaidMismatchWarning: false,
-        sourceRowNumbers: b.sourceRowNumbers,
+        sourceRowNumbers,
         selected: true,
       };
+      items.push(advanceItem);
+      continue;
     }
 
+    // Xử lý thuế TNCN 10% cho Tổ thợ - Nhân công (vd: NGUYỄN THỊ HOÀ 5.333.333 -> Net 4.800.000 + TNCN 533.333)
+    const laborNetAmount =
+      classification === 'LABOR' && isTncn10
+        ? Math.round(contractAmount * 0.9)
+        : 0;
+    const laborTncnTax =
+      classification === 'LABOR' && isTncn10
+        ? Math.max(0, contractAmount - laborNetAmount)
+        : 0;
+
     const paymentCheck = detectPaymentStatusAndCorrect({
-      contractTotal: baseTotal,
-      rawPaidAmount: b.rawPaidAmount,
-      rawRemainingAmount: b.rawRemainingAmount,
+      contractTotal: contractAmount,
+      rawPaidAmount,
+      rawRemainingAmount,
       rawNote,
       vendorName,
     });
@@ -1395,17 +1260,17 @@ export function parseKt02SheetRows(
       warnings.push(paymentCheck.warningMessage);
     }
 
-    return {
-      id: `kt02-imp-${idx + 1}-${Date.now()}`,
-      stt: b.stt,
+    const item: Kt02ImportedRowItem = {
+      id: `kt02-imp-${itemIndex}-${batchTs}`,
+      stt: itemStt,
       vendorName,
-      workScope,
+      workScope: resolvedWorkScope,
       classification,
       paymentStatus: paymentCheck.paymentStatus,
-      contractTotal: baseTotal,
-      variationAmount: b.variationAmount,
+      contractTotal: contractAmount,
+      variationAmount: 0,
       paidAmount: paymentCheck.paidAmount,
-      rawPaidAmount: b.rawPaidAmount,
+      rawPaidAmount,
       remainingAmount: paymentCheck.remainingAmount,
       rawNote,
       vatPercent: vatInfo.vatPercent,
@@ -1418,10 +1283,11 @@ export function parseKt02SheetRows(
       advanceRemaining: 0,
       hasPaidMismatchWarning: paymentCheck.hasPaidMismatchWarning,
       warningMessage: paymentCheck.warningMessage,
-      sourceRowNumbers: b.sourceRowNumbers,
+      sourceRowNumbers,
       selected: true,
     };
-  });
+    items.push(item);
+  }
 
   if (items.length === 0) {
     warnings.push(
@@ -1441,9 +1307,10 @@ export function parseKt02SheetRows(
 }
 
 /**
- * Đọc file Excel (.xls / .xlsx) từ ArrayBuffer hoặc Uint8Array bằng SheetJS.
+ * Hàm chuẩn đọc file Excel Form KT-02 (.xls / .xlsx) từ ArrayBuffer / Uint8Array
+ * sử dụng SheetJS `XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' })`.
  */
-export function parseKt02ExcelWorkbook(
+export function parseKt02ExcelFile(
   data: ArrayBuffer | Uint8Array,
   fileName = 'Form_KT02.xlsx'
 ): Kt02ExcelParseResult {
@@ -1479,8 +1346,8 @@ export function parseKt02ExcelWorkbook(
       );
     }) ?? sheetNames[0];
 
-  const ws = wb.Sheets[preferredSheetName];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+  const sheet = wb.Sheets[preferredSheetName];
+  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     raw: true,
     defval: '',
@@ -1488,6 +1355,9 @@ export function parseKt02ExcelWorkbook(
 
   return parseKt02SheetRows(rows, fileName, preferredSheetName);
 }
+
+/** Alias giữ tương thích ngược cho các component/test đang import parseKt02ExcelWorkbook */
+export const parseKt02ExcelWorkbook = parseKt02ExcelFile;
 
 // ============================================================================
 // AUTO-ROUTING ENGINE: NẠP DỮ LIỆU VÀO DỰ ÁN & DANH BẠ ĐỐI TÁC
@@ -2064,7 +1934,11 @@ export function syncImportedKt02PartnersToDirectory(
 ): DirectoryPartner[] {
   let next = [...directory];
   const selected = items.filter(
-    (it) => it.selected && it.classification !== 'SITE_ADVANCE' && it.vendorName.trim()
+    (it) =>
+      it.selected &&
+      it.classification !== 'SITE_ADVANCE' &&
+      it.classification !== 'OTHER' &&
+      it.vendorName.trim()
   );
 
   for (const item of selected) {
