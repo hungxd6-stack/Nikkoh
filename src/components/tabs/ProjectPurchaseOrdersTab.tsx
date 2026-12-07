@@ -800,7 +800,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* MANAGEMENT: Giám đốc / GĐDA / PM / Purchasing */}
           {roleGroup === 'MANAGEMENT' && (
             <>
-              {onUpsertPurchaseOrder && canInitiateProposal && (
+              {onUpsertPurchaseOrder &&
+                (canInitiateProposal || currentUser.role === 'PROJECT_DIRECTOR') && (
                 <button
                   type="button"
                   data-testid="open-smart-po-proposal-btn"

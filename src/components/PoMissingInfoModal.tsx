@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Loader2,
   Send,
+  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -18,6 +19,8 @@ import {
   MissingInfoFieldKey,
 } from '../utils/poProposalWorkflow';
 import { uploadFileToNikkohStorage } from '../services/storageService';
+import { extractCccdFromImages } from '../services/cccdOcrService';
+import { extractQuotationFromFile } from '../services/quotationOcrService';
 
 export interface PoSupplementPatch {
   partnerIdCardFrontUrl?: string;
@@ -253,6 +256,15 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const frontFileRef = useRef<File | null>(null);
+  const backFileRef = useRef<File | null>(null);
+  const quoteFileRef = useRef<File | null>(null);
+  const [scanningCccd, setScanningCccd] = useState(false);
+  const [scanningQuote, setScanningQuote] = useState(false);
+  const [aiNotice, setAiNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setFrontUrl(po.partnerIdCardFrontUrl ?? '');
@@ -284,7 +296,87 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
   const requestedNote = getPoSupplementNote(po);
   const requestedAt = getPoSupplementRequestedAt(po);
 
+  const handleScanCccd = async () => {
+    if (!frontFileRef.current && !backFileRef.current && !frontUrl && !backUrl) return;
+    setScanningCccd(true);
+    setAiNotice(null);
+    try {
+      const res = await extractCccdFromImages({
+        frontFile: frontFileRef.current,
+        backFile: backFileRef.current,
+        frontUrl: frontUrl || undefined,
+        backUrl: backUrl || undefined,
+      });
+      if (!res.ok || !res.data) {
+        setAiNotice({
+          type: 'error',
+          text: res.error || 'Chưa đọc được thông tin từ ảnh CCCD. Vui lòng nhập tay.',
+        });
+        return;
+      }
+      const d = res.data;
+      if (d.idNumber) setIdCard(d.idNumber);
+      if (d.dateOfBirth) setDob(d.dateOfBirth);
+      if (d.issueDate) setIdCardDate(d.issueDate);
+      if (d.issuePlace) setIdCardPlace(d.issuePlace);
+      if (d.permanentAddress) setAddress(d.permanentAddress);
+      setAiNotice({
+        type: 'success',
+        text: `✨ AI đã tự động điền ${res.extractedCount ?? 0}/6 trường từ ảnh CCCD.`,
+      });
+    } finally {
+      setScanningCccd(false);
+    }
+  };
+
+  const handleScanQuotation = async (overrideFile?: File) => {
+    const source: File | string | undefined =
+      overrideFile ?? quoteFileRef.current ?? (quoteUrl || undefined);
+    if (!source) return;
+    setScanningQuote(true);
+    setAiNotice(null);
+    try {
+      const res = await extractQuotationFromFile(
+        source,
+        overrideFile?.name || quoteFileRef.current?.name || quoteName
+      );
+      if (!res.ok || !res.data) {
+        setAiNotice({
+          type: 'error',
+          text: res.error || 'AI chưa đọc được dữ liệu từ file báo giá.',
+        });
+        return;
+      }
+      const d = res.data;
+      if (d.taxCodeOrId) setTaxCode(d.taxCodeOrId);
+      if (d.phone) setMobile(d.phone);
+      if (d.contactName) setAttention(d.contactName);
+      if (d.email) setEmail(d.email);
+      if (d.address) setAddress(d.address);
+      if (d.bankAccountNumber) setBankNumber(d.bankAccountNumber);
+      if (d.bankName) setBankName(d.bankName);
+      if (d.bankAccountHolder || d.partnerName) {
+        setBankHolder(d.bankAccountHolder || d.partnerName);
+      }
+      if (d.items.length > 0) {
+        setWorkScope(d.items.map((it) => it.name).join('; '));
+      }
+      setAiNotice({
+        type: 'success',
+        text: `✨ AI đã tự động trích xuất ${res.extractedCount ?? 0} nhóm thông tin từ file báo giá.`,
+      });
+    } finally {
+      setScanningQuote(false);
+    }
+  };
+
   const handleFile = async (kind: 'FRONT' | 'BACK' | 'QUOTE', file: File) => {
+    if (kind === 'FRONT') frontFileRef.current = file;
+    else if (kind === 'BACK') backFileRef.current = file;
+    else {
+      quoteFileRef.current = file;
+      setQuoteName(file.name);
+    }
     setUploading(true);
     try {
       const folder = kind === 'QUOTE' ? 'field-proposals' : 'purchase-orders';
@@ -299,6 +391,9 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
       }
     } finally {
       setUploading(false);
+    }
+    if (kind === 'QUOTE') {
+      void handleScanQuotation(file);
     }
   };
 
@@ -474,9 +569,45 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
           </div>
         )}
 
+        {aiNotice && (
+          <div
+            className={`rounded-lg px-3 py-2 text-xs font-medium flex items-center gap-2 border ${
+              aiNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            {aiNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            )}
+            <span>{aiNotice.text}</span>
+          </div>
+        )}
+
         {requested.has('CCCD_IMAGES') && (
           <div className="space-y-2 rounded-xl border border-amber-300 bg-amber-50/30 p-3.5">
-            <div className="text-xs font-bold text-amber-950">Ảnh CCCD 2 mặt (Cần bổ sung)</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-amber-950">Ảnh CCCD 2 mặt (Cần bổ sung)</div>
+              <button
+                type="button"
+                data-testid="supplement-cccd-ocr-btn"
+                disabled={
+                  scanningCccd ||
+                  (!frontFileRef.current && !backFileRef.current && !frontUrl && !backUrl)
+                }
+                onClick={() => void handleScanCccd()}
+                className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700 disabled:bg-slate-300 disabled:text-slate-500 cursor-pointer"
+              >
+                {scanningCccd ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                <span>✨ AI Đọc dữ liệu từ ảnh CCCD</span>
+              </button>
+            </div>
             <div className="grid grid-cols-2 gap-2.5">
               <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed border-amber-500 bg-white p-3 text-center text-xs hover:bg-amber-50">
                 {frontUrl && (
@@ -631,19 +762,36 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
             <div className="text-xs font-bold text-amber-950">
               File báo giá đính kèm (Cần bổ sung)
             </div>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border-2 border-amber-500 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100">
-              <Upload className="h-3.5 w-3.5" />
-              {quoteName ? `Đã chọn: ${quoteName} (Đổi file)` : 'Tải lên PDF / Ảnh / Excel'}
-              <input
-                type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleFile('QUOTE', f);
-                }}
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border-2 border-amber-500 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 hover:bg-amber-100">
+                <Upload className="h-3.5 w-3.5" />
+                {quoteName ? `Đã chọn: ${quoteName} (Đổi file)` : 'Tải lên PDF / Ảnh / Excel'}
+                <input
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleFile('QUOTE', f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                data-testid="supplement-quotation-ocr-btn"
+                disabled={scanningQuote || (!quoteFileRef.current && !quoteUrl)}
+                onClick={() => void handleScanQuotation()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:bg-slate-200 disabled:text-slate-400 cursor-pointer"
+              >
+                {scanningQuote ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>✨ AI Đọc Báo giá (Tự động điền)</span>
+              </button>
+            </div>
           </div>
         )}
 

@@ -144,6 +144,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   // Quotation file upload & AI OCR
   const [quotationFileUrl, setQuotationFileUrl] = useState('');
   const [quotationFileName, setQuotationFileName] = useState('');
+  const quoteFileRef = useRef<File | null>(null);
   const [isUploadingQuote, setIsUploadingQuote] = useState(false);
   const [isRunningQuoteOcr, setIsRunningQuoteOcr] = useState(false);
   const [quoteOcrNotice, setQuoteOcrNotice] = useState<{
@@ -383,6 +384,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
     setQuotationItems([]);
     setQuotationFileUrl('');
     setQuotationFileName('');
+    quoteFileRef.current = null;
     setQuoteOcrNotice(null);
     setCccdOcrNotice(null);
     setIsPaidFromAdvance(false);
@@ -476,26 +478,14 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
     setBankAccountHolder(partner.bankAccountHolder || partner.name || '');
   };
 
-  const handleUploadQuotation = async (file: File) => {
-    setIsUploadingQuote(true);
+  const runQuotationOcr = async (
+    source: File | string,
+    displayName?: string
+  ) => {
+    setIsRunningQuoteOcr(true);
     setQuoteOcrNotice(null);
     try {
-      const up = await uploadFileToNikkohStorage(file, 'field-proposals', project.id);
-      if (!up.ok || !up.publicUrl) {
-        setQuoteOcrNotice({
-          type: 'error',
-          text: up.error || 'Không thể tải file báo giá lên kho lưu trữ.',
-        });
-        setIsUploadingQuote(false);
-        return;
-      }
-      setQuotationFileUrl(up.publicUrl);
-      setQuotationFileName(up.fileName || file.name);
-      setIsUploadingQuote(false);
-
-      // Immediately trigger AI OCR
-      setIsRunningQuoteOcr(true);
-      const ocr = await extractQuotationFromFile(file);
+      const ocr = await extractQuotationFromFile(source, displayName);
       setIsRunningQuoteOcr(false);
 
       if (!ocr.ok || !ocr.data) {
@@ -526,9 +516,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
       }
       if (d.items.length > 0) {
         setQuotationItems(d.items);
-        if (!workScope.trim()) {
-          setWorkScope(d.items.map((it) => it.name).join('; '));
-        }
+        setWorkScope(d.items.map((it) => it.name).join('; '));
         if (isLabor) {
           setLaborItems(
             d.items.map((it) => ({
@@ -549,14 +537,46 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
       if (!isLabor && d.vatPercent >= 0) {
         setVatPercent(d.vatPercent);
       }
-      if (d.notes && !notes.trim()) setNotes(d.notes);
+      const noteParts = [
+        d.refCode ? `Ref: ${d.refCode}` : '',
+        d.paymentTerms ? `Thanh toán: ${d.paymentTerms}` : '',
+        d.notes || '',
+      ].filter(Boolean);
+      if (noteParts.length > 0 && !notes.trim()) {
+        setNotes(noteParts.join(' · '));
+      }
 
-      // Highlight any remaining missing required fields immediately!
       setShowValidation(true);
       setQuoteOcrNotice({
         type: 'success',
-        text: `AI đã đọc tự động ${ocr.extractedCount ?? 0} nhóm thông tin từ "${file.name}". Các trường còn thiếu được viền đỏ bên dưới để bạn bổ sung nhanh.`,
+        text: `✨ AI đã đọc tự động ${ocr.extractedCount ?? 0} nhóm thông tin từ "${
+          displayName || quotationFileName || 'file báo giá'
+        }". Các trường còn thiếu được viền đỏ bên dưới để bạn bổ sung nhanh.`,
       });
+    } catch (err) {
+      setIsRunningQuoteOcr(false);
+      setQuoteOcrNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Lỗi xử lý file báo giá.',
+      });
+    }
+  };
+
+  const handleUploadQuotation = async (file: File) => {
+    quoteFileRef.current = file;
+    setQuotationFileName(file.name);
+    setIsUploadingQuote(true);
+    setQuoteOcrNotice(null);
+    try {
+      const up = await uploadFileToNikkohStorage(file, 'field-proposals', project.id);
+      if (up.ok && up.publicUrl) {
+        setQuotationFileUrl(up.publicUrl);
+        setQuotationFileName(up.fileName || file.name);
+      }
+      setIsUploadingQuote(false);
+
+      // Immediately trigger AI OCR directly from local File (works even if Storage upload failed)
+      await runQuotationOcr(file, up.fileName || file.name);
     } catch (err) {
       setIsUploadingQuote(false);
       setIsRunningQuoteOcr(false);
@@ -922,24 +942,43 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
               </label>
             </div>
 
-            {quotationFileName && (
+            {(quotationFileName || quotationFileUrl) && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <FileText className="h-4 w-4 text-amber-600 shrink-0" />
                   <span className="truncate font-semibold text-slate-800">
-                    {quotationFileName}
+                    {quotationFileName || 'File báo giá đính kèm'}
                   </span>
                 </div>
-                {quotationFileUrl && (
-                  <a
-                    href={quotationFileUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="smart-proposal-quotation-ocr-btn"
+                    disabled={isRunningQuoteOcr || isUploadingQuote}
+                    onClick={() => {
+                      const src = quoteFileRef.current || quotationFileUrl;
+                      if (src) void runQuotationOcr(src, quotationFileName);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
                   >
-                    Xem file <ExternalLink className="h-3 w-3" />
-                  </a>
-                )}
+                    {isRunningQuoteOcr ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    <span>✨ AI Đọc Báo giá (Tự động điền)</span>
+                  </button>
+                  {quotationFileUrl && (
+                    <a
+                      href={quotationFileUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
+                    >
+                      Xem file <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 

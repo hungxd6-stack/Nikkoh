@@ -79,7 +79,9 @@ import { PaidRedStamp } from './PaidRedStamp';
 import { CurrencyInput } from './CurrencyInput';
 import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
 import { extractCccdFromImages } from '../services/cccdOcrService';
+import { extractQuotationFromFile } from '../services/quotationOcrService';
 import { normalizeCccdDateToVN } from '../utils/cccdOcr';
+import { parsePaymentInstallmentsFromText } from '../utils/quotationOcr';
 import { buildLivePurchaseOrderFromPayload } from '../utils/unifiedPoWorkspace';
 
 export interface PurchaseOrderFormHandle {
@@ -558,11 +560,17 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     editingPo?.refText ?? savedDraft?.refText ?? ''
   );
   const [refAttachmentUrl, setRefAttachmentUrl] = useState<string | undefined>(
-    editingPo?.refAttachmentUrl
+    editingPo?.refAttachmentUrl ?? editingPo?.quotationFileUrl
   );
   const [refAttachmentName, setRefAttachmentName] = useState<string | undefined>(
-    editingPo?.refAttachmentName
+    editingPo?.refAttachmentName ?? editingPo?.quotationFileName
   );
+  const refAttachmentFileRef = useRef<File | null>(null);
+  const [isScanningQuotation, setIsScanningQuotation] = useState(false);
+  const [quotationOcrNotice, setQuotationOcrNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [laborRows, setLaborRows] = useState<DraftLaborRow[]>(buildInitialLaborRows);
   const [workScope, setWorkScope] = useState<string>(
@@ -1057,7 +1065,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     file: File,
     field: 'REF' | 'CCCD_FRONT' | 'CCCD_BACK'
   ) => {
-    if (field === 'CCCD_FRONT') {
+    if (field === 'REF') {
+      refAttachmentFileRef.current = file;
+      setRefAttachmentName(file.name);
+      setQuotationOcrNotice(null);
+    } else if (field === 'CCCD_FRONT') {
       cccdFrontFileRef.current = file;
       setCccdOcrNotice(null);
     } else if (field === 'CCCD_BACK') {
@@ -1070,11 +1082,15 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     setUploadingField(null);
     if (!res.ok || !res.publicUrl) {
       setErrorMsg(res.error || 'Không thể tải tệp lên Supabase Storage.');
+      if (field === 'REF') {
+        void handleScanQuotationWithGemini(file);
+      }
       return;
     }
     if (field === 'REF') {
       setRefAttachmentUrl(res.publicUrl);
       setRefAttachmentName(res.fileName || file.name);
+      void handleScanQuotationWithGemini(file);
     } else if (field === 'CCCD_FRONT') {
       setPartnerIdCardFrontUrl(res.publicUrl);
     } else {
@@ -1167,6 +1183,152 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       });
     } finally {
       setIsScanningCccd(false);
+    }
+  };
+
+  const handleScanQuotationWithGemini = async (overrideFile?: File) => {
+    const source: File | string | undefined =
+      overrideFile ?? refAttachmentFileRef.current ?? refAttachmentUrl;
+    if (!source) return;
+    const displayName =
+      overrideFile?.name || refAttachmentFileRef.current?.name || refAttachmentName;
+    setIsScanningQuotation(true);
+    setQuotationOcrNotice(null);
+    try {
+      const res = await extractQuotationFromFile(source, displayName);
+      if (!res.ok || !res.data) {
+        setQuotationOcrNotice({
+          type: 'error',
+          text:
+            res.error ||
+            'AI chưa đọc được dữ liệu từ file báo giá. Vui lòng kiểm tra file rõ nét hơn hoặc nhập thủ công.',
+        });
+        return;
+      }
+      const d = res.data;
+      if (d.partnerName) {
+        handlePartnerNameChange(d.partnerName);
+      }
+      if (d.contactName) {
+        setPartnerAttention(d.contactName);
+        if (!partnerRepName.trim()) {
+          setPartnerRepName(d.contactName);
+        }
+      }
+      if (d.address) setPartnerAddress(d.address);
+      if (d.phone) setPartnerMobile(d.phone);
+      if (d.email) setPartnerEmail(d.email);
+      if (d.taxCodeOrId) {
+        if (partnerType === 'LABOR') {
+          setPartnerIdCard(d.taxCodeOrId.replace(/\D/g, ''));
+        }
+        setPartnerTaxCode(d.taxCodeOrId);
+        setTaxCodeTouched(true);
+      }
+      if (d.refCode && !refText.trim()) {
+        setRefText(d.refCode);
+      }
+      if (d.bankAccountNumber) setBankAccountNumber(d.bankAccountNumber);
+      if (d.bankName) setBankName(d.bankName);
+      if (d.bankAccountHolder || d.partnerName) {
+        setBankAccountHolder(d.bankAccountHolder || d.partnerName);
+        setBankHolderTouched(true);
+      }
+
+      if (d.items.length > 0) {
+        const formattedScope = d.items
+          .map((it, idx) => {
+            const qtyUnit = `${it.quantity} ${it.unit || 'gói'}`;
+            const pricePart =
+              it.unitPrice > 0
+                ? ` × ${formatVND(it.unitPrice)} = ${formatVND(it.totalAmount)}`
+                : it.totalAmount > 0
+                ? ` = ${formatVND(it.totalAmount)}`
+                : '';
+            return `${idx + 1}. ${it.name} (${qtyUnit}${pricePart})`;
+          })
+          .join('\n');
+        setWorkScope(formattedScope);
+        setWorkScopeTouched(true);
+
+        if (partnerType === 'LABOR') {
+          const nextRows: DraftLaborRow[] = d.items.map((it, idx) => ({
+            id: `po-labor-ocr-${Date.now()}-${idx + 1}`,
+            name: it.name,
+            quantity: it.quantity || 1,
+            unit: it.unit || 'gói',
+            acceptanceCriteria: suggestAcceptanceCriteria(it.name),
+            netAmount: it.totalAmount,
+            criteriaTouched: false,
+          }));
+          setLaborRows(nextRows);
+          const nextSummary = calculateLaborNetToGross(nextRows);
+          setPreTaxAmount(nextSummary.totalGross);
+          setInstallments((prev) =>
+            syncInstallmentsForTotal(prev, nextSummary.totalGross)
+          );
+        }
+      }
+
+      if (partnerType !== 'LABOR') {
+        const nextVat = d.vatPercent >= 0 ? d.vatPercent : vatPercent;
+        if (d.vatPercent >= 0) setVatPercent(nextVat);
+        const nextPreTax =
+          d.preTaxAmount > 0
+            ? d.preTaxAmount
+            : d.totalAmount > 0
+            ? Math.round(d.totalAmount / (1 + nextVat / 100))
+            : 0;
+        if (nextPreTax > 0) {
+          setPreTaxAmount(nextPreTax);
+          const nextTotal =
+            d.totalAmount > 0
+              ? d.totalAmount
+              : Math.round(nextPreTax * (1 + nextVat / 100));
+          const parsedSchedule = parsePaymentInstallmentsFromText(
+            d.paymentTerms,
+            nextTotal
+          );
+          setInstallments((prev) => {
+            const hasPaid = prev.some((i) => i.isPaid);
+            if (!hasPaid && parsedSchedule && parsedSchedule.length > 0) {
+              return parsedSchedule.map((item, idx) => ({
+                id: `po-inst-ocr-${Date.now()}-${idx + 1}`,
+                label: item.label,
+                percent: item.percent,
+                amount: item.amount,
+                dueCondition: item.dueCondition,
+                paymentDays: idx === 0 ? 7 : 15,
+                isPaid: false,
+              }));
+            }
+            return syncInstallmentsForTotal(prev, nextTotal);
+          });
+        }
+      }
+
+      const extraNoteParts = [
+        d.paymentTerms ? `Thanh toán (theo báo giá): ${d.paymentTerms}` : '',
+        d.notes ? d.notes : '',
+      ].filter(Boolean);
+      if (extraNoteParts.length > 0) {
+        setTermsNote((prev) => {
+          const base = prev.trim();
+          const addition = extraNoteParts.join('\n');
+          if (!base) return addition;
+          if (base.includes(addition)) return base;
+          return `${base}\n${addition}`;
+        });
+      }
+
+      setQuotationOcrNotice({
+        type: 'success',
+        text: `✨ AI đã tự động trích xuất ${res.extractedCount ?? 0} nhóm thông tin từ "${
+          displayName || 'file báo giá'
+        }" (gồm ${d.items.length} hạng mục) — Vui lòng kiểm tra lại trước khi lưu.`,
+      });
+    } finally {
+      setIsScanningQuotation(false);
     }
   };
 
@@ -1842,12 +2004,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               </div>
               <div>
                 {renderFieldLabelRow(
-                  'Đính kèm Báo giá có xác nhận (PDF / Ảnh)',
+                  'Đính kèm Báo giá có xác nhận (PDF / Ảnh / Excel)',
                   isFieldValid('attachment', refAttachmentUrl).isValid,
                   'QUOTATION_FILE',
                   'quotation'
                 )}
-                <div className={`flex items-center gap-2 rounded-lg ${isFieldFlagged('QUOTATION_FILE') ? 'border border-rose-500 bg-rose-50/70 p-1.5' : ''}`}>
+                <div className={`flex flex-wrap items-center gap-2 rounded-lg ${isFieldFlagged('QUOTATION_FILE') ? 'border border-rose-500 bg-rose-50/70 p-1.5' : ''}`}>
                   <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 cursor-pointer shrink-0">
                     <Upload className="w-3.5 h-3.5" />
                     <span>
@@ -1855,27 +2017,72 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     </span>
                     <input
                       type="file"
-                      accept="image/*,application/pdf"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.csv"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
                         if (f) void handleFileUpload(f, 'REF');
+                        e.target.value = '';
                       }}
                     />
                   </label>
+                  <button
+                    type="button"
+                    data-testid="po-quotation-ocr-btn"
+                    disabled={
+                      isScanningQuotation ||
+                      uploadingField === 'REF' ||
+                      (!refAttachmentFileRef.current && !refAttachmentUrl)
+                    }
+                    onClick={() => void handleScanQuotationWithGemini()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-semibold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
+                    title="Dùng AI Gemini đọc file PDF scan / Ảnh / Excel báo giá và tự động điền toàn bộ form PO"
+                  >
+                    {isScanningQuotation ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>AI đang đọc báo giá...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>✨ AI Đọc Báo giá (Tự động điền)</span>
+                      </>
+                    )}
+                  </button>
                   {refAttachmentUrl ? (
                     <a
                       href={refAttachmentUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="text-sky-700 font-semibold hover:underline truncate"
+                      className="text-sky-700 font-semibold hover:underline truncate max-w-[200px]"
                     >
                       {refAttachmentName || 'Xem báo giá đính kèm'}
                     </a>
+                  ) : refAttachmentName ? (
+                    <span className="text-slate-700 font-semibold truncate max-w-[200px]">
+                      {refAttachmentName}
+                    </span>
                   ) : (
                     <span className="text-slate-400">Chưa đính kèm file</span>
                   )}
                 </div>
+                {quotationOcrNotice && (
+                  <div
+                    className={`mt-2 rounded-lg px-3 py-2 text-xs font-medium flex items-start gap-2 border ${
+                      quotationOcrNotice.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-700'
+                    }`}
+                  >
+                    {quotationOcrNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                    )}
+                    <span>{quotationOcrNotice.text}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -2150,7 +2357,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       ) : (
                         <>
                           <Sparkles className="w-3.5 h-3.5" />
-                          <span>Đọc dữ liệu từ ảnh CCCD</span>
+                          <span>✨ AI Đọc dữ liệu từ ảnh CCCD</span>
                         </>
                       )}
                     </button>
