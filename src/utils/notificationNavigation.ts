@@ -158,6 +158,9 @@ function inferTabFromNotification(
   if (
     hay.includes('de xuat to tho') ||
     hay.includes('vat tu ngoai') ||
+    hay.includes('cho pm phe duyet') ||
+    hay.includes('pm yeu cau sua') ||
+    hay.includes('yeu cau chinh sua de xuat') ||
     hay.includes('yeu cau bo sung') ||
     hay.includes('da bo sung thong tin') ||
     hay.includes('don dat hang') ||

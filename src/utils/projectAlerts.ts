@@ -210,17 +210,79 @@ export function evaluatePurchaseOrdersTabAlerts(
     }
     for (const prop of project.fieldPoProposals ?? []) {
       if (prop.createdById !== viewer.id) continue;
-      if (prop.status === 'REJECTED') {
+      if (prop.status === 'PM_REVISION_REQUESTED') {
+        alerts.push({
+          id: `po-fpo-pm-rev-${prop.id}`,
+          severity: 'danger',
+          title: `PM yêu cầu chỉnh sửa lại đề xuất: ${prop.partnerName}`,
+          detail:
+            prop.pmRevisionReason ||
+            prop.pmReviewNote ||
+            'Bấm vào để xem ghi chú của PM và gửi lại đề xuất.',
+          targetDomId: `alert-target-field-proposal-${prop.id}`,
+        });
+      } else if (prop.status === 'NEEDS_SUPPLEMENT') {
+        const missingText = (prop.missingFields ?? []).join(', ');
+        alerts.push({
+          id: `po-fpo-supp-${prop.id}`,
+          severity: 'danger',
+          title: `${prop.supplementRequestedBy || 'Purchasing'} yêu cầu BỔ SUNG: ${prop.partnerName}`,
+          detail: [missingText, prop.supplementNote].filter(Boolean).join(' · ') || 'Bấm để bổ sung và gửi lại.',
+          targetDomId: `alert-target-field-proposal-${prop.id}`,
+        });
+      } else if (prop.status === 'REJECTED') {
         alerts.push({
           id: `po-fpo-rej-${prop.id}`,
           severity: 'danger',
           title: `Đề xuất ${prop.partnerName} bị từ chối`,
-          detail: prop.rejectionReason || 'Kiểm tra lý do từ chối từ Purchasing.',
-          targetDomId: `alert-target-fpo-${prop.id}`,
+          detail: prop.rejectionReason || 'Kiểm tra lý do từ chối và chỉnh sửa gửi lại.',
+          targetDomId: `alert-target-field-proposal-${prop.id}`,
         });
       }
     }
     return alerts;
+  }
+
+  // Cảnh báo đề xuất Tổ thợ / Vật tư ngoài đang chờ PM phê duyệt
+  const pendingPmApprovalProposals = (project.fieldPoProposals ?? []).filter(
+    (p) =>
+      p.status === 'PENDING_PM_APPROVAL' ||
+      p.status === 'PENDING_PM_ADVANCE_APPROVAL'
+  );
+  const canSeePmApprovalAlert =
+    !viewer ||
+    viewer.role === 'SUPER_ADMIN' ||
+    viewer.role === 'PROJECT_DIRECTOR' ||
+    (viewer.role === 'PM' &&
+      (!project.leadPmId || project.leadPmId === viewer.id));
+  if (pendingPmApprovalProposals.length > 0 && canSeePmApprovalAlert) {
+    alerts.push({
+      id: `po-fpo-pm-pending-${project.id}`,
+      severity: 'warning',
+      title: `Có ${pendingPmApprovalProposals.length} đề xuất Tổ thợ / Vật tư ngoài chờ PM phê duyệt`,
+      detail: pendingPmApprovalProposals
+        .slice(0, 2)
+        .map((p) => `${p.partnerName} (${formatVND(p.amount)})`)
+        .join(' · '),
+      targetDomId: `alert-target-field-proposal-${pendingPmApprovalProposals[0].id}`,
+    });
+  }
+
+  // Cảnh báo đề xuất công trường đang bị Purchasing yêu cầu BỔ SUNG (hiển thị cho PM phụ trách / Giám đốc)
+  const needsSupplementProposals = (project.fieldPoProposals ?? []).filter(
+    (p) => p.status === 'NEEDS_SUPPLEMENT'
+  );
+  if (needsSupplementProposals.length > 0 && canSeePmApprovalAlert) {
+    for (const prop of needsSupplementProposals) {
+      const missingText = (prop.missingFields ?? []).join(', ');
+      alerts.push({
+        id: `po-fpo-supp-mgr-${prop.id}`,
+        severity: 'danger',
+        title: `${prop.supplementRequestedBy || 'Purchasing'} yêu cầu BỔ SUNG đề xuất: ${prop.partnerName}`,
+        detail: [missingText, prop.supplementNote].filter(Boolean).join(' · ') || 'Cần bổ sung thông tin hồ sơ.',
+        targetDomId: `alert-target-field-proposal-${prop.id}`,
+      });
+    }
   }
 
   // Cảnh báo nhà thầu được gán trực tiếp đang chờ Purchasing lập PO
@@ -248,7 +310,7 @@ export function evaluatePurchaseOrdersTabAlerts(
     });
   }
 
-  // Cảnh báo đề xuất từ Giám sát đang chờ Purchasing lập PO
+  // Cảnh báo đề xuất từ Giám sát ĐÃ được PM duyệt, đang chờ Purchasing lập PO
   const pendingProposals = (project.fieldPoProposals ?? []).filter(
     (p) => p.status === 'PENDING_PURCHASING'
   );
@@ -256,12 +318,12 @@ export function evaluatePurchaseOrdersTabAlerts(
     alerts.push({
       id: `po-fpo-pending-${project.id}`,
       severity: 'warning',
-      title: `Có ${pendingProposals.length} đề xuất Tổ thợ / Vật tư ngoài từ Giám sát chờ lập PO`,
+      title: `Có ${pendingProposals.length} đề xuất Tổ thợ / Vật tư ngoài (PM đã duyệt) chờ lập PO`,
       detail: pendingProposals
         .slice(0, 2)
         .map((p) => `${p.partnerName} (${formatVND(p.amount)})`)
         .join(' · '),
-      targetDomId: `alert-target-fpo-${pendingProposals[0].id}`,
+      targetDomId: `alert-target-field-proposal-${pendingProposals[0].id}`,
     });
   }
 
@@ -985,8 +1047,16 @@ export function evaluateWorkspaceTabPendingCounts(
     (c) => !linkedContractorIds.has(c.id)
   ).length;
   const pendingProposals = proposals.filter((p) => p.status === 'PENDING_PURCHASING');
-  const pendingPmAdvanceProposals = proposals.filter(
-    (p) => p.status === 'PENDING_PM_ADVANCE_APPROVAL'
+  const pendingPmApprovalProposals = proposals.filter(
+    (p) =>
+      p.status === 'PENDING_PM_APPROVAL' ||
+      p.status === 'PENDING_PM_ADVANCE_APPROVAL'
+  );
+  const pendingPmAdvanceProposals = pendingPmApprovalProposals.filter(
+    (p) => p.isPaidFromAdvance === true
+  );
+  const needsSupplementProposals = proposals.filter(
+    (p) => p.status === 'NEEDS_SUPPLEMENT'
   );
 
   const isPoPaidLocked = (po: (typeof pos)[number]): boolean =>
@@ -1003,6 +1073,7 @@ export function evaluateWorkspaceTabPendingCounts(
       return false;
     }).length;
     const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
+    // Purchasing chỉ đếm các đề xuất ĐÃ được PM phê duyệt (PENDING_PURCHASING)
     poTabCount =
       unlinkedContractorsCount +
       pendingProposals.length +
@@ -1030,6 +1101,7 @@ export function evaluateWorkspaceTabPendingCounts(
         return false;
       }).length;
       const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
+      // Kế toán kiêm nhiệm chỉ đếm đề xuất ĐÃ được PM phê duyệt (PENDING_PURCHASING)
       poTabCount =
         contractsWaitingAcct +
         dnttsWaitingAcct +
@@ -1041,10 +1113,14 @@ export function evaluateWorkspaceTabPendingCounts(
       poTabCount = contractsWaitingAcct + dnttsWaitingAcct;
     }
   } else if (role === 'SITE_SUPERVISOR') {
-    const ownPendingProposals = [
-      ...pendingProposals,
-      ...pendingPmAdvanceProposals,
-    ].filter((p) => p.createdById === viewer.id).length;
+    // Giám sát bật huy hiệu đỏ khi có đề xuất bị PM yêu cầu sửa, Purchasing yêu cầu BỔ SUNG hoặc bị từ chối
+    const ownReturnedProposals = proposals.filter(
+      (p) =>
+        p.createdById === viewer.id &&
+        (p.status === 'PM_REVISION_REQUESTED' ||
+          p.status === 'NEEDS_SUPPLEMENT' ||
+          p.status === 'REJECTED')
+    ).length;
     const ownNeedDocs = activeExpenses.filter(
       (e) =>
         e.workflowStatus === 'NEED_MORE_DOCS' &&
@@ -1056,9 +1132,12 @@ export function evaluateWorkspaceTabPendingCounts(
         po.partnerType !== 'SUBCONTRACTOR' &&
         canPmOrSupervisorSupplementPo(viewer, po, isPoPaidLocked(po), project)
     ).length;
-    poTabCount = ownPendingProposals + ownNeedDocs + ownNeedsSupplementPos;
+    poTabCount = ownReturnedProposals + ownNeedDocs + ownNeedsSupplementPos;
   } else {
     // SUPER_ADMIN / PROJECT_DIRECTOR / PM / createdById / QS / ADMIN
+    const isProjectLeadPm =
+      role === 'PM' && (!project.leadPmId || project.leadPmId === viewer.id);
+    const isDirector = role === 'SUPER_ADMIN' || role === 'PROJECT_DIRECTOR';
     const contractsNeedingAttention = pos.filter((po) => {
       const fin = computePoFinancials(po);
       const revStatus = getEffectiveContractReviewStatus(po);
@@ -1068,20 +1147,25 @@ export function evaluateWorkspaceTabPendingCounts(
       );
     }).length;
     const pendingDntts = dntts.filter((r) => r.status === 'COMPLETED').length;
-    const pendingOtherForLeader =
-      role === 'SUPER_ADMIN' || role === 'PROJECT_DIRECTOR'
-        ? activeExpenses.filter(
-            (e) =>
-              e.workflowStatus === 'PENDING_LEADER_APPROVAL' ||
-              e.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL'
-          ).length
-        : 0;
+    const pendingOtherForLeader = isDirector
+      ? activeExpenses.filter(
+          (e) =>
+            e.workflowStatus === 'PENDING_LEADER_APPROVAL' ||
+            e.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL'
+        ).length
+      : 0;
     const needsSupplementForViewer = pos.filter((po) =>
       canPmOrSupervisorSupplementPo(viewer, po, isPoPaidLocked(po), project)
     ).length;
+    const pmPendingCount =
+      isProjectLeadPm || isDirector ? pendingPmApprovalProposals.length : 0;
+    const pmSupplementProposalCount =
+      isProjectLeadPm || isDirector ? needsSupplementProposals.length : 0;
+    const purchasingQueueForDirector = isDirector ? pendingProposals.length : 0;
     poTabCount =
-      pendingProposals.length +
-      pendingPmAdvanceProposals.length +
+      pmPendingCount +
+      pmSupplementProposalCount +
+      purchasingQueueForDirector +
       contractsNeedingAttention +
       pendingDntts +
       pendingOtherForLeader +

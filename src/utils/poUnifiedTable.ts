@@ -566,7 +566,7 @@ export function buildUnifiedPoTableRows(
     }
   }
 
-  // 3. Pending / Rejected Field PO Proposals from Site Supervisor (not yet converted to PO)
+  // 3. Pending / Returned / Rejected Field PO Proposals from Site Supervisor (not yet converted to PO)
   for (const prop of visibleProposals) {
     if (prop.status === 'PO_CREATED') continue; // Already represented by its PO row above
     const sentInfo = formatShortDayMonthRelative(prop.createdAt, nowRef);
@@ -574,7 +574,11 @@ export function buildUnifiedPoTableRows(
     const categoryLabel =
       prop.targetType === 'LABOR' ? 'Nhân công / Tổ thợ' : 'Vật tư ngoài';
     const isRejected = prop.status === 'REJECTED';
-    const isWaitingPmAdvance = prop.status === 'PENDING_PM_ADVANCE_APPROVAL';
+    const isPmRevision = prop.status === 'PM_REVISION_REQUESTED';
+    const isNeedsSupplement = prop.status === 'NEEDS_SUPPLEMENT';
+    const isWaitingPmApproval =
+      prop.status === 'PENDING_PM_APPROVAL' ||
+      prop.status === 'PENDING_PM_ADVANCE_APPROVAL';
     const isRedirectedNewFund =
       prop.status === 'PENDING_PURCHASING' &&
       prop.pmAdvanceDecision === 'REDIRECTED_TO_NEW_FUND';
@@ -582,8 +586,18 @@ export function buildUnifiedPoTableRows(
       prop.status === 'PENDING_PURCHASING' &&
       prop.isPaidFromAdvance === true;
 
-    const paymentConditionText = isWaitingPmAdvance
-      ? 'Chi từ Tạm ứng — Chờ PM duyệt trừ tạm ứng'
+    const paymentConditionText = isWaitingPmApproval
+      ? prop.isPaidFromAdvance
+        ? 'Chi từ Tạm ứng — Chờ PM phê duyệt trừ tạm ứng'
+        : 'Nguồn tiền mới — Chờ PM phê duyệt trước khi chuyển Purchasing'
+      : isPmRevision
+      ? `PM yêu cầu chỉnh sửa lại${prop.pmRevisionReason ? `: ${prop.pmRevisionReason}` : ''}`
+      : isNeedsSupplement
+      ? `Yêu cầu bổ sung thông tin${
+          (prop.missingFields ?? []).length > 0
+            ? ` (${(prop.missingFields ?? []).join(', ')})`
+            : ''
+        }`
       : isApprovedAdvance
       ? 'PM đã duyệt trừ Tạm ứng — Purchasing chỉ lập PO lưu hồ sơ (Không lập ĐNTT)'
       : isRedirectedNewFund
@@ -609,25 +623,43 @@ export function buildUnifiedPoTableRows(
       paymentConditionText,
       purchasingStep: {
         statusText: isRejected
-          ? 'Purchasing đã từ chối đề xuất'
-          : isWaitingPmAdvance
-          ? 'Chờ PM duyệt trừ tạm ứng'
+          ? 'Đề xuất bị từ chối'
+          : isPmRevision
+          ? 'PM yêu cầu Giám sát sửa lại'
+          : isNeedsSupplement
+          ? `Yêu cầu bổ sung (${(prop.missingFields ?? []).length || 1} mục)`
+          : isWaitingPmApproval
+          ? prop.isPaidFromAdvance
+            ? `Chờ PM phê duyệt (Tạm ứng)${sentInfo ? ` (${sentInfo.shortDate})` : ''}`
+            : `Chờ PM phê duyệt${sentInfo ? ` (${sentInfo.shortDate})` : ''}`
           : isRedirectedNewFund
-          ? 'Chờ Purchasing lập PO & ĐNTT (Nguồn mới)'
+          ? 'PM đã duyệt — Chờ lập PO & ĐNTT (Nguồn mới)'
           : isApprovedAdvance
-          ? 'PM đã duyệt trừ Tạm ứng — Lập PO lưu hồ sơ'
-          : `Chờ Purchasing lập PO & ĐNTT${
+          ? 'PM đã duyệt trừ Tạm ứng — Chờ lập PO lưu hồ sơ'
+          : `PM đã duyệt — Chờ lập PO & ĐNTT${
               sentInfo ? ` (${sentInfo.shortDate})` : ''
             }`,
-        tone: isRejected ? 'rose' : isWaitingPmAdvance ? 'amber' : 'amber',
+        tone:
+          isRejected || isPmRevision
+            ? 'rose'
+            : isNeedsSupplement || isWaitingPmApproval
+            ? 'amber'
+            : 'amber',
         steps:
-          isRejected || isWaitingPmAdvance
+          isRejected || isPmRevision || isNeedsSupplement || isWaitingPmApproval
             ? undefined
             : [
+                { label: 'PM duyệt', state: 'done' },
                 { label: 'PO', state: 'waiting' },
                 {
-                  label: prop.targetType === 'LABOR' || prop.amount > 5_000_000 ? 'Hợp đồng' : '≤5tr',
-                  state: prop.targetType === 'LABOR' || prop.amount > 5_000_000 ? 'waiting' : 'na',
+                  label:
+                    prop.targetType === 'LABOR' || prop.amount > 5_000_000
+                      ? 'Hợp đồng'
+                      : '≤5tr',
+                  state:
+                    prop.targetType === 'LABOR' || prop.amount > 5_000_000
+                      ? 'waiting'
+                      : 'na',
                 },
                 {
                   label: prop.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT',
@@ -638,35 +670,45 @@ export function buildUnifiedPoTableRows(
       accountantStep: {
         statusText: isRejected
           ? 'Đề xuất bị từ chối'
-          : isWaitingPmAdvance
-          ? 'Chờ PM duyệt nguồn tạm ứng'
+          : isPmRevision
+          ? `PM ${prop.pmReviewedByName || ''} yêu cầu sửa`
+          : isNeedsSupplement
+          ? `${prop.supplementRequestedBy || 'Purchasing'} yêu cầu bổ sung`
+          : isWaitingPmApproval
+          ? 'Bấm vào dòng để xem & duyệt chi tiết'
           : isApprovedAdvance
           ? 'Đã trừ quỹ Tạm ứng (Không lập ĐNTT)'
-          : 'Chưa chuyển Kế toán',
+          : 'Chờ Purchasing / Kế toán lập PO & ĐNTT',
         subText: isRejected
           ? prop.rejectionReason
-          : isWaitingPmAdvance
-          ? 'PM duyệt trừ tạm ứng hoặc chuyển Purchasing đi tiền mới'
+          : isPmRevision
+          ? prop.pmRevisionReason
+          : isNeedsSupplement
+          ? prop.supplementNote || (prop.missingFields ?? []).join(', ')
+          : isWaitingPmApproval
+          ? 'Bắt buộc qua bước PM phê duyệt trước khi chuyển Purchasing'
           : isApprovedAdvance
           ? 'Chỉ lập PO lưu hồ sơ hoàn ứng'
           : isRedirectedNewFund
-          ? `PM ${prop.pmAdvanceReviewedByName || ''} chuyển nguồn mới -> Chờ Purchasing lập PO & ĐNTT`
-          : 'Chờ Purchasing lập PO & ĐNTT',
-        tone: isRejected
-          ? 'rose'
-          : isWaitingPmAdvance
-          ? 'amber'
-          : isApprovedAdvance
-          ? 'sky'
-          : 'slate',
+          ? `PM ${prop.pmAdvanceReviewedByName || prop.pmReviewedByName || ''} chuyển nguồn mới`
+          : 'Bấm vào dòng để xem chi tiết hoặc lập PO',
+        tone:
+          isRejected || isPmRevision
+            ? 'rose'
+            : isNeedsSupplement || isWaitingPmApproval
+            ? 'amber'
+            : isApprovedAdvance
+            ? 'sky'
+            : 'slate',
       },
       filterCategory: partnerType,
       isWaitingAccountantPay: false,
       isAccountantDocCheck: false,
       isPaid: false,
-      isWaitingPurchasing: !isRejected && !isWaitingPmAdvance,
+      isWaitingPurchasing: prop.status === 'PENDING_PURCHASING',
       needsAttention: true,
-      hasWarningHighlight: isRejected || isWaitingPmAdvance,
+      hasWarningHighlight:
+        isRejected || isPmRevision || isNeedsSupplement || isWaitingPmApproval,
       sortTimestamp: safeTimestamp(prop.updatedAt || prop.createdAt),
       searchHaystack: normalizeSearchToken(
         [prop.partnerName, prop.workScope, prop.createdByName, prop.phone, categoryLabel]

@@ -1,6 +1,8 @@
 import {
   ExpenseItem,
   FieldPoProposal,
+  FieldPoProposalHistoryEntry,
+  FieldPoProposalStatus,
   FieldPoProposalTargetType,
   Kt02Entry,
   LaborWorkItem,
@@ -16,6 +18,7 @@ import {
   canCreateSiteAdvanceRequest,
   canDisburseOrReconcileSiteAdvance,
   canManagePurchaseOrders,
+  isAccountantPoDelegated,
 } from './permissions';
 import {
   buildWorkScopeSummaryFromLaborItems,
@@ -40,6 +43,8 @@ export interface CreateFieldPoProposalPayload {
   idCardFrontName?: string;
   idCardBackUrl: string;
   idCardBackName?: string;
+  quotationUrl?: string;
+  quotationName?: string;
   bankAccountNumber?: string;
   bankAccountHolder?: string;
   bankName?: string;
@@ -47,6 +52,24 @@ export interface CreateFieldPoProposalPayload {
   hasInvoice: boolean;
   isPaidFromAdvance: boolean;
   linkedAdvanceId?: string;
+}
+
+export function isFieldProposalWaitingPmApproval(
+  status: FieldPoProposalStatus | undefined
+): boolean {
+  return (
+    status === 'PENDING_PM_APPROVAL' || status === 'PENDING_PM_ADVANCE_APPROVAL'
+  );
+}
+
+export function isFieldProposalReturnedToSupervisor(
+  status: FieldPoProposalStatus | undefined
+): boolean {
+  return (
+    status === 'PM_REVISION_REQUESTED' ||
+    status === 'NEEDS_SUPPLEMENT' ||
+    status === 'REJECTED'
+  );
 }
 
 export interface FieldPoProposalMutationResult {
@@ -517,6 +540,19 @@ export function createFieldPoProposal(
     linkedAdvanceId = targetAdvance.id;
   }
 
+  const initialHistory: FieldPoProposalHistoryEntry[] = [
+    {
+      at: nowIso,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: 'SUBMITTED',
+      note: payload.isPaidFromAdvance
+        ? 'Giám sát gửi đề xuất (Chi từ tạm ứng công trường) — Chờ PM phê duyệt'
+        : 'Giám sát gửi đề xuất (Nguồn tiền mới) — Chờ PM phê duyệt',
+    },
+  ];
+
   const created: FieldPoProposal = {
     id: `fpo-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     projectId: project.id,
@@ -534,6 +570,8 @@ export function createFieldPoProposal(
     idCardFrontName: payload.idCardFrontName,
     idCardBackUrl: payload.idCardBackUrl.trim(),
     idCardBackName: payload.idCardBackName,
+    quotationUrl: payload.quotationUrl?.trim() || undefined,
+    quotationName: payload.quotationName?.trim() || undefined,
     bankAccountNumber: payload.bankAccountNumber?.trim() || undefined,
     bankAccountHolder:
       payload.bankAccountHolder?.trim() ||
@@ -546,10 +584,9 @@ export function createFieldPoProposal(
     hasInvoice: payload.targetType === 'LABOR' ? false : Boolean(payload.hasInvoice),
     isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
     linkedAdvanceId,
-    // Nguồn Tạm ứng công trường -> Chờ PM duyệt trừ tạm ứng; Nguồn tiền mới -> đẩy thẳng Purchasing
-    status: payload.isPaidFromAdvance
-      ? 'PENDING_PM_ADVANCE_APPROVAL'
-      : 'PENDING_PURCHASING',
+    // BẮT BUỘC qua bước PM phê duyệt trước khi chuyển sang Purchasing / Kế toán
+    status: 'PENDING_PM_APPROVAL',
+    history: initialHistory,
     createdById: actor.id,
     createdByName: actor.name,
     createdByRole: actor.role,
@@ -564,9 +601,164 @@ export function createFieldPoProposal(
   };
 }
 
+export type PmFieldProposalReviewDecision =
+  | 'APPROVE'
+  | 'APPROVE_REDIRECT_NEW_FUND'
+  | 'REQUEST_REVISION';
+
+/**
+ * PM phụ trách chính (hoặc Giám đốc / GĐDA) phê duyệt đề xuất Tổ thợ / Vật tư ngoài
+ * để chuyển sang Purchasing / Kế toán lập PO, HOẶC yêu cầu Giám sát chỉnh sửa lại.
+ */
+export function reviewFieldPoProposalByPm(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  proposalId: string,
+  decision: PmFieldProposalReviewDecision,
+  note = '',
+  nowIso = new Date().toISOString()
+): FieldPoProposalMutationResult {
+  if (!canApproveSiteAdvance(actor as UserAccount, project)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ PM phụ trách dự án hoặc cấp Giám đốc / GĐDA mới có quyền phê duyệt hoặc yêu cầu sửa đề xuất công trường.',
+    };
+  }
+  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy phiếu đề xuất cần xử lý.' };
+  }
+  if (!isFieldProposalWaitingPmApproval(existing.status)) {
+    return {
+      ok: false,
+      error: 'Phiếu đề xuất này không ở trạng thái chờ PM phê duyệt.',
+    };
+  }
+
+  const cleanNote = note.trim();
+  const prevHistory = existing.history ?? [];
+
+  if (decision === 'REQUEST_REVISION') {
+    if (!cleanNote) {
+      return {
+        ok: false,
+        error: 'Vui lòng nhập nội dung lý do yêu cầu Giám sát chỉnh sửa / từ chối.',
+      };
+    }
+    const updated: FieldPoProposal = {
+      ...existing,
+      status: 'PM_REVISION_REQUESTED',
+      pmReviewedById: actor.id,
+      pmReviewedByName: actor.name,
+      pmReviewedAt: nowIso,
+      pmRevisionReason: cleanNote,
+      pmReviewNote: cleanNote,
+      history: [
+        ...prevHistory,
+        {
+          at: nowIso,
+          actorId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'PM_REQUESTED_REVISION',
+          note: cleanNote,
+        },
+      ],
+      updatedAt: nowIso,
+    };
+    return {
+      ok: true,
+      proposal: updated,
+      proposals: (project.fieldPoProposals ?? []).map((p) =>
+        p.id === proposalId ? updated : p
+      ),
+    };
+  }
+
+  if (decision === 'APPROVE_REDIRECT_NEW_FUND') {
+    const updated: FieldPoProposal = {
+      ...existing,
+      status: 'PENDING_PURCHASING',
+      isPaidFromAdvance: false,
+      linkedAdvanceId: undefined,
+      pmReviewedById: actor.id,
+      pmReviewedByName: actor.name,
+      pmReviewedAt: nowIso,
+      pmReviewNote: cleanNote || undefined,
+      pmRevisionReason: undefined,
+      pmAdvanceDecision: 'REDIRECTED_TO_NEW_FUND',
+      pmAdvanceReviewedById: actor.id,
+      pmAdvanceReviewedByName: actor.name,
+      pmAdvanceReviewedAt: nowIso,
+      pmAdvanceNote: cleanNote || undefined,
+      history: [
+        ...prevHistory,
+        {
+          at: nowIso,
+          actorId: actor.id,
+          actorName: actor.name,
+          actorRole: actor.role,
+          action: 'PM_APPROVED_REDIRECT_NEW_FUND',
+          note: cleanNote || 'PM duyệt chuyển sang Nguồn tiền mới (Lập PO & ĐNTT)',
+        },
+      ],
+      updatedAt: nowIso,
+    };
+    return {
+      ok: true,
+      proposal: updated,
+      proposals: (project.fieldPoProposals ?? []).map((p) =>
+        p.id === proposalId ? updated : p
+      ),
+    };
+  }
+
+  // APPROVE (giữ nguyên nguồn chi: nếu Chi từ tạm ứng thì APPROVED_ADVANCE, nếu Nguồn mới thì đi PO & ĐNTT)
+  const updated: FieldPoProposal = {
+    ...existing,
+    status: 'PENDING_PURCHASING',
+    pmReviewedById: actor.id,
+    pmReviewedByName: actor.name,
+    pmReviewedAt: nowIso,
+    pmReviewNote: cleanNote || undefined,
+    pmRevisionReason: undefined,
+    pmAdvanceDecision: existing.isPaidFromAdvance ? 'APPROVED_ADVANCE' : existing.pmAdvanceDecision,
+    pmAdvanceReviewedById: existing.isPaidFromAdvance ? actor.id : existing.pmAdvanceReviewedById,
+    pmAdvanceReviewedByName: existing.isPaidFromAdvance ? actor.name : existing.pmAdvanceReviewedByName,
+    pmAdvanceReviewedAt: existing.isPaidFromAdvance ? nowIso : existing.pmAdvanceReviewedAt,
+    pmAdvanceNote: existing.isPaidFromAdvance ? cleanNote || undefined : existing.pmAdvanceNote,
+    history: [
+      ...prevHistory,
+      {
+        at: nowIso,
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'PM_APPROVED',
+        note:
+          cleanNote ||
+          (existing.isPaidFromAdvance
+            ? 'PM duyệt trừ tạm ứng — Chuyển Purchasing lập PO lưu hồ sơ'
+            : 'PM phê duyệt — Chuyển Purchasing lập PO & ĐNTT'),
+      },
+    ],
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    proposal: updated,
+    proposals: (project.fieldPoProposals ?? []).map((p) =>
+      p.id === proposalId ? updated : p
+    ),
+  };
+}
+
 /**
  * PM phụ trách chính (hoặc Giám đốc / GĐDA) duyệt trừ quỹ Tạm ứng công trường
  * hoặc từ chối dùng quỹ tạm ứng để chuyển thẳng sang Purchasing lập PO & ĐNTT (Nguồn mới).
+ * Tương thích cả PENDING_PM_APPROVAL lẫn PENDING_PM_ADVANCE_APPROVAL cũ trên Supabase.
  */
 export function reviewFieldPoProposalAdvanceByPm(
   project: Project,
@@ -576,49 +768,252 @@ export function reviewFieldPoProposalAdvanceByPm(
   note = '',
   nowIso = new Date().toISOString()
 ): FieldPoProposalMutationResult {
-  if (!canApproveSiteAdvance(actor as UserAccount, project)) {
+  return reviewFieldPoProposalByPm(
+    project,
+    actor,
+    proposalId,
+    decision === 'APPROVE_ADVANCE' ? 'APPROVE' : 'APPROVE_REDIRECT_NEW_FUND',
+    note,
+    nowIso
+  );
+}
+
+/**
+ * Purchasing (hoặc Kế toán kiêm nhiệm / Giám đốc) yêu cầu Giám sát & PM BỔ SUNG thông tin cho phiếu đề xuất.
+ */
+export function requestFieldPoProposalSupplement(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  proposalId: string,
+  missingFields: string[],
+  note: string,
+  users?: UserAccount[],
+  nowIso = new Date().toISOString()
+): FieldPoProposalMutationResult {
+  const canRequest =
+    actor.role === 'PURCHASING' ||
+    actor.role === 'SUPER_ADMIN' ||
+    actor.role === 'PROJECT_DIRECTOR' ||
+    (actor.role === 'ACCOUNTANT' && isAccountantPoDelegated(project, users));
+
+  if (!canRequest) {
     return {
       ok: false,
       error:
-        'Chỉ PM phụ trách chính của dự án hoặc cấp Giám đốc / GĐDA mới được duyệt đề xuất trừ quỹ tạm ứng.',
-    };
-  }
-  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
-  if (!existing) {
-    return { ok: false, error: 'Không tìm thấy phiếu đề xuất cần duyệt.' };
-  }
-  if (existing.status !== 'PENDING_PM_ADVANCE_APPROVAL') {
-    return {
-      ok: false,
-      error: 'Phiếu đề xuất này không ở trạng thái chờ PM duyệt trừ tạm ứng.',
+        'Chỉ Purchasing, Kế toán kiêm nhiệm hoặc Giám đốc mới được gửi yêu cầu BỔ SUNG thông tin.',
     };
   }
 
-  const updated: FieldPoProposal =
-    decision === 'APPROVE_ADVANCE'
-      ? {
-          ...existing,
-          status: 'PENDING_PURCHASING',
-          isPaidFromAdvance: true,
-          pmAdvanceDecision: 'APPROVED_ADVANCE',
-          pmAdvanceReviewedById: actor.id,
-          pmAdvanceReviewedByName: actor.name,
-          pmAdvanceReviewedAt: nowIso,
-          pmAdvanceNote: note.trim() || undefined,
-          updatedAt: nowIso,
-        }
-      : {
-          ...existing,
-          status: 'PENDING_PURCHASING',
-          isPaidFromAdvance: false,
-          linkedAdvanceId: undefined,
-          pmAdvanceDecision: 'REDIRECTED_TO_NEW_FUND',
-          pmAdvanceReviewedById: actor.id,
-          pmAdvanceReviewedByName: actor.name,
-          pmAdvanceReviewedAt: nowIso,
-          pmAdvanceNote: note.trim() || undefined,
-          updatedAt: nowIso,
-        };
+  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy phiếu đề xuất cần bổ sung.' };
+  }
+  if (existing.status === 'PO_CREATED') {
+    return { ok: false, error: 'Đề xuất này đã lập PO, hãy thao tác BỔ SUNG trực tiếp trên PO.' };
+  }
+
+  const cleanFields = Array.from(
+    new Set(missingFields.map((f) => f.trim()).filter(Boolean))
+  );
+  const cleanNote = note.trim();
+  if (cleanFields.length === 0 && !cleanNote) {
+    return {
+      ok: false,
+      error: 'Vui lòng chọn ít nhất 1 mục cần bổ sung hoặc nhập ghi chú yêu cầu.',
+    };
+  }
+
+  const prevHistory = existing.history ?? [];
+  const updated: FieldPoProposal = {
+    ...existing,
+    status: 'NEEDS_SUPPLEMENT',
+    missingFields: cleanFields,
+    supplementNote: cleanNote || undefined,
+    supplementRequestedBy: actor.name,
+    supplementRequestedAt: nowIso,
+    history: [
+      ...prevHistory,
+      {
+        at: nowIso,
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'PURCHASING_REQUESTED_SUPPLEMENT',
+        note: [
+          cleanFields.length > 0 ? `Mục thiếu: ${cleanFields.join(', ')}` : '',
+          cleanNote,
+        ]
+          .filter(Boolean)
+          .join(' — '),
+      },
+    ],
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    proposal: updated,
+    proposals: (project.fieldPoProposals ?? []).map((p) =>
+      p.id === proposalId ? updated : p
+    ),
+  };
+}
+
+/**
+ * Giám sát (hoặc PM phụ trách / Giám đốc) chỉnh sửa & GỬI LẠI phiếu đề xuất sau khi bị PM yêu cầu sửa hoặc Purchasing yêu cầu BỔ SUNG.
+ * - Nếu gửi lại sau Purchasing BỔ SUNG (`NEEDS_SUPPLEMENT`) -> chuyển thẳng lại `PENDING_PURCHASING`.
+ * - Nếu gửi lại sau PM yêu cầu sửa (`PM_REVISION_REQUESTED` / `REJECTED`) -> chuyển về `PENDING_PM_APPROVAL`.
+ */
+export function resubmitFieldPoProposal(
+  project: Project,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  proposalId: string,
+  payload: CreateFieldPoProposalPayload,
+  nowIso = new Date().toISOString()
+): FieldPoProposalMutationResult {
+  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy phiếu đề xuất cần chỉnh sửa.' };
+  }
+
+  const canResubmit =
+    existing.createdById === actor.id ||
+    project.leadPmId === actor.id ||
+    actor.role === 'SUPER_ADMIN' ||
+    actor.role === 'PROJECT_DIRECTOR';
+  if (!canResubmit) {
+    return {
+      ok: false,
+      error: 'Bạn không có quyền chỉnh sửa & gửi lại phiếu đề xuất này.',
+    };
+  }
+
+  if (existing.status === 'PO_CREATED') {
+    return { ok: false, error: 'Đề xuất này đã được lập PO, không thể gửi lại.' };
+  }
+
+  if (payload.targetType !== 'LABOR' && payload.targetType !== 'SUPPLIER') {
+    return {
+      ok: false,
+      error: 'Chỉ được đề xuất Tổ thợ / Nhân công hoặc Cửa hàng bán vật tư.',
+    };
+  }
+  if (!payload.partnerName.trim()) {
+    return { ok: false, error: 'Vui lòng nhập Tên tổ thợ hoặc Tên cửa hàng bán vật tư.' };
+  }
+
+  let computedLabor:
+    | { items: LaborWorkItem[]; totalNet: number; tncnTax: number; totalGross: number }
+    | undefined;
+  if (
+    payload.targetType === 'LABOR' &&
+    Array.isArray(payload.laborWorkItems) &&
+    payload.laborWorkItems.length > 0
+  ) {
+    computedLabor = calculateLaborNetToGross(payload.laborWorkItems);
+  }
+
+  const effectiveWorkScope =
+    payload.workScope.trim() ||
+    (computedLabor ? buildWorkScopeSummaryFromLaborItems(computedLabor.items) : '');
+  if (!effectiveWorkScope) {
+    return { ok: false, error: 'Vui lòng nhập Nội dung công việc / Hạng mục vật tư.' };
+  }
+  const cleanAmount =
+    computedLabor && computedLabor.totalGross > 0
+      ? computedLabor.totalGross
+      : Math.max(0, Math.round(Number(payload.amount) || 0));
+  if (cleanAmount <= 0) {
+    return { ok: false, error: 'Giá trị thầu / Giá trị mua phải lớn hơn 0 VNĐ.' };
+  }
+  if (!payload.phone.trim()) {
+    return { ok: false, error: 'Vui lòng nhập Số điện thoại liên hệ.' };
+  }
+  if (!payload.idCardNumber.trim()) {
+    return { ok: false, error: 'Vui lòng nhập Số CCCD.' };
+  }
+  if (!payload.idCardFrontUrl.trim() || !payload.idCardBackUrl.trim()) {
+    return { ok: false, error: 'Vui lòng tải lên đầy đủ Hình ảnh CCCD 2 mặt (Mặt trước & Mặt sau).' };
+  }
+
+  let linkedAdvanceId: string | undefined;
+  if (payload.isPaidFromAdvance) {
+    if (!payload.linkedAdvanceId) {
+      return { ok: false, error: 'Vui lòng chọn khoản Tạm ứng công trường đã sử dụng để chi trả.' };
+    }
+    const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
+    const targetAdvance = allAdvances.find((a) => a.id === payload.linkedAdvanceId);
+    if (
+      !targetAdvance ||
+      (targetAdvance.status !== 'DISBURSED_OPEN' &&
+        targetAdvance.status !== 'SETTLEMENT_SUBMITTED')
+    ) {
+      return {
+        ok: false,
+        error: 'Khoản tạm ứng được chọn chưa được Kế toán giải ngân hoặc đã quyết toán xong.',
+      };
+    }
+    linkedAdvanceId = targetAdvance.id;
+  }
+
+  const wasSupplement = existing.status === 'NEEDS_SUPPLEMENT';
+  const nextStatus: FieldPoProposalStatus = wasSupplement
+    ? 'PENDING_PURCHASING'
+    : 'PENDING_PM_APPROVAL';
+  const prevHistory = existing.history ?? [];
+
+  const updated: FieldPoProposal = {
+    ...existing,
+    targetType: payload.targetType,
+    partnerName: payload.partnerName.trim(),
+    partnerDob: payload.partnerDob?.trim() || undefined,
+    partnerAddress: payload.partnerAddress?.trim() || undefined,
+    workScope: effectiveWorkScope,
+    amount: cleanAmount,
+    phone: payload.phone.trim(),
+    idCardNumber: payload.idCardNumber.trim(),
+    idCardDate: payload.idCardDate?.trim() || undefined,
+    idCardPlace: payload.idCardPlace?.trim() || undefined,
+    idCardFrontUrl: payload.idCardFrontUrl.trim(),
+    idCardFrontName: payload.idCardFrontName,
+    idCardBackUrl: payload.idCardBackUrl.trim(),
+    idCardBackName: payload.idCardBackName,
+    quotationUrl: payload.quotationUrl?.trim() || existing.quotationUrl,
+    quotationName: payload.quotationName?.trim() || existing.quotationName,
+    bankAccountNumber: payload.bankAccountNumber?.trim() || undefined,
+    bankAccountHolder:
+      payload.bankAccountHolder?.trim() ||
+      (payload.targetType === 'LABOR' ? payload.partnerName.trim() : undefined),
+    bankName: payload.bankName?.trim() || undefined,
+    laborWorkItems: computedLabor?.items,
+    laborTotalNet: computedLabor?.totalNet,
+    laborTncnTax: computedLabor?.tncnTax,
+    laborTotalGross: computedLabor?.totalGross,
+    hasInvoice: payload.targetType === 'LABOR' ? false : Boolean(payload.hasInvoice),
+    isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
+    linkedAdvanceId,
+    status: nextStatus,
+    pmRevisionReason: wasSupplement ? existing.pmRevisionReason : undefined,
+    rejectionReason: undefined,
+    missingFields: wasSupplement ? [] : existing.missingFields,
+    supplementNote: wasSupplement ? undefined : existing.supplementNote,
+    supplementedAt: wasSupplement ? nowIso : existing.supplementedAt,
+    supplementedByName: wasSupplement ? actor.name : existing.supplementedByName,
+    history: [
+      ...prevHistory,
+      {
+        at: nowIso,
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: wasSupplement ? 'SUPPLEMENTED_RESUBMITTED' : 'RESUBMITTED_TO_PM',
+        note: wasSupplement
+          ? `${actor.name} đã bổ sung đủ thông tin và gửi lại Purchasing`
+          : `${actor.name} đã chỉnh sửa đề xuất và gửi lại PM phê duyệt`,
+      },
+    ],
+    updatedAt: nowIso,
+  };
 
   return {
     ok: true,
@@ -643,6 +1038,16 @@ export function markFieldPoProposalLinkedToPo(
           status: 'PO_CREATED',
           linkedPoId: po.id,
           linkedPoNumberDisplay: poDisplay,
+          history: [
+            ...(p.history ?? []),
+            {
+              at: nowIso,
+              actorName: po.createdByName || 'Purchasing',
+              actorRole: 'PURCHASING' as const,
+              action: 'PO_CREATED',
+              note: `Đã lập Đơn đặt hàng ${poDisplay}`,
+            },
+          ],
           updatedAt: nowIso,
         }
       : p
