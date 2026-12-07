@@ -236,7 +236,7 @@ export function canViewProject(project: Project, user: UserAccount): boolean {
   }
 
   // Dự án đang chạy (IN_EXECUTION) vẫn còn vị trí trống phù hợp với vai trò người dùng -> mở quyền xem để nhận nhiệm vụ ở Tab 1
-  if (tab === 'ACTIVE') {
+  if (tab === 'ACTIVE' && !project.isQuestClosed) {
     return (project.questSlots ?? []).some((slot) =>
       doesQuestSlotAcceptUser(slot, user)
     );
@@ -426,19 +426,156 @@ export function canManagePurchaseOrders(user: UserAccount, project: Project): bo
   );
 }
 
+export interface AccountantPoDelegationInfo {
+  isDelegated: boolean;
+  isManualToggleOn: boolean;
+  isProjectMissingPurchasing: boolean;
+  isCompanyMissingPurchasing: boolean;
+  reasonLabel: string;
+}
+
+/**
+ * Kiểm tra xem dự án đã có nhân sự Purchasing đang hoạt động tham gia hay chưa.
+ */
+export function hasProjectPurchasingMember(
+  project?: Project | null,
+  users?: UserAccount[]
+): boolean {
+  if (!project) return false;
+  const slots = Array.isArray(project.questSlots) ? project.questSlots : [];
+  const teamIds = Array.isArray(project.teamMemberIds) ? project.teamMemberIds : [];
+  const claimedPurIds = slots
+    .filter((s) => s.role === 'PURCHASING')
+    .flatMap((s) => (Array.isArray(s.claimedUserIds) ? s.claimedUserIds : []))
+    .filter(Boolean);
+
+  if (users && users.length > 0) {
+    const activePurIds = new Set(
+      users
+        .filter((u) => u.role === 'PURCHASING' && u.status === 'ACTIVE')
+        .map((u) => u.id)
+    );
+    if (activePurIds.size === 0) return false;
+    return (
+      teamIds.some((id) => activePurIds.has(id)) ||
+      claimedPurIds.some((id) => activePurIds.has(id))
+    );
+  }
+
+  return claimedPurIds.length > 0;
+}
+
+/**
+ * Cơ chế Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT (Auto-Fallback + Công tắc Ủy quyền):
+ * Tự động kích hoạt khi:
+ * 1) Giám đốc / GĐDA bật công tắc `allowAccountantPoDelegation = true` trên dự án; HOẶC
+ * 2) Toàn công ty hiện không có nhân sự `PURCHASING` nào đang `ACTIVE`; HOẶC
+ * 3) Dự án chưa có nhân sự `PURCHASING` nào trong đội ngũ thực hiện.
+ */
+export function getAccountantPoDelegationInfo(
+  project?: Project | null,
+  users?: UserAccount[]
+): AccountantPoDelegationInfo {
+  if (!project) {
+    return {
+      isDelegated: false,
+      isManualToggleOn: false,
+      isProjectMissingPurchasing: false,
+      isCompanyMissingPurchasing: false,
+      reasonLabel: '',
+    };
+  }
+  const isManualToggleOn = Boolean(project.allowAccountantPoDelegation);
+  const isCompanyMissingPurchasing = Boolean(
+    users &&
+      users.length > 0 &&
+      !users.some((u) => u.role === 'PURCHASING' && u.status === 'ACTIVE')
+  );
+  const isProjectMissingPurchasing = !hasProjectPurchasingMember(project, users);
+  const isDelegated =
+    isManualToggleOn || isCompanyMissingPurchasing || isProjectMissingPurchasing;
+
+  let reasonLabel = '';
+  if (isManualToggleOn) {
+    reasonLabel = 'Đã bật Ủy quyền Kế toán kiêm nhiệm lập PO';
+  } else if (isCompanyMissingPurchasing) {
+    reasonLabel = 'Tự động mở (Auto-Fallback): Công ty hiện chưa có Purchasing đang hoạt động';
+  } else if (isProjectMissingPurchasing) {
+    reasonLabel = 'Tự động mở (Auto-Fallback): Dự án chưa có nhân sự Purchasing';
+  }
+
+  return {
+    isDelegated,
+    isManualToggleOn,
+    isProjectMissingPurchasing,
+    isCompanyMissingPurchasing,
+    reasonLabel,
+  };
+}
+
+export function isAccountantPoDelegated(
+  project?: Project | null,
+  users?: UserAccount[]
+): boolean {
+  return getAccountantPoDelegationInfo(project, users).isDelegated;
+}
+
+export function canToggleAccountantPoDelegation(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function canCloseProjectQuest(
+  user: UserAccount,
+  project: Project
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (
+    user.role === 'PROJECT_DIRECTOR' &&
+    (project.directorId === user.id || project.createdById === user.id)
+  ) {
+    return true;
+  }
+  if (user.role === 'PM' && project.leadPmId === user.id) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Khóa chặt quyền Lập, Sửa và Xóa PO / Hợp đồng / ĐNTT bên trong Popup 4 tầng:
- * CHỈ DUY NHẤT `PURCHASING` và `SUPER_ADMIN` (Giám đốc) — và chỉ khi chưa bị khóa thanh toán.
- * PM, Giám sát (SITE_SUPERVISOR), GĐDA (PROJECT_DIRECTOR) và Kế toán (ACCOUNTANT) đều trả về `false`.
+ * - `PURCHASING` và `SUPER_ADMIN` (Giám đốc) — khi chưa bị khóa thanh toán.
+ * - `ACCOUNTANT` (Kế toán) được mở khóa khi `isAccountantPoDelegated(project, users)` là `true`
+ *   (Auto-Fallback khi thiếu/nghỉ Purchasing hoặc bật công tắc Ủy quyền).
+ * - PM, Giám sát (SITE_SUPERVISOR), GĐDA (PROJECT_DIRECTOR) luôn trả về `false`.
  */
 export function canEditOrDeletePoContract(
   user: Pick<UserAccount, 'role'>,
-  isPaidLocked: boolean = false
+  isPaidLocked: boolean = false,
+  project?: Project | null,
+  users?: UserAccount[]
 ): boolean {
-  return (
-    (user.role === 'PURCHASING' || user.role === 'SUPER_ADMIN') &&
-    !isPaidLocked
-  );
+  if (isPaidLocked) return false;
+  if (user.role === 'PURCHASING' || user.role === 'SUPER_ADMIN') {
+    return true;
+  }
+  if (
+    user.role === 'ACCOUNTANT' &&
+    project &&
+    isAccountantPoDelegated(project, users)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**

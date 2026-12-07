@@ -12,6 +12,7 @@ import {
 import { formatVND } from './formatters';
 import {
   canPmOrSupervisorSupplementPo,
+  isAccountantPoDelegated,
   isQuestSlot24hExpired,
   isRestrictedExpensesTabViewer,
 } from './permissions';
@@ -64,13 +65,15 @@ export function evaluateOverviewTabAlerts(
 
   if (isSupervisor && viewer) {
     // Giám sát CHỈ thấy thông báo trạng thái đề xuất/tạm ứng của chính mình (hoặc slot Giám sát còn trống nếu chưa vào team)
-    const ownSlot = project.questSlots.find(
-      (s) =>
-        s.role === 'SITE_SUPERVISOR' &&
-        s.claimedUserIds.length < s.requiredCount &&
-        !s.claimedUserIds.includes(viewer.id) &&
-        isQuestSlot24hExpired(s, nowMs)
-    );
+    const ownSlot = project.isQuestClosed
+      ? undefined
+      : project.questSlots.find(
+          (s) =>
+            s.role === 'SITE_SUPERVISOR' &&
+            s.claimedUserIds.length < s.requiredCount &&
+            !s.claimedUserIds.includes(viewer.id) &&
+            isQuestSlot24hExpired(s, nowMs)
+        );
     if (ownSlot) {
       alerts.push({
         id: 'ov-quest-SITE_SUPERVISOR',
@@ -130,19 +133,21 @@ export function evaluateOverviewTabAlerts(
     return alerts;
   }
 
-  // 1. Overdue 24h quest slots
-  for (const slot of project.questSlots) {
-    if (
-      slot.claimedUserIds.length < slot.requiredCount &&
-      isQuestSlot24hExpired(slot, nowMs)
-    ) {
-      alerts.push({
-        id: `ov-quest-${slot.role}`,
-        severity: 'danger',
-        title: `Vị trí ${slot.role} quá hạn 24h chưa đủ nhân sự nhận việc`,
-        detail: `Mới nhận ${slot.claimedUserIds.length}/${slot.requiredCount} vị trí. Có thể mở khóa "Gán chỉ định trực tiếp".`,
-        targetDomId: `alert-target-quest-${slot.role}`,
-      });
+  // 1. Overdue 24h quest slots (bỏ qua nếu đã đóng nhận việc)
+  if (!project.isQuestClosed) {
+    for (const slot of project.questSlots) {
+      if (
+        slot.claimedUserIds.length < slot.requiredCount &&
+        isQuestSlot24hExpired(slot, nowMs)
+      ) {
+        alerts.push({
+          id: `ov-quest-${slot.role}`,
+          severity: 'danger',
+          title: `Vị trí ${slot.role} quá hạn 24h chưa đủ nhân sự nhận việc`,
+          detail: `Mới nhận ${slot.claimedUserIds.length}/${slot.requiredCount} vị trí. Có thể mở khóa "Gán chỉ định trực tiếp".`,
+          targetDomId: `alert-target-quest-${slot.role}`,
+        });
+      }
     }
   }
 
@@ -288,12 +293,15 @@ export function evaluatePurchaseOrdersTabAlerts(
     } else if (
       isPoSupplementedReadyForPo(po) &&
       po.status === 'DRAFT' &&
-      (!viewer || viewer.role === 'PURCHASING' || viewer.role === 'SUPER_ADMIN')
+      (!viewer ||
+        viewer.role === 'PURCHASING' ||
+        viewer.role === 'SUPER_ADMIN' ||
+        (viewer.role === 'ACCOUNTANT' && isAccountantPoDelegated(project)))
     ) {
       alerts.push({
         id: `po-ready-for-po-${po.id}`,
         severity: 'warning',
-        title: `Đã bổ sung — Chờ Purchasing xử lý PO: ${po.partnerName}`,
+        title: `Đã bổ sung — Chờ xử lý PO: ${po.partnerName}`,
         detail: `${poDisplay} (${formatVND(fin.totalAmount)}) · Bấm mở hồ sơ để hoàn thiện PO.`,
         targetDomId: `alert-target-po-${po.id}`,
       });
@@ -924,7 +932,8 @@ export function evaluateWorkspaceTabPendingCounts(
   project: Project,
   viewer: UserAccount,
   acceptanceRecords: AcceptanceRecord[] = [],
-  todayStr = getLocalDateStr()
+  todayStr = getLocalDateStr(),
+  users?: UserAccount[]
 ): WorkspaceTabPendingCounts {
   const role = viewer.role;
   const pos = project.purchaseOrders ?? [];
@@ -960,9 +969,11 @@ export function evaluateWorkspaceTabPendingCounts(
         a.id.startsWith('ov-advance-')
     ).length;
   } else {
-    overviewCount = (project.questSlots ?? []).filter(
-      (s) => s.role === role && s.claimedUserIds.length < s.requiredCount
-    ).length;
+    overviewCount = project.isQuestClosed
+      ? 0
+      : (project.questSlots ?? []).filter(
+          (s) => s.role === role && s.claimedUserIds.length < s.requiredCount
+        ).length;
   }
 
   // 2. Tab Đặt hàng (PO) & Hợp đồng
@@ -1006,7 +1017,29 @@ export function evaluateWorkspaceTabPendingCounts(
       );
     }).length;
     const dnttsWaitingAcct = dntts.filter((r) => r.status === 'COMPLETED').length;
-    poTabCount = contractsWaitingAcct + dnttsWaitingAcct;
+    const acctDelegated = isAccountantPoDelegated(project, users);
+    if (acctDelegated) {
+      const draftPosOrReturnedContracts = pos.filter((po) => {
+        const fin = computePoFinancials(po);
+        const revStatus = getEffectiveContractReviewStatus(po);
+        if (po.status === 'DRAFT') return true;
+        if (revStatus === 'RETURNED_TO_PURCHASING') return true;
+        if (needsFormalContract(fin.totalAmount, po.partnerType) && revStatus === 'DRAFT') {
+          return true;
+        }
+        return false;
+      }).length;
+      const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
+      poTabCount =
+        contractsWaitingAcct +
+        dnttsWaitingAcct +
+        unlinkedContractorsCount +
+        pendingProposals.length +
+        draftPosOrReturnedContracts +
+        draftDntts;
+    } else {
+      poTabCount = contractsWaitingAcct + dnttsWaitingAcct;
+    }
   } else if (role === 'SITE_SUPERVISOR') {
     const ownPendingProposals = [
       ...pendingProposals,

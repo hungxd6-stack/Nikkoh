@@ -258,3 +258,35 @@ test('Super Admin and assigned Project Director can assign staff immediately (by
   assert.equal(shouldShowProjectInActiveTab(assigned.project!, pur1), true);
   assert.equal(shouldShowProjectInQuestTab(assigned.project!, pur1), false);
 });
+
+test('isQuestClosed removes project from Tab 1 Quest Board, clears unfilled slots/alerts, and preserves legacy data', () => {
+  const pur1 = mkUser('u-pur1', 'PURCHASING', 'Purchasing 1');
+  const sup1 = mkUser('u-gs1', 'SITE_SUPERVISOR', 'Giám sát 1');
+  const pm1 = mkUser('u-pm1', 'PM', 'PM 1');
+
+  const closedProj = mkRunningProject({
+    isQuestClosed: true,
+    questClosedAt: '2026-12-06T12:00:00Z',
+    questClosedBy: 'Tổng Giám đốc',
+    questSlots: [
+      { role: 'PM', requiredCount: 1, claimedUserIds: ['u-pm1'], openedAt: '2026-11-30T00:00:00Z' },
+      { role: 'PURCHASING', requiredCount: 1, claimedUserIds: [], openedAt: '2026-11-30T00:00:00Z' },
+      { role: 'SITE_SUPERVISOR', requiredCount: 1, claimedUserIds: [], openedAt: '2026-11-30T00:00:00Z' },
+    ],
+  });
+
+  // Đóng nhận việc -> không còn hiện trên Tab 1 Quest Board & không mở slot trống
+  assert.equal(shouldShowProjectInQuestTab(closedProj, pur1), false);
+  assert.equal(shouldShowProjectInQuestTab(closedProj, sup1), false);
+  assert.equal(getOpenQuestSlotsForUser(closedProj, pur1).length, 0);
+  // PM vẫn thấy ở Tab 2 Đang thực hiện
+  assert.equal(shouldShowProjectInActiveTab(closedProj, pm1), true);
+
+  // normalizeLegacyProject giữ nguyên cờ isQuestClosed và toàn bộ dữ liệu cũ
+  const normalized = normalizeLegacyProject(closedProj, [pm1, pur1, sup1]);
+  assert.equal(normalized.isQuestClosed, true);
+  assert.equal(normalized.allowAccountantPoDelegation, false);
+  assert.equal(normalized.materials.length, 1);
+  assert.equal(shouldShowProjectInQuestTab(normalized, pur1), false);
+});
+

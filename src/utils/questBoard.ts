@@ -48,6 +48,9 @@ export function getOpenQuestSlotsForUser(
   project: Project,
   user: UserAccount
 ): QuestRoleSlot[] {
+  if (project.isQuestClosed) {
+    return [];
+  }
   if (getProjectTabStatus(project) === 'COMPLETED') {
     return [];
   }
@@ -60,6 +63,9 @@ export function getOpenQuestSlotsForUser(
 }
 
 export function getUnfilledQuestSlots(project: Project): QuestRoleSlot[] {
+  if (project.isQuestClosed) {
+    return [];
+  }
   return (project.questSlots ?? []).filter(
     (slot) => slot.claimedUserIds.length < slot.requiredCount
   );
@@ -68,7 +74,7 @@ export function getUnfilledQuestSlots(project: Project): QuestRoleSlot[] {
 /**
  * Tab 1: Đang chờ nhận / Quest Board
  * - Hiển thị tất cả dự án chưa hoàn thành (bao gồm cả dự án đang chạy IN_EXECUTION)
- *   nếu:
+ *   nếu chưa đóng trạng thái nhận việc (`!project.isQuestClosed`) và:
  *   1) Dự án đang ở giai đoạn chờ duyệt / chờ GĐDA nhận / mở Quest Board mà người dùng được xem; HOẶC
  *   2) Dự án đang chạy (IN_EXECUTION) nhưng vị trí tương ứng với vai trò của người dùng vẫn còn trống (0/1)
  *      và người dùng chưa nhận nhiệm vụ ở dự án đó; HOẶC
@@ -79,6 +85,9 @@ export function shouldShowProjectInQuestTab(
   project: Project,
   user: UserAccount
 ): boolean {
+  if (project.isQuestClosed) {
+    return false;
+  }
   const tab = getProjectTabStatus(project);
   if (tab === 'COMPLETED') {
     return false;
@@ -186,8 +195,12 @@ export function normalizeLegacyProject(
     };
   });
 
-  // Only backfill missing core execution roles on active/running projects (never alter OPEN_QUEST_BOARD test specs)
-  if (project.stage === 'IN_EXECUTION' && !project.handoverAccepted) {
+  // Only backfill missing core execution roles on active/running projects when quest is NOT closed
+  if (
+    project.stage === 'IN_EXECUTION' &&
+    !project.handoverAccepted &&
+    !project.isQuestClosed
+  ) {
     for (const role of CORE_EXECUTION_QUEST_ROLES) {
       const hasSlot = normalizedSlots.some((s) => s.role === role);
       if (!hasSlot) {
@@ -272,6 +285,8 @@ export function normalizeLegacyProject(
         : 5,
     clientPaymentTerms: normalizeClientPaymentTerms(project),
     clientPaymentTracking: normalizeClientPaymentTracking(project),
+    allowAccountantPoDelegation: Boolean(project.allowAccountantPoDelegation),
+    isQuestClosed: Boolean(project.isQuestClosed),
   };
 
   if (baseNormalized.purchaseOrders && baseNormalized.purchaseOrders.length > 0) {

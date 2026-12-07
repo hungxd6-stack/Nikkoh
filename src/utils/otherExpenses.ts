@@ -983,6 +983,8 @@ interface SerializedExpenseMeta {
   transferredFromAt?: string;
   transferInReason?: string;
   transferredFromId?: string;
+  linkedExpenseId?: string;
+  isNoPersonalTransfer?: boolean;
 }
 
 export function serializeExpenseMetaToGhiChu(e: ExpenseItem): string {
@@ -1008,6 +1010,8 @@ export function serializeExpenseMetaToGhiChu(e: ExpenseItem): string {
       e.deletedAt ||
       e.transferredAt ||
       e.transferredFromProjectId ||
+      e.linkedExpenseId ||
+      e.isNoPersonalTransfer ||
       e.note
   );
   if (!hasMeta) return '';
@@ -1059,6 +1063,8 @@ export function serializeExpenseMetaToGhiChu(e: ExpenseItem): string {
     ...(e.transferredFromAt ? { transferredFromAt: e.transferredFromAt } : {}),
     ...(e.transferInReason ? { transferInReason: e.transferInReason } : {}),
     ...(e.transferredFromId ? { transferredFromId: e.transferredFromId } : {}),
+    ...(e.linkedExpenseId ? { linkedExpenseId: e.linkedExpenseId } : {}),
+    ...(e.isNoPersonalTransfer ? { isNoPersonalTransfer: true } : {}),
   };
 
   return `${EXPENSE_META_PREFIX}${JSON.stringify(payload)}`;
