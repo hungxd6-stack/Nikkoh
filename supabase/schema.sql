@@ -201,12 +201,19 @@ create table if not exists public.thong_bao (
   vai_tro_nhan jsonb not null default '[]'::jsonb,
   nguoi_nhan_ids jsonb not null default '[]'::jsonb,
   du_an_id text,
+  target_tab text,
+  target_entity_id text,
+  target_sub_tab text,
   da_doc boolean not null default false,
   trang_thai_email text not null default 'FALLBACK_LOGGED',
   email_nguoi_nhan jsonb not null default '[]'::jsonb,
   ngay_tao text not null,
   updated_at timestamptz not null default now()
 );
+
+alter table public.thong_bao add column if not exists target_tab text;
+alter table public.thong_bao add column if not exists target_entity_id text;
+alter table public.thong_bao add column if not exists target_sub_tab text;
 
 create index if not exists idx_thong_bao_du_an on public.thong_bao (du_an_id);
 
