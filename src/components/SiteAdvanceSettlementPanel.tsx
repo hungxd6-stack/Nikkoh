@@ -27,10 +27,10 @@ import {
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
   computeAdvanceReconciliation,
-  CreateFieldPoProposalPayload,
-  CreateSiteAdvancePayload,
-  DisburseSiteAdvancePayload,
-  SubmitSiteAdvanceSettlementPayload,
+  type CreateFieldPoProposalPayload,
+  type CreateSiteAdvancePayload,
+  type DisburseSiteAdvancePayload,
+  type SubmitSiteAdvanceSettlementPayload,
   syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
 import { CurrencyInput } from './CurrencyInput';

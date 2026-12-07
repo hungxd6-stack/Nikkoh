@@ -649,7 +649,7 @@ export const Kt02ExcelImportModal: React.FC<Kt02ExcelImportModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="text-xs text-slate-600">
             {mode === 'existing'
-              ? 'An toàn dữ liệu: Nạp nối thêm vào dự án & lưu trực tiếp lên Supabase, không xóa dữ liệu hiện có.'
+              ? 'Chống trùng lặp tự động: Dọn các bản ghi Import KT-02 cũ (giữ nguyên 100% dữ liệu nhập tay) trước khi ghi mới lên Supabase.'
               : 'Dữ liệu KT-02 sẽ được gắn tự động ngay khi khởi tạo dự án.'}
           </div>
           <div className="flex items-center gap-2.5">

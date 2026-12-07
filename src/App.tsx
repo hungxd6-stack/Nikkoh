@@ -203,11 +203,11 @@ import {
   upsertPurchaseOrder,
 } from './utils/purchaseOrders';
 import {
-  CreateFieldPoProposalPayload,
-  CreateSiteAdvancePayload,
-  DisburseSiteAdvancePayload,
-  PmFieldProposalReviewDecision,
-  SubmitSiteAdvanceSettlementPayload,
+  type CreateFieldPoProposalPayload,
+  type CreateSiteAdvancePayload,
+  type DisburseSiteAdvancePayload,
+  type PmFieldProposalReviewDecision,
+  type SubmitSiteAdvanceSettlementPayload,
   accountantDisburseSiteAdvance,
   computeAdvanceReconciliation,
   createFieldPoProposal,
@@ -1236,7 +1236,15 @@ export default function App() {
       read: false,
     });
 
-    const summaryMsg = `Đã nạp thành công ${summary.totalSelected} mục từ "${payload.parseResult.fileName}" (${summary.paidCount} ĐÃ TT · ${summary.pendingPoCount} PO mới tới ${poHandlerTitle} · ${summary.siteAdvanceCount} tạm ứng) và đồng bộ Supabase.`;
+    const cleanedTotal =
+      summary.removedOldKt02Count +
+      summary.removedOldPoCount +
+      summary.removedOldAdvanceCount;
+    const cleanedSuffix =
+      cleanedTotal > 0
+        ? ` · Đã tự dọn ${summary.removedOldKt02Count} dòng KT-02, ${summary.removedOldPoCount} PO, ${summary.removedOldAdvanceCount} tạm ứng import cũ để chống trùng`
+        : '';
+    const summaryMsg = `Đã nạp thành công ${summary.totalSelected} mục từ "${payload.parseResult.fileName}" (${summary.paidCount} ĐÃ TT · ${summary.pendingPoCount} PO mới tới ${poHandlerTitle} · ${summary.siteAdvanceCount} tạm ứng${cleanedSuffix}) và đồng bộ Supabase.`;
     return { ok: true, message: summaryMsg };
   };
 
