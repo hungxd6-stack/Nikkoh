@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Circle,
@@ -61,6 +61,7 @@ import {
   UnifiedPoRow,
 } from '../../utils/poUnifiedTable';
 import { UnifiedPoTabId } from '../../utils/unifiedPoWorkspace';
+import type { NotificationDeepLinkRequest } from '../../utils/notificationNavigation';
 import {
   getPoMissingFields,
   isPoNeedsSupplement,
@@ -90,6 +91,8 @@ interface ProjectPurchaseOrdersTabProps {
   initialPrefillContractor?: ProjectContractor | null;
   initialFocusPoId?: string | null;
   initialFocusPaymentRequestId?: string | null;
+  deepLinkRequest?: NotificationDeepLinkRequest | null;
+  onConsumeDeepLink?: () => void;
   onClearExternalTriggers?: () => void;
   onUpsertPurchaseOrder?: (
     projectId: string,
@@ -263,6 +266,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   initialPrefillContractor,
   initialFocusPoId,
   initialFocusPaymentRequestId,
+  deepLinkRequest,
+  onConsumeDeepLink,
   onClearExternalTriggers,
   onUpsertPurchaseOrder,
   onCompletePurchaseOrder,
@@ -407,6 +412,75 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       onClearExternalTriggers?.();
     }
   }, [initialFocusPaymentRequestId, onClearExternalTriggers, paymentRequests]);
+
+  // Notification Bell deep-link: immediately open 4-tier UnifiedPoWorkspaceModal (or Field Proposal / Other Expense modal)
+  const lastHandledDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkRequest || deepLinkRequest.targetTab !== 'purchaseOrders') return;
+    if (lastHandledDeepLinkNonceRef.current === deepLinkRequest.nonce) return;
+    lastHandledDeepLinkNonceRef.current = deepLinkRequest.nonce;
+
+    setActiveFilter('ALL');
+    setSearchQuery('');
+
+    const entityId = deepLinkRequest.targetEntityId;
+    if (deepLinkRequest.actionKind === 'OPEN_PO_WORKSPACE' && entityId) {
+      const matchedPr = paymentRequests.find((r) => r.id === entityId);
+      const targetPo = pos.find(
+        (p) => p.id === (matchedPr ? matchedPr.poId : entityId)
+      );
+      if (targetPo) {
+        scrollToAndHighlightDomId(`alert-target-po-${targetPo.id}`);
+        if (canUserOpenPoInWorkspace(currentUser, targetPo)) {
+          openUnifiedWorkspace({
+            poId: targetPo.id,
+            tab: deepLinkRequest.targetSubTab ?? (matchedPr ? 'DNTT' : 'PO'),
+            installmentId: matchedPr?.installmentId ?? null,
+          });
+        }
+      }
+    } else if (deepLinkRequest.actionKind === 'OPEN_FIELD_PROPOSAL' && entityId) {
+      const proposal = (project.fieldPoProposals ?? []).find(
+        (p) => p.id === entityId
+      );
+      if (proposal) {
+        const linkedPo =
+          (proposal.linkedPoId
+            ? pos.find((p) => p.id === proposal.linkedPoId)
+            : undefined) ?? pos.find((p) => p.linkedFieldProposalId === proposal.id);
+        if (linkedPo) {
+          scrollToAndHighlightDomId(`alert-target-po-${linkedPo.id}`);
+          if (canUserOpenPoInWorkspace(currentUser, linkedPo)) {
+            openUnifiedWorkspace({
+              poId: linkedPo.id,
+              tab: deepLinkRequest.targetSubTab ?? 'PO',
+            });
+          }
+        } else {
+          scrollToAndHighlightDomId(`alert-target-field-proposal-${proposal.id}`);
+          if (canStrictEditOrDeletePo) {
+            openUnifiedWorkspace({ proposal, tab: 'PO' });
+          }
+        }
+      }
+    } else if (deepLinkRequest.actionKind === 'OPEN_OTHER_EXPENSE' && entityId) {
+      if ((project.expenses ?? []).some((e) => e.id === entityId)) {
+        scrollToAndHighlightDomId(`alert-target-legacy-expense-${entityId}`);
+        setActiveOtherExpenseId(entityId);
+      }
+    }
+
+    onConsumeDeepLink?.();
+  }, [
+    deepLinkRequest,
+    pos,
+    paymentRequests,
+    project.fieldPoProposals,
+    project.expenses,
+    currentUser,
+    canStrictEditOrDeletePo,
+    onConsumeDeepLink,
+  ]);
 
   // Unified dataset for single 5-column table
   const allRows = useMemo(

@@ -1099,11 +1099,27 @@ export interface ThongBaoRow {
   vai_tro_nhan: string[] | null;
   nguoi_nhan_ids: string[] | null;
   du_an_id: string | null;
+  target_tab?: string | null;
+  target_entity_id?: string | null;
+  target_sub_tab?: string | null;
   da_doc: boolean | null;
   trang_thai_email: string | null;
   email_nguoi_nhan: string[] | null;
   ngay_tao: string | null;
 }
+
+const VALID_NOTIF_TABS = new Set([
+  'overview',
+  'purchaseOrders',
+  'expenses',
+  'materials',
+  'schedule',
+  'dailyReports',
+  'handover',
+  'warranty',
+]);
+
+const VALID_NOTIF_SUB_TABS = new Set(['PO', 'CONTRACT', 'DNTT']);
 
 export function fromThongBaoRow(row: ThongBaoRow): AppNotification {
   const validTypes = new Set(['info', 'warning', 'danger', 'success']);
@@ -1112,6 +1128,18 @@ export function fromThongBaoRow(row: ThongBaoRow): AppNotification {
   const emailStatus =
     typeof row.trang_thai_email === 'string' && validEmail.has(row.trang_thai_email)
       ? (row.trang_thai_email as AppNotification['emailStatus'])
+      : undefined;
+  const targetTab =
+    typeof row.target_tab === 'string' && VALID_NOTIF_TABS.has(row.target_tab)
+      ? (row.target_tab as AppNotification['targetTab'])
+      : undefined;
+  const targetEntityId =
+    typeof row.target_entity_id === 'string' && row.target_entity_id.trim().length > 0
+      ? row.target_entity_id.trim()
+      : undefined;
+  const targetSubTab =
+    typeof row.target_sub_tab === 'string' && VALID_NOTIF_SUB_TABS.has(row.target_sub_tab)
+      ? (row.target_sub_tab as AppNotification['targetSubTab'])
       : undefined;
   return {
     id: row.id,
@@ -1124,6 +1152,9 @@ export function fromThongBaoRow(row: ThongBaoRow): AppNotification {
         ? row.nguoi_nhan_ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         : undefined,
     projectId: row.du_an_id ?? undefined,
+    targetTab,
+    targetEntityId,
+    targetSubTab,
     read: Boolean(row.da_doc),
     emailStatus,
     emailRecipients: Array.isArray(row.email_nguoi_nhan) ? row.email_nguoi_nhan : undefined,
@@ -1165,24 +1196,34 @@ export async function insertThongBaoDirect(
   notif: AppNotification
 ): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
+  const baseRow = {
+    id: notif.id,
+    tieu_de: notif.title,
+    noi_dung: notif.message,
+    loai: notif.type,
+    vai_tro_nhan: notif.targetRoles ?? [],
+    nguoi_nhan_ids: notif.targetUserIds ?? [],
+    du_an_id: notif.projectId ?? null,
+    da_doc: Boolean(notif.read),
+    trang_thai_email: notif.emailStatus ?? 'FALLBACK_LOGGED',
+    email_nguoi_nhan: notif.emailRecipients ?? [],
+    ngay_tao: notif.createdAt,
+    updated_at: new Date().toISOString(),
+  };
   try {
-    await supabase.from(SUPABASE_TABLES.thongBao).upsert(
+    const { error } = await supabase.from(SUPABASE_TABLES.thongBao).upsert(
       {
-        id: notif.id,
-        tieu_de: notif.title,
-        noi_dung: notif.message,
-        loai: notif.type,
-        vai_tro_nhan: notif.targetRoles ?? [],
-        nguoi_nhan_ids: notif.targetUserIds ?? [],
-        du_an_id: notif.projectId ?? null,
-        da_doc: Boolean(notif.read),
-        trang_thai_email: notif.emailStatus ?? 'FALLBACK_LOGGED',
-        email_nguoi_nhan: notif.emailRecipients ?? [],
-        ngay_tao: notif.createdAt,
-        updated_at: new Date().toISOString(),
+        ...baseRow,
+        target_tab: notif.targetTab ?? null,
+        target_entity_id: notif.targetEntityId ?? null,
+        target_sub_tab: notif.targetSubTab ?? null,
       },
       { onConflict: 'id' }
     );
+    if (error && /target_tab|target_entity_id|target_sub_tab|column|schema cache/i.test(error.message || '')) {
+      // Fallback safely if remote Supabase table hasn't added the 3 deep-link columns yet
+      await supabase.from(SUPABASE_TABLES.thongBao).upsert(baseRow, { onConflict: 'id' });
+    }
   } catch {
     // Graceful no-op if thong_bao table is not yet created on remote Supabase instance
   }

@@ -273,6 +273,11 @@ import {
   isNotificationTargetedToUser,
   triggerDevicePushNotification,
 } from './services/notificationService';
+import {
+  enrichNotificationNavigationMetadata,
+  NotificationDeepLinkRequest,
+  resolveNotificationNavigationTarget,
+} from './utils/notificationNavigation';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
@@ -321,6 +326,8 @@ export default function App() {
   const [workspaceFocusPaymentRequestId, setWorkspaceFocusPaymentRequestId] = useState<
     string | null
   >(null);
+  const [notificationDeepLink, setNotificationDeepLink] =
+    useState<NotificationDeepLinkRequest | null>(null);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
@@ -349,6 +356,9 @@ export default function App() {
         byId.set(n.id, {
           ...existing,
           ...n,
+          targetTab: n.targetTab ?? existing.targetTab,
+          targetEntityId: n.targetEntityId ?? existing.targetEntityId,
+          targetSubTab: n.targetSubTab ?? existing.targetSubTab,
           read: Boolean(existing.read || n.read),
         });
       } else {
@@ -570,9 +580,14 @@ export default function App() {
 
   // Emit system notification -> in-app bell + Web Push device alert + Email webhook/Resend + Supabase thong_bao
   const dispatchAppNotification = (
-    notif: AppNotification,
+    rawNotif: AppNotification,
     usersSnapshot: UserAccount[] = state.users
   ) => {
+    const projectForNotif = rawNotif.projectId
+      ? latestProjectsByIdRef.current[rawNotif.projectId] ??
+        state.projects.find((p) => p.id === rawNotif.projectId)
+      : undefined;
+    const notif = enrichNotificationNavigationMetadata(rawNotif, projectForNotif);
     setState((prev) => {
       if (prev.notifications.some((n) => n.id === notif.id)) return prev;
       return {
@@ -2851,6 +2866,9 @@ export default function App() {
         targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
         targetUserIds: [project.createdById].filter(Boolean),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: syncedPo.id,
+        targetSubTab: 'PO',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -2883,6 +2901,9 @@ export default function App() {
           )
         ),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: syncedPo.id,
+        targetSubTab: 'PO',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -2961,6 +2982,9 @@ export default function App() {
       targetRoles: recipients.targetRoles,
       targetUserIds: recipients.targetUserIds.length > 0 ? recipients.targetUserIds : undefined,
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
       createdAt: nowIso,
       read: false,
     });
@@ -3132,6 +3156,9 @@ export default function App() {
         : ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
       targetUserIds: purchasingRecipientIds.length > 0 ? purchasingRecipientIds : undefined,
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
       createdAt: nowIso,
       read: false,
     });
@@ -3192,6 +3219,9 @@ export default function App() {
       targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
       targetUserIds: [project.createdById].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -3329,6 +3359,9 @@ export default function App() {
         )
       ),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'DNTT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -3391,6 +3424,9 @@ export default function App() {
         targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
         targetUserIds: [project.createdById].filter(Boolean),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: requestId,
+        targetSubTab: 'DNTT',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -3460,6 +3496,9 @@ export default function App() {
         new Set([project.createdById, project.leadPmId ?? ''].filter(Boolean))
       ),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: requestId,
+      targetSubTab: 'DNTT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -3534,6 +3573,9 @@ export default function App() {
         )
       ),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: requestId,
+      targetSubTab: 'DNTT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -3588,6 +3630,9 @@ export default function App() {
       targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
       targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: requestId,
+      targetSubTab: 'DNTT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -3654,6 +3699,9 @@ export default function App() {
       targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
       targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: requestId,
+      targetSubTab: 'DNTT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -3710,6 +3758,9 @@ export default function App() {
         targetRoles: ['PM', 'SUPER_ADMIN'],
         targetUserIds: [project.leadPmId ?? '', project.createdById].filter(Boolean),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: res.proposal.id,
+        targetSubTab: 'PO',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -3736,6 +3787,9 @@ export default function App() {
           new Set([project.leadPmId ?? '', project.createdById, ...activeAccountantIds].filter(Boolean))
         ),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: res.proposal.id,
+        targetSubTab: 'PO',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -3830,6 +3884,9 @@ export default function App() {
         targetRoles: ['PURCHASING', 'SITE_SUPERVISOR', 'SUPER_ADMIN'],
         targetUserIds: [res.proposal.createdById, project.leadPmId ?? ''].filter(Boolean),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: proposalId,
+        targetSubTab: 'PO',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -3842,6 +3899,9 @@ export default function App() {
         targetRoles: ['PURCHASING', 'SITE_SUPERVISOR', 'SUPER_ADMIN'],
         targetUserIds: [res.proposal.createdById, project.leadPmId ?? ''].filter(Boolean),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: proposalId,
+        targetSubTab: 'PO',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -4207,6 +4267,9 @@ export default function App() {
         targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
         targetUserIds: [project.createdById].filter(Boolean),
         projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: poId,
+        targetSubTab: 'CONTRACT',
         createdAt: new Date().toISOString(),
         read: false,
       });
@@ -4274,6 +4337,9 @@ export default function App() {
       targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
       targetUserIds: [project.createdById].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'CONTRACT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -4323,6 +4389,9 @@ export default function App() {
       targetRoles: ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
       targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'CONTRACT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -4374,6 +4443,9 @@ export default function App() {
       targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
       targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
       projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'CONTRACT',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -5440,6 +5512,8 @@ export default function App() {
         Boolean
       ),
       projectId,
+      targetTab: 'schedule',
+      targetEntityId: normalizedReport.id,
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -5620,6 +5694,8 @@ export default function App() {
           ? [incident.assignedSupervisorId]
           : undefined,
         projectId,
+        targetTab: 'warranty',
+        targetEntityId: incident.id,
         createdAt: nowIso,
         read: false,
       },
@@ -5667,6 +5743,8 @@ export default function App() {
           ...(updatedProj.teamMemberIds ?? []),
         ].filter((id): id is string => Boolean(id)),
         projectId,
+        targetTab: 'warranty',
+        targetEntityId: incidentId,
         createdAt: nowIso,
         read: false,
       },
@@ -5858,6 +5936,8 @@ export default function App() {
           res.defect.assignedSupervisorId,
         ].filter((id): id is string => Boolean(id)),
         projectId,
+        targetTab: 'handover',
+        targetEntityId: res.defect.id,
         createdAt: nowIso,
         read: false,
       },
@@ -5914,6 +5994,8 @@ export default function App() {
           updatedProj.directorId,
         ].filter((id): id is string => Boolean(id)),
         projectId,
+        targetTab: 'handover',
+        targetEntityId: defectId,
         createdAt: nowIso,
         read: false,
       },
@@ -5969,6 +6051,8 @@ export default function App() {
           res.defect.assignedSupervisorId,
         ].filter((id): id is string => Boolean(id)),
         projectId,
+        targetTab: 'handover',
+        targetEntityId: defectId,
         createdAt: nowIso,
         read: false,
       },
@@ -6026,6 +6110,8 @@ export default function App() {
         targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT'],
         targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
         projectId,
+        targetTab: 'warranty',
+        targetEntityId: incident.id,
         createdAt: nowIso,
         read: false,
       },
@@ -6922,6 +7008,22 @@ export default function App() {
               setNavSection('projects');
             }
           }}
+          onSelectNotification={(notif) => {
+            if (!notif.projectId) return;
+            const found =
+              latestProjectsByIdRef.current[notif.projectId] ??
+              state.projects.find((p) => p.id === notif.projectId);
+            if (!found || !canViewProject(found, currentUser)) return;
+            touchActivity();
+            const resolved = resolveNotificationNavigationTarget(notif, found);
+            setSelectedProjectId(found.id);
+            setNavSection('projects');
+            setWorkspaceInitialTab(resolved.targetTab as DetailTab);
+            setNotificationDeepLink({
+              nonce: Date.now(),
+              ...resolved,
+            });
+          }}
           onOpenChangePassword={() => setShowChangePasswordModal(true)}
           onLogout={() => {
             clearStoredAuthSession();
@@ -7028,6 +7130,8 @@ export default function App() {
                 setWorkspaceFocusPoId(null);
                 setWorkspaceFocusPaymentRequestId(null);
               }}
+              notificationDeepLink={notificationDeepLink}
+              onClearNotificationDeepLink={() => setNotificationDeepLink(null)}
               onUpsertPaymentRequest={handleUpsertPaymentRequest}
               onCompletePaymentRequest={handleCompletePaymentRequest}
               onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}

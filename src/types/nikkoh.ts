@@ -1455,6 +1455,18 @@ export interface ProjectInfoBudgetUpdate {
   clientPaymentTerms?: ClientPaymentTerms;
 }
 
+export type NotificationTargetTab =
+  | 'overview'
+  | 'purchaseOrders'
+  | 'expenses'
+  | 'materials'
+  | 'schedule'
+  | 'dailyReports'
+  | 'handover'
+  | 'warranty';
+
+export type NotificationTargetSubTab = 'PO' | 'CONTRACT' | 'DNTT';
+
 export interface AppNotification {
   id: string;
   title: string;
@@ -1463,12 +1475,17 @@ export interface AppNotification {
   targetRoles: RoleId[];
   targetUserIds?: string[];
   projectId?: string;
+  targetTab?: NotificationTargetTab;
+  targetEntityId?: string;
+  targetSubTab?: NotificationTargetSubTab;
   createdAt: string;
   read: boolean;
   pushedToDevice?: boolean;
   emailStatus?: 'SENT' | 'FALLBACK_LOGGED' | 'NOT_CONFIGURED';
   emailRecipients?: string[];
 }
+
+export type NotificationItem = AppNotification;
 
 export type WarehouseCategory =
   | 'Gỗ & Ván công nghiệp'

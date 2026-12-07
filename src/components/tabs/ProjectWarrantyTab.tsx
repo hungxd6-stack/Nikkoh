@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
@@ -38,6 +38,7 @@ import {
 } from '../../utils/warranty';
 import { isExternalPartner } from '../../utils/permissions';
 import { WarrantyExpiryAlertBanner } from '../WarrantyExpiryAlertBanner';
+import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 
 interface ProjectWarrantyTabProps {
   project: Project;
@@ -62,6 +63,9 @@ interface ProjectWarrantyTabProps {
     projectId: string,
     incidentId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  deepLinkIncidentId?: string | null;
+  deepLinkNonce?: number;
+  onConsumeDeepLink?: () => void;
 }
 
 export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
@@ -74,6 +78,9 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
   onConfirmWarrantyRecovery,
   onUpdateHandoverDate,
   onClientConfirmWarrantyIncident,
+  deepLinkIncidentId,
+  deepLinkNonce,
+  onConsumeDeepLink,
 }) => {
   const evaluation = useMemo(() => evaluateProjectWarranty(project), [project]);
   const cpSchedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
@@ -147,6 +154,26 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
   );
 
   const incidents = project.warrantyIncidents ?? [];
+  const [detailIncidentId, setDetailIncidentId] = useState<string | null>(null);
+  const detailIncident = useMemo(
+    () => (detailIncidentId ? incidents.find((w) => w.id === detailIncidentId) ?? null : null),
+    [detailIncidentId, incidents]
+  );
+
+  const lastDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkIncidentId || !deepLinkNonce) return;
+    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastDeepLinkNonceRef.current = deepLinkNonce;
+    setFilterStatus('ALL');
+    const matched = incidents.find((w) => w.id === deepLinkIncidentId);
+    if (matched) {
+      setDetailIncidentId(matched.id);
+      scrollToAndHighlightDomId(`warranty-incident-${matched.id}`);
+    }
+    onConsumeDeepLink?.();
+  }, [deepLinkIncidentId, deepLinkNonce, incidents, onConsumeDeepLink]);
+
   const filteredIncidents = useMemo(() => {
     if (filterStatus === 'OPEN') {
       return incidents.filter((inc) => !isWarrantyIncidentCompleted(inc));
@@ -1248,6 +1275,219 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
           )}
         </div>
       </div>
+
+      {/* Warranty Incident Detail Modal (triggered by Notification Bell deep-link) */}
+      {detailIncident && (() => {
+        const completed = isWarrantyIncidentCompleted(detailIncident);
+        const canComplete = canCompleteWarrantyIncident(currentUser, project, detailIncident);
+        const severityColor =
+          detailIncident.severity === 'Nghiêm trọng'
+            ? 'text-rose-700 bg-rose-50 border-rose-200'
+            : detailIncident.severity === 'Trung bình'
+            ? 'text-amber-800 bg-amber-50 border-amber-200'
+            : 'text-slate-700 bg-slate-100 border-slate-200';
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-3 overflow-y-auto">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Chi tiết phiếu bảo hành ${detailIncident.title}`}
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden"
+            >
+              <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h4 className="text-sm font-bold truncate">
+                    Phiếu Bảo hành — {detailIncident.title}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailIncidentId(null)}
+                  className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs max-h-[78vh] overflow-y-auto">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded border font-semibold ${severityColor}`}>
+                    {detailIncident.severity}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 font-bold ${
+                      completed ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {completed ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                    )}
+                    <span>{completed ? 'Đã hoàn thành' : 'Đang xử lý'}</span>
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-600">
+                    Lập phiếu: <strong>{detailIncident.reportedByName}</strong> (
+                    {formatDateVN(detailIncident.reportedAt)})
+                  </span>
+                </div>
+
+                {detailIncident.description && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <p className="font-bold text-slate-800 mb-1">Mô tả sự cố</p>
+                    <p className="text-slate-700 leading-relaxed whitespace-pre-wrap">
+                      {detailIncident.description}
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Giám sát phụ trách</span>
+                    <span className="font-semibold text-slate-900">
+                      {detailIncident.assignedSupervisorName || 'Đội bảo hành Nikkoh'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Thời gian cam kết</span>
+                    <span className="font-mono-tabular font-semibold text-slate-800">
+                      {detailIncident.startDate
+                        ? formatDateVN(detailIncident.startDate)
+                        : formatDateVN(detailIncident.reportedAt)}{' '}
+                      →{' '}
+                      {detailIncident.committedEndDate
+                        ? formatDateVN(detailIncident.committedEndDate)
+                        : '—'}
+                    </span>
+                  </div>
+                  {!isPartner && (
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">
+                        Chi phí sửa chữa bảo hành
+                      </span>
+                      <span className="font-mono-tabular font-bold text-rose-700">
+                        {formatVND(detailIncident.repairCost ?? 0)}
+                      </span>
+                    </div>
+                  )}
+                  <div>
+                    <span className="text-[11px] text-slate-500 block">Hoàn thành thực tế</span>
+                    <span className="font-mono-tabular font-semibold text-emerald-700">
+                      {detailIncident.resolvedAt
+                        ? formatDateVN(detailIncident.resolvedAt)
+                        : 'Chưa hoàn thành'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <p className="font-semibold text-slate-700 mb-1.5">
+                      Ảnh hiện trạng lỗi ({detailIncident.photoUrls.length})
+                    </p>
+                    {detailIncident.photoUrls.length === 0 ? (
+                      <p className="text-slate-400">Không đính kèm ảnh.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {detailIncident.photoUrls.map((url, idx) => (
+                          <a
+                            key={url + idx}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="w-20 h-20 rounded-lg border border-slate-200 overflow-hidden block"
+                          >
+                            <img
+                              src={url}
+                              alt={`Hiện trạng lỗi ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <p className="font-semibold text-emerald-800 mb-1.5">
+                      Ảnh sau sửa chữa ({(detailIncident.completionPhotoUrls ?? []).length})
+                    </p>
+                    {(detailIncident.completionPhotoUrls ?? []).length === 0 ? (
+                      <p className="text-slate-400">Chưa có ảnh kết quả.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {(detailIncident.completionPhotoUrls ?? []).map((url, idx) => (
+                          <a
+                            key={url + idx}
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="w-20 h-20 rounded-lg border border-emerald-200 overflow-hidden block"
+                          >
+                            <img
+                              src={url}
+                              alt={`Kết quả bảo hành ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {detailIncident.completionNote && (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-900">
+                    <strong>Ghi chú xử lý:</strong> {detailIncident.completionNote}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDetailIncidentId(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Đóng
+                </button>
+                {canComplete && !isPartner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailIncident;
+                      setDetailIncidentId(null);
+                      openCompletionForm(target);
+                      scrollToAndHighlightDomId(`warranty-incident-${target.id}`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Báo cáo hoàn thành bảo hành</span>
+                  </button>
+                )}
+                {completed &&
+                  currentUser.role === 'CLIENT_OWNER' &&
+                  !detailIncident.clientConfirmedAt &&
+                  onClientConfirmWarrantyIncident && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onClientConfirmWarrantyIncident(project.id, detailIncident.id);
+                        setDetailIncidentId(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Xác nhận đã hoàn thành bảo hành</span>
+                    </button>
+                  )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

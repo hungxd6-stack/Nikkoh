@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
@@ -35,6 +35,7 @@ import { evaluateMaterialsTabAlerts } from '../../utils/projectAlerts';
 import { canPartnerReviewSamples, isExternalPartner } from '../../utils/permissions';
 import { uploadFileToNikkohStorage, StorageFolder } from '../../services/storageService';
 import { SamplePrintModal } from '../SamplePrintModal';
+import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 
 interface ProjectMaterialsTabProps {
   project: Project;
@@ -55,6 +56,9 @@ interface ProjectMaterialsTabProps {
   onCreateRequisition: (req: MaterialRequisition) => void;
   onApproveRequisition: (reqId: string) => { ok: boolean; error?: string };
   onRejectRequisition: (reqId: string, reason: string) => void;
+  deepLinkEntityId?: string | null;
+  deepLinkNonce?: number;
+  onConsumeDeepLink?: () => void;
 }
 
 const MATERIAL_GROUPS: MaterialCategory[] = [
@@ -92,6 +96,9 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
   onCreateRequisition,
   onApproveRequisition,
   onRejectRequisition,
+  deepLinkEntityId,
+  deepLinkNonce,
+  onConsumeDeepLink,
 }) => {
   const isPartner = isExternalPartner(currentUser);
   const canClientReviewSamples = canPartnerReviewSamples(currentUser);
@@ -99,6 +106,22 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
     isPartner ? 'samples' : 'materials'
   );
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('ALL');
+
+  const lastDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkEntityId || !deepLinkNonce) return;
+    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastDeepLinkNonceRef.current = deepLinkNonce;
+    if ((project.samples ?? []).some((s) => s.id === deepLinkEntityId)) {
+      setActiveSubTab('samples');
+      scrollToAndHighlightDomId(`alert-target-sample-${deepLinkEntityId}`);
+    } else if ((project.materials ?? []).some((m) => m.id === deepLinkEntityId)) {
+      setActiveSubTab('materials');
+      setSelectedCategoryFilter('ALL');
+      scrollToAndHighlightDomId(`alert-target-material-${deepLinkEntityId}`);
+    }
+    onConsumeDeepLink?.();
+  }, [deepLinkEntityId, deepLinkNonce, project.samples, project.materials, onConsumeDeepLink]);
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [isUploadingImage, setIsUploadingImage] = useState(false);

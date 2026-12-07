@@ -6,17 +6,29 @@ interface TabAlertBannerProps {
   onJumpToAlert: (alert: TabAlertItem) => void;
 }
 
-export function scrollToAndHighlightDomId(targetDomId: string): void {
+export function scrollToAndHighlightDomId(
+  targetDomId: string,
+  fallbackDomId?: string
+): void {
   if (typeof document === 'undefined') return;
+  let attempts = 0;
   const run = () => {
     let el = document.getElementById(targetDomId);
     if (!el || el.offsetParent === null) {
-      const mobileEl = document.getElementById(`${targetDomId}-mobile`);
+      const mobileEl =
+        document.getElementById(`${targetDomId}-mobile`) ??
+        (fallbackDomId ? document.getElementById(fallbackDomId) : null);
       if (mobileEl && mobileEl.offsetParent !== null) {
         el = mobileEl;
       }
     }
-    if (!el) return;
+    if (!el) {
+      if (attempts < 4) {
+        attempts += 1;
+        window.setTimeout(run, 120);
+      }
+      return;
+    }
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     el.classList.remove('nikkoh-scroll-highlight');
     // Trigger reflow to restart animation reliably
@@ -24,10 +36,10 @@ export function scrollToAndHighlightDomId(targetDomId: string): void {
     el.classList.add('nikkoh-scroll-highlight');
     window.setTimeout(() => {
       el?.classList.remove('nikkoh-scroll-highlight');
-    }, 2600);
+    }, 3100);
   };
-  // Allow sub-tab switches to render before scrolling
-  window.setTimeout(run, 80);
+  // Allow tab & sub-tab switches to render before scrolling
+  window.setTimeout(run, 100);
 }
 
 /**

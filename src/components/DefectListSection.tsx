@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Camera,
@@ -40,6 +40,7 @@ import {
 import { compressImageForDailyReport } from '../utils/dailyReportPdf';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { DefectListPdfModal } from './DefectListPdfModal';
+import { scrollToAndHighlightDomId } from './TabAlertBanner';
 
 interface DefectListSectionProps {
   project: Project;
@@ -61,6 +62,9 @@ interface DefectListSectionProps {
     decision: 'APPROVE' | 'REJECT_REWORK',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  deepLinkDefectId?: string | null;
+  deepLinkNonce?: number;
+  onConsumeDeepLink?: () => void;
 }
 
 export const DefectListSection: React.FC<DefectListSectionProps> = ({
@@ -71,6 +75,9 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
   onCreateDefect,
   onMarkDefectFixed,
   onReviewDefect,
+  deepLinkDefectId,
+  deepLinkNonce,
+  onConsumeDeepLink,
 }) => {
   const defects = project.defectItems ?? [];
   const stats = useMemo(() => computeDefectStats(defects), [defects]);
@@ -90,9 +97,30 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
   const [rejectNote, setRejectNote] = useState('');
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [zoomPhotoUrl, setZoomPhotoUrl] = useState<string | null>(null);
+  const [detailDefectId, setDetailDefectId] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  const detailDefect = useMemo(
+    () => (detailDefectId ? defects.find((d) => d.id === detailDefectId) ?? null : null),
+    [detailDefectId, defects]
+  );
+
+  const lastDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkDefectId || !deepLinkNonce) return;
+    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastDeepLinkNonceRef.current = deepLinkNonce;
+    setStatusFilter('ALL');
+    setAreaQuery('');
+    const matched = defects.find((d) => d.id === deepLinkDefectId);
+    if (matched) {
+      setDetailDefectId(matched.id);
+      scrollToAndHighlightDomId(`alert-target-defect-${matched.id}`);
+    }
+    onConsumeDeepLink?.();
+  }, [deepLinkDefectId, deepLinkNonce, defects, onConsumeDeepLink]);
 
   // Create defect form state
   const [area, setArea] = useState('');
@@ -447,6 +475,7 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
             return (
               <div
                 key={item.id}
+                id={`alert-target-defect-${item.id}`}
                 className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -637,7 +666,11 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
                 {filteredDefects.map((item) => {
                   const st = getDefectStatusMeta(item.status);
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/70 align-top">
+                    <tr
+                      key={item.id}
+                      id={`alert-target-defect-${item.id}`}
+                      className="hover:bg-slate-50/70 align-top"
+                    >
                       <td className="px-3 py-3 space-y-1">
                         <div className="font-mono-tabular font-bold text-red-700">{item.code}</div>
                         <div className="font-semibold text-slate-900">{item.area}</div>
@@ -805,6 +838,7 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
               return (
                 <div
                   key={`m-${item.id}`}
+                  id={`alert-target-defect-${item.id}-mobile`}
                   className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 text-xs"
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1267,6 +1301,208 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
           />
         </div>
       )}
+
+      {/* Defect Detail Modal (triggered by Notification Bell deep-link) */}
+      {detailDefect && (() => {
+        const st = getDefectStatusMeta(detailDefect.status);
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-3 overflow-y-auto">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Chi tiết Defect ${detailDefect.code}`}
+              className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden"
+            >
+              <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="px-2 py-0.5 rounded bg-red-600 text-white font-mono-tabular font-bold text-xs shrink-0">
+                    {detailDefect.code}
+                  </span>
+                  <h4 className="text-sm font-bold truncate">{detailDefect.area}</h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailDefectId(null)}
+                  className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-5 space-y-4 text-xs max-h-[78vh] overflow-y-auto">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2.5 py-1 rounded-lg border font-bold ${st.badgeClass}`}>
+                    {st.label}
+                  </span>
+                  <span className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 font-semibold text-slate-700">
+                    {detailDefect.category}
+                  </span>
+                  <span
+                    className={`px-2 py-1 rounded-lg border font-semibold ${priorityBadgeClass(
+                      detailDefect.priority
+                    )}`}
+                  >
+                    Ưu tiên: {detailDefect.priority}
+                  </span>
+                  {detailDefect.dueDate && (
+                    <span className="text-slate-500 font-mono-tabular">
+                      Hạn sửa: <strong className="text-slate-800">{formatDateVN(detailDefect.dueDate)}</strong>
+                    </span>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
+                  <p className="font-bold text-slate-800">Mô tả lỗi tồn đọng</p>
+                  <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">
+                    {detailDefect.description}
+                  </p>
+                  <div className="pt-1 text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      Người báo: <strong>{detailDefect.createdByName}</strong> (
+                      {getRoleShortLabel(detailDefect.createdByRole)})
+                    </span>
+                    {detailDefect.assignedSupervisorName && (
+                      <span>
+                        Giám sát: <strong>{detailDefect.assignedSupervisorName}</strong>
+                      </span>
+                    )}
+                    {detailDefect.subcontractorName && (
+                      <span>
+                        Thầu phụ: <strong>{detailDefect.subcontractorName}</strong>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/30 p-3 space-y-2">
+                    <p className="font-bold text-rose-700 text-[11px] uppercase">
+                      Ảnh trước sửa ({detailDefect.beforePhotoUrls.length})
+                    </p>
+                    {detailDefect.beforePhotoUrls.length === 0 ? (
+                      <p className="text-slate-400 py-4 text-center">Chưa có ảnh hiện trạng</p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {detailDefect.beforePhotoUrls.map((url, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setZoomPhotoUrl(url)}
+                            className="h-28 rounded-lg overflow-hidden border border-slate-200 cursor-pointer"
+                          >
+                            <img
+                              src={url}
+                              alt={`Trước ${detailDefect.code} #${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/30 p-3 space-y-2">
+                    <p className="font-bold text-emerald-700 text-[11px] uppercase">
+                      Ảnh sau khắc phục ({detailDefect.afterPhotoUrls.length})
+                    </p>
+                    {detailDefect.afterPhotoUrls.length === 0 ? (
+                      <p className="text-slate-400 py-4 text-center">Chưa có ảnh sau sửa</p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {detailDefect.afterPhotoUrls.map((url, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setZoomPhotoUrl(url)}
+                            className="h-28 rounded-lg overflow-hidden border border-emerald-200 cursor-pointer"
+                          >
+                            <img
+                              src={url}
+                              alt={`Sau ${detailDefect.code} #${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {detailDefect.fixNote && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-blue-900">
+                    <strong>Ghi chú khắc phục ({detailDefect.fixedByName}):</strong>{' '}
+                    {detailDefect.fixNote}
+                  </div>
+                )}
+
+                {detailDefect.reviewNote && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-950">
+                    <strong>Phản hồi duyệt ({detailDefect.reviewedByName}):</strong>{' '}
+                    {detailDefect.reviewNote}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDetailDefectId(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Đóng
+                </button>
+                {canMarkFixed &&
+                  onMarkDefectFixed &&
+                  (detailDefect.status === 'OPEN' || detailDefect.status === 'IN_PROGRESS') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailDefectId(null);
+                        setFixingTarget(detailDefect);
+                        setAfterPhotos(detailDefect.afterPhotoUrls ?? []);
+                        setFixNote(detailDefect.fixNote ?? '');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span>Báo đã sửa &amp; Up ảnh</span>
+                    </button>
+                  )}
+                {detailDefect.status === 'FIXED_PENDING_REVIEW' && canReview && onReviewDefect && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isReviewingId === detailDefect.id}
+                      onClick={() => {
+                        setDetailDefectId(null);
+                        setRejectingTarget(detailDefect);
+                        setRejectNote('');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Yêu cầu sửa lại</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isReviewingId === detailDefect.id}
+                      onClick={() => {
+                        void handleApproveDefect(detailDefect);
+                        setDetailDefectId(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Xác nhận đạt &amp; Đóng Defect</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Defect List PDF Export Modal */}
       {showPdfModal && (

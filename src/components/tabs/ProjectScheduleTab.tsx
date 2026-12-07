@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   BarChart,
@@ -46,6 +46,7 @@ import {
   DailyReportPdfPreviewModal,
 } from '../DailyReportFormModal';
 import { InteractiveGanttChart } from './InteractiveGanttChart';
+import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 
 interface ProjectScheduleTabProps {
   project: Project;
@@ -60,6 +61,9 @@ interface ProjectScheduleTabProps {
     plannedStart: string,
     plannedEnd: string
   ) => void;
+  deepLinkDailyReportId?: string | null;
+  deepLinkNonce?: number;
+  onConsumeDeepLink?: () => void;
   onAddDailyReport: (
     projectId: string,
     report: DailyProgressReport
@@ -71,6 +75,9 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   currentUser,
   users = [],
   companyLogoUrl,
+  deepLinkDailyReportId,
+  deepLinkNonce,
+  onConsumeDeepLink,
   onReplaceScheduleTasks,
   onUpdateTaskActualProgress,
   onUpdateTaskDates,
@@ -99,6 +106,23 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const filteredDailyReports = dailyDateFilter
     ? sortedDailyReports.filter((r) => r.date === dailyDateFilter)
     : sortedDailyReports;
+
+  const lastDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkDailyReportId || !deepLinkNonce) return;
+    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastDeepLinkNonceRef.current = deepLinkNonce;
+    setDailyDateFilter('');
+    const matched =
+      (project.dailyReports ?? []).find((r) => r.id === deepLinkDailyReportId) ??
+      sortedDailyReports[0] ??
+      null;
+    if (matched) {
+      setPreviewDailyReport(matched);
+      scrollToAndHighlightDomId(`alert-target-daily-report-${matched.id}`);
+    }
+    onConsumeDeepLink?.();
+  }, [deepLinkDailyReportId, deepLinkNonce, project.dailyReports, sortedDailyReports, onConsumeDeepLink]);
 
   const handleSaveStructuredDailyReport = async (
     projectId: string,
@@ -670,6 +694,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
               return (
                 <div
                   key={dr.id}
+                  id={`alert-target-daily-report-${dr.id}`}
                   className="rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-white transition-colors p-4 space-y-3 text-xs"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">

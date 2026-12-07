@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -35,6 +35,8 @@ import { CreateDefectPayload } from '../../utils/defectList';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { DefectListSection } from '../DefectListSection';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
+import { scrollToAndHighlightDomId } from '../TabAlertBanner';
+import type { NotificationDeepLinkActionKind } from '../../utils/notificationNavigation';
 
 export const SEVEN_CONSTRUCTION_CATEGORIES = [
   'Phá dỡ & Che chắn',
@@ -170,6 +172,10 @@ interface ProjectHandoverTabProps {
     decision: 'APPROVE' | 'REJECT_REWORK',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  deepLinkEntityId?: string | null;
+  deepLinkActionKind?: NotificationDeepLinkActionKind;
+  deepLinkNonce?: number;
+  onConsumeDeepLink?: () => void;
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -198,6 +204,10 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onCreateDefect,
   onMarkDefectFixed,
   onReviewDefect,
+  deepLinkEntityId,
+  deepLinkActionKind,
+  deepLinkNonce,
+  onConsumeDeepLink,
 }) => {
   const isPartner = isExternalPartner(currentUser);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
@@ -235,6 +245,17 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const [warDesc, setWarDesc] = useState('');
   const [warPhotos, setWarPhotos] = useState<string[]>([]);
   const [uploadingWarPhoto, setUploadingWarPhoto] = useState(false);
+
+  const lastAcceptDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkEntityId || !deepLinkNonce) return;
+    if (deepLinkActionKind === 'OPEN_DEFECT') return;
+    if (lastAcceptDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastAcceptDeepLinkNonceRef.current = deepLinkNonce;
+    setAcceptFilter('ALL');
+    scrollToAndHighlightDomId(`alert-target-acceptance-${deepLinkEntityId}`);
+    onConsumeDeepLink?.();
+  }, [deepLinkEntityId, deepLinkActionKind, deepLinkNonce, onConsumeDeepLink]);
 
   const handleTypeChange = (nextType: AcceptanceType) => {
     setAcceptType(nextType);
@@ -358,6 +379,11 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
         currentUser={currentUser}
         users={users}
         companyLogoUrl={companyLogoUrl}
+        deepLinkDefectId={
+          deepLinkActionKind === 'OPEN_DEFECT' ? deepLinkEntityId ?? null : null
+        }
+        deepLinkNonce={deepLinkActionKind === 'OPEN_DEFECT' ? deepLinkNonce : undefined}
+        onConsumeDeepLink={onConsumeDeepLink}
         onCreateDefect={onCreateDefect}
         onMarkDefectFixed={onMarkDefectFixed}
         onReviewDefect={onReviewDefect}

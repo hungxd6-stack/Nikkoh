@@ -119,6 +119,7 @@ import {
 } from '../utils/siteSupervisorWorkflow';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
 import { evaluateWorkspaceTabPendingCounts } from '../utils/projectAlerts';
+import type { NotificationDeepLinkRequest } from '../utils/notificationNavigation';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
 import {
   CompleteWarrantyIncidentPayload,
@@ -457,6 +458,8 @@ interface ProjectDetailWorkspaceProps {
   initialFocusPoId?: string | null;
   initialFocusPaymentRequestId?: string | null;
   onClearPoDeepLink?: () => void;
+  notificationDeepLink?: NotificationDeepLinkRequest | null;
+  onClearNotificationDeepLink?: () => void;
   onUpsertPaymentRequest?: (
     projectId: string,
     requestId: string,
@@ -729,6 +732,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   initialFocusPoId,
   initialFocusPaymentRequestId,
   onClearPoDeepLink,
+  notificationDeepLink,
+  onClearNotificationDeepLink,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
@@ -817,15 +822,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     initialTab: UnifiedPoTabId;
     installmentId: string | null;
   } | null>(null);
+  const hasActiveDeepLinkForThisProject = Boolean(
+    notificationDeepLink && notificationDeepLink.projectId === project.id
+  );
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
-    isPartner || initialTab === 'warranty'
+    isPartner || initialTab === 'warranty' || hasActiveDeepLinkForThisProject
       ? false
       : shouldAutoShowBonusPopup(project, currentUser)
   );
 
   useEffect(() => {
     setShowBonusPopup(
-      isPartner || initialTab === 'warranty'
+      isPartner || initialTab === 'warranty' || hasActiveDeepLinkForThisProject
         ? false
         : shouldAutoShowBonusPopup(project, currentUser)
     );
@@ -834,7 +842,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     setPendingContractorForPo(null);
     setFocusPoId(initialFocusPoId ?? null);
     setFocusPaymentRequestId(initialFocusPaymentRequestId ?? null);
-  }, [project.id, currentUser.id, initialTab, initialFocusPoId, initialFocusPaymentRequestId, isPartner]);
+  }, [
+    project.id,
+    currentUser.id,
+    initialTab,
+    initialFocusPoId,
+    initialFocusPaymentRequestId,
+    isPartner,
+    hasActiveDeepLinkForThisProject,
+  ]);
 
   // Sync activeTab ONLY when switching project, changing user/role, or explicit deep-link initialTab changes
   // (NEVER include activeTab here — otherwise clicking any tab would snap back to initialTab!)
@@ -856,6 +872,23 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     currentUser.id,
     currentUser.partnerAccessStage,
   ]);
+
+  // Notification Bell deep-link: immediately activate exact tab even when already inside the same project
+  useEffect(() => {
+    if (!notificationDeepLink || notificationDeepLink.projectId !== project.id) return;
+    setShowBonusPopup(false);
+    const desiredTab = notificationDeepLink.targetTab as DetailTab;
+    if (isExternalClient) {
+      const allowed = getPartnerVisibleTabs(currentUser, project) as readonly string[];
+      if (allowed.includes(desiredTab)) {
+        setActiveTab(desiredTab);
+      } else if (desiredTab === 'schedule' && allowed.includes('dailyReports')) {
+        setActiveTab('dailyReports');
+      }
+      return;
+    }
+    setActiveTab(desiredTab);
+  }, [notificationDeepLink?.nonce, project.id, isExternalClient]);
 
   // External client tab-isolation guard ONLY (never affects internal Nikkoh staff)
   useEffect(() => {
@@ -2464,6 +2497,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           initialPrefillContractor={pendingContractorForPo}
           initialFocusPoId={focusPoId}
           initialFocusPaymentRequestId={focusPaymentRequestId}
+          deepLinkRequest={
+            notificationDeepLink?.projectId === project.id &&
+            notificationDeepLink.targetTab === 'purchaseOrders'
+              ? notificationDeepLink
+              : null
+          }
+          onConsumeDeepLink={onClearNotificationDeepLink}
           onClearExternalTriggers={() => {
             setPendingContractorForPo(null);
             setFocusPoId(null);
@@ -2507,6 +2547,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           currentUser={currentUser}
           users={users}
           companyLogoUrl={companyLogoUrl}
+          deepLinkEntityId={
+            notificationDeepLink?.projectId === project.id &&
+            notificationDeepLink.targetTab === 'expenses'
+              ? notificationDeepLink.targetEntityId ?? null
+              : null
+          }
+          deepLinkNonce={
+            notificationDeepLink?.projectId === project.id &&
+            notificationDeepLink.targetTab === 'expenses'
+              ? notificationDeepLink.nonce
+              : undefined
+          }
+          onConsumeDeepLink={onClearNotificationDeepLink}
           onAddExpense={onAddExpense}
           onApproveExpense={onApproveExpense}
           onRejectExpense={onRejectExpense}
@@ -2596,6 +2649,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             companyLogoUrl={companyLogoUrl}
             warehouseItems={warehouseItems}
             projectRequisitions={projectRequisitions}
+            deepLinkEntityId={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'materials'
+                ? notificationDeepLink.targetEntityId ?? null
+                : null
+            }
+            deepLinkNonce={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'materials'
+                ? notificationDeepLink.nonce
+                : undefined
+            }
+            onConsumeDeepLink={onClearNotificationDeepLink}
             onAddMaterial={onAddMaterial}
             onUpdateMaterialStatus={onUpdateMaterialStatus}
             onAddSample={onAddSample}
@@ -2620,6 +2686,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             currentUser={currentUser}
             users={users}
             companyLogoUrl={companyLogoUrl}
+            deepLinkDailyReportId={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'schedule' &&
+              notificationDeepLink.actionKind === 'OPEN_DAILY_REPORT_PDF'
+                ? notificationDeepLink.targetEntityId ?? null
+                : null
+            }
+            deepLinkNonce={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'schedule'
+                ? notificationDeepLink.nonce
+                : undefined
+            }
+            onConsumeDeepLink={onClearNotificationDeepLink}
             onReplaceScheduleTasks={onReplaceScheduleTasks}
             onUpdateTaskActualProgress={onUpdateTaskActualProgress}
             onUpdateTaskDates={onUpdateTaskDates}
@@ -2645,6 +2725,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               currentUser={currentUser}
               users={users}
               companyLogoUrl={companyLogoUrl}
+              deepLinkDefectId={
+                notificationDeepLink?.projectId === project.id &&
+                notificationDeepLink.targetTab === 'handover' &&
+                notificationDeepLink.actionKind === 'OPEN_DEFECT'
+                  ? notificationDeepLink.targetEntityId ?? null
+                  : null
+              }
+              deepLinkNonce={
+                notificationDeepLink?.projectId === project.id &&
+                notificationDeepLink.targetTab === 'handover'
+                  ? notificationDeepLink.nonce
+                  : undefined
+              }
+              onConsumeDeepLink={onClearNotificationDeepLink}
               onCreateDefect={onCreateDefect}
               onReviewDefect={onReviewDefect}
             />
@@ -2655,6 +2749,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             currentUser={currentUser}
             users={users}
             companyLogoUrl={companyLogoUrl}
+            deepLinkEntityId={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'handover'
+                ? notificationDeepLink.targetEntityId ?? null
+                : null
+            }
+            deepLinkActionKind={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'handover'
+                ? notificationDeepLink.actionKind
+                : undefined
+            }
+            deepLinkNonce={
+              notificationDeepLink?.projectId === project.id &&
+              notificationDeepLink.targetTab === 'handover'
+                ? notificationDeepLink.nonce
+                : undefined
+            }
+            onConsumeDeepLink={onClearNotificationDeepLink}
             acceptanceRecords={acceptanceRecords}
             canManageTeam={canManageTeam}
             tabStatus={tabStatus}
@@ -2696,6 +2809,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           project={project}
           currentUser={currentUser}
           users={users}
+          deepLinkIncidentId={
+            notificationDeepLink?.projectId === project.id &&
+            notificationDeepLink.targetTab === 'warranty'
+              ? notificationDeepLink.targetEntityId ?? null
+              : null
+          }
+          deepLinkNonce={
+            notificationDeepLink?.projectId === project.id &&
+            notificationDeepLink.targetTab === 'warranty'
+              ? notificationDeepLink.nonce
+              : undefined
+          }
+          onConsumeDeepLink={onClearNotificationDeepLink}
           onToggleAllowPmWarranty={onToggleAllowPmWarranty}
           onCreateWarrantyIncident={(pid, payload) =>
             onCreateWarrantyIncident

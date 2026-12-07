@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
@@ -118,6 +118,9 @@ interface ProjectExpensesTabProps {
   currentUser: UserAccount;
   users?: UserAccount[];
   companyLogoUrl?: string;
+  deepLinkEntityId?: string | null;
+  deepLinkNonce?: number;
+  onConsumeDeepLink?: () => void;
   onAddExpense: (
     projectId: string,
     item: ExpenseItem
@@ -370,6 +373,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   currentUser,
   users = [],
   companyLogoUrl,
+  deepLinkEntityId,
+  deepLinkNonce,
+  onConsumeDeepLink,
   onAddExpense,
   onApproveExpense,
   onRejectExpense,
@@ -461,6 +467,42 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  // Notification Bell deep-link: reset filter and scroll + 3-second highlight the exact expense / advance / KT-02 row
+  const lastDeepLinkNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!deepLinkEntityId || !deepLinkNonce) return;
+    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastDeepLinkNonceRef.current = deepLinkNonce;
+
+    setCategoryFilter('ALL');
+    setSearchQuery('');
+
+    if ((project.expenses ?? []).some((e) => e.id === deepLinkEntityId)) {
+      scrollToAndHighlightDomId(`alert-target-legacy-expense-${deepLinkEntityId}`);
+    } else if ((project.siteAdvances ?? []).some((a) => a.id === deepLinkEntityId)) {
+      scrollToAndHighlightDomId(`alert-target-site-advance-${deepLinkEntityId}`);
+    } else if ((project.kt02Entries ?? []).some((k) => k.id === deepLinkEntityId)) {
+      scrollToAndHighlightDomId(
+        `alert-target-kt02-${deepLinkEntityId}`,
+        `alert-target-kt02-mobile-${deepLinkEntityId}`
+      );
+    } else {
+      scrollToAndHighlightDomId(
+        `alert-target-legacy-expense-${deepLinkEntityId}`,
+        `alert-target-kt02-${deepLinkEntityId}`
+      );
+    }
+
+    onConsumeDeepLink?.();
+  }, [
+    deepLinkEntityId,
+    deepLinkNonce,
+    project.expenses,
+    project.siteAdvances,
+    project.kt02Entries,
+    onConsumeDeepLink,
+  ]);
 
   // Soft-Delete & Cross-Project Transfer Modal States
   const [deleteModalTarget, setDeleteModalTarget] = useState<{

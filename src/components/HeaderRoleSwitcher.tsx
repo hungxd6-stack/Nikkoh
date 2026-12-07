@@ -30,6 +30,7 @@ interface HeaderRoleSwitcherProps {
   onSelectUserId: (userId: string) => void;
   onMarkNotificationRead: (id: string) => void;
   onSelectProjectFromNotification: (projectId: string) => void;
+  onSelectNotification?: (notif: AppNotification) => void;
   onOpenChangePassword: () => void;
   onLogout: () => void;
 }
@@ -43,6 +44,7 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
   onSelectUserId,
   onMarkNotificationRead,
   onSelectProjectFromNotification,
+  onSelectNotification,
   onOpenChangePassword,
   onLogout,
 }) => {
@@ -192,11 +194,13 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
                           key={n.id}
                           type="button"
                           onClick={() => {
+                            setShowNotifMenu(false);
                             onMarkNotificationRead(n.id);
-                            if (n.projectId) {
+                            if (onSelectNotification) {
+                              onSelectNotification(n);
+                            } else if (n.projectId) {
                               onSelectProjectFromNotification(n.projectId);
                             }
-                            setShowNotifMenu(false);
                           }}
                           className={`w-full text-left p-3.5 hover:bg-slate-50 transition-colors flex items-start gap-3 cursor-pointer ${
                             n.read ? 'opacity-70' : 'bg-amber-50/30'
