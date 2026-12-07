@@ -389,17 +389,17 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
         31: -8,
       }),
 
-      // 1. NHÂN CÔNG DÁN TẤM TIÊU ÂM (8.800.000, sub-row TẤM TIÊU ÂM + 1 dòng phụ thứ 2 KHÔNG được gộp vào!)
-      makeRow({ 0: 1, 2: 'NHÂN CÔNG DÁN TẤM TIÊU ÂM', 8: '8,800,000', 20: 0, 21: 8_800_000, 31: 'CHƯA TT' }),
-      makeRow({ 2: 'TẤM TIÊU ÂM' }),
-      makeRow({ 2: 'Dòng ghi chú thừa i+2 tuyệt đối không gộp' }),
+      // 1. NHÂN CÔNG DÁN TẤM TIÊU ÂM (8.800.000, lỗi gõ nhầm 8.800.000 ở Cột U nhưng Cột AE ghi CHƯA TT -> phải tự sửa về 0đ; Nội dung công việc nằm cách 2 hàng tại rows[r+2][3]!)
+      makeRow({ 0: 1, 2: 'NHÂN CÔNG DÁN TẤM TIÊU ÂM', 8: '8,800,000', 20: 8_800_000, 21: 8_800_000, 30: 'CHƯA TT' }),
+      makeRow({}), // Hàng trống r+1
+      makeRow({ 3: 'TẤM TIÊU ÂM' }), // Hàng phụ r+2 ở Cột D (index 3)
 
-      // 2. PSI VIỆT NAM (25.920.000, sub-row Thi công hoarding, ĐÃ TT)
-      makeRow({ 0: 2, 2: 'PSI VIỆT NAM', 8: 25_920_000, 9: 25_920_000, 20: 25_920_000, 21: 0, 31: 'ĐÃ TT' }),
+      // 2. PSI VIỆT NAM (25.920.000, sub-row r+1 ở Cột D Thi công hoarding, Cột AE ĐÃ TT)
+      makeRow({ 0: 2, 2: 'PSI VIỆT NAM', 8: 25_920_000, 9: 25_920_000, 20: 25_920_000, 21: 0, 30: 'ĐÃ TT' }),
       makeRow({ 3: 'Thi công hoarding' }),
 
-      // 3. HỒ SƠ OHS (2.000.000, ĐÃ TT)
-      makeRow({ 0: 3, 2: 'HỒ SƠ OHS', 8: 2_000_000, 9: 2_000_000, 20: 2_000_000, 21: 0, 31: 'ĐÃ TT' }),
+      // 3. HỒ SƠ OHS (2.000.000, Cột AD ghi ĐÃ TT)
+      makeRow({ 0: 3, 2: 'HỒ SƠ OHS', 8: 2_000_000, 9: 2_000_000, 20: 2_000_000, 21: 0, 29: 'ĐÃ TT' }),
 
       // 4. CT TNHH QUẢNG CÁO VÀ DV TM NGÂN ANH (95.152.320, Col J = 20.055.600 & Col U = 20.055.600 -> PHẢI ra đúng 20.055.600, KHÔNG nhân đôi!)
       makeRow({
@@ -410,13 +410,14 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
         9: 20_055_600,
         20: 20_055_600,
         21: 75_096_720,
-        31: 'ĐÃ TT LẦN 1 - Chờ Giám đốc duyệt đợt 2',
+        30: 'ĐÃ TT LẦN 1 - Chờ Giám đốc duyệt đợt 2',
       }),
-      makeRow({ 2: 'Thi công bảng hiệu & trang trí' }),
+      makeRow({ 3: 'Thi công bảng hiệu & trang trí' }),
 
-      // 5. NGUYỄN THỊ HOÀ (TRỐNG STT ở Cột A, 5.333.333, sub-row Nhân công vệ sinh, CHƯA TT - TNCN 10%)
-      makeRow({ 2: 'NGUYỄN THỊ HOÀ', 8: 5_333_333, 20: 0, 21: 5_333_333, 31: 'CHƯA TT', 33: 'TNCN 10%' }),
-      makeRow({ 2: 'Nhân công vệ sinh' }),
+      // 5. NGUYỄN THỊ HOÀ (TRỐNG STT ở Cột A, 5.333.333, sub-row r+2 Cột D Nhân công vệ sinh, CHƯA TT - TNCN 10% tại Cột AE/AF)
+      makeRow({ 2: 'NGUYỄN THỊ HOÀ', 8: 5_333_333, 20: 0, 21: 5_333_333, 30: 'CHƯA TT', 31: 'TNCN 10%' }),
+      makeRow({}),
+      makeRow({ 3: 'Nhân công vệ sinh' }),
 
       // 6. PHẠM VĂN MINH (10.000.000, Col U đã ứng 10.000.000, Col Z GIÁ TRỊ QUYẾT TOÁN = 500.000 -> còn treo 9.500.000!)
       makeRow({
@@ -426,39 +427,40 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
         20: 10_000_000,
         21: 0,
         25: 500_000,
-        31: 'CHƯA HOÀN ỨNG',
+        30: 'CHƯA HOÀN ỨNG',
       }),
-      makeRow({ 2: 'CHI PHÍ CÔNG TRƯỜNG' }),
+      makeRow({ 3: 'CHI PHÍ CÔNG TRƯỜNG' }),
 
-      // 7. CÔNG TY HÀ VINH (40.197.600, sub-row THI CÔNG ĐIỆN, CHƯA TT)
-      makeRow({ 0: 7, 2: 'CÔNG TY HÀ VINH', 8: 40_197_600, 20: 0, 21: 40_197_600, 31: 'CHƯA TT' }),
-      makeRow({ 2: 'THI CÔNG ĐIỆN' }),
+      // 7. CÔNG TY HÀ VINH (40.197.600, sub-row Cột D THI CÔNG ĐIỆN, CHƯA TT)
+      makeRow({ 0: 7, 2: 'CÔNG TY HÀ VINH', 8: 40_197_600, 20: 0, 21: 40_197_600, 30: 'CHƯA TT' }),
+      makeRow({ 3: 'THI CÔNG ĐIỆN' }),
 
       // 8. ĐỘI BẢO VỆ (1.000.000, ĐÃ TT)
       makeRow({ 0: 8, 2: 'ĐỘI BẢO VỆ', 8: 1_000_000, 9: 1_000_000, 20: 1_000_000, 21: 0, 31: 'ĐÃ TT' }),
 
-      // 9. CHI PHÍ THI CÔNG TOÀ NHÀ (3.400.000, sub-row CHI PHÍ TOÀ NHÀ, ĐÃ TT)
-      makeRow({ 0: 9, 2: 'CHI PHÍ THI CÔNG TOÀ NHÀ', 8: 3_400_000, 9: 3_400_000, 20: 3_400_000, 21: 0, 31: 'ĐÃ TT' }),
-      makeRow({ 2: 'CHI PHÍ TOÀ NHÀ' }),
+      // 9. CHI PHÍ THI CÔNG TOÀ NHÀ (3.400.000, sub-row Cột D CHI PHÍ TOÀ NHÀ, ĐÃ TT)
+      makeRow({ 0: 9, 2: 'CHI PHÍ THI CÔNG TOÀ NHÀ', 8: 3_400_000, 9: 3_400_000, 20: 3_400_000, 21: 0, 30: 'ĐÃ TT' }),
+      makeRow({ 3: 'CHI PHÍ TOÀ NHÀ' }),
 
-      // 10. CHI PHÍ LÃI VAY (172.863, sub-row KHOẢN VAY TRẢ NGÂN ANH, ĐÃ TT)
-      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: '172.863', 9: 172_863, 20: 172_863, 21: 0, 31: 'ĐÃ TT' }),
-      makeRow({ 2: 'KHOẢN VAY TRẢ NGÂN ANH' }),
+      // 10. CHI PHÍ LÃI VAY (172.863, sub-row Cột D KHOẢN VAY TRẢ NGÂN ANH, ĐÃ TT)
+      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: '172.863', 9: 172_863, 20: 172_863, 21: 0, 30: 'ĐÃ TT' }),
+      makeRow({ 3: 'KHOẢN VAY TRẢ NGÂN ANH' }),
 
-      // 11. BẢO HIỂM DBV (17.050.000, sub-row BH CT, ĐÃ TT)
+      // 11. BẢO HIỂM DBV (17.050.000, sub-row Cột D BH CT, ĐÃ TT)
       makeRow({ 0: 11, 2: 'BẢO HIỂM DBV', 8: 17_050_000, 9: 17_050_000, 20: 17_050_000, 21: 0, 31: 'ĐÃ TT' }),
-      makeRow({ 2: 'BH CT' }),
+      makeRow({ 3: 'BH CT' }),
 
       // Dòng TỔNG CỘNG -> kết thúc danh sách 11 khoản mục
       makeRow({ 2: 'TỔNG CỘNG', 8: 209_026_116, 20: 79_598_463, 21: 129_427_653 }),
 
-      // Dòng Hợp đồng Chủ đầu tư nằm sau TỔNG CỘNG vẫn được đọc chuẩn
+      // Dòng Hợp đồng Chủ đầu tư nằm sau TỔNG CỘNG vẫn được đọc chuẩn (row[8] & row[20])
       makeRow({ 2: 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 8: 320_000_000, 20: 256_000_000, 21: 64_000_000 }),
     ];
 
     // Kiểm tra tọa độ cột định vị được chính xác tuyệt đối
     const detectedCols = locateKt02Columns(aoa);
     assert.equal(detectedCols.colContractVal, 8);
+    assert.equal(detectedCols.colAdvance1, 9);
     assert.equal(detectedCols.colPaidVal, 20);
     assert.equal(detectedCols.colSettlementVal, 25);
     assert.equal(detectedCols.colNote, 31);
@@ -473,16 +475,20 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     // 1. Đọc chính xác đủ 11/11 khoản mục (không thiếu NGUYỄN THỊ HOÀ dù trống STT, không dừng sớm trên ghi chú "Giám đốc", không dính TỔNG CỘNG)
     assert.equal(parsed.items.length, 11);
 
+    // Đảm bảo tất cả 11 item đọc ra đều có id hoàn toàn độc nhất
+    assert.equal(new Set(parsed.items.map((it) => it.id)).size, 11);
+
     const byName = (needle: string) => {
       const found = parsed.items.find((it) => it.vendorName.includes(needle));
       assert.ok(found, `Missing expected KT-02 item containing "${needle}"`);
       return found;
     };
 
-    // Kiểm tra từng giá trị Col I (chỉ đọc 1 lần, không nhân đôi) và nội dung sub-row C..H
+    // Kiểm tra từng giá trị Col I (chỉ đọc 1 lần, không nhân đôi) và nội dung sub-row ở r+1 / r+2 Cột D
     const item1 = byName('NHÂN CÔNG DÁN TẤM TIÊU ÂM');
     assert.equal(item1.contractTotal, 8_800_000);
-    assert.equal(item1.paidAmount, 0);
+    assert.equal(item1.paidAmount, 0); // Tự sửa lỗi gõ nhầm Cột U vì Cột AE ghi CHƯA TT!
+    assert.equal(item1.hasPaidMismatchWarning, true);
     assert.equal(item1.paymentStatus, 'UNPAID');
     assert.equal(item1.workScope, 'TẤM TIÊU ÂM');
 
@@ -501,11 +507,12 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     // NGÂN ANH: Col J = 20.055.600 & Col U = 20.055.600 -> paidAmount PHẢI đúng 20.055.600 (KHÔNG nhân đôi thành 40.111.200!)
     const item4 = byName('NGÂN ANH');
     assert.equal(item4.contractTotal, 95_152_320);
+    assert.equal(item4.advance1Amount, 20_055_600);
     assert.equal(item4.paidAmount, 20_055_600);
     assert.equal(item4.remainingAmount, 75_096_720);
     assert.equal(item4.paymentStatus, 'PARTIAL_PAID');
 
-    // NGUYỄN THỊ HOÀ (trống STT): Gross 5.333.333 -> Net 4.800.000 + TNCN 10% = 533.333, CHƯA TT
+    // NGUYỄN THỊ HOÀ (trống STT, r+2 Cột D): Gross 5.333.333 -> Net 4.800.000 + TNCN 10% = 533.333, CHƯA TT
     const item5 = byName('NGUYỄN THỊ HOÀ');
     assert.equal(item5.contractTotal, 5_333_333);
     assert.equal(item5.classification, 'LABOR');
@@ -516,7 +523,7 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     assert.equal(item5.paymentStatus, 'UNPAID');
     assert.equal(item5.workScope, 'Nhân công vệ sinh');
 
-    // PHẠM VĂN MINH: Tạm ứng 10.000.000, quyết toán 500.000, còn treo 9.500.000
+    // PHẠM VĂN MINH: Tạm ứng 10.000.000, quyết toán 500.000 (Col Z), còn treo 9.500.000
     const item6 = byName('PHẠM VĂN MINH');
     assert.equal(item6.classification, 'SITE_ADVANCE');
     assert.equal(item6.advanceDisbursed, 10_000_000);
@@ -555,7 +562,7 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     assert.equal(parsed.clientContract.paidAmount, 256_000_000);
     assert.equal(parsed.clientContract.remainingAmount, 64_000_000);
 
-    // 2. Test nạp 2 lần liên tiếp (Re-Import) -> chống trùng lặp 100%, giữ nguyên dữ liệu nhập tay cũ!
+    // 2. Test nạp 2 lần liên tiếp (Re-Import) -> ID & Mã PO độc nhất (01..04), chống trùng lặp 100%, giữ nguyên dữ liệu nhập tay cũ!
     const actor: Pick<UserAccount, 'id' | 'name' | 'role'> = {
       id: 'u-admin',
       name: 'Nguyễn Giám Đốc',
@@ -583,10 +590,25 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     assert.equal((firstPass.updatedProject.purchaseOrders ?? []).length, 4);
     assert.equal((firstPass.updatedProject.siteAdvances ?? []).length, 1);
 
+    // Xác minh 100% ID bản ghi KT-02 và ID/Mã PO đều độc nhất (tuyệt đối không trùng ghi đè)
+    const createdKt02Ids = firstPass.summary.createdKt02Ids;
+    assert.equal(new Set(createdKt02Ids).size, 10);
+    for (const id of createdKt02Ids) {
+      assert.ok(
+        id.startsWith(`kt02-${baseProject.id}-`),
+        `Expected unique KT-02 ID starting with kt02-${baseProject.id}-, got ${id}`
+      );
+    }
+    const createdPos = firstPass.updatedProject.purchaseOrders ?? [];
+    assert.equal(new Set(createdPos.map((po) => po.id)).size, 4);
+    assert.equal(new Set(createdPos.map((po) => po.poNumber)).size, 4);
+    assert.ok(createdPos[0].poNumber.endsWith(' - 01'));
+    assert.ok(createdPos[1].poNumber.endsWith(' - 02'));
+    assert.ok(createdPos[2].poNumber.endsWith(' - 03'));
+    assert.ok(createdPos[3].poNumber.endsWith(' - 04'));
+
     // Kiểm tra PO Ngân Anh Đợt 1 = 20.055.600 (đã TT), Đợt 2 = 75.096.720 (chưa TT)
-    const nganAnhPo = (firstPass.updatedProject.purchaseOrders ?? []).find((po) =>
-      po.partnerName.includes('NGÂN ANH')
-    );
+    const nganAnhPo = createdPos.find((po) => po.partnerName.includes('NGÂN ANH'));
     assert.ok(nganAnhPo);
     assert.equal(nganAnhPo.installments.length, 2);
     assert.equal(nganAnhPo.installments[0].isPaid, true);
