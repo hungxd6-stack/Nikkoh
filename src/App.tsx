@@ -141,6 +141,7 @@ import {
 } from './utils/warehouse';
 import {
   canAccountantApproveContractPrint,
+  canCloseProjectQuest,
   canCreateFieldPoProposal,
   canCreateSupervisorLimitedPo,
   canDeleteProject,
@@ -150,8 +151,10 @@ import {
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
   canPmOrSupervisorSupplementPo,
+  canToggleAccountantPoDelegation,
   canViewProject,
   getProjectTabStatus,
+  isAccountantPoDelegated,
   isExternalPartner,
 } from './utils/permissions';
 import {
@@ -2131,6 +2134,76 @@ export default function App() {
     }
   };
 
+  const handleToggleAccountantPoDelegation = (projectId: string, allow: boolean) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target || !canToggleAccountantPoDelegation(currentUser, target)) return;
+
+    const updatedProj: Project = {
+      ...target,
+      allowAccountantPoDelegation: Boolean(allow),
+    };
+    void updateDuAnDirect(updatedProj);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const accountantIds = state.users
+      .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+      .map((u) => u.id);
+
+    dispatchAppNotification({
+      id: `n-acct-po-deleg-${projectId}-${Date.now()}`,
+      title: allow
+        ? `Ủy quyền Kế toán kiêm nhiệm lập PO — ${updatedProj.code}`
+        : `Tắt ủy quyền Kế toán kiêm nhiệm lập PO — ${updatedProj.code}`,
+      message: allow
+        ? `${currentUser.name} đã bật ủy quyền cho Kế toán kiêm nhiệm lập/sửa PO, Hợp đồng, ĐNTT & yêu cầu BỔ SUNG tại dự án "${updatedProj.name}".`
+        : `${currentUser.name} đã tắt chế độ ủy quyền thủ công Kế toán kiêm nhiệm lập PO tại dự án "${updatedProj.name}".`,
+      type: allow ? 'info' : 'warning',
+      targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PURCHASING'],
+      targetUserIds: accountantIds.length > 0 ? accountantIds : undefined,
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+  };
+
+  const handleCloseProjectQuest = (projectId: string) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target || !canCloseProjectQuest(currentUser, target)) return;
+
+    const nowIso = new Date().toISOString();
+    const updatedProj: Project = {
+      ...target,
+      isQuestClosed: true,
+      questClosedAt: nowIso,
+      questClosedBy: currentUser.name,
+      stage: target.stage === 'OPEN_QUEST_BOARD' ? 'IN_EXECUTION' : target.stage,
+    };
+    void updateDuAnDirect(updatedProj);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-quest-closed-${projectId}-${Date.now()}`,
+      title: `Đã đóng nhận nhiệm vụ — ${updatedProj.code}`,
+      message: `${currentUser.name} đã đóng trạng thái "Đang chờ nhận nhiệm vụ" (bỏ qua vị trí trống) cho dự án "${updatedProj.name}". Dự án chuyển hoàn toàn sang Đang thực hiện.`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT'],
+      targetUserIds: [updatedProj.createdById, updatedProj.leadPmId ?? ''].filter(Boolean),
+      projectId,
+      createdAt: nowIso,
+      read: false,
+    });
+  };
+
   // Form KT-02 Cost & Debt Handlers
   const persistKt02Entries = async (
     project: Project,
@@ -2782,17 +2855,33 @@ export default function App() {
         read: false,
       });
     } else if (!payload.id) {
+      const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
+      const activeAccountantIds = acctDelegated
+        ? state.users
+            .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+            .map((u) => u.id)
+        : [];
       dispatchAppNotification({
         id: `n-po-new-${syncedPo.id}`,
-        title: `Đơn đặt hàng (PO) mới ${poDisplay} — ${project.code}`,
-        message: `${currentUser.name} vừa lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope})${
+        title: acctDelegated
+          ? `Đề xuất / PO mới ${poDisplay} (Chuyển Kế toán kiêm nhiệm) — ${project.code}`
+          : `Đơn đặt hàng (PO) mới ${poDisplay} — ${project.code}`,
+        message: `${currentUser.name} vừa gửi đề xuất/lập PO cho "${syncedPo.partnerName}" (${syncedPo.workScope})${
           syncedPo.isPaidFromAdvance
             ? ' · Đã chi bằng nguồn Tạm ứng (KHÔNG lập ĐNTT).'
+            : acctDelegated
+            ? ' · Chuyển thẳng Kế toán kiêm nhiệm lập PO & ĐNTT.'
             : ' · Đã đồng bộ sang KT-02.'
         }`,
         type: 'info',
         targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PURCHASING'],
-        targetUserIds: [project.createdById, linkedProposalCreatorId ?? ''].filter(Boolean),
+        targetUserIds: Array.from(
+          new Set(
+            [project.createdById, linkedProposalCreatorId ?? '', ...activeAccountantIds].filter(
+              Boolean
+            )
+          )
+        ),
         projectId,
         createdAt: new Date().toISOString(),
         read: false,
@@ -3014,13 +3103,18 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
+    const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
     const purchasingRecipientIds = Array.from(
       new Set(
         [
           targetPo.supplementRequestedById,
           targetPo.missingInfoRequest?.requestedById,
           ...state.users
-            .filter((u) => u.status === 'ACTIVE' && u.role === 'PURCHASING')
+            .filter(
+              (u) =>
+                u.status === 'ACTIVE' &&
+                (u.role === 'PURCHASING' || (acctDelegated && u.role === 'ACCOUNTANT'))
+            )
             .map((u) => u.id),
         ].filter((id): id is string => Boolean(id && id.trim()))
       )
@@ -3029,9 +3123,13 @@ export default function App() {
     dispatchAppNotification({
       id: `n-po-supp-${poId}-${Date.now()}`,
       title: `Đã bổ sung thông tin ${targetPo.partnerName} — ${project.code}`,
-      message: `${currentUser.name} đã bổ sung thông tin cho ${targetPo.partnerName} tại dự án ${project.name} (Đã bổ sung — Chờ Purchasing).${patch.supplementNote ? ` Ghi chú: "${patch.supplementNote}"` : ''}`,
+      message: `${currentUser.name} đã bổ sung thông tin cho ${targetPo.partnerName} tại dự án ${project.name} (${
+        acctDelegated ? 'Đã bổ sung — Chờ Kế toán/Purchasing xử lý PO' : 'Đã bổ sung — Chờ Purchasing'
+      }).${patch.supplementNote ? ` Ghi chú: "${patch.supplementNote}"` : ''}`,
       type: 'success',
-      targetRoles: ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
+      targetRoles: acctDelegated
+        ? ['PURCHASING', 'ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR']
+        : ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR'],
       targetUserIds: purchasingRecipientIds.length > 0 ? purchasingRecipientIds : undefined,
       projectId,
       createdAt: nowIso,
@@ -3616,13 +3714,27 @@ export default function App() {
         read: false,
       });
     } else {
+      const acctDelegated = isAccountantPoDelegated(updatedProj, state.users);
+      const activeAccountantIds = acctDelegated
+        ? state.users
+            .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+            .map((u) => u.id)
+        : [];
       dispatchAppNotification({
         id: `n-field-po-prop-${res.proposal.id}`,
-        title: `Đề xuất Tổ thợ / Vật tư ngoài (Nguồn mới) gửi Purchasing — ${project.code}`,
-        message: `${currentUser.name} gửi đề xuất "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)} · Yêu cầu Purchasing lập PO, Hợp đồng (nếu > 5 triệu) & ĐNTT mới.`,
+        title: acctDelegated
+          ? `Đề xuất Tổ thợ / Vật tư ngoài (Chuyển Kế toán kiêm nhiệm) — ${project.code}`
+          : `Đề xuất Tổ thợ / Vật tư ngoài (Nguồn mới) gửi Purchasing — ${project.code}`,
+        message: `${currentUser.name} gửi đề xuất "${res.proposal.partnerName}" (${res.proposal.workScope}) trị giá ${formatVND(res.proposal.amount)} · Yêu cầu ${
+          acctDelegated ? 'Kế toán kiêm nhiệm' : 'Purchasing'
+        } lập PO, Hợp đồng (nếu > 5 triệu) & ĐNTT mới.`,
         type: 'warning',
-        targetRoles: ['PURCHASING', 'PM', 'SUPER_ADMIN'],
-        targetUserIds: [project.leadPmId ?? '', project.createdById].filter(Boolean),
+        targetRoles: acctDelegated
+          ? ['ACCOUNTANT', 'PURCHASING', 'PM', 'SUPER_ADMIN']
+          : ['PURCHASING', 'PM', 'SUPER_ADMIN'],
+        targetUserIds: Array.from(
+          new Set([project.leadPmId ?? '', project.createdById, ...activeAccountantIds].filter(Boolean))
+        ),
         projectId,
         createdAt: new Date().toISOString(),
         read: false,
@@ -6836,10 +6948,12 @@ export default function App() {
               onCompleteProjectHandover={handleCompleteProjectHandover}
               onDeleteProject={(pid) => void handleDeleteProject(pid)}
               onAssignQuestSlotUser={assignUserToQuestSlot}
+              onCloseProjectQuest={handleCloseProjectQuest}
               onSaveContractors={handleSaveContractors}
               onSendContractorsToAccountant={handleSendContractorsToAccountant}
               onAccountantConfirmContractor={handleAccountantConfirmContractor}
               onToggleAllowPmSubcontractors={handleToggleAllowPmSubcontractors}
+              onToggleAccountantPoDelegation={handleToggleAccountantPoDelegation}
               onKt02FieldRequest={handleKt02FieldRequest}
               onKt02AccountantUpsert={handleKt02AccountantUpsert}
               onKt02AccountantDelete={handleKt02AccountantDelete}
@@ -7048,6 +7162,7 @@ export default function App() {
               onAssignGddaOverride={handleAssignGddaOverride}
               onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
               onAssignQuestSlotUser={assignUserToQuestSlot}
+              onCloseProjectQuest={handleCloseProjectQuest}
               onStartExecution={handleStartExecution}
             />
           )}

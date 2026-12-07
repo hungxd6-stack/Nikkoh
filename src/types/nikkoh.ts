@@ -142,7 +142,10 @@ export type ExpenseCategory =
   | 'Chi phí quản lý'
   | 'Chi phí ngoại giao'
   | 'Phát sinh thầu phụ'
-  | 'Chi phí khác';
+  | 'Chi phí khác'
+  | 'Nộp Thuế TNCN'
+  | 'Phí xử lý hóa đơn'
+  | 'Chi phí quản lý / Chi phí ngoài không hóa đơn';
 
 export type ExpenseApprovalStatus = 'Chờ duyệt' | 'Đã duyệt' | 'Từ chối';
 
@@ -270,6 +273,10 @@ export interface ExpenseItem {
   transferredFromAt?: string;
   transferInReason?: string;
   transferredFromId?: string;
+  /** Liên kết tới khoản Chi phí ngoài / Hoàn ứng gốc (khi cộng thêm Thuế TNCN / Phí xử lý HĐ) */
+  linkedExpenseId?: string;
+  /** True = Hạch toán trực tiếp vào tổng chi phí dự án, KHÔNG tạo lệnh chuyển khoản cá nhân */
+  isNoPersonalTransfer?: boolean;
 }
 
 export interface ContractVariation {
@@ -924,6 +931,12 @@ export interface Project {
   defectItems?: ProjectDefectItem[];
   /** Cho phép Khách hàng / Đối tác xem Tab Defect (Nghiệm thu lỗi) — mặc định false */
   allowClientDefectTab?: boolean;
+  /** Công tắc ủy quyền Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT & yêu cầu BỔ SUNG (mặc định false) */
+  allowAccountantPoDelegation?: boolean;
+  /** True khi Giám đốc / GĐDA / PM chủ động đóng trạng thái Đang chờ nhận nhiệm vụ (bỏ qua vị trí trống) */
+  isQuestClosed?: boolean;
+  questClosedAt?: string;
+  questClosedBy?: string;
 }
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';

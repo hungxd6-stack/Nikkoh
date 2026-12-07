@@ -35,6 +35,7 @@ import {
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
   canUserOpenPoInWorkspace,
+  getAccountantPoDelegationInfo,
   isSiteSupervisor,
 } from '../../utils/permissions';
 import {
@@ -295,9 +296,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const canCreateLimitedPo = canCreateSupervisorLimitedPo(currentUser, project);
   const canCreateOther = canCreateOtherExpense(currentUser, project);
   const canProposeFieldPo = canCreateFieldPoProposal(currentUser, project);
+  const accountantDelegationInfo = getAccountantPoDelegationInfo(project, users);
   const canManage = canManagePurchaseOrders(currentUser, project);
   const canStrictEditOrDeletePo =
-    canEditOrDeletePoContract(currentUser, false) && canManage;
+    canEditOrDeletePoContract(currentUser, false, project, users) && canManage;
   const canInitiateProposal = canInitiatePoOrAddendumProposal(currentUser);
   const canDirectAddendum = canDirectlyCreateAddendumPo(currentUser);
   const canEditDntt = canManagePaymentRequests(currentUser, project);
@@ -528,7 +530,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         (targetPo.installments.some((i) => i.isPaid) ||
           paymentRequests.some((r) => r.poId === poId && r.status === 'PAID'))
     );
-    if (!canEditOrDeletePoContract(currentUser, isTargetPaid)) return;
+    if (!canEditOrDeletePoContract(currentUser, isTargetPaid, project, users)) return;
     const res = await onDeletePurchaseOrder(project.id, poId);
     closeUnifiedWorkspace();
     if (!res.ok) {
@@ -673,9 +675,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       const fin = computePoFinancials(po);
       const contractRevStatus = getEffectiveContractReviewStatus(po);
 
-      // Accountant priorities: 1) Confirm ĐNTT payout, 2) Approve Contract print
+      // Accountant priorities: 1) Confirm ĐNTT payout (only after PO completed), 2) Approve Contract print, 3) Delegated PO drafting
       if (isAccountant) {
-        if (row.pendingDntt && canConfirmPaid) {
+        if (
+          row.pendingDntt &&
+          canConfirmPaid &&
+          !(canStrictEditOrDeletePo && po.status === 'DRAFT')
+        ) {
           return {
             label: 'Xác nhận đi tiền',
             tone: 'emerald',
@@ -690,7 +696,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             onClick: () => openEditPo(po, 'CONTRACT'),
           };
         }
-        return null;
+        if (!canStrictEditOrDeletePo) {
+          return null;
+        }
       }
 
       // Management / Purchasing priorities: 1) Complete PO, 2) Complete Contract, 3) Send ĐNTT
@@ -788,7 +796,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {headerTitle}
         </h3>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
           {/* MANAGEMENT: Giám đốc / GĐDA / PM / Purchasing */}
           {roleGroup === 'MANAGEMENT' && (
             <>
@@ -800,7 +808,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     setProposalBasePo(null);
                     setSmartProposalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors shadow-xs"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold leading-tight cursor-pointer transition-colors shadow-xs"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   <span>+ Đề xuất Phát sinh / Gửi PO mới</span>
@@ -811,7 +819,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="create-po-btn"
                   onClick={() => openCreateNew()}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>Lập Đơn đặt hàng (PO)</span>
@@ -822,7 +830,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="open-quick-other-expense-btn"
                   onClick={() => setOtherExpenseModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <Receipt className="w-3.5 h-3.5 shrink-0 text-amber-600" />
                   <span>+ Đề xuất Chi phí ngoài / Hoàn ứng</span>
@@ -833,7 +841,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="jump-to-kt02-btn"
                   onClick={onJumpToExpensesTab}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <span>Mở Bảng Công nợ KT-02</span>
                 </button>
@@ -849,7 +857,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="create-po-btn"
                   onClick={() => openCreateNew()}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>Lập Đơn đặt hàng (PO)</span>
@@ -860,7 +868,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="open-quick-other-expense-btn"
                   onClick={() => setOtherExpenseModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <Receipt className="w-3.5 h-3.5 shrink-0 text-amber-600" />
                   <span>+ Đề xuất Chi phí ngoài / Hoàn ứng</span>
@@ -871,7 +879,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="jump-to-kt02-btn"
                   onClick={onJumpToExpensesTab}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <span>Mở Bảng Công nợ KT-02</span>
                 </button>
@@ -890,7 +898,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     setProposalBasePo(null);
                     setSmartProposalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold leading-tight cursor-pointer transition-colors"
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   <span>+ Đề xuất Phát sinh / Gửi PO mới</span>
@@ -901,7 +909,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="create-supervisor-po-btn"
                   onClick={() => setFieldProposalModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>Đề xuất Tổ thợ / Vật tư ngoài</span>
@@ -912,7 +920,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   type="button"
                   data-testid="open-quick-other-expense-btn"
                   onClick={() => setOtherExpenseModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold leading-tight cursor-pointer transition-colors"
                 >
                   <Receipt className="w-3.5 h-3.5 shrink-0" />
                   <span>+ Đề xuất Chi phí ngoài / Hoàn ứng</span>
@@ -922,6 +930,20 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           )}
         </div>
       </div>
+
+      {isAccountant && accountantDelegationInfo.isDelegated && (
+        <div
+          data-testid="accountant-po-delegation-banner"
+          className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-xs text-emerald-950 flex flex-wrap items-center justify-between gap-2"
+        >
+          <span className="font-semibold">
+            Đang mở quyền Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT &amp; yêu cầu BỔ SUNG ({accountantDelegationInfo.reasonLabel}).
+          </span>
+          <span className="text-[11px] text-emerald-800">
+            Quy trình 2 bước: Hoàn tất PO &amp; Chuyển đi tiền → Mở khóa nút Xác nhận Đã Thanh Toán.
+          </span>
+        </div>
+      )}
 
       {/* 4 Clean Horizontal Stat KPI Cards */}
       <div
@@ -1273,6 +1295,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           key={workspaceSessionId}
           project={project}
           currentUser={currentUser}
+          users={users}
           partnerDirectory={partnerDirectory}
           companyLogoUrl={companyLogoUrl}
           editingPo={workspacePo}
@@ -1294,7 +1317,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 workspacePo.installments.some((i) => i.isPaid) ||
                   paymentRequests.some(
                     (r) => r.poId === workspacePo.id && r.status === 'PAID'
-                  )
+                  ),
+                project,
+                users
               )
           )}
           onClose={closeUnifiedWorkspace}

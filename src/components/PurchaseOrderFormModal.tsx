@@ -120,12 +120,14 @@ interface PurchaseOrderFormModalProps {
   onLiveDraftChange?: (po: PurchaseOrder) => void;
   /** Ref điều khiển lưu/validate từ thanh footer của UnifiedPoWorkspaceModal */
   formActionRef?: React.MutableRefObject<PurchaseOrderFormHandle | null>;
-  /** Purchasing bấm nút BỔ SUNG cạnh từng trường dữ liệu -> gửi yêu cầu cho PM/Giám sát */
+  /** Purchasing / Kế toán kiêm nhiệm bấm nút BỔ SUNG cạnh từng trường dữ liệu -> gửi yêu cầu cho PM/Giám sát */
   onRequestMissingInfo?: (
     poId: string,
     fields: MissingInfoFieldKey[],
     note: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  /** Mở quyền bấm nút BỔ SUNG cho Kế toán khi được ủy quyền / Auto-Fallback lập PO */
+  allowRequestMissingInfo?: boolean;
 }
 
 export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
@@ -147,13 +149,15 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   onLiveDraftChange,
   formActionRef,
   onRequestMissingInfo,
+  allowRequestMissingInfo = false,
 }) => {
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
   const canFlagMissingInfo = Boolean(
     onRequestMissingInfo &&
-      ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PURCHASING'].includes(currentUser.role)
+      (allowRequestMissingInfo ||
+        ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PURCHASING'].includes(currentUser.role))
   );
   const [flaggedMissingFields, setFlaggedMissingFields] = useState<MissingInfoFieldKey[]>([]);
   const [missingNoteInput, setMissingNoteInput] = useState('');

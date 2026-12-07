@@ -342,6 +342,10 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _dailyReportLayoutUrl?: string;
   _defectItems?: ProjectDefectItem[];
   _allowClientDefectTab?: boolean;
+  _allowAccountantPoDelegation?: boolean;
+  _isQuestClosed?: boolean;
+  _questClosedAt?: string;
+  _questClosedBy?: string;
 };
 
 interface DuAnRow {
@@ -462,6 +466,14 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(typeof p.allowClientDefectTab === 'boolean'
         ? { _allowClientDefectTab: p.allowClientDefectTab }
         : {}),
+      ...(typeof p.allowAccountantPoDelegation === 'boolean'
+        ? { _allowAccountantPoDelegation: p.allowAccountantPoDelegation }
+        : {}),
+      ...(typeof p.isQuestClosed === 'boolean'
+        ? { _isQuestClosed: p.isQuestClosed }
+        : {}),
+      ...(p.questClosedAt ? { _questClosedAt: p.questClosedAt } : {}),
+      ...(p.questClosedBy ? { _questClosedBy: p.questClosedBy } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -505,6 +517,10 @@ function fromDuAnRow(
     _dailyReportLayoutUrl,
     _defectItems,
     _allowClientDefectTab,
+    _allowAccountantPoDelegation,
+    _isQuestClosed,
+    _questClosedAt,
+    _questClosedBy,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -594,6 +610,10 @@ function fromDuAnRow(
         : undefined,
     defectItems: Array.isArray(_defectItems) ? _defectItems : undefined,
     allowClientDefectTab: Boolean(_allowClientDefectTab),
+    allowAccountantPoDelegation: Boolean(_allowAccountantPoDelegation),
+    isQuestClosed: Boolean(_isQuestClosed),
+    questClosedAt: typeof _questClosedAt === 'string' ? _questClosedAt : undefined,
+    questClosedBy: typeof _questClosedBy === 'string' ? _questClosedBy : undefined,
     expenses,
     contractVariations,
   });

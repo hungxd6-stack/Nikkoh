@@ -18,6 +18,7 @@ import {
   getRoleLabel,
 } from '../utils/formatters';
 import {
+  canCloseProjectQuest,
   canCreateProject,
   canDeleteProject,
   canDirectAssignQuestAfter24h,
@@ -55,6 +56,7 @@ interface ProjectListViewProps {
   onAssignGddaOverride: (projectId: string, directorId: string) => void;
   onClaimQuestSlot: (projectId: string, role: RoleId) => void;
   onAssignQuestSlotUser: (projectId: string, role: RoleId, userId: string) => void;
+  onCloseProjectQuest?: (projectId: string) => void;
   onStartExecution: (projectId: string) => void;
 }
 
@@ -76,6 +78,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   onAssignGddaOverride,
   onClaimQuestSlot,
   onAssignQuestSlotUser,
+  onCloseProjectQuest,
   onStartExecution,
 }) => {
   const [activeTab, setActiveTab] = useState<ProjectTabStatus>(initialTab);
@@ -454,15 +457,30 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             ? 'Vị trí nhân sự còn trống cần nhận / bổ sung vào dự án đang chạy'
                             : 'Bảng nhận nhiệm vụ 24 giờ (Quá 24h mở khóa “Gán chỉ định trực tiếp”)'}
                         </p>
-                        {p.stage === 'OPEN_QUEST_BOARD' && canManage && (
-                          <button
-                            type="button"
-                            onClick={() => onStartExecution(p.id)}
-                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            Chốt Team &amp; Chuyển sang Đang thực hiện
-                          </button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {canCloseProjectQuest(currentUser, p) &&
+                            onCloseProjectQuest &&
+                            !p.isQuestClosed && (
+                              <button
+                                type="button"
+                                data-testid={`close-quest-btn-${p.id}`}
+                                onClick={() => onCloseProjectQuest(p.id)}
+                                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>Đóng nhận việc (Bỏ qua vị trí trống)</span>
+                              </button>
+                            )}
+                          {p.stage === 'OPEN_QUEST_BOARD' && canManage && (
+                            <button
+                              type="button"
+                              onClick={() => onStartExecution(p.id)}
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              Chốt Team &amp; Chuyển sang Đang thực hiện
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">

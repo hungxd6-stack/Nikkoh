@@ -12,7 +12,6 @@ import {
   Plus,
   Sparkles,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -50,10 +49,7 @@ interface SmartPoProposalModalProps {
   onSubmitDraftPo: (payload: UpsertPurchaseOrderPayload) => Promise<boolean> | boolean;
 }
 
-type InputMode = 'QUOTATION_FILE' | 'DIRECT_INPUT';
-
 interface SavedDraftState {
-  mode: InputMode;
   partnerType: PoPartnerType;
   partnerName: string;
   contactName: string;
@@ -115,7 +111,6 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
 }) => {
   const draftKey = `nikkoh_smart_po_draft_${project.id}_${currentUser.id}`;
 
-  const [mode, setMode] = useState<InputMode>('QUOTATION_FILE');
   const [partnerType, setPartnerType] = useState<PoPartnerType>('SUBCONTRACTOR');
   const [partnerName, setPartnerName] = useState('');
   const [contactName, setContactName] = useState('');
@@ -244,7 +239,6 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<SavedDraftState>;
         if (parsed && (parsed.partnerName || parsed.workScope || parsed.quotationFileName)) {
-          setMode(parsed.mode === 'DIRECT_INPUT' ? 'DIRECT_INPUT' : 'QUOTATION_FILE');
           if (parsed.partnerType) setPartnerType(parsed.partnerType);
           setPartnerName(parsed.partnerName ?? '');
           setContactName(parsed.contactName ?? '');
@@ -299,7 +293,6 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
     const timer = setTimeout(() => {
       try {
         const snapshot: SavedDraftState = {
-          mode,
           partnerType,
           partnerName,
           contactName,
@@ -337,7 +330,6 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   }, [
     isOpen,
     draftKey,
-    mode,
     partnerType,
     partnerName,
     contactName,
@@ -794,49 +786,22 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
           </div>
         )}
 
-        {/* Mode Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5 sm:px-6">
-          <div className="flex w-full gap-2 sm:w-auto">
+        {/* Thông báo khôi phục bản nháp tự lưu (chỉ hiện khi có nháp) */}
+        {draftRestoredNotice && (
+          <div className="flex items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/70 px-4 py-2 text-[11px] text-emerald-800 sm:px-6">
+            <div className="flex items-center gap-1.5 font-medium">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+              <span>Đã khôi phục bản nháp tự lưu trên máy</span>
+            </div>
             <button
               type="button"
-              onClick={() => setMode('QUOTATION_FILE')}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors sm:flex-initial ${
-                mode === 'QUOTATION_FILE'
-                  ? 'border-amber-500 bg-amber-50 text-amber-900 shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-              }`}
+              onClick={resetForm}
+              className="underline font-semibold text-slate-600 hover:text-rose-600"
             >
-              <Upload className="h-3.5 w-3.5" />
-              Chế độ A: Đính kèm Báo giá (AI Đọc)
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('DIRECT_INPUT')}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-bold transition-colors sm:flex-initial ${
-                mode === 'DIRECT_INPUT'
-                  ? 'border-slate-900 bg-slate-900 text-white shadow-xs'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Chế độ B: Không có file (Nhập tay)
+              Xóa nháp
             </button>
           </div>
-
-          {draftRestoredNotice && (
-            <div className="flex items-center gap-2 text-[11px] text-emerald-700">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>Đã khôi phục bản nháp tự lưu</span>
-              <button
-                type="button"
-                onClick={resetForm}
-                className="underline font-semibold text-slate-600 hover:text-rose-600"
-              >
-                Xóa nháp
-              </button>
-            </div>
-          )}
-        </div>
+        )}
 
         {/* Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 space-y-5">
@@ -913,87 +878,85 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
             </div>
           </div>
 
-          {/* Mode A: Quotation Upload & AI OCR */}
-          {mode === 'QUOTATION_FILE' && (
-            <div className="rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/50 p-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-2.5">
-                  <div className="rounded-lg bg-amber-100 p-2 text-amber-800">
-                    <FileSpreadsheet className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">
-                      Tải lên File Báo giá (PDF / Ảnh chụp / Excel .xlsx)
-                    </div>
-                    <p className="text-xs text-slate-600">
-                      Lưu trữ trực tiếp lên <span className="font-mono">nikkoh_files</span> &amp; AI Gemini tự động trích xuất tên đơn vị, MST/CCCD, SĐT, bảng hạng mục, VAT, số tài khoản.
-                    </p>
-                  </div>
+          {/* Quotation Upload & AI OCR (luôn hiển thị cùng form nhập tay bên dưới) */}
+          <div className="rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/50 p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <div className="rounded-lg bg-amber-100 p-2 text-amber-800">
+                  <FileSpreadsheet className="h-5 w-5" />
                 </div>
-
-                <label className="inline-flex cursor-pointer shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-amber-700">
-                  {isUploadingQuote || isRunningQuoteOcr ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  {isUploadingQuote
-                    ? 'Đang tải file...'
-                    : isRunningQuoteOcr
-                    ? 'AI đang đọc báo giá...'
-                    : quotationFileName
-                    ? 'Đổi file báo giá'
-                    : 'Chọn file & AI đọc ngay'}
-                  <input
-                    type="file"
-                    accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
-                    className="hidden"
-                    disabled={isUploadingQuote || isRunningQuoteOcr}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleUploadQuotation(f);
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
+                <div>
+                  <div className="text-sm font-bold text-slate-900">
+                    Tải lên File Báo giá (PDF / Ảnh chụp / Excel .xls/.xlsx)
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Tùy chọn: tải file lên <span className="font-mono">nikkoh_files</span> để AI tự động trích xuất &amp; điền nhanh thông tin, hoặc nhập tay trực tiếp vào các mục bên dưới.
+                  </p>
+                </div>
               </div>
 
-              {quotationFileName && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FileText className="h-4 w-4 text-amber-600 shrink-0" />
-                    <span className="truncate font-semibold text-slate-800">
-                      {quotationFileName}
-                    </span>
-                  </div>
-                  {quotationFileUrl && (
-                    <a
-                      href={quotationFileUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
-                    >
-                      Xem file <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
-              )}
-
-              {quoteOcrNotice && (
-                <div
-                  className={`mt-2.5 rounded-lg border px-3 py-2 text-xs ${
-                    quoteOcrNotice.type === 'success'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                      : quoteOcrNotice.type === 'warning'
-                      ? 'border-amber-300 bg-amber-100/70 text-amber-900'
-                      : 'border-rose-300 bg-rose-50 text-rose-900'
-                  }`}
-                >
-                  {quoteOcrNotice.text}
-                </div>
-              )}
+              <label className="inline-flex cursor-pointer shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-amber-700">
+                {isUploadingQuote || isRunningQuoteOcr ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                {isUploadingQuote
+                  ? 'Đang tải file...'
+                  : isRunningQuoteOcr
+                  ? 'AI đang đọc báo giá...'
+                  : quotationFileName
+                  ? 'Đổi file báo giá'
+                  : 'Chọn file & AI đọc ngay'}
+                <input
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+                  className="hidden"
+                  disabled={isUploadingQuote || isRunningQuoteOcr}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadQuotation(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
             </div>
-          )}
+
+            {quotationFileName && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span className="truncate font-semibold text-slate-800">
+                    {quotationFileName}
+                  </span>
+                </div>
+                {quotationFileUrl && (
+                  <a
+                    href={quotationFileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"
+                  >
+                    Xem file <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+            )}
+
+            {quoteOcrNotice && (
+              <div
+                className={`mt-2.5 rounded-lg border px-3 py-2 text-xs ${
+                  quoteOcrNotice.type === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                    : quoteOcrNotice.type === 'warning'
+                    ? 'border-amber-300 bg-amber-100/70 text-amber-900'
+                    : 'border-rose-300 bg-rose-50 text-rose-900'
+                }`}
+              >
+                {quoteOcrNotice.text}
+              </div>
+            )}
+          </div>
 
           {/* Partner Information */}
           <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">

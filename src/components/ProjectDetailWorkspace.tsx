@@ -5,6 +5,7 @@ import {
   ArrowRight,
   Award,
   Calendar,
+  CheckCircle2,
   ClipboardCheck,
   Lock,
   Package,
@@ -66,6 +67,7 @@ import {
   FieldPaymentRequestPayload,
 } from '../utils/kt02';
 import {
+  canCloseProjectQuest,
   canDeleteProject,
   canDirectAssignQuestAfter24h,
   canEditOrDeletePoContract,
@@ -76,10 +78,12 @@ import {
   canManagePurchaseOrders,
   canMarkPoInstallmentPaid,
   canPartnerViewClientContractMoney,
+  canToggleAccountantPoDelegation,
   canUserOpenPoInWorkspace,
   canViewFinancialProjectTotals,
   canViewSensitiveFinancials,
   doesQuestSlotAcceptUser,
+  getAccountantPoDelegationInfo,
   getPartnerVisibleTabs,
   getProjectTabStatus,
   getVisibleWorkspaceTabsForUser,
@@ -170,6 +174,7 @@ interface ProjectDetailWorkspaceProps {
   onCompleteProjectHandover: (projectId: string) => void;
   onDeleteProject?: (projectId: string) => void;
   onAssignQuestSlotUser?: (projectId: string, role: RoleId, userId: string) => void;
+  onCloseProjectQuest?: (projectId: string) => void;
   onSaveContractors?: (
     projectId: string,
     contractors: ProjectContractor[]
@@ -186,6 +191,7 @@ interface ProjectDetailWorkspaceProps {
     | void;
   onAccountantConfirmContractor?: (projectId: string, contractorId: string) => void;
   onToggleAllowPmSubcontractors?: (projectId: string, allow: boolean) => void;
+  onToggleAccountantPoDelegation?: (projectId: string, allow: boolean) => void;
   onKt02FieldRequest?: (
     projectId: string,
     payload: FieldPaymentRequestPayload
@@ -648,10 +654,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCompleteProjectHandover,
   onDeleteProject,
   onAssignQuestSlotUser,
+  onCloseProjectQuest,
   onSaveContractors,
   onSendContractorsToAccountant,
   onAccountantConfirmContractor,
   onToggleAllowPmSubcontractors,
+  onToggleAccountantPoDelegation,
   onKt02FieldRequest,
   onKt02AccountantUpsert,
   onKt02AccountantDelete,
@@ -897,9 +905,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             handover: defectStats.pendingReview,
             warranty: 0,
           }
-        : evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords),
-    [project, currentUser, acceptanceRecords, isExternalClient, defectStats.pendingReview]
+        : evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords, undefined, users),
+    [project, currentUser, acceptanceRecords, isExternalClient, defectStats.pendingReview, users]
   );
+  const accountantPoDelegation = useMemo(
+    () => getAccountantPoDelegationInfo(project, users),
+    [project, users]
+  );
+  const canToggleAcctDelegation =
+    !isPartner && canToggleAccountantPoDelegation(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
   const effectiveContract = getEffectiveContractValue(project);
   const initialBudgetTotal = getInitialBudgetTotal(project);
@@ -1091,7 +1105,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </h1>
           </div>
 
-          <div className="text-right space-y-2">
+          <div className="w-full sm:w-auto sm:text-right space-y-2">
             <div>
               {showFinancialTotals && (
                 <>
@@ -1107,37 +1121,37 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               </p>
             </div>
             {!isPartner && (
-              <div className="flex flex-wrap items-center justify-end gap-2">
+              <div className="grid grid-cols-3 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full sm:w-auto">
                 {!isSupervisor &&
                   !isPurchasingOnly &&
                   (project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
                     <button
                       type="button"
                       onClick={() => setShowBonusPopup(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
                     >
-                      <Wallet className="w-3.5 h-3.5 text-amber-700" />
-                      <span>Dòng tiền thưởng dự kiến</span>
+                      <Wallet className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      <span className="truncate">Thưởng dự kiến</span>
                     </button>
                   )}
                 {canEditProjectInfo && (
                   <button
                     type="button"
                     onClick={() => setShowEditModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
                   >
-                    <Pencil className="w-3.5 h-3.5 text-amber-600" />
-                    <span>Sửa dự án</span>
+                    <Pencil className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span className="truncate">Sửa dự án</span>
                   </button>
                 )}
                 {allowDelete && (
                   <button
                     type="button"
                     onClick={() => setShowDeleteConfirm(true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Xóa dự án</span>
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Xóa dự án</span>
                   </button>
                 )}
               </div>
@@ -1145,8 +1159,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Workspace Sub-Navigation Tabs: Strict Separation between External Client vs Internal Nikkoh Staff */}
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+        {/* Workspace Sub-Navigation Tabs: Single horizontal swipeable row on mobile/tablet */}
+        <div className="pt-3 border-t border-slate-100 flex flex-nowrap overflow-x-auto no-scrollbar items-center gap-1.5 -mx-1 px-1">
           {isExternalClient
             ? (
                 [
@@ -1845,21 +1859,35 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* Open 24h Quest Slots inside Overview (hidden for SITE_SUPERVISOR unless claiming own slot) */}
-              {project.questSlots.some((s) => {
-                if (s.claimedUserIds.length >= s.requiredCount) return false;
-                if (isSupervisor) {
-                  return (
-                    !isUserOnProjectTeam(project, currentUser) &&
-                    doesQuestSlotAcceptUser(s, currentUser)
-                  );
-                }
-                return true;
-              }) && (
+              {/* Open 24h Quest Slots inside Overview (hidden when isQuestClosed or for SITE_SUPERVISOR unless claiming own slot) */}
+              {!project.isQuestClosed &&
+                project.questSlots.some((s) => {
+                  if (s.claimedUserIds.length >= s.requiredCount) return false;
+                  if (isSupervisor) {
+                    return (
+                      !isUserOnProjectTeam(project, currentUser) &&
+                      doesQuestSlotAcceptUser(s, currentUser)
+                    );
+                  }
+                  return true;
+                }) && (
                 <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    Trạng thái Giao việc 24h (Vị trí chưa nhận đủ)
-                  </h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Trạng thái Giao việc 24h (Vị trí chưa nhận đủ)
+                    </h4>
+                    {canCloseProjectQuest(currentUser, project) && onCloseProjectQuest && (
+                      <button
+                        type="button"
+                        data-testid="overview-close-quest-btn"
+                        onClick={() => onCloseProjectQuest(project.id)}
+                        className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Đóng nhận việc (Bỏ qua vị trí trống)</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     {project.questSlots
                       .filter((s) => {
@@ -2016,6 +2044,59 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     </span>
                   )}
                 </button>
+              )}
+
+              {/* Công tắc Ủy quyền Kế toán kiêm nhiệm lập PO / Auto-Fallback Status */}
+              {(canToggleAcctDelegation || accountantPoDelegation.isDelegated) && (
+                <div
+                  data-testid="accountant-po-delegation-box"
+                  className={`p-3 rounded-lg border text-xs space-y-2 ${
+                    accountantPoDelegation.isDelegated
+                      ? 'border-sky-200 bg-sky-50/70'
+                      : 'border-slate-200 bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900">
+                        Ủy quyền Kế toán kiêm nhiệm lập PO
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                        {accountantPoDelegation.isDelegated
+                          ? accountantPoDelegation.reasonLabel
+                          : 'Bật khi Purchasing nghỉ phép hoặc quá tải để Kế toán lập PO/HĐ/ĐNTT.'}
+                      </p>
+                    </div>
+                    {canToggleAcctDelegation && onToggleAccountantPoDelegation && (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(project.allowAccountantPoDelegation)}
+                        data-testid="toggle-accountant-po-delegation"
+                        onClick={() =>
+                          onToggleAccountantPoDelegation(
+                            project.id,
+                            !project.allowAccountantPoDelegation
+                          )
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          project.allowAccountantPoDelegation
+                            ? 'bg-sky-600'
+                            : 'bg-slate-300'
+                        }`}
+                        title="Bật/tắt Ủy quyền Kế toán kiêm nhiệm lập PO"
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                            project.allowAccountantPoDelegation
+                              ? 'translate-x-6'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
 
               {rebalanceNotice && (
@@ -2740,12 +2821,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             (r) => r.poId === targetPo.id && r.status === 'PAID'
           );
         const canStrictEditOrDeletePo =
-          canEditOrDeletePoContract(currentUser, isPaidPoLocked) && canManagePoModal;
+          canEditOrDeletePoContract(currentUser, isPaidPoLocked, project, users) &&
+          canManagePoModal;
         return (
           <UnifiedPoWorkspaceModal
             key={expenseWorkspaceTarget.sessionId}
             project={project}
             currentUser={currentUser}
+            users={users}
             partnerDirectory={partnerDirectory}
             companyLogoUrl={companyLogoUrl}
             editingPo={targetPo}

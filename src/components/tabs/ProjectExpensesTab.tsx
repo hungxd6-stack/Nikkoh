@@ -427,6 +427,30 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const canEditPoDntt = canManagePaymentRequests(currentUser, project);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const canManageOrTransfer = canManageOrTransferExpense(currentUser, project);
+  const isProjectSettlementLocked = Boolean(
+    project.settlementCompletedDate && project.settlementCompletedDate.trim()
+  );
+  const canAccountantRecordTaxOrInternal =
+    (isAccountant || isSuperAdmin) && !isProjectSettlementLocked;
+
+  const DIRECT_ACCOUNTING_CATEGORIES = useMemo(
+    () =>
+      new Set<ExpenseCategory>([
+        'Nộp Thuế TNCN',
+        'Phí xử lý hóa đơn',
+        'Chi phí quản lý / Chi phí ngoài không hóa đơn',
+      ]),
+    []
+  );
+
+  const [taxFeeTargetExpId, setTaxFeeTargetExpId] = useState<string | null>(null);
+  const [taxFeeCategory, setTaxFeeCategory] = useState<
+    'Nộp Thuế TNCN' | 'Phí xử lý hóa đơn'
+  >('Nộp Thuế TNCN');
+  const [taxFeeAmount, setTaxFeeAmount] = useState<number>(0);
+  const [taxFeeVoucher, setTaxFeeVoucher] = useState<string>('');
+  const [taxFeeError, setTaxFeeError] = useState<string | null>(null);
+  const [savingTaxFee, setSavingTaxFee] = useState(false);
 
   const [activePoDnttId, setActivePoDnttId] = useState<string | null>(null);
   const [detailModalEntryId, setDetailModalEntryId] = useState<string | null>(null);
@@ -1066,15 +1090,146 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     setOtherExpAttachments((prev) => [...prev, ...uploaded]);
   };
 
+  const handleOpenTaxFeeQuickAdd = (exp: ExpenseItem, expAfterTax: number) => {
+    if (!canAccountantRecordTaxOrInternal) return;
+    if (taxFeeTargetExpId === exp.id) {
+      setTaxFeeTargetExpId(null);
+      setTaxFeeError(null);
+      return;
+    }
+    setTaxFeeTargetExpId(exp.id);
+    setTaxFeeCategory('Nộp Thuế TNCN');
+    setTaxFeeAmount(Math.max(0, Math.round(expAfterTax * 0.1)));
+    setTaxFeeVoucher('');
+    setTaxFeeError(null);
+  };
+
+  const handleSubmitTaxFeeQuickAdd = async (parentExp: ExpenseItem) => {
+    if (!canAccountantRecordTaxOrInternal) {
+      setTaxFeeError('Dự án đã chốt quyết toán — Không thể bổ sung thêm Thuế/Phí.');
+      return;
+    }
+    const cleanAmount = Math.round(Number(taxFeeAmount) || 0);
+    if (cleanAmount <= 0) {
+      setTaxFeeError('Vui lòng nhập số tiền thực tế > 0 VNĐ.');
+      return;
+    }
+    setSavingTaxFee(true);
+    setTaxFeeError(null);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const voucherText = taxFeeVoucher.trim();
+    const newItem: ExpenseItem = {
+      id: `exp-tax-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      category: taxFeeCategory,
+      description: `${taxFeeCategory} — ${parentExp.description}`,
+      preTaxAmount: cleanAmount,
+      vatPercent: 0,
+      tncnPercent: 0,
+      approvalStatus: 'Đã duyệt',
+      enteredBy: currentUser.name,
+      enteredById: currentUser.id,
+      enteredByRole: currentUser.role,
+      accountantCompletedByName: currentUser.name,
+      accountantCompletedAt: todayIso,
+      attachmentName: voucherText || 'Hạch toán trực tiếp (Không CK cá nhân)',
+      date: todayIso,
+      flowType: 'COMPANY_PREPAID',
+      workflowStatus: 'COMPLETED',
+      companyPrepaidDate: todayIso,
+      companyPrepaidVoucher: voucherText || undefined,
+      note: voucherText
+        ? `Chứng từ / Ghi chú: ${voucherText} (Gắn với khoản: ${parentExp.description})`
+        : `Hạch toán trực tiếp gắn với khoản: ${parentExp.description}`,
+      linkedExpenseId: parentExp.id,
+      isNoPersonalTransfer: true,
+    };
+    const res = await onAddExpense(project.id, newItem);
+    setSavingTaxFee(false);
+    if (res && res.ok === false) {
+      setTaxFeeError(res.error || 'Không thể lưu khoản Thuế TNCN / Phí hóa đơn.');
+      return;
+    }
+    setTaxFeeTargetExpId(null);
+    setTaxFeeVoucher('');
+    setFeedback({
+      type: 'ok',
+      text: `Đã hạch toán ${taxFeeCategory} (${formatVND(cleanAmount)}) trực tiếp vào tổng chi phí dự án (Không tạo lệnh chuyển tiền cá nhân).`,
+    });
+  };
+
   const handleAddOtherExpenseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setOtherExpFormError(null);
-    if (!otherExpDesc.trim() || otherExpPreTax <= 0) {
-      const msg = 'Vui lòng nhập nội dung khoản chi và số tiền trước thuế > 0.';
+    const isDirectAccounting =
+      (isAccountant || isSuperAdmin) &&
+      DIRECT_ACCOUNTING_CATEGORIES.has(otherExpCategory);
+
+    if (isDirectAccounting && isProjectSettlementLocked) {
+      const msg =
+        'Dự án đã chốt quyết toán — Đã khóa hạch toán bổ sung Thuế TNCN / Phí hóa đơn / Chi phí không hóa đơn.';
       setOtherExpFormError(msg);
       setFeedback({ type: 'err', text: msg });
       return;
     }
+
+    if (!otherExpDesc.trim() || otherExpPreTax <= 0) {
+      const msg = 'Vui lòng nhập nội dung khoản chi và số tiền > 0.';
+      setOtherExpFormError(msg);
+      setFeedback({ type: 'err', text: msg });
+      return;
+    }
+
+    if (isDirectAccounting) {
+      setSavingOtherExp(true);
+      const primaryAtt = otherExpAttachments[0];
+      const entryDate = otherExpDate || new Date().toISOString().slice(0, 10);
+      const directItem: ExpenseItem = {
+        id: `exp-dir-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        category: otherExpCategory,
+        description: otherExpDesc.trim(),
+        preTaxAmount: Math.round(otherExpPreTax),
+        vatPercent: Math.max(0, Number(otherExpVat) || 0),
+        tncnPercent: Math.max(0, Number(otherExpTncn) || 0),
+        approvalStatus: 'Đã duyệt',
+        enteredBy: currentUser.name,
+        enteredById: currentUser.id,
+        enteredByRole: currentUser.role,
+        accountantCompletedByName: currentUser.name,
+        accountantCompletedAt: new Date().toISOString().slice(0, 10),
+        attachmentName: primaryAtt?.name || 'Hạch toán trực tiếp (Không CK cá nhân)',
+        attachmentUrl: primaryAtt?.url || undefined,
+        date: entryDate,
+        flowType: 'COMPANY_PREPAID',
+        workflowStatus: 'COMPLETED',
+        companyPrepaidDate: otherExpPrepaidDate || entryDate,
+        companyPrepaidVoucher: otherExpPrepaidVoucher.trim() || undefined,
+        note: otherExpNote.trim() || undefined,
+        receiptAttachments: otherExpAttachments,
+        isNoPersonalTransfer: true,
+      };
+      const res = await onAddExpense(project.id, directItem);
+      setSavingOtherExp(false);
+      if (res && res.ok === false) {
+        const msg = res.error || 'Không thể lưu khoản hạch toán trực tiếp.';
+        setOtherExpFormError(msg);
+        setFeedback({ type: 'err', text: msg });
+        return;
+      }
+      setOtherExpDesc('');
+      setOtherExpPreTax(0);
+      setOtherExpVat(0);
+      setOtherExpTncn(0);
+      setOtherExpPrepaidVoucher('');
+      setOtherExpNote('');
+      setOtherExpAttachments([]);
+      setShowOtherExpenseForm(false);
+      setFeedback({
+        type: 'ok',
+        text: `Đã hạch toán trực tiếp "${directItem.category}" vào tổng chi phí dự án (Không tạo lệnh chi cá nhân).`,
+      });
+      return;
+    }
+
     if (otherExpFlowType === 'COMPANY_PREPAID' && !otherExpPrepaidDate.trim()) {
       const msg = 'TH2 bắt buộc nhập ngày Công ty đã chi trước để Kế toán đối chiếu sổ quỹ.';
       setOtherExpFormError(msg);
@@ -1437,12 +1592,19 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
             {canRecordInternalExp && (
               <button
                 type="button"
                 data-testid="record-internal-expense-btn"
+                disabled={isProjectSettlementLocked}
+                title={
+                  isProjectSettlementLocked
+                    ? 'Dự án đã chốt quyết toán — Đã khóa ghi nhận chi phí nội bộ'
+                    : 'Ghi nhận chi phí nội bộ (Không qua PO) — Bao gồm Thuế TNCN, Phí hóa đơn, Chi phí quản lý'
+                }
                 onClick={() => {
+                  if (isProjectSettlementLocked) return;
                   setOtherExpFormError(null);
                   setOtherExpFlowType('COMPANY_PREPAID');
                   setOtherExpCategory('Chi phí quản lý');
@@ -1451,9 +1613,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     scrollToAndHighlightDomId('other-expenses-section');
                   }, 50);
                 }}
-                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold leading-tight cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <Plus className="w-3.5 h-3.5" />
+                {isProjectSettlementLocked ? (
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                )}
                 <span>Ghi nhận chi phí nội bộ</span>
               </button>
             )}
@@ -1462,9 +1628,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               type="button"
               data-testid="export-kt02-excel-btn"
               onClick={handleExportKt02Excel}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold leading-tight cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5 shrink-0" />
               <span>Xuất Excel KT-02</span>
             </button>
           </div>
@@ -2354,20 +2520,43 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   Phân loại chi phí *
                 </label>
                 <select
+                  data-testid="other-exp-category-select"
                   value={otherExpCategory}
-                  onChange={(e) =>
-                    setOtherExpCategory(e.target.value as ExpenseCategory)
-                  }
+                  onChange={(e) => {
+                    const nextCat = e.target.value as ExpenseCategory;
+                    setOtherExpCategory(nextCat);
+                    if (DIRECT_ACCOUNTING_CATEGORIES.has(nextCat)) {
+                      setOtherExpFlowType('COMPANY_PREPAID');
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                 >
                   <option value="Chi phí khác">Chi phí khác</option>
                   <option value="Chi phí quản lý">Chi phí quản lý</option>
+                  {canAccountantRecordTaxOrInternal && (
+                    <>
+                      <option value="Nộp Thuế TNCN">
+                        Nộp Thuế TNCN (Hạch toán trực tiếp)
+                      </option>
+                      <option value="Phí xử lý hóa đơn">
+                        Phí xử lý hóa đơn (Hạch toán trực tiếp)
+                      </option>
+                      <option value="Chi phí quản lý / Chi phí ngoài không hóa đơn">
+                        Chi phí quản lý / Chi phí ngoài không hóa đơn
+                      </option>
+                    </>
+                  )}
                   {canSeeSensitive && (
                     <option value="Chi phí ngoại giao">
                       Chi phí ngoại giao (Bảo mật)
                     </option>
                   )}
                 </select>
+                {DIRECT_ACCOUNTING_CATEGORIES.has(otherExpCategory) && (
+                  <p className="mt-1 text-[11px] font-semibold text-indigo-800">
+                    Hạch toán thẳng vào chi phí dự án — KHÔNG tạo lệnh chuyển tiền cho cá nhân.
+                  </p>
+                )}
               </div>
               <div className="sm:col-span-2">
                 <label className="block font-semibold text-slate-700 mb-1">
@@ -2455,45 +2644,47 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               </div>
             </div>
 
-            {/* Thông tin nhận tiền gợi ý cho Phiếu ĐNTT */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Người / Đơn vị nhận tiền (trên ĐNTT)
-                </label>
-                <input
-                  type="text"
-                  value={otherExpRecipientName}
-                  onChange={(e) => setOtherExpRecipientName(e.target.value)}
-                  placeholder="Họ tên cá nhân hoặc đơn vị..."
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
+            {/* Thông tin nhận tiền gợi ý cho Phiếu ĐNTT (Ẩn khi là khoản hạch toán trực tiếp không CK cá nhân) */}
+            {!DIRECT_ACCOUNTING_CATEGORIES.has(otherExpCategory) && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Người / Đơn vị nhận tiền (trên ĐNTT)
+                  </label>
+                  <input
+                    type="text"
+                    value={otherExpRecipientName}
+                    onChange={(e) => setOtherExpRecipientName(e.target.value)}
+                    placeholder="Họ tên cá nhân hoặc đơn vị..."
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Số tài khoản nhận
+                  </label>
+                  <input
+                    type="text"
+                    value={otherExpBankAccount}
+                    onChange={(e) => setOtherExpBankAccount(e.target.value)}
+                    placeholder="Số TK (nếu cần CK)..."
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ngân hàng
+                  </label>
+                  <input
+                    type="text"
+                    value={otherExpBankName}
+                    onChange={(e) => setOtherExpBankName(e.target.value)}
+                    placeholder="Tên ngân hàng..."
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Số tài khoản nhận
-                </label>
-                <input
-                  type="text"
-                  value={otherExpBankAccount}
-                  onChange={(e) => setOtherExpBankAccount(e.target.value)}
-                  placeholder="Số TK (nếu cần CK)..."
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Ngân hàng
-                </label>
-                <input
-                  type="text"
-                  value={otherExpBankName}
-                  onChange={(e) => setOtherExpBankName(e.target.value)}
-                  placeholder="Tên ngân hàng..."
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
-                />
-              </div>
-            </div>
+            )}
 
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
@@ -2726,7 +2917,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           {exp.category}
                         </span>
                         <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800 text-[10px] font-semibold">
-                          {getOtherExpenseFlowLabel(exp.flowType)}
+                          {exp.isNoPersonalTransfer
+                            ? 'Hạch toán trực tiếp · Không CK cá nhân'
+                            : getOtherExpenseFlowLabel(exp.flowType)}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -3009,6 +3202,20 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           </button>
                         )}
 
+                        {!isInactive &&
+                          canAccountantRecordTaxOrInternal &&
+                          !exp.isNoPersonalTransfer && (
+                            <button
+                              type="button"
+                              data-testid={`add-tax-fee-btn-${exp.id}`}
+                              onClick={() => handleOpenTaxFeeQuickAdd(exp, expAfterTax)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-semibold cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Thuế TNCN / Phí HĐ</span>
+                            </button>
+                          )}
+
                         {!isInactive && canManageOrTransfer && onTransferOtherExpense && (
                           <button
                             type="button"
@@ -3051,6 +3258,110 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {/* Inline Quick-Add: Thuế TNCN / Phí xử lý hóa đơn (Trước quyết toán) */}
+                  {taxFeeTargetExpId === exp.id && canAccountantRecordTaxOrInternal && (
+                    <div
+                      data-testid={`tax-fee-inline-form-${exp.id}`}
+                      className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 space-y-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-indigo-950">
+                          Bổ sung Thuế TNCN / Phí xử lý hóa đơn (Hạch toán thẳng vào chi phí dự án — Không CK cá nhân)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTaxFeeTargetExpId(null)}
+                          className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {taxFeeError && (
+                        <div className="rounded border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-800">
+                          {taxFeeError}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                        <div>
+                          <label className="block font-semibold text-indigo-950 mb-1">
+                            Loại hạch toán
+                          </label>
+                          <select
+                            value={taxFeeCategory}
+                            onChange={(e) =>
+                              setTaxFeeCategory(
+                                e.target.value as 'Nộp Thuế TNCN' | 'Phí xử lý hóa đơn'
+                              )
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-semibold"
+                          >
+                            <option value="Nộp Thuế TNCN">Nộp Thuế TNCN</option>
+                            <option value="Phí xử lý hóa đơn">Phí xử lý hóa đơn</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="font-semibold text-indigo-950">
+                              Số tiền thực tế (VNĐ)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTaxFeeAmount(Math.max(0, Math.round(expAfterTax * 0.1)))
+                              }
+                              className="text-[10px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                            >
+                              Gợi ý 10%
+                            </button>
+                          </div>
+                          <CurrencyInput
+                            data-testid={`tax-fee-amount-input-${exp.id}`}
+                            value={taxFeeAmount}
+                            onChangeValue={setTaxFeeAmount}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono-tabular font-bold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-semibold text-indigo-950 mb-1">
+                            Số chứng từ / Ghi chú
+                          </label>
+                          <input
+                            type="text"
+                            value={taxFeeVoucher}
+                            onChange={(e) => setTaxFeeVoucher(e.target.value)}
+                            placeholder="VD: GNT thuế / Hóa đơn VAT số..."
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setTaxFeeTargetExpId(null)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`submit-tax-fee-btn-${exp.id}`}
+                          disabled={savingTaxFee}
+                          onClick={() => void handleSubmitTaxFeeQuickAdd(exp)}
+                          className="px-3.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {savingTaxFee
+                            ? 'Đang hạch toán...'
+                            : 'Ghi nhận vào chi phí dự án'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Inline Reject Reason Prompt */}
                   {rejectingExpenseId === exp.id && (
