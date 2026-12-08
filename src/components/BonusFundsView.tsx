@@ -33,6 +33,11 @@ interface BonusFundsViewProps {
     bankAccountNumber: string,
     bankName: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusMemberTncn: (
+    projectId: string,
+    slotKey: string,
+    tncnPercent: number
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 type AdminFilterTab = 'PENDING_PAYOUT' | 'PAID' | 'IN_PROGRESS';
@@ -46,6 +51,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   onConfirmBonusPaid,
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
+  onUpdateBonusMemberTncn,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isAccountant = currentUser.role === 'ACCOUNTANT';
@@ -366,6 +372,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 onConfirmPaid={onConfirmBonusPaid}
                 onRecalculateSettlement={onRecalculateBonusSettlement}
                 onUpdateMemberBank={onUpdateBonusMemberBank}
+                onUpdateMemberTncn={onUpdateBonusMemberTncn}
               />
             ))
           )}

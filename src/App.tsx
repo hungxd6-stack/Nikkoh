@@ -77,6 +77,7 @@ import {
 } from './utils/bonusShares';
 import {
   applyConfirmBonusSettlementPaid,
+  applyUpdateBonusMemberTncn,
   buildProjectBonusSettlement,
   canConfirmBonusSettlementPayout,
   ConfirmBonusPayoutPayload,
@@ -271,6 +272,7 @@ import {
   markThongBaoManyReadDirect,
   markThongBaoReadDirect,
   NikkohAppState,
+  saveUserBankInfoDirect,
   subscribeToNikkohRealtime,
   syncStateChangesToSupabase,
   updateChiPhiStatusDirect,
@@ -2304,6 +2306,9 @@ export default function App() {
       bonusSettlement: nextSettlement,
     };
     void updateDuAnDirect(updatedProject);
+    if (userId) {
+      void saveUserBankInfoDirect(userId, cleanAcc, cleanBank);
+    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
@@ -2314,6 +2319,35 @@ export default function App() {
               : u
           )
         : prev.users,
+    }));
+    return { ok: true };
+  };
+
+  const handleUpdateBonusMemberTncn = async (
+    projectId: string,
+    slotKey: string,
+    tncnPercent: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
+      return { ok: false, error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền điều chỉnh % thuế TNCN.' };
+    }
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (!existing) {
+      return { ok: false, error: 'Không tìm thấy dự án.' };
+    }
+    const baseSettlement = resolveBonusSettlementForDisplay(existing, state.users);
+    if (baseSettlement.status === 'PAID') {
+      return { ok: false, error: 'Bảng quyết toán đã chi thưởng, không thể sửa % thuế TNCN.' };
+    }
+    const nextSettlement = applyUpdateBonusMemberTncn(baseSettlement, slotKey, tncnPercent);
+    const updatedProject: Project = {
+      ...existing,
+      bonusSettlement: nextSettlement,
+    };
+    void updateDuAnDirect(updatedProject);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
     }));
     return { ok: true };
   };
@@ -8018,6 +8052,7 @@ export default function App() {
               onConfirmBonusPaid={handleConfirmBonusPaid}
               onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
+              onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
               partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
@@ -8078,6 +8113,7 @@ export default function App() {
               onConfirmBonusPaid={handleConfirmBonusPaid}
               onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
+              onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView

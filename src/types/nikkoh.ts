@@ -1678,6 +1678,7 @@ export interface BonusSettlementMemberRow {
   sharePercent: number;
   grossBonus: number;
   penaltyTotal: number;
+  tncnPercent?: number;
   tncnAmount: number;
   netBonus: number;
   bankAccountNumber?: string;

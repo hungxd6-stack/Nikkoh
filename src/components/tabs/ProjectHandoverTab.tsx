@@ -193,6 +193,11 @@ interface ProjectHandoverTabProps {
     bankAccountNumber: string,
     bankName: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusMemberTncn?: (
+    projectId: string,
+    slotKey: string,
+    tncnPercent: number
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   deepLinkEntityId?: string | null;
   deepLinkActionKind?: NotificationDeepLinkActionKind;
   deepLinkNonce?: number;
@@ -228,6 +233,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onConfirmBonusPaid,
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
+  onUpdateBonusMemberTncn,
   deepLinkEntityId,
   deepLinkActionKind,
   deepLinkNonce,
@@ -1285,6 +1291,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             onConfirmPaid={onConfirmBonusPaid}
             onRecalculateSettlement={onRecalculateBonusSettlement}
             onUpdateMemberBank={onUpdateBonusMemberBank}
+            onUpdateMemberTncn={onUpdateBonusMemberTncn}
           />
         ) : !canSeeFullTeamBonus ? (
           <div className="space-y-4">

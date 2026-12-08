@@ -42,6 +42,11 @@ interface BonusSettlementPayoutCardProps {
     bankAccountNumber: string,
     bankName: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateMemberTncn?: (
+    projectId: string,
+    slotKey: string,
+    tncnPercent: number
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenProject?: (projectId: string) => void;
 }
 
@@ -54,6 +59,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   onConfirmPaid,
   onRecalculateSettlement,
   onUpdateMemberBank,
+  onUpdateMemberTncn,
   onOpenProject,
 }) => {
   const isPaid = settlement.status === 'PAID';
@@ -70,6 +76,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   const [editingBankSlot, setEditingBankSlot] = useState<string | null>(null);
   const [bankAccDraft, setBankAccDraft] = useState('');
   const [bankNameDraft, setBankNameDraft] = useState('');
+  const [tncnDrafts, setTncnDrafts] = useState<Record<string, string>>({});
 
   const [showPrintPreview, setShowPrintPreview] = useState(false);
 
@@ -137,6 +144,15 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
     }
     setEditingBankSlot(null);
     setFeedback({ type: 'ok', text: 'Đã cập nhật thông tin tài khoản nhận thưởng.' });
+  };
+
+  const handleCommitTncn = (slotKey: string, rawValue: string) => {
+    if (!onUpdateMemberTncn || isPaid) return;
+    const normalized = rawValue.replace(',', '.').trim();
+    const parsed = normalized === '' ? 0 : Number(normalized);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.min(100, Math.max(0, Math.round(parsed * 100) / 100));
+    void onUpdateMemberTncn(project.id, slotKey, clamped);
   };
 
   const triggerPdfPrint = () => {
@@ -381,14 +397,62 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-tabular text-[11px] whitespace-nowrap">
                       {row.penaltyTotal > 0 && (
-                        <div className="text-rose-600">-{formatVND(row.penaltyTotal)}</div>
+                        <div className="text-rose-600 mb-0.5">
+                          Phạt: -{formatVND(row.penaltyTotal)}
+                        </div>
                       )}
-                      {row.tncnAmount > 0 && (
-                        <div className="text-slate-500">TNCN: -{formatVND(row.tncnAmount)}</div>
-                      )}
-                      {row.penaltyTotal === 0 && row.tncnAmount === 0 && (
-                        <span className="text-slate-400">0 ₫</span>
-                      )}
+                      {!isPaid && canConfirm && onUpdateMemberTncn ? (
+                        <div className="inline-flex flex-col items-end gap-0.5">
+                          <label className="inline-flex items-center gap-1 text-[10px] text-slate-600 font-sans">
+                            <span>TNCN</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              data-testid={`bonus-tncn-input-${row.slotKey}`}
+                              value={
+                                tncnDrafts[row.slotKey] !== undefined
+                                  ? tncnDrafts[row.slotKey]
+                                  : String(row.tncnPercent ?? 0)
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setTncnDrafts((prev) => ({ ...prev, [row.slotKey]: val }));
+                                if (val === '' || Number.isFinite(Number(val.replace(',', '.')))) {
+                                  handleCommitTncn(row.slotKey, val);
+                                }
+                              }}
+                              onBlur={(e) => {
+                                handleCommitTncn(row.slotKey, e.target.value);
+                                setTncnDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[row.slotKey];
+                                  return next;
+                                });
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  (e.currentTarget as HTMLInputElement).blur();
+                                }
+                              }}
+                              aria-label={`Phần trăm thuế TNCN của ${row.userName}`}
+                              className="w-14 px-1.5 py-0.5 text-right font-mono-tabular text-[11px] font-semibold text-slate-900 bg-white border border-slate-300 rounded focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-400"
+                            />
+                            <span className="font-semibold text-slate-600">%</span>
+                          </label>
+                          <div className={row.tncnAmount > 0 ? 'text-rose-700 text-[10px]' : 'text-slate-400 text-[10px]'}>
+                            {row.tncnAmount > 0 ? `-${formatVND(row.tncnAmount)}` : '0 ₫'}
+                          </div>
+                        </div>
+                      ) : row.tncnAmount > 0 ? (
+                        <div className="text-slate-600">
+                          TNCN{typeof row.tncnPercent === 'number' ? ` (${row.tncnPercent}%)` : ''}: -
+                          {formatVND(row.tncnAmount)}
+                        </div>
+                      ) : row.penaltyTotal === 0 ? (
+                        <span className="text-slate-400">TNCN 0% · 0 ₫</span>
+                      ) : null}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-tabular font-bold text-amber-800 whitespace-nowrap">
                       {formatVND(row.netBonus)}
@@ -398,18 +462,35 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                         <div className="space-y-1.5">
                           <input
                             type="text"
+                            autoFocus
                             value={bankAccDraft}
                             onChange={(e) => setBankAccDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveBank(row.slotKey, row.userId);
+                              } else if (e.key === 'Escape') {
+                                setEditingBankSlot(null);
+                              }
+                            }}
                             placeholder="Số tài khoản..."
-                            className="w-full px-2 py-1 rounded border border-slate-300 text-[11px] font-mono-tabular"
+                            className="w-full px-2 py-1 rounded border border-slate-300 text-[11px] font-mono-tabular focus:outline-none focus:border-amber-500"
                           />
                           <div className="flex items-center gap-1">
                             <input
                               type="text"
                               value={bankNameDraft}
                               onChange={(e) => setBankNameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSaveBank(row.slotKey, row.userId);
+                                } else if (e.key === 'Escape') {
+                                  setEditingBankSlot(null);
+                                }
+                              }}
                               placeholder="Ngân hàng (VD: Vietcombank)..."
-                              className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-300 text-[11px]"
+                              className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-300 text-[11px] focus:outline-none focus:border-amber-500"
                             />
                             <button
                               type="button"
@@ -430,12 +511,21 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                             </button>
                           </div>
                         </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2">
+                      ) : !isPaid && canConfirm && onUpdateMemberBank ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingBankSlot(row.slotKey);
+                            setBankAccDraft(row.bankAccountNumber || '');
+                            setBankNameDraft(row.bankName || '');
+                          }}
+                          title="Nhấp để cập nhật số tài khoản & ngân hàng nhận thưởng"
+                          className="w-full flex items-center justify-between gap-2 text-left rounded px-1.5 py-1 -mx-1.5 -my-1 hover:bg-amber-50/80 transition-colors cursor-pointer group"
+                        >
                           <div className="min-w-0">
                             {row.bankAccountNumber ? (
                               <>
-                                <div className="font-mono-tabular font-semibold text-slate-900 truncate">
+                                <div className="font-mono-tabular font-semibold text-slate-900 truncate group-hover:text-amber-900">
                                   {row.bankAccountNumber}
                                 </div>
                                 <div className="text-[10px] text-slate-500 truncate">
@@ -443,24 +533,28 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                                 </div>
                               </>
                             ) : (
-                              <span className="text-[11px] italic text-slate-400">
-                                Chưa cập nhật STK
+                              <span className="text-[11px] italic text-slate-400 group-hover:text-amber-700">
+                                + Nhập STK &amp; Ngân hàng
                               </span>
                             )}
                           </div>
-                          {!isPaid && canConfirm && onUpdateMemberBank && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingBankSlot(row.slotKey);
-                                setBankAccDraft(row.bankAccountNumber || '');
-                                setBankNameDraft(row.bankName || '');
-                              }}
-                              title="Cập nhật số tài khoản & ngân hàng nhận thưởng"
-                              className="p-1 rounded text-slate-400 hover:text-slate-800 hover:bg-slate-100 shrink-0 cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" />
-                            </button>
+                          <Pencil className="w-3 h-3 text-slate-400 group-hover:text-amber-700 shrink-0" />
+                        </button>
+                      ) : (
+                        <div className="min-w-0">
+                          {row.bankAccountNumber ? (
+                            <>
+                              <div className="font-mono-tabular font-semibold text-slate-900 truncate">
+                                {row.bankAccountNumber}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {row.bankName || 'Chưa ghi ngân hàng'}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-[11px] italic text-slate-400">
+                              Chưa cập nhật STK
+                            </span>
                           )}
                         </div>
                       )}
@@ -735,9 +829,16 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                             : '0'}
                         </td>
                         <td className="border border-slate-800 px-2 py-1.5 text-right font-mono-tabular">
-                          {r.tncnAmount > 0
-                            ? `-${new Intl.NumberFormat('vi-VN').format(r.tncnAmount)}`
-                            : '0'}
+                          {r.tncnAmount > 0 ? (
+                            <>
+                              <div>-{new Intl.NumberFormat('vi-VN').format(r.tncnAmount)}</div>
+                              <div className="text-[9.5px] text-slate-600">
+                                ({r.tncnPercent ?? 0}%)
+                              </div>
+                            </>
+                          ) : (
+                            <span>0 ({r.tncnPercent ?? 0}%)</span>
+                          )}
                         </td>
                         <td className="border border-slate-800 px-2 py-1.5 text-right font-mono-tabular font-bold">
                           {new Intl.NumberFormat('vi-VN').format(r.netBonus)}

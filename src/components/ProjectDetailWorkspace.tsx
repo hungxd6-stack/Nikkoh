@@ -677,6 +677,11 @@ interface ProjectDetailWorkspaceProps {
     bankAccountNumber: string,
     bankName: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusMemberTncn?: (
+    projectId: string,
+    slotKey: string,
+    tncnPercent: number
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -817,6 +822,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onConfirmBonusPaid,
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
+  onUpdateBonusMemberTncn,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -2557,6 +2563,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               onConfirmPaid={onConfirmBonusPaid}
               onRecalculateSettlement={onRecalculateBonusSettlement}
               onUpdateMemberBank={onUpdateBonusMemberBank}
+              onUpdateMemberTncn={onUpdateBonusMemberTncn}
             />
           )}
 
@@ -2879,6 +2886,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onConfirmBonusPaid={onConfirmBonusPaid}
             onRecalculateBonusSettlement={onRecalculateBonusSettlement}
             onUpdateBonusMemberBank={onUpdateBonusMemberBank}
+            onUpdateBonusMemberTncn={onUpdateBonusMemberTncn}
             onOpenWarrantyTab={() => setActiveTab('warranty')}
             canEditDepartedBonus={canHandoverMembers}
             onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {

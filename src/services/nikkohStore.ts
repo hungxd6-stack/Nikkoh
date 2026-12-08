@@ -255,6 +255,37 @@ interface NhanSuRow {
   so_du_an_hoan_thanh: number;
   nguoi_tao: string;
   ngay_tao: string;
+  so_tai_khoan?: string | null;
+  ten_ngan_hang?: string | null;
+}
+
+const STAFF_BANK_CACHE_KEY = 'nikkoh_staff_bank_cache';
+
+function readStaffBankCache(): Record<string, { bankAccountNumber: string; bankName: string }> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(STAFF_BANK_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStaffBankCacheEntry(
+  userId: string,
+  bankAccountNumber: string,
+  bankName: string
+): void {
+  if (typeof window === 'undefined' || !window.localStorage || !userId) return;
+  try {
+    const cache = readStaffBankCache();
+    cache[userId] = { bankAccountNumber, bankName };
+    window.localStorage.setItem(STAFF_BANK_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export function toNhanSuRow(u: UserAccount): NhanSuRow {
@@ -314,6 +345,10 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
     createdBy: r.nguoi_tao ?? 'SYSTEM',
     createdById: pm?.createdById,
     createdAt: r.ngay_tao ?? new Date().toISOString().slice(0, 10),
+    bankAccountNumber:
+      (r.so_tai_khoan ?? '').trim() || readStaffBankCache()[r.id]?.bankAccountNumber || undefined,
+    bankName:
+      (r.ten_ngan_hang ?? '').trim() || readStaffBankCache()[r.id]?.bankName || undefined,
   };
 }
 
@@ -1055,6 +1090,44 @@ export async function saveUserPushSubscriptionDirect(
     return !error;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Lưu số tài khoản & ngân hàng nhận thưởng vào hồ sơ `nhan_su` (Supabase)
+ * kèm bộ nhớ đệm localStorage để tự động điền sẵn cho các dự án sau.
+ * Bỏ qua an toàn nếu bảng `nhan_su` chưa có cột `so_tai_khoan` / `ten_ngan_hang`.
+ */
+export async function saveUserBankInfoDirect(
+  userId: string,
+  bankAccountNumber: string,
+  bankName: string
+): Promise<void> {
+  if (!userId) return;
+  const cleanAcc = bankAccountNumber.trim();
+  const cleanBank = bankName.trim();
+  writeStaffBankCacheEntry(userId, cleanAcc, cleanBank);
+  if (!isSupabaseConfigured || !supabase) return;
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.nhanSu)
+      .update({
+        so_tai_khoan: cleanAcc || null,
+        ten_ngan_hang: cleanBank || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    if (error && /updated_at/i.test(error.message || '')) {
+      await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({
+          so_tai_khoan: cleanAcc || null,
+          ten_ngan_hang: cleanBank || null,
+        })
+        .eq('id', userId);
+    }
+  } catch {
+    // Graceful no-op if remote table does not yet have bank columns
   }
 }
 
