@@ -140,7 +140,14 @@ import {
   RevokeClientPaymentStagePayload,
   UpdateClientPaymentTermsPayload,
 } from '../utils/clientPayments';
+import {
+  canViewFullTeamBonusTable,
+  ConfirmBonusPayoutPayload,
+  isProjectBonusSettled,
+  resolveBonusSettlementForDisplay,
+} from '../utils/bonusSettlement';
 import { BonusCashflowModal } from './BonusCashflowModal';
+import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ClientPaymentTimelineBar } from './ClientPaymentTimelineBar';
 import { ClientPaymentTrackingPanel } from './ClientPaymentTrackingPanel';
@@ -656,6 +663,20 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     incidentId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onConfirmBonusPaid?: (
+    projectId: string,
+    payload: ConfirmBonusPayoutPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRecalculateBonusSettlement?: (
+    projectId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusMemberBank?: (
+    projectId: string,
+    slotKey: string,
+    userId: string | undefined,
+    bankAccountNumber: string,
+    bankName: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -793,6 +814,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onMarkDefectFixed,
   onReviewDefect,
   onClientConfirmWarrantyIncident,
+  onConfirmBonusPaid,
+  onRecalculateBonusSettlement,
+  onUpdateBonusMemberBank,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -856,14 +880,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     notificationDeepLink && notificationDeepLink.projectId === project.id
   );
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
-    isPartner || initialTab === 'warranty' || hasActiveDeepLinkForThisProject
+    isPartner ||
+    initialTab === 'warranty' ||
+    hasActiveDeepLinkForThisProject ||
+    (currentUser.role === 'ACCOUNTANT' && !isProjectBonusSettled(project))
       ? false
       : shouldAutoShowBonusPopup(project, currentUser)
   );
 
   useEffect(() => {
     setShowBonusPopup(
-      isPartner || initialTab === 'warranty' || hasActiveDeepLinkForThisProject
+      isPartner ||
+        initialTab === 'warranty' ||
+        hasActiveDeepLinkForThisProject ||
+        (currentUser.role === 'ACCOUNTANT' && !isProjectBonusSettled(project))
         ? false
         : shouldAutoShowBonusPopup(project, currentUser)
     );
@@ -944,9 +974,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     ? partnerCanSeeClientMoney
     : canViewFinancialProjectTotals(currentUser, project) && !isPurchasingOnly;
   const canSeeSensitive = !isPartner && canViewSensitiveFinancials(currentUser, project);
+  const isBonusSettled = isProjectBonusSettled(project);
+  const canSeeFullTeamBonus = !isPartner && canViewFullTeamBonusTable(currentUser, project);
+  const isAccountantHiddenRunningBonus =
+    currentUser.role === 'ACCOUNTANT' && !isBonusSettled;
+  const resolvedBonusSettlement = useMemo(
+    () =>
+      isBonusSettled && canSeeFullTeamBonus
+        ? resolveBonusSettlementForDisplay(project, users)
+        : null,
+    [isBonusSettled, canSeeFullTeamBonus, project, users]
+  );
   const canManageTeam = !isPartner && canManageProjectTeam(currentUser, project);
   const canEditProjectInfo = !isPartner && canEditProjectInfoAndBudget(currentUser, project);
   const canEditBonusShares = !isPartner && canEditProjectBonusShares(currentUser, project);
+  const canEditTeamBonusShares = currentUser.role === 'SUPER_ADMIN' && canEditBonusShares;
   const canHandoverMembers = !isPartner && canRemoveAndHandoverMember(currentUser, project);
   const allowDelete = Boolean(
     !isPartner && onDeleteProject && canDeleteProject(currentUser, project)
@@ -1187,6 +1229,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               <div className="grid grid-cols-3 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full sm:w-auto">
                 {!isSupervisor &&
                   !isPurchasingOnly &&
+                  !isAccountantHiddenRunningBonus &&
                   (project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
                     <button
                       type="button"
@@ -1905,12 +1948,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       )}
                     </div>
 
-                    <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                      <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
-                      <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                        {project.bonusPoolRate}%
-                      </p>
-                    </div>
+                    {!isAccountantHiddenRunningBonus && (
+                      <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                        <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
+                        <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
+                          {project.bonusPoolRate}%
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {project.directPMNote && (
@@ -2092,7 +2137,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               </div>
 
-              {canEditBonusShares && (
+              {canEditTeamBonusShares && (
                 <button
                   type="button"
                   onClick={() => setShowBonusShareModal(true)}
@@ -2171,7 +2216,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     <Award className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                     <span className="leading-relaxed">{rebalanceNotice}</span>
                   </div>
-                  {canEditBonusShares && (
+                  {canEditTeamBonusShares && (
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
@@ -2340,8 +2385,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     const showShare =
                       !isSupervisor &&
                       !isPurchasingOnly &&
+                      !isAccountantHiddenRunningBonus &&
                       typeof sharePct === 'number' &&
-                      (canSeeSensitive || member.id === currentUser.id);
+                      (canSeeFullTeamBonus || member.id === currentUser.id);
                     const showHandoverRemoveBtn =
                       canHandoverMembers &&
                       tabStatus !== 'COMPLETED' &&
@@ -2447,7 +2493,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                                 {h.reasonDetail} · Mốc {h.projectProgressAtRemoval}% tiến độ
                               </p>
                             </div>
-                            {canSeeSensitive && (
+                            {canSeeFullTeamBonus && (
                               <span
                                 className={`font-mono-tabular font-bold shrink-0 ${
                                   h.decision === 'KEEP_BY_PROGRESS'
@@ -2500,6 +2546,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               )}
             </div>
           </div>
+
+          {isBonusSettled && canSeeFullTeamBonus && resolvedBonusSettlement && (
+            <BonusSettlementPayoutCard
+              project={project}
+              settlement={resolvedBonusSettlement}
+              currentUser={currentUser}
+              companyLogoUrl={companyLogoUrl}
+              compact
+              onConfirmPaid={onConfirmBonusPaid}
+              onRecalculateSettlement={onRecalculateBonusSettlement}
+              onUpdateMemberBank={onUpdateBonusMemberBank}
+            />
+          )}
 
           {/* PHẦN 1: QUẢN LÝ TÀI KHOẢN KHÁCH HÀNG & ĐỐI TÁC DỰ ÁN (SUPER_ADMIN, GĐDA & Người tạo) */}
           <ProjectPartnersPanel
@@ -2815,8 +2874,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onDirectAdjustPenalty={onDirectAdjustPenalty}
             onProposePenaltyAdjustment={onProposePenaltyAdjustment}
             onReviewPenaltyProposal={onReviewPenaltyProposal}
-            canEditBonusShares={canEditBonusShares}
+            canEditBonusShares={canEditTeamBonusShares}
             onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
+            onConfirmBonusPaid={onConfirmBonusPaid}
+            onRecalculateBonusSettlement={onRecalculateBonusSettlement}
+            onUpdateBonusMemberBank={onUpdateBonusMemberBank}
             onOpenWarrantyTab={() => setActiveTab('warranty')}
             canEditDepartedBonus={canHandoverMembers}
             onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
@@ -2873,13 +2935,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
-      {!isSupervisor && !isPartner && showBonusPopup && (
+      {!isSupervisor && !isPartner && !isAccountantHiddenRunningBonus && showBonusPopup && (
         <BonusCashflowModal
           project={project}
           currentUser={currentUser}
           users={users}
           onClose={() => setShowBonusPopup(false)}
-          canEditBonusShares={canEditBonusShares}
+          canEditBonusShares={canEditTeamBonusShares}
           onOpenBonusShareEditor={() => setShowBonusShareModal(true)}
           onDirectAdjustPenalty={onDirectAdjustPenalty}
           onProposePenaltyAdjustment={onProposePenaltyAdjustment}
@@ -2887,7 +2949,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
-      {showBonusShareModal && canEditBonusShares && (
+      {showBonusShareModal && canEditTeamBonusShares && (
         <BonusShareEditorModal
           project={project}
           users={users}

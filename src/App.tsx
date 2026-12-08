@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Award,
   BookUser,
   ClipboardList,
   FolderKanban,
@@ -74,6 +75,14 @@ import {
   roundToTenth,
   validateBonusSharesTotal,
 } from './utils/bonusShares';
+import {
+  applyConfirmBonusSettlementPaid,
+  buildProjectBonusSettlement,
+  canConfirmBonusSettlementPayout,
+  ConfirmBonusPayoutPayload,
+  getPendingBonusSettlementCount,
+  resolveBonusSettlementForDisplay,
+} from './utils/bonusSettlement';
 import {
   applyMemberRemovalAndHandover,
   applyUpdateDepartedMemberBonusDecision,
@@ -292,6 +301,7 @@ import {
   ProjectDetailWorkspace,
 } from './components/ProjectDetailWorkspace';
 import { AccountManagementView } from './components/AccountManagementView';
+import { BonusFundsView } from './components/BonusFundsView';
 import { CompanyWarehouseView } from './components/CompanyWarehouseView';
 import { PartnerDirectoryView } from './components/PartnerDirectoryView';
 import { ProjectCreateModal } from './components/ProjectCreateModal';
@@ -316,7 +326,14 @@ import {
 } from './utils/kt02ExcelImporter';
 import type { Kt02ImportConfirmPayload } from './components/Kt02ExcelImportModal';
 
-type NavSection = 'overview' | 'projects' | 'quest' | 'warehouse' | 'partners' | 'accounts';
+type NavSection =
+  | 'overview'
+  | 'projects'
+  | 'quest'
+  | 'bonusFunds'
+  | 'warehouse'
+  | 'partners'
+  | 'accounts';
 
 export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
@@ -2044,13 +2061,28 @@ export default function App() {
 
   const handleCompleteProjectHandover = (projectId: string) => {
     const todayStr = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
     const existing = state.projects.find((p) => p.id === projectId);
+    const actor = currentUser
+      ? { id: currentUser.id, name: currentUser.name }
+      : { id: 'system', name: 'Hệ thống tự động' };
+    let compiledSettlement: Project['bonusSettlement'] | undefined;
     if (existing) {
-      const updatedProject: Project = {
+      const completedBase: Project = {
         ...existing,
         stage: 'COMPLETED',
         handoverAccepted: true,
-        completedDate: todayStr,
+        completedDate: existing.completedDate || todayStr,
+      };
+      compiledSettlement = buildProjectBonusSettlement(
+        completedBase,
+        state.users,
+        actor,
+        nowIso
+      );
+      const updatedProject: Project = {
+        ...completedBase,
+        bonusSettlement: compiledSettlement,
       };
       void updateDuAnDirect(updatedProject);
     }
@@ -2062,12 +2094,163 @@ export default function App() {
               ...p,
               stage: 'COMPLETED',
               handoverAccepted: true,
-              completedDate: todayStr,
+              completedDate: p.completedDate || todayStr,
+              bonusSettlement:
+                compiledSettlement ??
+                buildProjectBonusSettlement(
+                  {
+                    ...p,
+                    stage: 'COMPLETED',
+                    handoverAccepted: true,
+                    completedDate: p.completedDate || todayStr,
+                  },
+                  prev.users,
+                  actor,
+                  nowIso
+                ),
             }
           : p
       ),
     }));
+    if (existing && compiledSettlement) {
+      dispatchAppNotification(
+        {
+          id: `n-bonus-settle-${existing.id}-${Date.now()}`,
+          title: `Chờ chi thưởng dự án ${existing.code}`,
+          message: `${actor.name} vừa Hoàn thành & Bàn giao dự án ${existing.name}. Hệ thống đã tự động tổng hợp Bảng Quyết Toán Chi Thưởng (${compiledSettlement.rows.length} nhân sự · Tổng thực chi ${formatVND(compiledSettlement.totalNetPayable)}) và mở khóa cho Kế toán giải ngân.`,
+          type: 'warning',
+          projectId: existing.id,
+          targetTab: 'handover',
+          targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+          createdAt: nowIso,
+          read: false,
+        },
+        state.users
+      );
+    }
     autoLockPartnersOnProjectSettled(projectId);
+  };
+
+  const handleConfirmBonusPaid = async (
+    projectId: string,
+    payload: ConfirmBonusPayoutPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
+      return { ok: false, error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền xác nhận đã chi thưởng.' };
+    }
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (!existing) {
+      return { ok: false, error: 'Không tìm thấy dự án.' };
+    }
+    const baseSettlement = resolveBonusSettlementForDisplay(existing, state.users);
+    if (baseSettlement.status === 'PAID') {
+      return { ok: false, error: 'Dự án này đã được xác nhận chi thưởng trước đó.' };
+    }
+    const nowIso = new Date().toISOString();
+    const paidSettlement = applyConfirmBonusSettlementPaid(
+      baseSettlement,
+      { id: currentUser.id, name: currentUser.name },
+      payload,
+      nowIso
+    );
+    const updatedProject: Project = {
+      ...existing,
+      bonusSettlement: paidSettlement,
+    };
+    void updateDuAnDirect(updatedProject);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+    }));
+    dispatchAppNotification(
+      {
+        id: `n-bonus-paid-${existing.id}-${Date.now()}`,
+        title: `Đã chi thưởng dự án ${existing.code}`,
+        message: `${currentUser.name} đã xác nhận giải ngân quỹ thưởng dự án ${existing.name} (${formatVND(paidSettlement.totalNetPayable)}${payload.voucherNumber ? ` · Chứng từ: ${payload.voucherNumber}` : ''}).`,
+        type: 'success',
+        projectId: existing.id,
+        targetTab: 'handover',
+        targetRoles: ['SUPER_ADMIN'],
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
+    return { ok: true };
+  };
+
+  const handleRecalculateBonusSettlement = async (
+    projectId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
+      return { ok: false, error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền cập nhật số liệu quyết toán thưởng.' };
+    }
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (!existing) {
+      return { ok: false, error: 'Không tìm thấy dự án.' };
+    }
+    if (existing.bonusSettlement?.status === 'PAID') {
+      return { ok: false, error: 'Bảng thưởng đã xác nhận Đã chi, không thể tính lại.' };
+    }
+    const refreshed = buildProjectBonusSettlement(
+      existing,
+      state.users,
+      { id: currentUser.id, name: currentUser.name }
+    );
+    const updatedProject: Project = {
+      ...existing,
+      bonusSettlement: refreshed,
+    };
+    void updateDuAnDirect(updatedProject);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleUpdateBonusMemberBank = async (
+    projectId: string,
+    slotKey: string,
+    userId: string | undefined,
+    bankAccountNumber: string,
+    bankName: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
+      return { ok: false, error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền cập nhật số tài khoản nhận thưởng.' };
+    }
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (!existing) {
+      return { ok: false, error: 'Không tìm thấy dự án.' };
+    }
+    const cleanAcc = bankAccountNumber.trim();
+    const cleanBank = bankName.trim();
+    const baseSettlement = resolveBonusSettlementForDisplay(existing, state.users);
+    const nextSettlement: Project['bonusSettlement'] = {
+      ...baseSettlement,
+      rows: baseSettlement.rows.map((r) =>
+        r.slotKey === slotKey
+          ? { ...r, bankAccountNumber: cleanAcc, bankName: cleanBank }
+          : r
+      ),
+    };
+    const updatedProject: Project = {
+      ...existing,
+      bonusSettlement: nextSettlement,
+    };
+    void updateDuAnDirect(updatedProject);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+      users: userId
+        ? prev.users.map((u) =>
+            u.id === userId
+              ? { ...u, bankAccountNumber: cleanAcc, bankName: cleanBank }
+              : u
+          )
+        : prev.users,
+    }));
+    return { ok: true };
   };
 
   const handleUpdateProjectInfo = async (
@@ -6779,15 +6962,64 @@ export default function App() {
     settlementDueDays: number,
     settlementCompletedDate: string
   ) => {
+    const existing = state.projects.find((p) => p.id === projectId);
+    const hasCompletedSettlement = Boolean(settlementCompletedDate.trim());
+    const hadCompletedSettlement = Boolean(existing?.settlementCompletedDate?.trim());
+    const nowIso = new Date().toISOString();
+    const actor = currentUser
+      ? { id: currentUser.id, name: currentUser.name }
+      : { id: 'system', name: 'Hệ thống tự động' };
+
+    let nextSettlement = existing?.bonusSettlement;
+    if (existing && hasCompletedSettlement && existing.bonusSettlement?.status !== 'PAID') {
+      const withDates: Project = {
+        ...existing,
+        settlementDueDays,
+        settlementCompletedDate,
+      };
+      nextSettlement = buildProjectBonusSettlement(withDates, state.users, actor, nowIso);
+    }
+
+    if (existing) {
+      void updateDuAnDirect({
+        ...existing,
+        settlementDueDays,
+        settlementCompletedDate,
+        ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
+      });
+    }
+
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
         p.id === projectId
-          ? { ...p, settlementDueDays, settlementCompletedDate }
+          ? {
+              ...p,
+              settlementDueDays,
+              settlementCompletedDate,
+              ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
+            }
           : p
       ),
     }));
-    if (settlementCompletedDate.trim()) {
+
+    if (existing && hasCompletedSettlement) {
+      if (!hadCompletedSettlement && nextSettlement && nextSettlement.status !== 'PAID') {
+        dispatchAppNotification(
+          {
+            id: `n-bonus-qt-${existing.id}-${Date.now()}`,
+            title: `Chốt quyết toán · Chờ chi thưởng ${existing.code}`,
+            message: `${actor.name} vừa cập nhật ngày hoàn tất quyết toán cho dự án ${existing.name}. Bảng Quyết Toán Chi Thưởng (${formatVND(nextSettlement.totalNetPayable)}) đã được tổng hợp và gửi sang Kế toán.`,
+            type: 'warning',
+            projectId: existing.id,
+            targetTab: 'handover',
+            targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+            createdAt: nowIso,
+            read: false,
+          },
+          state.users
+        );
+      }
       autoLockPartnersOnProjectSettled(projectId);
     }
   };
@@ -7046,6 +7278,10 @@ export default function App() {
   const editedPartnersCount = (state.partnerDirectory ?? []).filter(
     (p) => countPartnerEditedFields(p) > 0
   ).length;
+  const pendingBonusPayoutCount = getPendingBonusSettlementCount(state.projects);
+  const showBonusPayoutReminderBadge =
+    (currentUser.role === 'ACCOUNTANT' || currentUser.role === 'SUPER_ADMIN') &&
+    pendingBonusPayoutCount > 0;
 
   const breadcrumbText = selectedProject
     ? `Dự án / ${selectedProject.code} — ${selectedProject.name}`
@@ -7055,6 +7291,8 @@ export default function App() {
     ? 'Quản lý Dự án (3 Trạng thái)'
     : navSection === 'quest'
     ? 'Bảng nhận nhiệm vụ (Quest Board)'
+    : navSection === 'bonusFunds'
+    ? 'Quỹ thưởng & Quyết toán Chi thưởng'
     : navSection === 'warehouse'
     ? 'Kho Vật Tư Công Ty (KCT)'
     : navSection === 'partners'
@@ -7279,6 +7517,31 @@ export default function App() {
 
           <button
             type="button"
+            data-testid="nav-bonus-funds"
+            onClick={() => navigateTo('bonusFunds')}
+            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              navSection === 'bonusFunds' && !selectedProject
+                ? 'bg-amber-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <Award className="w-4 h-4 shrink-0" />
+              <span className="truncate">Quỹ thưởng</span>
+            </span>
+            {showBonusPayoutReminderBadge && (
+              <span
+                title={`${pendingBonusPayoutCount} dự án đã hoàn thành chờ chi thưởng`}
+                data-testid="bonus-funds-pending-badge"
+                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-900 font-mono-tabular text-[10px] font-bold shrink-0"
+              >
+                {pendingBonusPayoutCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => navigateTo('warehouse')}
             className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
               navSection === 'warehouse' && !selectedProject
@@ -7389,6 +7652,12 @@ export default function App() {
                 { id: 'overview', label: 'Tổng quan điều hành' },
                 { id: 'projects', label: 'Quản lý Dự án (3 Tab)' },
                 { id: 'quest', label: `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})` },
+                {
+                  id: 'bonusFunds',
+                  label: showBonusPayoutReminderBadge
+                    ? `Quỹ thưởng (${pendingBonusPayoutCount} chờ chi)`
+                    : 'Quỹ thưởng',
+                },
                 { id: 'warehouse', label: `Kho Vật Tư KCT (${openRequisitionsCount})` },
                 {
                   id: 'partners',
@@ -7642,6 +7911,9 @@ export default function App() {
               onMarkDefectFixed={handleMarkDefectFixed}
               onReviewDefect={handleReviewDefect}
               onClientConfirmWarrantyIncident={handleClientConfirmWarrantyIncident}
+              onConfirmBonusPaid={handleConfirmBonusPaid}
+              onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
+              onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
@@ -7685,6 +7957,23 @@ export default function App() {
               onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
               onDirectorClosePayment70={handleDirectorClosePayment70}
               onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
+            />
+          ) : navSection === 'bonusFunds' ? (
+            <BonusFundsView
+              projects={state.projects}
+              users={state.users}
+              currentUser={currentUser}
+              companyLogoUrl={state.companyLogoUrl}
+              onOpenProject={(pid) => {
+                setWorkspaceInitialTab('handover');
+                setWorkspaceFocusPoId(null);
+                setWorkspaceFocusPaymentRequestId(null);
+                setSelectedProjectId(pid);
+                setNavSection('projects');
+              }}
+              onConfirmBonusPaid={handleConfirmBonusPaid}
+              onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
+              onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView

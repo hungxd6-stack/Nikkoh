@@ -16,6 +16,7 @@ import {
   calculateBonusDistribution,
   getPersonalBonusForUser,
 } from '../utils/calculations';
+import { isProjectBonusSettled } from '../utils/bonusSettlement';
 import { PenaltyAdjustmentPanel } from './PenaltyAdjustmentPanel';
 
 interface BonusCashflowModalProps {
@@ -58,7 +59,54 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
   const summary = calculateBonusDistribution(project, users);
   const personal = getPersonalBonusForUser(summary, project, currentUser);
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
+  const isAccountantHiddenRunning =
+    currentUser.role === 'ACCOUNTANT' && !isProjectBonusSettled(project);
   const roleDisplay = getRoleLabel(currentUser.role);
+
+  if (isAccountantHiddenRunning) {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden shadow-2xl"
+        >
+          <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-400" />
+              <h3 className="text-sm font-bold">Bảo mật quỹ thưởng dự án đang thi công</h3>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng thông báo"
+              className="p-1 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-6 text-xs text-slate-700 leading-relaxed space-y-2">
+            <p className="font-semibold text-slate-900">
+              Dự án {project.code} — {project.name} chưa hoàn thành bàn giao.
+            </p>
+            <p>
+              Bảng chia tỷ lệ (%) và số tiền thưởng của nhóm dự án được ẩn với Kế toán trong lúc đang thi công. Hệ thống sẽ tự động tổng hợp và gửi Bảng Quyết Toán Chi Thưởng sang phân hệ{' '}
+              <strong>Quỹ thưởng</strong> ngay khi dự án hoàn thành bàn giao hoặc chốt quyết toán.
+            </p>
+          </div>
+          <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const scheduleDelayed = summary.scheduleDelayDays > 0;
   const budgetOverrun = summary.overBudgetAmount > 0;

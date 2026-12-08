@@ -33,6 +33,13 @@ import { canManageProjectWarranty } from '../../utils/warranty';
 import { evaluateHandoverTabAlerts } from '../../utils/projectAlerts';
 import { CreateDefectPayload } from '../../utils/defectList';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
+import {
+  canViewFullTeamBonusTable,
+  ConfirmBonusPayoutPayload,
+  isProjectBonusSettled,
+  resolveBonusSettlementForDisplay,
+} from '../../utils/bonusSettlement';
+import { BonusSettlementPayoutCard } from '../BonusSettlementPayoutCard';
 import { DefectListSection } from '../DefectListSection';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
@@ -172,6 +179,20 @@ interface ProjectHandoverTabProps {
     decision: 'APPROVE' | 'REJECT_REWORK',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmBonusPaid?: (
+    projectId: string,
+    payload: ConfirmBonusPayoutPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRecalculateBonusSettlement?: (
+    projectId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateBonusMemberBank?: (
+    projectId: string,
+    slotKey: string,
+    userId: string | undefined,
+    bankAccountNumber: string,
+    bankName: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   deepLinkEntityId?: string | null;
   deepLinkActionKind?: NotificationDeepLinkActionKind;
   deepLinkNonce?: number;
@@ -204,6 +225,9 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onCreateDefect,
   onMarkDefectFixed,
   onReviewDefect,
+  onConfirmBonusPaid,
+  onRecalculateBonusSettlement,
+  onUpdateBonusMemberBank,
   deepLinkEntityId,
   deepLinkActionKind,
   deepLinkNonce,
@@ -211,6 +235,14 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
 }) => {
   const isPartner = isExternalPartner(currentUser);
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
+  const isBonusSettled = isProjectBonusSettled(project);
+  const canSeeFullTeamBonus = canViewFullTeamBonusTable(currentUser, project);
+  const isAccountantHiddenRunningBonus =
+    currentUser.role === 'ACCOUNTANT' && !isBonusSettled;
+  const resolvedBonusSettlement =
+    isBonusSettled && canSeeFullTeamBonus
+      ? resolveBonusSettlementForDisplay(project, users)
+      : null;
   const bonusSummary = calculateBonusDistribution(project, users);
   const personalBonus = getPersonalBonusForUser(bonusSummary, project, currentUser);
 
@@ -1103,18 +1135,22 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
               <h3 className="text-base font-bold text-slate-900">
                 {isSupervisor
                   ? 'Trạng thái Nghiệm thu & Bàn giao Công trình'
+                  : isAccountantHiddenRunningBonus
+                  ? 'Nghiệm thu Bàn giao & Quyết toán Dự án'
                   : `Nghiệm thu Bàn giao & Bảng chia Quỹ thưởng Dự án (${project.bonusPoolRate}%)`}
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-1">
               {isSupervisor
                 ? 'Theo dõi trạng thái nghiệm thu hoàn thành và bàn giao hồ sơ kỹ thuật công trường.'
+                : isAccountantHiddenRunningBonus
+                ? 'Bảng quyết toán chi thưởng nhóm sẽ tự động mở khóa và gửi sang Kế toán ngay khi dự án hoàn thành bàn giao hoặc chốt quyết toán.'
                 : bonusSummary.modeLabel}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {canEditBonusShares && onOpenBonusShareEditor && (
+            {currentUser.role === 'SUPER_ADMIN' && canEditBonusShares && onOpenBonusShareEditor && (
               <button
                 type="button"
                 onClick={onOpenBonusShareEditor}
@@ -1222,7 +1258,35 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 : 'Giám sát tiếp tục hoàn thiện các biên bản nghiệm thu vật tư / hạng mục và khắc phục tồn tại (nếu có) trước khi bàn giao.'}
             </span>
           </div>
-        ) : !canSeeSensitive ? (
+        ) : isAccountantHiddenRunningBonus ? (
+          <div
+            data-testid="accountant-bonus-locked-notice"
+            className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-start gap-3 text-xs text-slate-700"
+          >
+            <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold text-slate-900">
+                Bảng thưởng nhóm dự án đang được bảo mật trong quá trình thi công
+              </p>
+              <p className="text-slate-600 leading-relaxed">
+                Chỉ Giám đốc được xem bảng chia tỷ lệ (%) và số tiền thưởng khi dự án chưa hoàn thành. Ngay khi bấm{' '}
+                <strong>Hoàn thành &amp; Bàn giao</strong> hoặc nhập{' '}
+                <strong>Ngày hoàn tất quyết toán thực tế</strong>, hệ thống sẽ tự động tổng hợp và gửi{' '}
+                <strong>Bảng Quyết Toán Chi Thưởng Dự Án</strong> sang cho Kế toán để xác nhận chi thưởng và xuất phiếu chi (PDF / Excel).
+              </p>
+            </div>
+          </div>
+        ) : isBonusSettled && canSeeFullTeamBonus && resolvedBonusSettlement ? (
+          <BonusSettlementPayoutCard
+            project={project}
+            settlement={resolvedBonusSettlement}
+            currentUser={currentUser}
+            companyLogoUrl={companyLogoUrl}
+            onConfirmPaid={onConfirmBonusPaid}
+            onRecalculateSettlement={onRecalculateBonusSettlement}
+            onUpdateMemberBank={onUpdateBonusMemberBank}
+          />
+        ) : !canSeeFullTeamBonus ? (
           <div className="space-y-4">
             <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
               <div className="flex items-center gap-2.5">

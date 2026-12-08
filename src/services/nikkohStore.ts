@@ -25,6 +25,7 @@ import {
   PaymentRequest,
   PenaltyAdjustmentState,
   Project,
+  ProjectBonusSettlement,
   ProjectBonusShareItem,
   ProjectBudgetMode,
   ProjectContractor,
@@ -326,6 +327,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _customBonusShares?: ProjectBonusShareItem[];
   _customBonusReservePercent?: number;
   _bonusShareHistory?: BonusShareHistoryItem[];
+  _bonusSettlement?: ProjectBonusSettlement;
   _warrantyDurationMonths?: number;
   _warrantyRetentionPercent?: number;
   _allowPmManageWarranty?: boolean;
@@ -442,6 +444,7 @@ function toDuAnRow(p: Project): DuAnRow {
         ? { _customBonusReservePercent: p.customBonusReservePercent }
         : {}),
       ...(p.bonusShareHistory ? { _bonusShareHistory: p.bonusShareHistory } : {}),
+      ...(p.bonusSettlement ? { _bonusSettlement: p.bonusSettlement } : {}),
       ...(typeof p.warrantyDurationMonths === 'number'
         ? { _warrantyDurationMonths: p.warrantyDurationMonths }
         : {}),
@@ -501,6 +504,7 @@ function fromDuAnRow(
     _customBonusShares,
     _customBonusReservePercent,
     _bonusShareHistory,
+    _bonusSettlement,
     _warrantyDurationMonths,
     _warrantyRetentionPercent,
     _allowPmManageWarranty,
@@ -590,6 +594,8 @@ function fromDuAnRow(
     customBonusReservePercent:
       typeof _customBonusReservePercent === 'number' ? _customBonusReservePercent : undefined,
     bonusShareHistory: Array.isArray(_bonusShareHistory) ? _bonusShareHistory : undefined,
+    bonusSettlement:
+      _bonusSettlement && typeof _bonusSettlement === 'object' ? _bonusSettlement : undefined,
     warrantyDurationMonths:
       typeof _warrantyDurationMonths === 'number' ? _warrantyDurationMonths : 12,
     warrantyRetentionPercent:

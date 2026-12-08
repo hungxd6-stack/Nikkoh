@@ -50,6 +50,9 @@ export interface UserAccount {
   completedCount: number;
   specialty: string;
   personalTaxRate?: number;
+  /** Thông tin tài khoản ngân hàng cá nhân để nhận chi thưởng dự án */
+  bankAccountNumber?: string;
+  bankName?: string;
   /** Danh sách ID dự án được cấp quyền truy cập (dành cho Đối tác bên ngoài) */
   assignedProjectIds?: string[];
   /** Đơn vị công tác / Tên tổ chức của Đối tác */
@@ -949,6 +952,8 @@ export interface Project {
   customBonusShares?: ProjectBonusShareItem[];
   customBonusReservePercent?: number;
   bonusShareHistory?: BonusShareHistoryItem[];
+  /** Bảng Quyết toán & Chi thưởng dự án tự động tổng hợp gửi Kế toán khi Hoàn thành & Bàn giao / Chốt quyết toán */
+  bonusSettlement?: ProjectBonusSettlement;
   /** Lịch sử loại bỏ / thay thế nhân sự & chốt quyền lợi thưởng bàn giao */
   memberHandovers?: ProjectMemberHandoverRecord[];
   /** Danh sách Đơn đặt hàng (PO) & Hợp đồng liên kết (HĐTC / HĐGKTG) */
@@ -1662,3 +1667,47 @@ export interface DirectoryPartner {
   updatedByName?: string;
 }
 
+
+export type BonusSettlementStatus = 'PENDING_PAYOUT' | 'PAID';
+
+export interface BonusSettlementMemberRow {
+  slotKey: string;
+  userId?: string;
+  userName: string;
+  roleLabel: string;
+  sharePercent: number;
+  grossBonus: number;
+  penaltyTotal: number;
+  tncnAmount: number;
+  netBonus: number;
+  bankAccountNumber?: string;
+  bankName?: string;
+  isDeparted?: boolean;
+  departedNote?: string;
+}
+
+export interface ProjectBonusSettlement {
+  id: string;
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  status: BonusSettlementStatus;
+  generatedAt: string;
+  generatedById: string;
+  generatedByName: string;
+  effectiveContractValue: number;
+  actualTotalCost: number;
+  actualNetProfit: number;
+  actualNetProfitMargin: number;
+  bonusPoolRate: number;
+  totalBonusPoolAmount: number;
+  totalNetPayable: number;
+  rows: BonusSettlementMemberRow[];
+  sentToAccountantAt: string;
+  paidAt?: string;
+  paidDate?: string;
+  paidById?: string;
+  paidByName?: string;
+  voucherNumber?: string;
+  payoutNote?: string;
+}
