@@ -619,6 +619,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
             const isOwnerOrMgr =
               adv.createdById === currentUser.id ||
               currentUser.role === 'SUPER_ADMIN' ||
+              currentUser.role === 'ACCOUNTANT' ||
               currentUser.role === 'PROJECT_DIRECTOR' ||
               (currentUser.role === 'PM' && project.leadPmId === currentUser.id);
             const canEditSettlement =
@@ -1405,7 +1406,8 @@ export const SiteAdvanceSettlementPanel: React.FC<
                             {summary.difference < 0 &&
                               canDisburseOrReconcile &&
                               (adv.reconciliationAction === 'OVERAGE_PM_APPROVED' ||
-                                currentUser.role === 'SUPER_ADMIN') && (
+                                currentUser.role === 'SUPER_ADMIN' ||
+                                currentUser.role === 'ACCOUNTANT') && (
                                 <button
                                   type="button"
                                   disabled={isBusy}

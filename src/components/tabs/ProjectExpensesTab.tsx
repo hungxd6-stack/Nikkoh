@@ -436,31 +436,42 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
 }) => {
-  const isAccountant = canAccountantEditKt02(currentUser);
-  const isLeaderApprover = canLeaderApproveKt02(currentUser, project);
+  const canManageAllExpenses =
+    currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT';
+  const isAccountant = canManageAllExpenses || canAccountantEditKt02(currentUser);
+  const isLeaderApprover =
+    canManageAllExpenses || canLeaderApproveKt02(currentUser, project);
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
   const isPurchasing = currentUser.role === 'PURCHASING';
-  const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isGroup3Restricted = isRestrictedExpensesTabViewer(currentUser, project);
-  const canRecordInternalExp = canRecordInternalNonPoExpense(currentUser);
-  const canManagePo = canManagePurchaseOrders(currentUser, project);
-  const canEditPoDntt = canManagePaymentRequests(currentUser, project);
-  const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
-  const canManageOrTransfer = canManageOrTransferExpense(currentUser, project);
+  const canRecordInternalExp =
+    canManageAllExpenses || canRecordInternalNonPoExpense(currentUser);
+  const canManagePo = canManageAllExpenses || canManagePurchaseOrders(currentUser, project);
+  const canEditPoDntt =
+    canManageAllExpenses || canManagePaymentRequests(currentUser, project);
+  const canSeeSensitive =
+    canManageAllExpenses || canViewSensitiveFinancials(currentUser, project);
+  const canManageOrTransfer =
+    canManageAllExpenses || canManageOrTransferExpense(currentUser, project);
   const isProjectSettlementLocked = Boolean(
     project.settlementCompletedDate && project.settlementCompletedDate.trim()
   );
   const canAccountantRecordTaxOrInternal =
-    (isAccountant || isSuperAdmin) && !isProjectSettlementLocked;
+    canManageAllExpenses && !isProjectSettlementLocked;
   const canShowKt02Import = useMemo(
     () =>
       isProjectPastEndDate(project.endDate) &&
       !isProjectSettlementLocked &&
       Boolean(onImportKt02Excel) &&
-      ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'ACCOUNTANT', 'PURCHASING'].includes(
-        currentUser.role
-      ),
-    [project.endDate, isProjectSettlementLocked, onImportKt02Excel, currentUser.role]
+      (canManageAllExpenses ||
+        ['PROJECT_DIRECTOR', 'PM', 'PURCHASING'].includes(currentUser.role)),
+    [
+      project.endDate,
+      isProjectSettlementLocked,
+      onImportKt02Excel,
+      canManageAllExpenses,
+      currentUser.role,
+    ]
   );
   const [showKt02ImportModal, setShowKt02ImportModal] = useState(false);
 
@@ -1228,7 +1239,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     e.preventDefault();
     setOtherExpFormError(null);
     const isDirectAccounting =
-      (isAccountant || isSuperAdmin) &&
+      canManageAllExpenses &&
       DIRECT_ACCOUNTING_CATEGORIES.has(otherExpCategory);
 
     if (isDirectAccounting && isProjectSettlementLocked) {
@@ -1346,7 +1357,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         preTaxAmount: Math.round(otherExpPreTax),
         vatPercent: Math.max(0, Number(otherExpVat) || 0),
         tncnPercent: Math.max(0, Number(otherExpTncn) || 0),
-        approvalStatus: isSuperAdmin ? 'Đã duyệt' : 'Chờ duyệt',
+        approvalStatus: canManageAllExpenses ? 'Đã duyệt' : 'Chờ duyệt',
         enteredBy: currentUser.name,
         enteredById: currentUser.id,
         enteredByRole: currentUser.role,
@@ -1381,10 +1392,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         otherExpFlowType === 'PERSONAL_REIMBURSEMENT'
           ? 'Đã gửi Đề nghị hoàn ứng (TH3) kèm chứng từ tới Kế toán kiểm tra.'
           : otherExpFlowType === 'COMPANY_PREPAID'
-          ? isSuperAdmin
+          ? canManageAllExpenses
             ? 'Đã xác nhận khoản Công ty chi trước (TH2) — Chuyển Kế toán ghi nhận hạch toán.'
             : 'Đã gửi lệnh hợp thức hóa khoản Công ty chi trước (TH2) chờ Lãnh đạo xác nhận.'
-          : isSuperAdmin
+          : canManageAllExpenses
           ? 'Đã duyệt xin chi (TH1) — Chuyển Kế toán lập ĐNTT & Giải ngân.'
           : 'Đã gửi lệnh xin chi mới (TH1) chờ Giám đốc / GĐDA phê duyệt.',
     });
@@ -3176,7 +3187,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     </div>
 
                     <div className="flex flex-col items-end gap-2 shrink-0">
-                      {isEditingTax && (isAccountant || isSuperAdmin) ? (
+                      {isEditingTax && canManageAllExpenses ? (
                         <div className="flex items-center gap-1.5">
                           <input
                             type="number"
@@ -3231,7 +3242,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               : formatVND(expAfterTax)}
                           </span>
                           {!isInactive &&
-                            (isAccountant || isSuperAdmin) &&
+                            canManageAllExpenses &&
                             !hideSensitiveAmount &&
                             exp.workflowStatus !== 'COMPLETED' && (
                               <button
