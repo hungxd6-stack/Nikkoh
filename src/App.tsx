@@ -6615,6 +6615,10 @@ export default function App() {
     const target = state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
+    const previousStage = target.clientPaymentTracking?.stages?.[payload.stage];
+    const wasAlreadyReceived = Boolean(previousStage?.received);
+    const previousAmount = previousStage?.actualAmount ?? 0;
+
     const nowIso = new Date().toISOString();
     const result = applyConfirmClientPaymentStage(target, currentUser, payload, nowIso);
     if (!result.ok) {
@@ -6634,10 +6638,14 @@ export default function App() {
 
     dispatchAppNotification(
       {
-        id: `n-cp-confirm-${projectId}-${payload.stage}-${Date.now()}`,
-        title: `Đã nhận tiền CĐT (${getClientPaymentStageLabel(payload.stage)}) — ${updatedProj.code}`,
-        message: `${currentUser.name} xác nhận đã nhận ${formatVND(payload.actualAmount)} từ Chủ đầu tư dự án ${updatedProj.name} (Ngày ${payload.receivedDate}${payload.voucherNumber ? ` · CT: ${payload.voucherNumber}` : ''}).`,
-        type: 'success',
+        id: `n-cp-${wasAlreadyReceived ? 'edit' : 'confirm'}-${projectId}-${payload.stage}-${Date.now()}`,
+        title: wasAlreadyReceived
+          ? `Điều chỉnh thực nhận CĐT (${getClientPaymentStageLabel(payload.stage)}) — ${updatedProj.code}`
+          : `Đã nhận tiền CĐT (${getClientPaymentStageLabel(payload.stage)}) — ${updatedProj.code}`,
+        message: wasAlreadyReceived
+          ? `${currentUser.name} đã cập nhật thực nhận ${getClientPaymentStageLabel(payload.stage)} dự án ${updatedProj.name} từ ${formatVND(previousAmount)} thành ${formatVND(payload.actualAmount)} (Ngày ${payload.receivedDate}${payload.voucherNumber ? ` · CT: ${payload.voucherNumber}` : ''}).`
+          : `${currentUser.name} xác nhận đã nhận ${formatVND(payload.actualAmount)} từ Chủ đầu tư dự án ${updatedProj.name} (Ngày ${payload.receivedDate}${payload.voucherNumber ? ` · CT: ${payload.voucherNumber}` : ''}).`,
+        type: wasAlreadyReceived ? 'info' : 'success',
         targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'ACCOUNTANT'],
         projectId,
         createdAt: nowIso,
@@ -6646,7 +6654,7 @@ export default function App() {
       state.users
     );
 
-    if (payload.stage === 'SETTLEMENT') {
+    if (payload.stage === 'SETTLEMENT' && !wasAlreadyReceived) {
       autoLockPartnersOnProjectSettled(projectId);
     }
 

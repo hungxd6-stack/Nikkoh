@@ -78,7 +78,6 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
   showSettlementReconciliation = false,
   settlementDeductions = [],
   onChangeSettlementDeductions,
-  priorCollectedStages,
   onChangeTerms,
   onChangeWarrantyDurationMonths,
   onChangeWarrantyRetentionPercent,
@@ -119,18 +118,13 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
     ? 0
     : Math.round((effectiveContractValue * validation.warrantyRetentionAppliedPercent) / 100);
 
-  // Thanh toán Quyết toán = (4) Tổng Quyết toán cuối cùng - Lần 1 - Lần 2 - Giữ lại Bảo hành - Tổng Khấu trừ/Bù trừ
-  const stage1ForSettlement = priorCollectedStages?.advance1Received
-    ? priorCollectedStages.advance1Actual
-    : advance1Amount;
-  const stage2ForSettlement = priorCollectedStages?.payment2Received
-    ? priorCollectedStages.payment2Actual
-    : payment2Amount;
+  // Thanh toán Quyết toán (Dự kiến) = (4) Tổng Quyết toán cuối cùng - Dự kiến Lần 1 - Dự kiến Lần 2 - Giữ lại Bảo hành - Tổng Khấu trừ/Bù trừ
+  // Tuyệt đối không lấy cột Thực nhận làm giảm trừ làm lệch Giá trị dự kiến.
   const settlementAmount = Math.max(
     0,
     effectiveContractValue -
-      stage1ForSettlement -
-      stage2ForSettlement -
+      advance1Amount -
+      payment2Amount -
       warrantyRetentionAmount -
       totalDeductions
   );

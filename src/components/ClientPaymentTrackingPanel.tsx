@@ -7,6 +7,7 @@ import {
   ChevronUp,
   FileSpreadsheet,
   History,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -82,12 +83,14 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showRevocationHistory, setShowRevocationHistory] = useState(false);
 
-  // Confirm Payment Modal (Anti-Misclick)
+  // Confirm / Edit Payment Modal (Anti-Misclick & Direct Actual Edit for ACCOUNTANT / SUPER_ADMIN)
   const [confirmStage, setConfirmStage] = useState<ClientPaymentStageKey | null>(null);
+  const [isEditingConfirmedStage, setIsEditingConfirmedStage] = useState<boolean>(false);
   const [confirmAmount, setConfirmAmount] = useState<number>(0);
   const [confirmDate, setConfirmDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [confirmVoucher, setConfirmVoucher] = useState<string>('');
   const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [isSavingConfirm, setIsSavingConfirm] = useState<boolean>(false);
 
   // Revoke Confirmation Modal
   const [revokeStage, setRevokeStage] = useState<ClientPaymentStageKey | null>(null);
@@ -123,15 +126,30 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
 
   const openConfirmModal = (stage: ClientPaymentStageKey, expectedAmount: number) => {
     setConfirmStage(stage);
+    setIsEditingConfirmedStage(false);
     setConfirmAmount(Math.max(0, Math.round(expectedAmount)));
     setConfirmDate(new Date().toISOString().slice(0, 10));
     setConfirmVoucher('');
     setConfirmError(null);
   };
 
+  const openEditConfirmedModal = (row: {
+    stage: ClientPaymentStageKey;
+    actualAmount: number;
+    receivedDate?: string;
+    voucherNumber?: string;
+  }) => {
+    setConfirmStage(row.stage);
+    setIsEditingConfirmedStage(true);
+    setConfirmAmount(Math.max(0, Math.round(row.actualAmount)));
+    setConfirmDate(row.receivedDate?.slice(0, 10) || new Date().toISOString().slice(0, 10));
+    setConfirmVoucher(row.voucherNumber || '');
+    setConfirmError(null);
+  };
+
   const handleConfirmSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!confirmStage || !onConfirmClientPaymentStage) return;
+    if (!confirmStage || !onConfirmClientPaymentStage || isSavingConfirm) return;
     const parsedAmount = Math.round(Number(confirmAmount));
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setConfirmError('Vui lòng nhập số tiền thực nhận hợp lệ (> 0 VNĐ).');
@@ -142,23 +160,32 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
       return;
     }
 
-    const res = await onConfirmClientPaymentStage(project.id, {
-      stage: confirmStage,
-      actualAmount: parsedAmount,
-      receivedDate: confirmDate,
-      voucherNumber: confirmVoucher.trim() || undefined,
-    });
+    setIsSavingConfirm(true);
+    setConfirmError(null);
+    try {
+      const res = await onConfirmClientPaymentStage(project.id, {
+        stage: confirmStage,
+        actualAmount: parsedAmount,
+        receivedDate: confirmDate,
+        voucherNumber: confirmVoucher.trim() || undefined,
+      });
 
-    if (res && !res.ok) {
-      setConfirmError(res.error || 'Không thể xác nhận giao dịch.');
-      return;
+      if (res && !res.ok) {
+        setConfirmError(res.error || 'Không thể lưu giao dịch lên Supabase.');
+        return;
+      }
+
+      setFeedback({
+        type: 'ok',
+        text: isEditingConfirmedStage
+          ? `Đã cập nhật ${getClientPaymentStageLabel(confirmStage)} thực nhận ${formatVND(parsedAmount)} (ngày ${formatDateVN(confirmDate)}) và lưu lên Supabase.`
+          : `Đã ghi nhận ${getClientPaymentStageLabel(confirmStage)} thực nhận ${formatVND(parsedAmount)} vào dòng tiền dự án.`,
+      });
+      setConfirmStage(null);
+      setIsEditingConfirmedStage(false);
+    } finally {
+      setIsSavingConfirm(false);
     }
-
-    setFeedback({
-      type: 'ok',
-      text: `Đã ghi nhận ${getClientPaymentStageLabel(confirmStage)} thực nhận ${formatVND(parsedAmount)} vào dòng tiền dự án.`,
-    });
-    setConfirmStage(null);
   };
 
   const openRevokeModal = (stage: ClientPaymentStageKey) => {
@@ -665,9 +692,22 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 </td>
                 <td className="py-3 px-3 text-right font-mono-tabular whitespace-nowrap">
                   {row.received ? (
-                    <span className="font-bold text-emerald-700">
-                      {formatVND(row.actualAmount)}
-                    </span>
+                    canConfirm && onConfirmClientPaymentStage ? (
+                      <button
+                        type="button"
+                        data-testid={`inline-edit-actual-${row.stage}`}
+                        onClick={() => openEditConfirmedModal(row)}
+                        title="Bấm để chỉnh sửa số tiền thực nhận & ngày nhận"
+                        className="group inline-flex items-center gap-1 font-bold text-emerald-700 hover:text-emerald-900 underline decoration-dashed decoration-emerald-400 underline-offset-4 cursor-pointer"
+                      >
+                        <span>{formatVND(row.actualAmount)}</span>
+                        <Pencil className="w-3 h-3 text-emerald-600/70 group-hover:text-emerald-900 shrink-0" />
+                      </button>
+                    ) : (
+                      <span className="font-bold text-emerald-700">
+                        {formatVND(row.actualAmount)}
+                      </span>
+                    )
                   ) : (
                     <span className="text-slate-400">0 ₫</span>
                   )}
@@ -675,9 +715,20 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 <td className="py-3 px-3 text-slate-700">
                   {row.received ? (
                     <div>
-                      <p className="font-mono-tabular font-medium text-slate-900 whitespace-nowrap">
-                        {row.receivedDate ? formatDateVN(row.receivedDate) : '—'}
-                      </p>
+                      {canConfirm && onConfirmClientPaymentStage ? (
+                        <button
+                          type="button"
+                          onClick={() => openEditConfirmedModal(row)}
+                          title="Bấm để sửa ngày nhận / chứng từ"
+                          className="font-mono-tabular font-medium text-slate-900 hover:text-indigo-700 hover:underline whitespace-nowrap cursor-pointer"
+                        >
+                          {row.receivedDate ? formatDateVN(row.receivedDate) : '—'}
+                        </button>
+                      ) : (
+                        <p className="font-mono-tabular font-medium text-slate-900 whitespace-nowrap">
+                          {row.receivedDate ? formatDateVN(row.receivedDate) : '—'}
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500">
                         {row.voucherNumber ? `CT: ${row.voucherNumber}` : 'Không ghi số CT'}
                         {row.confirmedByName ? ` · ${row.confirmedByName}` : ''}
@@ -711,16 +762,32 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                     ) : (
                       <span className="text-[11px] text-slate-400">Chờ Kế toán xác nhận</span>
                     )
-                  ) : canRevoke && onRevokeClientPaymentStage ? (
-                    <button
-                      type="button"
-                      data-testid={`revoke-payment-btn-${row.stage}`}
-                      onClick={() => openRevokeModal(row.stage)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Thu hồi</span>
-                    </button>
+                  ) : (canConfirm && onConfirmClientPaymentStage) ||
+                    (canRevoke && onRevokeClientPaymentStage) ? (
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {canConfirm && onConfirmClientPaymentStage && (
+                        <button
+                          type="button"
+                          data-testid={`edit-payment-btn-${row.stage}`}
+                          onClick={() => openEditConfirmedModal(row)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <Pencil className="w-3 h-3 text-slate-600" />
+                          <span>Sửa</span>
+                        </button>
+                      )}
+                      {canRevoke && onRevokeClientPaymentStage && (
+                        <button
+                          type="button"
+                          data-testid={`revoke-payment-btn-${row.stage}`}
+                          onClick={() => openRevokeModal(row.stage)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Thu hồi</span>
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <span className="text-[11px] text-emerald-700 font-medium">Đã ghi nhận</span>
                   )}
@@ -905,13 +972,24 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               </div>
               <div>
                 <span className="text-[11px] text-slate-500">Thực nhận</span>
-                <p
-                  className={`font-mono-tabular font-bold ${
-                    row.received ? 'text-emerald-700' : 'text-slate-400'
-                  }`}
-                >
-                  {formatVND(row.actualAmount)}
-                </p>
+                {row.received && canConfirm && onConfirmClientPaymentStage ? (
+                  <button
+                    type="button"
+                    onClick={() => openEditConfirmedModal(row)}
+                    className="flex items-center gap-1 font-mono-tabular font-bold text-emerald-700 underline decoration-dashed decoration-emerald-400 underline-offset-4 cursor-pointer"
+                  >
+                    <span>{formatVND(row.actualAmount)}</span>
+                    <Pencil className="w-3 h-3 shrink-0" />
+                  </button>
+                ) : (
+                  <p
+                    className={`font-mono-tabular font-bold ${
+                      row.received ? 'text-emerald-700' : 'text-slate-400'
+                    }`}
+                  >
+                    {formatVND(row.actualAmount)}
+                  </p>
+                )}
               </div>
             </div>
             {row.received && (
@@ -920,7 +998,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 {row.voucherNumber ? ` · CT: ${row.voucherNumber}` : ''}
               </p>
             )}
-            <div className="flex justify-end pt-1">
+            <div className="flex justify-end gap-1.5 pt-1">
               {!row.received && canConfirm && onConfirmClientPaymentStage && (
                 <button
                   type="button"
@@ -928,6 +1006,16 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                   className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer"
                 >
                   {getStageActionButtonLabel(row.stage)}
+                </button>
+              )}
+              {row.received && canConfirm && onConfirmClientPaymentStage && (
+                <button
+                  type="button"
+                  onClick={() => openEditConfirmedModal(row)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3 text-slate-600" />
+                  <span>Sửa</span>
                 </button>
               )}
               {row.received && canRevoke && onRevokeClientPaymentStage && (
@@ -1265,17 +1353,26 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
               <div>
                 <h4 id="confirm-client-payment-title" className="text-sm font-bold">
-                  Xác thực Giao dịch Tiền về từ Chủ đầu tư
+                  {isEditingConfirmedStage
+                    ? 'Chỉnh sửa Thực nhận & Ngày nhận từ Chủ đầu tư'
+                    : 'Xác thực Giao dịch Tiền về từ Chủ đầu tư'}
                 </h4>
                 <p className="text-[11px] text-slate-300 mt-0.5">
                   {confirmingRow.label} ({confirmingRow.percent}%) · Dự kiến:{' '}
                   {formatVND(confirmingRow.expectedAmount)}
+                  {isEditingConfirmedStage
+                    ? ` · Hiện ghi nhận: ${formatVND(confirmingRow.actualAmount)}`
+                    : ''}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setConfirmStage(null)}
-                className="p-1 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                disabled={isSavingConfirm}
+                onClick={() => {
+                  setConfirmStage(null);
+                  setIsEditingConfirmedStage(false);
+                }}
+                className="p-1 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer disabled:opacity-50"
                 aria-label="Đóng hộp thoại xác thực giao dịch"
               >
                 <X className="w-4 h-4" />
@@ -1286,7 +1383,9 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 flex items-start gap-2.5 text-amber-950">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <p className="leading-relaxed font-medium">
-                  Vui lòng kiểm tra kỹ sao kê ngân hàng trước khi xác nhận. Số liệu này sẽ ghi nhận trực tiếp vào dòng tiền thực thu của dự án.
+                  {isEditingConfirmedStage
+                    ? 'Số tiền thực nhận & ngày nhận mới sẽ được lưu trực tiếp lên Supabase và tự động tính lại "CĐT đã thanh toán thực tế" & "CĐT còn phải thanh toán" (không làm lệch cột Giá trị dự kiến).'
+                    : 'Vui lòng kiểm tra kỹ sao kê ngân hàng trước khi xác nhận. Số liệu này sẽ ghi nhận trực tiếp vào dòng tiền thực thu của dự án.'}
                 </p>
               </div>
 
@@ -1352,18 +1451,33 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"
-                  onClick={() => setConfirmStage(null)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+                  disabled={isSavingConfirm}
+                  onClick={() => {
+                    setConfirmStage(null);
+                    setIsEditingConfirmedStage(false);
+                  }}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
+                  disabled={isSavingConfirm}
                   data-testid="confirm-client-payment-submit-btn"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-60"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Xác nhận ghi nhận tiền về</span>
+                  {isEditingConfirmedStage ? (
+                    <Save className="w-3.5 h-3.5 text-amber-400" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>
+                    {isSavingConfirm
+                      ? 'Đang lưu...'
+                      : isEditingConfirmedStage
+                      ? 'Lưu điều chỉnh tiền về'
+                      : 'Xác nhận ghi nhận tiền về'}
+                  </span>
                 </button>
               </div>
             </form>
