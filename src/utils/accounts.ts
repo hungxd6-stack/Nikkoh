@@ -53,8 +53,25 @@ export interface AuthResult {
   error?: string;
 }
 
+export const SUPER_ADMIN_EMAIL_ALIASES = [
+  'hungxd6@gmail.com',
+  'admin@nikkoh.vn',
+] as const;
+
+export function isSuperAdminEmailAlias(email: string): boolean {
+  const norm = email.trim().toLowerCase();
+  return (SUPER_ADMIN_EMAIL_ALIASES as readonly string[]).includes(norm);
+}
+
+export function getAlternateSuperAdminEmails(email: string): string[] {
+  const norm = email.trim().toLowerCase();
+  if (!isSuperAdminEmailAlias(norm)) return [];
+  return SUPER_ADMIN_EMAIL_ALIASES.filter((e) => e !== norm);
+}
+
 /**
  * Authenticates by Email OR Phone number against salted password hash.
+ * Supports dual email login (`hungxd6@gmail.com` & `admin@nikkoh.vn`) for the Director (SUPER_ADMIN) profile.
  * Blocks PENDING_APPROVAL, REJECTED, and ARCHIVED accounts cleanly.
  */
 export function authenticateUser(
@@ -70,11 +87,19 @@ export function authenticateUser(
     };
   }
 
-  const matched = users.find((u) => {
+  let matched = users.find((u) => {
     if (u.email.trim().toLowerCase() === normId) return true;
     const uPhone = normalizePhone(u.phone);
     return uPhone.length >= 6 && uPhone === normId;
   });
+
+  if (!matched && normId.includes('@') && isSuperAdminEmailAlias(normId)) {
+    matched = users.find(
+      (u) =>
+        u.role === 'SUPER_ADMIN' &&
+        (u.id === 'u-sa' || isSuperAdminEmailAlias(u.email))
+    );
+  }
 
   if (!matched || !verifyPassword(rawPassword, matched.passwordHash)) {
     return {
@@ -214,6 +239,7 @@ export function adminUpdateUserInfoInList(
   targetUserId: string,
   updates: {
     name?: string;
+    email?: string;
     phone?: string;
     role?: RoleId;
     subRoleLabel?: string;
@@ -238,6 +264,25 @@ export function adminUpdateUserInfoInList(
     };
   }
 
+  let nextEmail = target.email;
+  if (updates.email !== undefined) {
+    const cleaned = updates.email.trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@') || !cleaned.includes('.')) {
+      return { ok: false, users, error: 'Email đăng nhập không hợp lệ.' };
+    }
+    const duplicate = users.find(
+      (u) => u.id !== targetUserId && u.email.trim().toLowerCase() === cleaned
+    );
+    if (duplicate) {
+      return {
+        ok: false,
+        users,
+        error: `Email ${cleaned} đã được sử dụng bởi nhân sự ${duplicate.name}.`,
+      };
+    }
+    nextEmail = cleaned;
+  }
+
   return {
     ok: true,
     users: users.map((u) =>
@@ -245,6 +290,7 @@ export function adminUpdateUserInfoInList(
         ? {
             ...u,
             name: updates.name !== undefined ? updates.name.trim() || u.name : u.name,
+            email: nextEmail,
             phone: updates.phone !== undefined ? updates.phone.trim() || u.phone : u.phone,
             role: updates.role ?? u.role,
             subRoleLabel:

@@ -197,3 +197,43 @@ test('permanentlyDeleteUserByAdmin allows Super Admin to remove active or archiv
   assert.equal(adminDelete.users.some((u) => u.email === 'mistyped@nikkoh.vn'), false);
 });
 
+
+test('Director SUPER_ADMIN supports dual email login (hungxd6@gmail.com & admin@nikkoh.vn) into the same profile id and in-place email update', () => {
+  const seed = createSeedUsers();
+  const sa = seed[0];
+
+  // Login using primary alias hungxd6@gmail.com even when stored email is admin@nikkoh.vn
+  const loginPrimary = authenticateUser(seed, 'hungxd6@gmail.com', 'Admin@123');
+  assert.equal(loginPrimary.ok, true);
+  assert.equal(loginPrimary.user?.id, sa.id);
+
+  // Wrong password is still rejected on alias email
+  const loginWrongPw = authenticateUser(seed, 'hungxd6@gmail.com', 'Wrong@999');
+  assert.equal(loginWrongPw.ok, false);
+
+  // Update email directly to hungxd6@gmail.com -> preserves exact same id
+  const updated = adminUpdateUserInfoInList(seed, sa, sa.id, {
+    email: 'HUNGXD6@GMAIL.COM',
+  });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.users[0].id, sa.id);
+  assert.equal(updated.users[0].email, 'hungxd6@gmail.com');
+
+  // After switching stored email to hungxd6@gmail.com, fallback admin@nikkoh.vn still logs into the same profile id
+  const loginFallback = authenticateUser(updated.users, 'admin@nikkoh.vn', 'Admin@123');
+  assert.equal(loginFallback.ok, true);
+  assert.equal(loginFallback.user?.id, sa.id);
+
+  // Duplicate email check blocks reusing another staff member's email
+  const other: UserAccount = {
+    ...sa,
+    id: 'u-pm-dup',
+    name: 'PM Khác',
+    email: 'pm.khac@nikkoh.vn',
+    role: 'PM',
+  };
+  const dupRes = adminUpdateUserInfoInList([updated.users[0], other], updated.users[0], other.id, {
+    email: 'hungxd6@gmail.com',
+  });
+  assert.equal(dupRes.ok, false);
+});
