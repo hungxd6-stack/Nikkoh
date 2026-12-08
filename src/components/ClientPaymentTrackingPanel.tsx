@@ -470,8 +470,9 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         </div>
       )}
 
-      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng */}
+      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (4 thành phần — Đã gồm VAT) */}
       {(schedule.hasActualSettlementOverride ||
+        schedule.settlementAddenda.length > 0 ||
         schedule.totalSettlementDeductions > 0 ||
         Boolean(schedule.settlementAddendumNumber)) && (
         <div
@@ -482,7 +483,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
               <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
               <span>Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)</span>
-              {schedule.settlementAddendumNumber && (
+              {schedule.settlementAddendumNumber && schedule.settlementAddenda.length === 0 && (
                 <span className="font-mono-tabular font-semibold text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded text-[11px]">
                   {schedule.settlementAddendumNumber}
                 </span>
@@ -494,46 +495,82 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 onClick={openTermsModal}
                 className="text-[11px] font-semibold text-indigo-800 hover:text-slate-900 underline cursor-pointer"
               >
-                Điều chỉnh quyết toán
+                Điều chỉnh quyết toán &amp; Phụ lục HĐ
               </button>
             )}
           </div>
 
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-3 ${
-              schedule.totalSettlementDeductions > 0 ? 'lg:grid-cols-4' : ''
-            } gap-2.5 text-xs`}
-          >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            {/* (1) Giá trị Hợp đồng gốc đã ký */}
             <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
               <p className="text-[11px] text-slate-500 font-medium">
-                Giá trị Hợp đồng gốc (Gồm VAT)
+                (1) Giá trị Hợp đồng gốc đã ký
               </p>
               <p className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5">
                 {formatVND(schedule.originalContractValue)}
               </p>
+              <p className="text-[10px] text-slate-400 mt-0.5">
+                Căn cứ tính Lần 1 &amp; Lần 2
+              </p>
             </div>
 
+            {/* (2) Giá trị Nghiệm thu thực tế HĐ gốc */}
             <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
               <p className="text-[11px] text-slate-500 font-medium">
-                Phát sinh Tăng / Giảm quyết toán
+                (2) Nghiệm thu thực tế HĐ gốc
               </p>
               <p
+                data-testid="reconciliation-actual-original"
+                className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5"
+              >
+                {formatVND(schedule.actualOriginalContractValue)}
+              </p>
+              <p
+                className={`text-[10px] font-mono-tabular mt-0.5 ${
+                  schedule.originalContractVariance > 0
+                    ? 'text-emerald-700 font-semibold'
+                    : schedule.originalContractVariance < 0
+                    ? 'text-rose-700 font-semibold'
+                    : 'text-slate-400'
+                }`}
+              >
+                {schedule.originalContractVariance > 0
+                  ? `Tăng +${formatVND(schedule.originalContractVariance)}`
+                  : schedule.originalContractVariance < 0
+                  ? `Giảm -${formatVND(Math.abs(schedule.originalContractVariance))}`
+                  : 'Bằng HĐ gốc (0 ₫)'}
+              </p>
+            </div>
+
+            {/* (3) Phụ lục Hợp đồng phát sinh */}
+            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+              <p className="text-[11px] text-slate-500 font-medium">
+                (3) Phụ lục HĐ phát sinh ({schedule.settlementAddenda.length})
+              </p>
+              <p
+                data-testid="reconciliation-total-addenda"
                 className={`text-sm font-bold font-mono-tabular mt-0.5 ${
-                  schedule.settlementVariance > 0
+                  schedule.totalAddendaAmount > 0
                     ? 'text-emerald-700'
-                    : schedule.settlementVariance < 0
+                    : schedule.totalAddendaAmount < 0
                     ? 'text-rose-700'
                     : 'text-slate-700'
                 }`}
               >
-                {schedule.settlementVariance > 0 ? '+' : ''}
-                {formatVND(schedule.settlementVariance)}
+                {schedule.totalAddendaAmount > 0 ? '+' : ''}
+                {formatVND(schedule.totalAddendaAmount)}
+              </p>
+              <p className="text-[10px] text-slate-400 mt-0.5 truncate">
+                {schedule.settlementAddenda.length > 0
+                  ? schedule.settlementAddenda.map((a) => a.addendumNumber || 'PLHĐ').join(', ')
+                  : 'Chưa có phụ lục phát sinh'}
               </p>
             </div>
 
+            {/* (4) Tổng Giá trị Quyết toán CĐT cuối cùng */}
             <div className="rounded-lg border border-indigo-300 bg-white px-3 py-2">
               <p className="text-[11px] text-indigo-800 font-semibold">
-                Giá trị Quyết toán CĐT cuối cùng
+                (4) Tổng Quyết toán CĐT cuối cùng
               </p>
               <p
                 data-testid="reconciliation-final-settlement"
@@ -541,22 +578,55 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               >
                 {formatVND(schedule.effectiveContractValue)}
               </p>
+              <p
+                className={`text-[10px] font-mono-tabular mt-0.5 ${
+                  schedule.settlementVariance > 0
+                    ? 'text-emerald-700 font-semibold'
+                    : schedule.settlementVariance < 0
+                    ? 'text-rose-700 font-semibold'
+                    : 'text-slate-500'
+                }`}
+              >
+                = (2) + (3)
+                {schedule.settlementVariance !== 0
+                  ? ` (${schedule.settlementVariance > 0 ? '+' : '-'}${formatVND(
+                      Math.abs(schedule.settlementVariance)
+                    )})`
+                  : ''}
+              </p>
             </div>
-
-            {schedule.totalSettlementDeductions > 0 && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50/60 px-3 py-2">
-                <p className="text-[11px] text-rose-800 font-semibold">
-                  Khấu trừ / Bù trừ hợp đồng ({schedule.settlementDeductions.length})
-                </p>
-                <p
-                  data-testid="reconciliation-total-deductions"
-                  className="text-sm font-extrabold font-mono-tabular text-rose-700 mt-0.5"
-                >
-                  -{formatVND(schedule.totalSettlementDeductions)}
-                </p>
-              </div>
-            )}
           </div>
+
+          {/* Chi tiết từng Phụ lục Hợp đồng phát sinh (nếu có) */}
+          {schedule.settlementAddenda.length > 0 && (
+            <div className="rounded-lg border border-indigo-200/70 bg-white divide-y divide-slate-100 text-xs">
+              {schedule.settlementAddenda.map((addendum, idx) => (
+                <div
+                  key={addendum.id}
+                  className="px-3 py-1.5 flex items-center justify-between gap-2"
+                >
+                  <span className="font-medium text-slate-800 truncate">
+                    PL #{idx + 1}:{' '}
+                    <strong className="text-slate-900">
+                      {addendum.addendumNumber || `Phụ lục Hợp đồng ${idx + 1}`}
+                    </strong>
+                  </span>
+                  <span
+                    className={`font-mono-tabular font-bold whitespace-nowrap ${
+                      addendum.amount > 0
+                        ? 'text-emerald-700'
+                        : addendum.amount < 0
+                        ? 'text-rose-700'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    {addendum.amount > 0 ? '+' : ''}
+                    {formatVND(addendum.amount)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

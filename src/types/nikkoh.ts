@@ -782,10 +782,20 @@ export type WarrantyGuaranteeMode = 'CASH_RETENTION' | 'BANK_GUARANTEE';
 
 export type ClientPaymentStageKey = 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT';
 
+export interface ClientSettlementAddendum {
+  id: string;
+  /** Số Phụ lục Hợp đồng (VD: Appendix 01/PLHĐ/NIKKOH-DREAM GAMES) */
+  addendumNumber: string;
+  /** Giá trị phát sinh tăng (+) hoặc giảm (-) đã gồm VAT (VNĐ) */
+  amount: number;
+  /** Ghi chú thêm (tùy chọn) */
+  note?: string;
+}
+
 export interface ClientPaymentTerms {
-  /** Tỷ lệ Tạm ứng lần 1 (% giá trị hợp đồng, bước 0.1) */
+  /** Tỷ lệ Tạm ứng lần 1 (% giá trị hợp đồng gốc, bước 0.1) */
   advance1Percent: number;
-  /** Tỷ lệ Thanh toán lần 2 (% giá trị hợp đồng, bước 0.1) */
+  /** Tỷ lệ Thanh toán lần 2 (% giá trị hợp đồng gốc, bước 0.1) */
   payment2Percent: number;
   /** Hình thức bảo hành cuối kỳ: Giữ lại tiền mặt (CASH_RETENTION) hoặc Bảo lãnh ngân hàng (BANK_GUARANTEE) */
   warrantyMode: WarrantyGuaranteeMode;
@@ -799,9 +809,13 @@ export interface ClientPaymentTerms {
   expectedPayment2Date?: string;
   /** Ngày dự kiến thanh toán Quyết toán (YYYY-MM-DD) */
   expectedSettlementDate?: string;
-  /** Giá trị Quyết toán CĐT thực tế (Đã gồm VAT). Nếu bỏ trống/0 thì lấy theo Giá trúng thầu HĐ + Phát sinh */
+  /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (Đã gồm VAT). Bỏ trống = bằng (1) Giá trị HĐ gốc */
+  actualOriginalContractValue?: number;
+  /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) đã gồm VAT */
+  settlementAddenda?: ClientSettlementAddendum[];
+  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT) = (2) + tổng (3). Tự động đồng bộ */
   actualSettlementValue?: number;
-  /** Số Phụ lục Hợp đồng CĐT (nếu có khi tăng/giảm quyết toán, VD: PLHĐ số 01/2026...) */
+  /** Số Phụ lục Hợp đồng CĐT (trường tương thích ngược) */
   settlementAddendumNumber?: string;
 }
 

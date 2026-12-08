@@ -11,7 +11,9 @@ import {
 import {
   calculateExpectedCostBudget,
   calculateTotalContractorQuotes,
+  computeClientSettlementBreakdown,
   sanitizeProjectContractor,
+  sanitizeSettlementAddenda,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
 import {
@@ -308,12 +310,16 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
     parsedDip,
   ]);
 
-  const effectivePreviewContract =
-    typeof clientPaymentTerms.actualSettlementValue === 'number' &&
-    clientPaymentTerms.actualSettlementValue > 0
-      ? Math.round(clientPaymentTerms.actualSettlementValue)
-      : parsedContract;
-  const previewGrossProfit = effectivePreviewContract - previewInitialBudget;
+  const variationsTotal = useMemo(
+    () => (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0),
+    [project.contractVariations]
+  );
+  const settlementPreviewBreakdown = useMemo(
+    () => computeClientSettlementBreakdown(parsedContract + variationsTotal, clientPaymentTerms),
+    [parsedContract, variationsTotal, clientPaymentTerms]
+  );
+  const previewGrossProfit =
+    settlementPreviewBreakdown.finalSettlementValue - previewInitialBudget;
   const parsedWarrantyMonths = Math.max(0, Math.round(Number(warrantyDurationMonths) || 0));
   const parsedWarrantyPercent = Math.round(
     Math.min(50, Math.max(0, Number(warrantyRetentionPercent) || 0)) * 10
@@ -419,32 +425,47 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         contractors: cleanedContractors,
         warrantyDurationMonths: Math.round(warMonthsVal),
         warrantyRetentionPercent: Math.round(warPctVal * 10) / 10,
-        clientPaymentTerms: {
-          advance1Percent: clientPaymentTerms.advance1Percent,
-          payment2Percent: clientPaymentTerms.payment2Percent,
-          warrantyMode: clientPaymentTerms.warrantyMode,
-          expectedAdvance1Date: clientPaymentTerms.expectedAdvance1Date || undefined,
-          expectedPayment2Date: clientPaymentTerms.expectedPayment2Date || undefined,
-          expectedSettlementDate: clientPaymentTerms.expectedSettlementDate || undefined,
-          actualSettlementValue:
-            typeof clientPaymentTerms.actualSettlementValue === 'number' &&
-            clientPaymentTerms.actualSettlementValue > 0
-              ? Math.round(clientPaymentTerms.actualSettlementValue)
+        clientPaymentTerms: (() => {
+          const cleanedAddenda = sanitizeSettlementAddenda(clientPaymentTerms.settlementAddenda);
+          const cleanedActualOriginal =
+            typeof clientPaymentTerms.actualOriginalContractValue === 'number' &&
+            Number.isFinite(clientPaymentTerms.actualOriginalContractValue) &&
+            clientPaymentTerms.actualOriginalContractValue >= 0
+              ? Math.round(clientPaymentTerms.actualOriginalContractValue)
+              : undefined;
+          const finalBreakdown = computeClientSettlementBreakdown(
+            parsedContract + variationsTotal,
+            {
+              actualOriginalContractValue: cleanedActualOriginal,
+              settlementAddenda: cleanedAddenda,
+              actualSettlementValue: clientPaymentTerms.actualSettlementValue,
+            }
+          );
+          return {
+            advance1Percent: clientPaymentTerms.advance1Percent,
+            payment2Percent: clientPaymentTerms.payment2Percent,
+            warrantyMode: clientPaymentTerms.warrantyMode,
+            expectedAdvance1Date: clientPaymentTerms.expectedAdvance1Date || undefined,
+            expectedPayment2Date: clientPaymentTerms.expectedPayment2Date || undefined,
+            expectedSettlementDate: clientPaymentTerms.expectedSettlementDate || undefined,
+            actualOriginalContractValue: cleanedActualOriginal,
+            settlementAddenda: cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
+            actualSettlementValue: finalBreakdown.hasSettlementAdjustment
+              ? finalBreakdown.finalSettlementValue
               : undefined,
-          settlementAddendumNumber:
-            clientPaymentTerms.settlementAddendumNumber?.trim() || undefined,
-          ...(clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
-            ? {
-                warrantyGuaranteeStartDate: clientPaymentTerms.warrantyGuaranteeStartDate || undefined,
-                warrantyGuaranteeEndDate: clientPaymentTerms.warrantyGuaranteeEndDate || undefined,
-              }
-            : {}),
-        },
-        actualSettlementValue:
-          typeof clientPaymentTerms.actualSettlementValue === 'number' &&
-          clientPaymentTerms.actualSettlementValue > 0
-            ? Math.round(clientPaymentTerms.actualSettlementValue)
-            : undefined,
+            settlementAddendumNumber:
+              clientPaymentTerms.settlementAddendumNumber?.trim() || undefined,
+            ...(clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
+              ? {
+                  warrantyGuaranteeStartDate: clientPaymentTerms.warrantyGuaranteeStartDate || undefined,
+                  warrantyGuaranteeEndDate: clientPaymentTerms.warrantyGuaranteeEndDate || undefined,
+                }
+              : {}),
+          };
+        })(),
+        actualSettlementValue: settlementPreviewBreakdown.hasSettlementAdjustment
+          ? settlementPreviewBreakdown.finalSettlementValue
+          : undefined,
         settlementAddendumNumber:
           clientPaymentTerms.settlementAddendumNumber?.trim() || undefined,
         settlementDeductions,

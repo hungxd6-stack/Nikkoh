@@ -12,9 +12,11 @@ import {
 } from 'lucide-react';
 import {
   ClientPaymentTerms,
+  ClientSettlementAddendum,
   ClientSettlementDeduction,
   WarrantyGuaranteeMode,
 } from '../types/nikkoh';
+import { computeClientSettlementBreakdown } from '../utils/calculations';
 import {
   roundPaymentPercent,
   validateClientPaymentTerms,
@@ -25,18 +27,18 @@ import { CurrencyInput } from './CurrencyInput';
 
 interface ContractPaymentTermsFieldsProps {
   idPrefix: string;
-  /** Giá trị Hợp đồng gốc (Đã gồm VAT + Phát sinh đã duyệt) */
+  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT) — căn cứ duy nhất tính Tạm ứng lần 1 & Thanh toán lần 2 */
   contractValue: number;
   terms: ClientPaymentTerms;
   warrantyDurationMonths: number;
   warrantyRetentionPercent: number;
   referenceHandoverDate?: string;
-  /** Hiển thị Bảng đối chiếu Giá trị Quyết toán CĐT cuối cùng (Tăng/Giảm + Phụ lục HĐ) */
+  /** Hiển thị Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (4 thành phần) */
   showSettlementReconciliation?: boolean;
   /** Danh sách các khoản khấu trừ / bù trừ hợp đồng khi quyết toán */
   settlementDeductions?: ClientSettlementDeduction[];
   onChangeSettlementDeductions?: (next: ClientSettlementDeduction[]) => void;
-  /** Tổng số tiền thực nhận của các đợt trước (Tạm ứng 1 + TT 2 nếu đã thu) để hiển thị chính xác đợt Quyết toán */
+  /** Số tiền thực nhận của các đợt trước (Tạm ứng 1 + TT 2 nếu đã thu) để hiển thị chính xác đợt Quyết toán */
   priorCollectedStages?: {
     advance1Received: boolean;
     advance1Actual: number;
@@ -48,14 +50,14 @@ interface ContractPaymentTermsFieldsProps {
   onChangeWarrantyRetentionPercent: (percent: number) => void;
 }
 
-function formatSignedInput(value: number): string {
+function formatSignedVndInput(value: number): string {
   if (!Number.isFinite(value) || value === 0) return '0';
   const sign = value > 0 ? '+' : '-';
   const abs = Math.round(Math.abs(value));
   return `${sign}${new Intl.NumberFormat('vi-VN').format(abs)}`;
 }
 
-function parseSignedInput(raw: string): number {
+function parseSignedVndInput(raw: string): number {
   const trimmed = raw.trim();
   if (!trimmed || trimmed === '-' || trimmed === '+') return 0;
   const isNegative = trimmed.startsWith('-');
@@ -82,28 +84,15 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
   onChangeWarrantyRetentionPercent,
 }) => {
   const originalContractValue = Math.max(0, Math.round(Number(contractValue) || 0));
-  const hasSettlementOverride =
-    typeof terms.actualSettlementValue === 'number' &&
-    Number.isFinite(terms.actualSettlementValue) &&
-    terms.actualSettlementValue > 0;
-  const effectiveContractValue = hasSettlementOverride
-    ? Math.round(terms.actualSettlementValue!)
-    : originalContractValue;
-  const settlementVariance = effectiveContractValue - originalContractValue;
+  const breakdown = computeClientSettlementBreakdown(originalContractValue, terms);
+  const effectiveContractValue = breakdown.finalSettlementValue;
+  const rawAddendaList: ClientSettlementAddendum[] = terms.settlementAddenda ?? [];
 
-  const [varianceInput, setVarianceInput] = useState<string>(() =>
-    formatSignedInput(settlementVariance)
-  );
-  const [varianceFocused, setVarianceFocused] = useState(false);
+  // Draft text map for signed addendum amount inputs (supports typing "-" or "+" smoothly)
+  const [addendumAmountDrafts, setAddendumAmountDrafts] = useState<Record<string, string>>({});
   const [showDeductionsBox, setShowDeductionsBox] = useState<boolean>(
     () => settlementDeductions.length > 0
   );
-
-  useEffect(() => {
-    if (!varianceFocused) {
-      setVarianceInput(formatSignedInput(settlementVariance));
-    }
-  }, [settlementVariance, varianceFocused]);
 
   useEffect(() => {
     if (settlementDeductions.length > 0) {
@@ -119,36 +108,104 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
   const validation = validateClientPaymentTerms(terms, warrantyRetentionPercent);
   const isBankGuarantee = terms.warrantyMode === 'BANK_GUARANTEE';
 
+  // Tạm ứng lần 1 & Thanh toán lần 2 BẮT BUỘC nhân % theo (1) Giá trị Hợp đồng gốc đã ký
   const advance1Amount = Math.round(
-    (effectiveContractValue * Math.max(0, validation.advance1Percent)) / 100
+    (originalContractValue * Math.max(0, validation.advance1Percent)) / 100
   );
   const payment2Amount = Math.round(
-    (effectiveContractValue * Math.max(0, validation.payment2Percent)) / 100
+    (originalContractValue * Math.max(0, validation.payment2Percent)) / 100
   );
   const warrantyRetentionAmount = isBankGuarantee
     ? 0
     : Math.round((effectiveContractValue * validation.warrantyRetentionAppliedPercent) / 100);
 
-  let settlementAmount: number;
-  if (hasSettlementOverride || totalDeductions > 0) {
-    const prior1 = priorCollectedStages?.advance1Received
-      ? priorCollectedStages.advance1Actual
-      : advance1Amount;
-    const prior2 = priorCollectedStages?.payment2Received
-      ? priorCollectedStages.payment2Actual
-      : payment2Amount;
-    settlementAmount = Math.max(
-      0,
-      effectiveContractValue - prior1 - prior2 - totalDeductions - warrantyRetentionAmount
+  // Thanh toán Quyết toán = (4) Tổng Quyết toán cuối cùng - Lần 1 - Lần 2 - Giữ lại Bảo hành - Tổng Khấu trừ/Bù trừ
+  const stage1ForSettlement = priorCollectedStages?.advance1Received
+    ? priorCollectedStages.advance1Actual
+    : advance1Amount;
+  const stage2ForSettlement = priorCollectedStages?.payment2Received
+    ? priorCollectedStages.payment2Actual
+    : payment2Amount;
+  const settlementAmount = Math.max(
+    0,
+    effectiveContractValue -
+      stage1ForSettlement -
+      stage2ForSettlement -
+      warrantyRetentionAmount -
+      totalDeductions
+  );
+
+  const emitSettlementUpdate = (
+    nextActualOriginal: number | undefined,
+    nextAddenda: ClientSettlementAddendum[]
+  ) => {
+    const nextBreakdown = computeClientSettlementBreakdown(originalContractValue, {
+      actualOriginalContractValue: nextActualOriginal,
+      settlementAddenda: nextAddenda,
+    });
+    onChangeTerms({
+      ...terms,
+      actualOriginalContractValue: nextActualOriginal,
+      settlementAddenda: nextAddenda,
+      actualSettlementValue: nextBreakdown.hasSettlementAdjustment
+        ? nextBreakdown.finalSettlementValue
+        : undefined,
+    });
+  };
+
+  const handleActualOriginalChange = (val: number) => {
+    const cleaned = Math.max(0, Math.round(Number(val) || 0));
+    const nextActualOriginal =
+      cleaned === originalContractValue && rawAddendaList.length === 0 ? undefined : cleaned;
+    emitSettlementUpdate(nextActualOriginal, rawAddendaList);
+  };
+
+  const handleAddAddendumRow = () => {
+    const newRow: ClientSettlementAddendum = {
+      id: `csa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      addendumNumber: '',
+      amount: 0,
+    };
+    const nextAddenda = [...rawAddendaList, newRow];
+    emitSettlementUpdate(terms.actualOriginalContractValue, nextAddenda);
+  };
+
+  const handleUpdateAddendumRow = (
+    id: string,
+    patch: Partial<ClientSettlementAddendum>
+  ) => {
+    const nextAddenda = rawAddendaList.map((row) =>
+      row.id === id ? { ...row, ...patch } : row
     );
-  } else {
-    settlementAmount = validation.isValid
-      ? Math.max(
-          0,
-          effectiveContractValue - advance1Amount - payment2Amount - warrantyRetentionAmount
-        )
-      : Math.round((effectiveContractValue * Math.max(0, validation.settlementPercent)) / 100);
-  }
+    emitSettlementUpdate(terms.actualOriginalContractValue, nextAddenda);
+  };
+
+  const handleRemoveAddendumRow = (id: string) => {
+    setAddendumAmountDrafts((prev) => {
+      if (!(id in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+    const nextAddenda = rawAddendaList.filter((row) => row.id !== id);
+    const nextActualOriginal =
+      nextAddenda.length === 0 &&
+      terms.actualOriginalContractValue === originalContractValue
+        ? undefined
+        : terms.actualOriginalContractValue;
+    emitSettlementUpdate(nextActualOriginal, nextAddenda);
+  };
+
+  const handleResetSettlement = () => {
+    setAddendumAmountDrafts({});
+    onChangeTerms({
+      ...terms,
+      actualOriginalContractValue: undefined,
+      settlementAddenda: [],
+      actualSettlementValue: undefined,
+      settlementAddendumNumber: undefined,
+    });
+  };
 
   const handleModeChange = (mode: WarrantyGuaranteeMode) => {
     if (mode === 'BANK_GUARANTEE') {
@@ -185,55 +242,6 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
       warrantyGuaranteeStartDate: start,
       warrantyGuaranteeEndDate: end,
     });
-  };
-
-  const handleVarianceChange = (rawText: string) => {
-    setVarianceInput(rawText);
-    const trimmed = rawText.trim();
-    if (trimmed === '' || trimmed === '-' || trimmed === '+') {
-      return;
-    }
-    const delta = parseSignedInput(trimmed);
-    const nextFinal = Math.max(0, originalContractValue + delta);
-    onChangeTerms({
-      ...terms,
-      actualSettlementValue: delta === 0 ? undefined : nextFinal > 0 ? nextFinal : undefined,
-    });
-  };
-
-  const handleVarianceBlur = () => {
-    setVarianceFocused(false);
-    const delta = parseSignedInput(varianceInput);
-    const nextFinal = Math.max(0, originalContractValue + delta);
-    onChangeTerms({
-      ...terms,
-      actualSettlementValue: delta === 0 ? undefined : nextFinal > 0 ? nextFinal : undefined,
-    });
-    setVarianceInput(formatSignedInput(delta));
-  };
-
-  const handleFinalSettlementChange = (val: number) => {
-    const cleaned = Math.max(0, Math.round(Number(val) || 0));
-    if (cleaned === 0 || cleaned === originalContractValue) {
-      onChangeTerms({
-        ...terms,
-        actualSettlementValue: undefined,
-      });
-    } else {
-      onChangeTerms({
-        ...terms,
-        actualSettlementValue: cleaned,
-      });
-    }
-  };
-
-  const handleResetSettlement = () => {
-    onChangeTerms({
-      ...terms,
-      actualSettlementValue: undefined,
-      settlementAddendumNumber: undefined,
-    });
-    setVarianceInput('0');
   };
 
   const handleAddDeductionRow = () => {
@@ -279,7 +287,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
             Điều khoản Tạm ứng, Thanh toán Hợp đồng &amp; Bảo hành
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Tự động quy đổi giá trị VNĐ theo từng đợt thanh toán · Tỷ lệ quyết toán tự động cân bằng đủ 100%
+            Lần 1 &amp; Lần 2 tính theo (1) Giá trị HĐ gốc · Thanh toán Quyết toán tự động tính phần còn lại thực tế từ (4) Tổng Giá trị Quyết toán CĐT
           </p>
         </div>
 
@@ -309,7 +317,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
         </div>
       </div>
 
-      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT Cuối Cùng (Tăng/Giảm + Phụ lục HĐ) */}
+      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT Cuối Cùng (4 Thành Phần — Đã gồm VAT) */}
       {showSettlementReconciliation && (
         <div
           data-testid={`${idPrefix}-settlement-reconciliation-card`}
@@ -323,11 +331,11 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                   Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  Nhập Phát sinh Tăng (+) / Giảm (-) hoặc gõ trực tiếp Giá trị Quyết toán CĐT cuối cùng — hệ thống tự đồng bộ Lợi nhuận, Quỹ thưởng Team &amp; Đợt Quyết toán.
+                  (4) Tổng Quyết toán = (2) Nghiệm thu thực tế HĐ gốc + (3) Các Phụ lục HĐ phát sinh — tự động đồng bộ Lợi nhuận, Quỹ thưởng Team &amp; Đợt Quyết toán.
                 </p>
               </div>
             </div>
-            {(hasSettlementOverride || Boolean(terms.settlementAddendumNumber)) && (
+            {(breakdown.hasSettlementAdjustment || rawAddendaList.length > 0) && (
               <button
                 type="button"
                 onClick={handleResetSettlement}
@@ -339,12 +347,13 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
             )}
           </div>
 
+          {/* Row A: (1) HĐ gốc đã ký | (2) Nghiệm thu thực tế HĐ gốc | (4) Tổng Giá trị Quyết toán cuối cùng */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {/* 1. Giá trị HĐ gốc */}
+            {/* (1) Giá trị Hợp đồng gốc đã ký */}
             <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 flex flex-col justify-between">
               <div>
-                <span className="text-[11px] font-semibold text-slate-600">
-                  1. Giá trị Hợp đồng gốc (Đã gồm VAT)
+                <span className="text-[11px] font-bold text-slate-700">
+                  (1) Giá trị Hợp đồng gốc đã ký
                 </span>
                 <p
                   data-testid={`${idPrefix}-original-contract-value`}
@@ -354,100 +363,206 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                 </p>
               </div>
               <p className="text-[11px] text-slate-500 mt-2">
-                Mốc đối chiếu ban đầu trước khi chốt hồ sơ quyết toán với Chủ đầu tư.
+                Căn cứ duy nhất để tính số tiền <strong>Tạm ứng lần 1</strong> và <strong>Thanh toán lần 2</strong>.
               </p>
             </div>
 
-            {/* 2. Phát sinh Tăng / Giảm + Số Phụ lục HĐ */}
-            <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+            {/* (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc */}
+            <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-between">
               <div>
                 <label
-                  htmlFor={`${idPrefix}-settlement-variance`}
-                  className="block text-[11px] font-semibold text-slate-700 mb-1"
+                  htmlFor={`${idPrefix}-actual-original-contract-value`}
+                  className="block text-[11px] font-bold text-slate-800 mb-1"
                 >
-                  2. Phát sinh Tăng / Giảm khi quyết toán (+/- VNĐ)
-                </label>
-                <input
-                  id={`${idPrefix}-settlement-variance`}
-                  data-testid={`${idPrefix}-settlement-variance`}
-                  type="text"
-                  inputMode="numeric"
-                  value={varianceInput}
-                  onFocus={() => setVarianceFocused(true)}
-                  onChange={(e) => handleVarianceChange(e.target.value)}
-                  onBlur={handleVarianceBlur}
-                  placeholder="VD: -43.632.720 hoặc +120.000.000"
-                  className={`w-full px-2.5 py-1.5 text-sm border rounded-lg font-mono-tabular font-bold focus:outline-none focus:ring-2 focus:ring-slate-900 ${
-                    settlementVariance > 0
-                      ? 'border-emerald-300 text-emerald-700 bg-emerald-50/40'
-                      : settlementVariance < 0
-                      ? 'border-rose-300 text-rose-700 bg-rose-50/40'
-                      : 'border-slate-300 text-slate-800 bg-white'
-                  }`}
-                />
-                <p className="text-[11px] font-mono-tabular mt-1">
-                  {settlementVariance > 0 ? (
-                    <span className="text-emerald-700 font-semibold">
-                      Tăng +{formatVND(settlementVariance)}
-                    </span>
-                  ) : settlementVariance < 0 ? (
-                    <span className="text-rose-700 font-semibold">
-                      Giảm -{formatVND(Math.abs(settlementVariance))}
-                    </span>
-                  ) : (
-                    <span className="text-slate-500">Chưa có chênh lệch tăng/giảm</span>
-                  )}
-                </p>
-              </div>
-              <div className="pt-1.5 border-t border-slate-100">
-                <label
-                  htmlFor={`${idPrefix}-settlement-addendum`}
-                  className="block text-[11px] font-semibold text-slate-600 mb-1"
-                >
-                  Số Phụ lục Hợp đồng CĐT (Nếu có)
-                </label>
-                <input
-                  id={`${idPrefix}-settlement-addendum`}
-                  data-testid={`${idPrefix}-settlement-addendum`}
-                  type="text"
-                  value={terms.settlementAddendumNumber ?? ''}
-                  onChange={(e) =>
-                    onChangeTerms({
-                      ...terms,
-                      settlementAddendumNumber: e.target.value || undefined,
-                    })
-                  }
-                  placeholder="VD: PLHĐ số 01/2026..."
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
-              </div>
-            </div>
-
-            {/* 3. Giá trị Quyết toán CĐT cuối cùng */}
-            <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 flex flex-col justify-between">
-              <div>
-                <label
-                  htmlFor={`${idPrefix}-actual-settlement-value`}
-                  className="block text-[11px] font-bold text-indigo-950 mb-1"
-                >
-                  3. Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)
+                  (2) Nghiệm thu thực tế khối lượng HĐ gốc (VNĐ)
                 </label>
                 <CurrencyInput
-                  id={`${idPrefix}-actual-settlement-value`}
-                  data-testid={`${idPrefix}-actual-settlement-value`}
-                  value={effectiveContractValue}
-                  onChangeValue={handleFinalSettlementChange}
-                  className="w-full px-2.5 py-1.5 text-sm border border-indigo-300 bg-white rounded-lg font-mono-tabular font-extrabold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-700"
+                  id={`${idPrefix}-actual-original-contract-value`}
+                  data-testid={`${idPrefix}-actual-original-contract-value`}
+                  value={breakdown.actualOriginalContractValue}
+                  onChangeValue={handleActualOriginalChange}
+                  className="w-full px-2.5 py-1.5 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
                 />
-                <p className="text-[11px] font-mono-tabular text-indigo-900 font-semibold mt-1">
+              </div>
+              <p
+                data-testid={`${idPrefix}-original-variance`}
+                className="text-[11px] font-mono-tabular mt-1.5"
+              >
+                {breakdown.originalContractVariance > 0 ? (
+                  <span className="text-emerald-700 font-semibold">
+                    Tăng so với HĐ gốc: +{formatVND(breakdown.originalContractVariance)}
+                  </span>
+                ) : breakdown.originalContractVariance < 0 ? (
+                  <span className="text-rose-700 font-semibold">
+                    Giảm so với HĐ gốc: -{formatVND(Math.abs(breakdown.originalContractVariance))}
+                  </span>
+                ) : (
+                  <span className="text-slate-500">
+                    Tăng/Giảm so với HĐ gốc: 0 ₫ (Bằng HĐ gốc)
+                  </span>
+                )}
+              </p>
+            </div>
+
+            {/* (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Tự động tính) */}
+            <div className="rounded-lg border border-indigo-300 bg-indigo-50/55 p-3 flex flex-col justify-between">
+              <div>
+                <span className="text-[11px] font-bold text-indigo-950">
+                  (4) Tổng Giá trị Quyết toán CĐT cuối cùng
+                </span>
+                <p
+                  data-testid={`${idPrefix}-actual-settlement-value`}
+                  className="text-base font-extrabold font-mono-tabular text-indigo-950 mt-1"
+                >
                   {formatVND(effectiveContractValue)}
                 </p>
               </div>
-              <p className="text-[11px] text-slate-600 mt-2">
-                = HĐ gốc {settlementVariance >= 0 ? '+' : '−'}{' '}
-                {formatVND(Math.abs(settlementVariance))}
-              </p>
+              <div className="text-[11px] font-mono-tabular text-indigo-900/90 mt-1.5 space-y-0.5">
+                <p>
+                  = (2) {formatVND(breakdown.actualOriginalContractValue)}{' '}
+                  {breakdown.totalAddendaAmount >= 0 ? '+' : '−'} (3){' '}
+                  {formatVND(Math.abs(breakdown.totalAddendaAmount))}
+                </p>
+                {breakdown.totalVariance !== 0 && (
+                  <p
+                    className={
+                      breakdown.totalVariance > 0
+                        ? 'text-emerald-700 font-semibold'
+                        : 'text-rose-700 font-semibold'
+                    }
+                  >
+                    Chênh lệch tổng vs HĐ gốc: {breakdown.totalVariance > 0 ? '+' : '-'}
+                    {formatVND(Math.abs(breakdown.totalVariance))}
+                  </p>
+                )}
+              </div>
             </div>
+          </div>
+
+          {/* Row B: (3) Các Phụ lục Hợp đồng phát sinh tăng / giảm (+ Thêm Phụ lục HĐ) */}
+          <div
+            data-testid={`${idPrefix}-addenda-section`}
+            className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  (3) Các Phụ lục Hợp đồng phát sinh tăng / giảm (Đã gồm VAT)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Nhập số dương (+) nếu phát sinh tăng hoặc số âm (-) nếu giảm trừ theo Phụ lục HĐ ngoài hợp đồng gốc.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {breakdown.settlementAddenda.length > 0 && (
+                  <span
+                    data-testid={`${idPrefix}-addenda-total`}
+                    className={`text-xs font-mono-tabular font-bold px-2.5 py-1 rounded-lg border ${
+                      breakdown.totalAddendaAmount > 0
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : breakdown.totalAddendaAmount < 0
+                        ? 'bg-rose-50 border-rose-200 text-rose-700'
+                        : 'bg-white border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    Tổng Phụ lục: {breakdown.totalAddendaAmount > 0 ? '+' : ''}
+                    {formatVND(breakdown.totalAddendaAmount)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid={`${idPrefix}-add-addendum-btn`}
+                  onClick={handleAddAddendumRow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm Phụ lục HĐ</span>
+                </button>
+              </div>
+            </div>
+
+            {rawAddendaList.length > 0 && (
+              <div className="space-y-2">
+                {rawAddendaList.map((row, idx) => {
+                  const rawDraft =
+                    row.id in addendumAmountDrafts
+                      ? addendumAmountDrafts[row.id]
+                      : formatSignedVndInput(row.amount);
+                  return (
+                    <div
+                      key={row.id}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white border border-slate-200 rounded-lg p-2"
+                    >
+                      <div className="sm:col-span-7">
+                        <input
+                          type="text"
+                          data-testid={`${idPrefix}-addendum-number-${idx}`}
+                          value={row.addendumNumber}
+                          onChange={(e) =>
+                            handleUpdateAddendumRow(row.id, {
+                              addendumNumber: e.target.value,
+                            })
+                          }
+                          placeholder="VD: Appendix 01/PLHĐ/NIKKOH-DREAM GAMES"
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          data-testid={`${idPrefix}-addendum-amount-${idx}`}
+                          value={rawDraft}
+                          onFocus={() =>
+                            setAddendumAmountDrafts((prev) => ({
+                              ...prev,
+                              [row.id]: formatSignedVndInput(row.amount),
+                            }))
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAddendumAmountDrafts((prev) => ({ ...prev, [row.id]: val }));
+                            const trimmed = val.trim();
+                            if (trimmed === '' || trimmed === '-' || trimmed === '+') return;
+                            handleUpdateAddendumRow(row.id, {
+                              amount: parseSignedVndInput(trimmed),
+                            });
+                          }}
+                          onBlur={(e) => {
+                            const parsed = parseSignedVndInput(e.target.value);
+                            handleUpdateAddendumRow(row.id, { amount: parsed });
+                            setAddendumAmountDrafts((prev) => {
+                              const copy = { ...prev };
+                              delete copy[row.id];
+                              return copy;
+                            });
+                          }}
+                          placeholder="Giá trị +/- VNĐ (gồm VAT)"
+                          className={`w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-tabular font-bold focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+                            row.amount > 0
+                              ? 'border-emerald-300 text-emerald-700 bg-emerald-50/40'
+                              : row.amount < 0
+                              ? 'border-rose-300 text-rose-700 bg-rose-50/40'
+                              : 'border-slate-300 text-slate-800 bg-white'
+                          }`}
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveAddendumRow(row.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          title="Xóa phụ lục hợp đồng"
+                          aria-label="Xóa phụ lục hợp đồng"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Tùy chọn thêm khoản khấu trừ / bù trừ hợp đồng (Chỉ hiển thị khi bấm mở hoặc đã có dữ liệu) */}
@@ -551,7 +666,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               htmlFor={`${idPrefix}-advance1-pct`}
               className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              Tạm ứng lần 1 (%)
+              Tạm ứng lần 1 (% HĐ gốc)
             </label>
             <input
               id={`${idPrefix}-advance1-pct`}
@@ -604,7 +719,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               htmlFor={`${idPrefix}-payment2-pct`}
               className="block text-xs font-semibold text-slate-700 mb-1"
             >
-              Thanh toán lần 2 (%)
+              Thanh toán lần 2 (% HĐ gốc)
             </label>
             <input
               id={`${idPrefix}-payment2-pct`}
@@ -651,33 +766,31 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-between space-y-2">
+        <div className="rounded-lg border border-indigo-200 bg-white p-3 flex flex-col justify-between space-y-2">
           <div>
-            <span className="text-[11px] font-semibold text-slate-600">
-              Thanh toán Quyết toán (Tự động tính)
+            <span className="text-[11px] font-semibold text-slate-700">
+              Thanh toán Quyết toán (Phần còn lại thực tế)
             </span>
             <div className="flex items-baseline justify-between gap-2 mt-1">
               <span
                 data-testid={`${idPrefix}-settlement-pct`}
                 className={`text-sm font-bold font-mono-tabular ${
-                  validation.settlementPercent < 0 ? 'text-rose-700' : 'text-slate-900'
+                  validation.settlementPercent < 0 ? 'text-rose-700' : 'text-slate-600'
                 }`}
               >
                 {validation.settlementPercent}%
               </span>
               <span
                 data-testid={`${idPrefix}-settlement-amount`}
-                className="text-sm font-bold font-mono-tabular text-slate-900 whitespace-nowrap"
+                className="text-sm font-extrabold font-mono-tabular text-indigo-950 whitespace-nowrap"
               >
                 {formatVND(Math.max(0, settlementAmount))}
               </span>
             </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              {totalDeductions > 0
-                ? `Đã trừ ${formatVND(totalDeductions)} khấu trừ / bù trừ`
-                : isBankGuarantee
-                ? `Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành (thu đủ 100%)`
-                : `= 100% − ${validation.advance1Percent}% − ${validation.payment2Percent}% − ${validation.warrantyRetentionAppliedPercent}% BH`}
+            <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+              = (4) Quyết toán cuối − Lần 1 − Lần 2
+              {warrantyRetentionAmount > 0 ? ' − Giữ BH' : ''}
+              {totalDeductions > 0 ? ` − Khấu trừ (${formatVND(totalDeductions)})` : ''}
             </p>
           </div>
           <div className="pt-1.5 border-t border-slate-100">
@@ -731,7 +844,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               </span>
             </div>
             <p className="text-[11px] text-slate-600 mt-1">
-              Chủ đầu tư giữ lại {warrantyRetentionPercent}% giá trị hợp đồng đến hết thời hạn bảo hành mới giải ngân thu hồi.
+              Chủ đầu tư giữ lại {warrantyRetentionPercent}% giá trị quyết toán đến hết thời hạn bảo hành mới giải ngân thu hồi.
             </p>
           </button>
 
@@ -756,7 +869,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               </span>
             </div>
             <p className="text-[11px] text-slate-600 mt-1">
-              Gộp toàn bộ {warrantyRetentionPercent}% bảo hành vào Thanh toán Quyết toán (thu 100% HĐ). Hệ thống theo dõi hạn chứng thư bảo lãnh.
+              Gộp toàn bộ {warrantyRetentionPercent}% bảo hành vào Thanh toán Quyết toán (không giữ lại tiền mặt). Hệ thống theo dõi hạn chứng thư bảo lãnh.
             </p>
           </button>
         </div>
@@ -814,7 +927,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
           <p className="text-[11px] text-slate-500 mt-1">
             {isBankGuarantee
               ? `Giá trị chứng thư bảo lãnh ngân hàng (${formatVND(Math.round((effectiveContractValue * warrantyRetentionPercent) / 100))})`
-              : 'Mặc định 5% giá trị HĐ (nhập thập phân 0.1%)'}
+              : 'Mặc định 5% giá trị quyết toán (nhập thập phân 0.1%)'}
           </p>
         </div>
 
