@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { Project, RoleId, UserAccount } from '../types/nikkoh';
 import {
   applyConfirmBonusSettlementPaid,
+  applyUpdateBonusMemberTncn,
   buildProjectBonusSettlement,
   canConfirmBonusSettlementPayout,
   canViewFullTeamBonusTable,
@@ -185,5 +186,48 @@ describe('bonusSettlement privacy & payout workflow', () => {
     assert.equal(resolved.projectId, legacyCompleted.id);
     assert.equal(resolved.status, 'PENDING_PAYOUT');
     assert.ok(resolved.rows.length > 0);
+  });
+
+  it('defaults TNCN to 0% on new/unpaid settlements and recalculates net & totals via applyUpdateBonusMemberTncn', () => {
+    const project = makeBaseProject({
+      stage: 'COMPLETED',
+      completedDate: '2026-06-10',
+    });
+    const snapshot = buildProjectBonusSettlement(project, users, {
+      id: admin.id,
+      name: admin.name,
+    });
+    assert.ok(snapshot.rows.length > 0);
+    for (const row of snapshot.rows) {
+      assert.equal(row.tncnPercent, 0);
+      assert.equal(row.tncnAmount, 0);
+      assert.equal(row.netBonus, Math.max(0, row.grossBonus - row.penaltyTotal));
+    }
+
+    const target = snapshot.rows[0];
+    const updated10 = applyUpdateBonusMemberTncn(snapshot, target.slotKey, 10);
+    const updatedRow10 = updated10.rows.find((r) => r.slotKey === target.slotKey)!;
+    const expectedTax10 = Math.round(target.grossBonus * 0.1);
+    assert.equal(updatedRow10.tncnPercent, 10);
+    assert.equal(updatedRow10.tncnAmount, expectedTax10);
+    assert.equal(
+      updatedRow10.netBonus,
+      Math.max(0, target.grossBonus - expectedTax10 - target.penaltyTotal)
+    );
+    assert.equal(
+      updated10.totalNetPayable,
+      updated10.rows.reduce((s, r) => s + r.netBonus, 0)
+    );
+
+    const updated5 = applyUpdateBonusMemberTncn(updated10, target.slotKey, 5);
+    assert.equal(updated5.rows.find((r) => r.slotKey === target.slotKey)!.tncnPercent, 5);
+
+    const clampedLow = applyUpdateBonusMemberTncn(updated5, target.slotKey, -5);
+    assert.equal(clampedLow.rows.find((r) => r.slotKey === target.slotKey)!.tncnPercent, 0);
+    assert.equal(clampedLow.rows.find((r) => r.slotKey === target.slotKey)!.tncnAmount, 0);
+
+    const clampedHigh = applyUpdateBonusMemberTncn(updated5, target.slotKey, 150);
+    assert.equal(clampedHigh.rows.find((r) => r.slotKey === target.slotKey)!.tncnPercent, 100);
+    assert.equal(clampedHigh.rows.find((r) => r.slotKey === target.slotKey)!.netBonus, 0);
   });
 });

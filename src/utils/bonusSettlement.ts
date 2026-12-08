@@ -76,20 +76,28 @@ export function buildProjectBonusSettlement(
   const rows: BonusSettlementMemberRow[] = summary.rows.map((r) => {
     const userRec = r.userId ? users.find((u) => u.id === r.userId) : undefined;
     const prevRow = existingBySlot.get(r.slotKey);
+    const grossBonus = Math.max(0, Math.round(r.grossBonus));
     const penaltyTotal = Math.max(
       0,
       Math.round(r.schedulePenalty + r.budgetPenalty + r.settlementPenalty)
     );
+    const tncnPercent =
+      typeof prevRow?.tncnPercent === 'number' && Number.isFinite(prevRow.tncnPercent)
+        ? Math.min(100, Math.max(0, Math.round(prevRow.tncnPercent * 100) / 100))
+        : 0;
+    const tncnAmount = Math.round(grossBonus * (tncnPercent / 100));
+    const netBonus = Math.max(0, grossBonus - tncnAmount - penaltyTotal);
     return {
       slotKey: r.slotKey,
       userId: r.userId ?? undefined,
       userName: r.userName,
       roleLabel: r.roleLabel,
       sharePercent: r.sharePercentOfPool,
-      grossBonus: Math.max(0, Math.round(r.grossBonus)),
+      grossBonus,
       penaltyTotal,
-      tncnAmount: Math.max(0, Math.round(r.tncnAmount)),
-      netBonus: Math.max(0, Math.round(r.netBonus)),
+      tncnPercent,
+      tncnAmount,
+      netBonus,
       bankAccountNumber:
         prevRow?.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
       bankName: prevRow?.bankName?.trim() || userRec?.bankName?.trim() || '',
@@ -140,19 +148,33 @@ export function resolveBonusSettlementForDisplay(
   users: UserAccount[]
 ): ProjectBonusSettlement {
   if (project.bonusSettlement) {
-    // Nếu chưa chi thưởng, tự cập nhật live bank account từ hồ sơ nhân sự nếu hàng đang trống
+    // Nếu chưa chi thưởng: tự cập nhật live bank account từ hồ sơ nhân sự nếu trống,
+    // và chuẩn hóa các dòng cũ chưa có tncnPercent về mặc định 0% để Kế toán tự nhập.
     if (project.bonusSettlement.status !== 'PAID') {
+      const normalizedRows = project.bonusSettlement.rows.map((row) => {
+        const userRec = row.userId ? users.find((u) => u.id === row.userId) : undefined;
+        const hasExplicitPct =
+          typeof row.tncnPercent === 'number' && Number.isFinite(row.tncnPercent);
+        const tncnPercent = hasExplicitPct
+          ? Math.min(100, Math.max(0, Math.round(row.tncnPercent! * 100) / 100))
+          : 0;
+        const tncnAmount = Math.round(row.grossBonus * (tncnPercent / 100));
+        const netBonus = Math.max(0, row.grossBonus - tncnAmount - row.penaltyTotal);
+        return {
+          ...row,
+          tncnPercent,
+          tncnAmount,
+          netBonus,
+          bankAccountNumber:
+            row.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
+          bankName: row.bankName?.trim() || userRec?.bankName?.trim() || '',
+        };
+      });
+      const totalNetPayable = normalizedRows.reduce((sum, r) => sum + r.netBonus, 0);
       return {
         ...project.bonusSettlement,
-        rows: project.bonusSettlement.rows.map((row) => {
-          const userRec = row.userId ? users.find((u) => u.id === row.userId) : undefined;
-          return {
-            ...row,
-            bankAccountNumber:
-              row.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
-            bankName: row.bankName?.trim() || userRec?.bankName?.trim() || '',
-          };
-        }),
+        rows: normalizedRows,
+        totalNetPayable: Math.round(totalNetPayable),
       };
     }
     return project.bonusSettlement;
@@ -165,6 +187,36 @@ export function resolveBonusSettlementForDisplay(
       ? `${project.completedDate}T09:00:00.000Z`
       : new Date().toISOString()
   );
+}
+
+/**
+ * Cập nhật `% Thuế TNCN` của một nhân sự trong Bảng Quyết Toán Chi Thưởng
+ * và tự động tính lại `tncnAmount`, `netBonus` và `totalNetPayable`.
+ */
+export function applyUpdateBonusMemberTncn(
+  settlement: ProjectBonusSettlement,
+  slotKey: string,
+  rawPercent: number
+): ProjectBonusSettlement {
+  const safeNum = Number.isFinite(rawPercent) ? rawPercent : 0;
+  const tncnPercent = Math.min(100, Math.max(0, Math.round(safeNum * 100) / 100));
+  const nextRows = settlement.rows.map((row) => {
+    if (row.slotKey !== slotKey) return row;
+    const tncnAmount = Math.round(row.grossBonus * (tncnPercent / 100));
+    const netBonus = Math.max(0, row.grossBonus - tncnAmount - row.penaltyTotal);
+    return {
+      ...row,
+      tncnPercent,
+      tncnAmount,
+      netBonus,
+    };
+  });
+  const totalNetPayable = nextRows.reduce((sum, r) => sum + r.netBonus, 0);
+  return {
+    ...settlement,
+    rows: nextRows,
+    totalNetPayable: Math.round(totalNetPayable),
+  };
 }
 
 export interface ConfirmBonusPayoutPayload {
@@ -251,6 +303,7 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       'Tỷ lệ hưởng (%)',
       'Thưởng gốc + Vượt chuẩn (VNĐ)',
       'Khấu trừ phạt (VNĐ)',
+      'Thuế suất TNCN (%)',
       'Thuế TNCN (VNĐ)',
       'Thực nhận Net (VNĐ)',
       'Số tài khoản nhận thưởng',
@@ -264,6 +317,7 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       r.sharePercent,
       r.grossBonus,
       r.penaltyTotal,
+      typeof r.tncnPercent === 'number' ? r.tncnPercent : 0,
       r.tncnAmount,
       r.netBonus,
       r.bankAccountNumber || '',
@@ -277,6 +331,7 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       settlement.rows.reduce((s, r) => s + r.sharePercent, 0),
       settlement.rows.reduce((s, r) => s + r.grossBonus, 0),
       settlement.rows.reduce((s, r) => s + r.penaltyTotal, 0),
+      '',
       settlement.rows.reduce((s, r) => s + r.tncnAmount, 0),
       settlement.totalNetPayable,
       '',
@@ -293,6 +348,7 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
     { wch: 15 },
     { wch: 22 },
     { wch: 18 },
+    { wch: 16 },
     { wch: 16 },
     { wch: 20 },
     { wch: 22 },
