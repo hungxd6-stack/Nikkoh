@@ -1753,6 +1753,17 @@ function buildUpdatedClientPaymentTracking(
     return base;
   }
 
+  // Bảo vệ tuyệt đối các đợt thanh toán CĐT đã được xác nhận trước đó:
+  // Import Excel KT-02 không bao giờ được ghi đè, xóa hoặc cộng dồn lên đợt đã nhận tiền.
+  const hasAnyConfirmedStage =
+    base.stages.ADVANCE_1.received ||
+    base.stages.PAYMENT_2.received ||
+    base.stages.SETTLEMENT.received;
+
+  if (hasAnyConfirmedStage) {
+    return base;
+  }
+
   return {
     ...base,
     stages: {

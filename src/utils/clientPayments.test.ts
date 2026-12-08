@@ -679,6 +679,105 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     assert.equal(schedAfter.totalReceivedFromClient, 1_212_891_408);
     assert.equal(schedAfter.totalRemainingFromClient, 425_775_872);
   });
+
+  it('keeps Thanh toán Quyết toán expectedAmount strictly independent of wrong/partial actualAmount and supports editing confirmed stages', () => {
+    const accountant = makeUser({ id: 'u-acc', name: 'Lê Thu Hà', role: 'ACCOUNTANT' });
+    const admin = makeUser({ id: 'u-admin', name: 'Nguyễn Minh Quân', role: 'SUPER_ADMIN' });
+
+    const project = makeProject({
+      contractValue: 2_021_485_680,
+      warrantyRetentionPercent: 5,
+      clientPaymentTerms: {
+        advance1Percent: 30,
+        payment2Percent: 30,
+        warrantyMode: 'BANK_GUARANTEE',
+        actualOriginalContractValue: 1_600_000_000,
+        settlementAddenda: [
+          {
+            id: 'csa-1',
+            addendumNumber: 'PL-01',
+            amount: 156_367_280,
+          },
+        ],
+      },
+      clientPaymentTracking: {
+        stages: {
+          ADVANCE_1: {
+            stage: 'ADVANCE_1',
+            received: true,
+            actualAmount: 1_330_591_408, // nhập sai / cộng dồn trước đó
+            receivedDate: '2026-02-01',
+            voucherNumber: 'Import Form KT-02',
+          },
+          PAYMENT_2: { stage: 'PAYMENT_2', received: false, actualAmount: 0 },
+          SETTLEMENT: { stage: 'SETTLEMENT', received: false, actualAmount: 0 },
+        },
+        revocationHistory: [],
+        settlementDeductions: [
+          {
+            id: 'csd-1',
+            title: 'Khấu trừ thanh lý FCU',
+            amount: 117_700_000,
+          },
+        ],
+      },
+    });
+
+    // Giá trị dự kiến Quyết toán KHÔNG BAO GIỜ bị lệch bởi Thực nhận sai 1,330,591,408
+    const beforeFix = calculateClientPaymentSchedule(project, '2026-06-01');
+    assert.equal(beforeFix.stages[0].expectedAmount, 606_445_704);
+    assert.equal(beforeFix.stages[1].expectedAmount, 606_445_704);
+    assert.equal(beforeFix.stages[2].expectedAmount, 425_775_872);
+    assert.equal(beforeFix.totalReceivedFromClient, 1_330_591_408);
+    assert.equal(
+      beforeFix.totalRemainingFromClient,
+      1_756_367_280 - 1_330_591_408 - 117_700_000
+    );
+
+    // Kế toán / Giám đốc sửa trực tiếp Tạm ứng lần 1 từ 1,330,591,408 về đúng 606,445,704 & ngày nhận mới
+    const edited = applyConfirmClientPaymentStage(
+      project,
+      accountant,
+      {
+        stage: 'ADVANCE_1',
+        actualAmount: 606_445_704,
+        receivedDate: '2026-01-25',
+        voucherNumber: 'UNC-001',
+      },
+      '2026-06-02T09:00:00.000Z'
+    );
+    assert.equal(edited.ok, true);
+    if (!edited.ok) return;
+
+    const afterFix = calculateClientPaymentSchedule(edited.project, '2026-06-02');
+    assert.equal(afterFix.stages[0].actualAmount, 606_445_704);
+    assert.equal(afterFix.stages[0].receivedDate, '2026-01-25');
+    assert.equal(afterFix.stages[2].expectedAmount, 425_775_872);
+    assert.equal(afterFix.totalReceivedFromClient, 606_445_704);
+    assert.equal(
+      afterFix.totalRemainingFromClient,
+      1_756_367_280 - 606_445_704 - 117_700_000
+    );
+
+    // SUPER_ADMIN xác nhận thêm Thanh toán lần 2 -> tổng thu & còn lại cập nhật chính xác
+    const afterStage2 = applyConfirmClientPaymentStage(
+      edited.project,
+      admin,
+      {
+        stage: 'PAYMENT_2',
+        actualAmount: 606_445_704,
+        receivedDate: '2026-03-20',
+      },
+      '2026-06-02T10:00:00.000Z'
+    );
+    assert.equal(afterStage2.ok, true);
+    if (!afterStage2.ok) return;
+
+    const finalSched = calculateClientPaymentSchedule(afterStage2.project, '2026-06-02');
+    assert.equal(finalSched.stages[2].expectedAmount, 425_775_872);
+    assert.equal(finalSched.totalReceivedFromClient, 1_212_891_408);
+    assert.equal(finalSched.totalRemainingFromClient, 425_775_872);
+  });
 });
 
 

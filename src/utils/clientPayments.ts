@@ -393,14 +393,13 @@ export function calculateClientPaymentSchedule(
     ? 0
     : Math.round((effectiveContractValue * validation.warrantyRetentionAppliedPercent) / 100);
 
-  // Thanh toán Quyết toán = (4) Tổng Quyết toán cuối cùng - Lần 1 - Lần 2 - Giữ lại Bảo hành - Tổng Khấu trừ/Bù trừ
-  const stage1ForSettlement = s1.received ? s1.actualAmount : advance1Expected;
-  const stage2ForSettlement = s2.received ? s2.actualAmount : payment2Expected;
+  // Thanh toán Quyết toán (Dự kiến) = (4) Tổng Giá trị Quyết toán CĐT cuối cùng - Dự kiến Tạm ứng lần 1 - Dự kiến Thanh toán lần 2 - Giữ lại Bảo hành - Tổng Khấu trừ/Bù trừ
+  // Tuyệt đối không lấy cột Thực nhận (actualAmount) làm giảm trừ làm lệch Giá trị dự kiến của đợt Quyết toán.
   const settlementExpected = Math.max(
     0,
     effectiveContractValue -
-      stage1ForSettlement -
-      stage2ForSettlement -
+      advance1Expected -
+      payment2Expected -
       warrantyRetentionExpected -
       totalSettlementDeductions
   );

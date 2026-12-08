@@ -700,4 +700,73 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     );
     assert.equal(syncedDir.length, 5);
   });
+
+  it('never overwrites, wipes, or adds onto already-confirmed client payment stages during KT-02 import', () => {
+    const baseProject = buildMinimalProject();
+    baseProject.contractValue = 2_021_485_680;
+    baseProject.clientPaymentTracking = {
+      stages: {
+        ADVANCE_1: {
+          stage: 'ADVANCE_1',
+          received: true,
+          actualAmount: 606_445_704,
+          receivedDate: '2026-01-20',
+          voucherNumber: 'UNC-001',
+          confirmedById: 'u-acc',
+          confirmedByName: 'Lê Thu Hà',
+          confirmedAt: '2026-01-20T09:00:00.000Z',
+        },
+        PAYMENT_2: {
+          stage: 'PAYMENT_2',
+          received: true,
+          actualAmount: 606_445_704,
+          receivedDate: '2026-03-20',
+          voucherNumber: 'UNC-002',
+          confirmedById: 'u-acc',
+          confirmedByName: 'Lê Thu Hà',
+          confirmedAt: '2026-03-20T09:00:00.000Z',
+        },
+        SETTLEMENT: {
+          stage: 'SETTLEMENT',
+          received: false,
+          actualAmount: 0,
+        },
+      },
+      revocationHistory: [],
+    };
+
+    const fakeParseResult = {
+      fileName: 'KT02_DreamGames.xlsx',
+      sheetName: 'KT-02',
+      detectedProjectName: 'Dream Games',
+      clientContract: {
+        contractValue: 2_021_485_680,
+        paidAmount: 1_330_591_408,
+        remainingAmount: 690_894_272,
+        rawLabel: 'Hợp đồng CĐT thanh toán',
+        found: true,
+      },
+      items: [],
+      warnings: [],
+      totalRowsScanned: 0,
+    };
+
+    const { updatedProject } = applyKt02ExcelImportToProject(
+      baseProject,
+      fakeParseResult,
+      [],
+      { applyClientContract: true, importDate: '2026-05-01' },
+      { id: 'u-admin', name: 'Admin', role: 'SUPER_ADMIN' },
+      '2026-05-01T08:00:00.000Z'
+    );
+
+    assert.equal(updatedProject.clientPaymentTracking?.stages.ADVANCE_1.received, true);
+    assert.equal(updatedProject.clientPaymentTracking?.stages.ADVANCE_1.actualAmount, 606_445_704);
+    assert.equal(updatedProject.clientPaymentTracking?.stages.ADVANCE_1.receivedDate, '2026-01-20');
+    assert.equal(updatedProject.clientPaymentTracking?.stages.ADVANCE_1.voucherNumber, 'UNC-001');
+    assert.equal(updatedProject.clientPaymentTracking?.stages.PAYMENT_2.received, true);
+    assert.equal(updatedProject.clientPaymentTracking?.stages.PAYMENT_2.actualAmount, 606_445_704);
+    assert.equal(updatedProject.clientPaymentTracking?.stages.PAYMENT_2.receivedDate, '2026-03-20');
+    assert.equal(updatedProject.clientPaymentTracking?.stages.SETTLEMENT.received, false);
+  });
 });
