@@ -68,21 +68,166 @@ function statusTextCls(
   }
 }
 
+export function formatStampDateVN(rawDate?: string | null): string | null {
+  if (!rawDate) return null;
+  const trimmed = String(rawDate).trim();
+  if (!trimmed) return null;
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+  if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(trimmed)) {
+    return trimmed;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const yyyy = parsed.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+export interface PaymentStatusStampProps {
+  mode: 'PAID_FULL' | 'PARTIAL';
+  paidDate?: string | null;
+  paidCount?: number;
+  totalCount?: number;
+  customLabel?: string;
+  testId?: string;
+}
+
+export const PaymentStatusStamp: React.FC<PaymentStatusStampProps> = ({
+  mode,
+  paidDate,
+  paidCount,
+  totalCount,
+  customLabel,
+  testId,
+}) => {
+  const formattedDate = formatStampDateVN(paidDate);
+
+  if (mode === 'PAID_FULL') {
+    return (
+      <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+        <span
+          data-testid={testId}
+          className="inline-block border-2 border-red-600 text-red-600 font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-sm -rotate-2 bg-red-50/60 text-[10px] leading-tight select-none shadow-2xs"
+        >
+          {customLabel || 'ĐÃ THANH TOÁN'}
+        </span>
+        {formattedDate && (
+          <span className="text-[10px] font-mono-tabular font-medium text-red-700/80">
+            {formattedDate}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const partialLabel =
+    customLabel ||
+    (paidCount && paidCount > 1 && totalCount && totalCount > paidCount
+      ? `ĐÃ TT ${paidCount}/${totalCount} ĐỢT`
+      : 'ĐÃ TẠM ỨNG / ĐÃ TT ĐỢT 1');
+
+  return (
+    <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+      <span
+        data-testid={testId}
+        className="inline-block border-2 border-amber-600 text-amber-700 font-bold uppercase tracking-wider px-2 py-0.5 rounded-sm -rotate-1 bg-amber-50/70 text-[10px] leading-tight select-none"
+      >
+        {partialLabel}
+      </span>
+      {formattedDate && (
+        <span className="text-[10px] font-mono-tabular font-medium text-amber-800/80">
+          {formattedDate}
+        </span>
+      )}
+    </div>
+  );
+};
+
 interface ThreeStepPoProgressProps {
   po: PurchaseOrder | null | undefined;
   paymentRequests: PaymentRequest[];
   overrideStatusText?: string;
+  forceFullPaid?: boolean;
+  forcePartialPaid?: boolean;
+  fallbackPaidDate?: string | null;
+  stampTestId?: string;
 }
 
 export const ThreeStepPoProgress: React.FC<ThreeStepPoProgressProps> = ({
   po,
   paymentRequests,
   overrideStatusText,
+  forceFullPaid,
+  forcePartialPaid,
+  fallbackPaidDate,
+  stampTestId,
 }) => {
   const prog = useMemo(
     () => resolveThreeStepProgress(po, paymentRequests),
     [po, paymentRequests]
   );
+
+  const paymentStamp = useMemo(() => {
+    const poReqs = po ? paymentRequests.filter((r) => r.poId === po.id) : [];
+    const paidDntts = poReqs.filter((r) => r.status === 'PAID');
+    const paidInstallments = (po?.installments ?? []).filter((i) => i.isPaid);
+    const totalInstallments = po?.installments?.length ?? 0;
+
+    const allInstallmentsPaid =
+      totalInstallments > 0 && paidInstallments.length === totalInstallments;
+    const isPaidFromAdvanceDone = Boolean(
+      po?.isPaidFromAdvance && po?.status === 'COMPLETED'
+    );
+    const isOverrideFullPaid =
+      Boolean(forceFullPaid) ||
+      overrideStatusText === 'Đã thanh toán 100%' ||
+      prog.statusText === 'Đã thanh toán hoàn tất';
+
+    const latestPaidDate =
+      [...paidDntts]
+        .reverse()
+        .map((r) => r.paidDate || r.paidAt)
+        .find(Boolean) ||
+      [...paidInstallments]
+        .reverse()
+        .map((i) => i.paidDate)
+        .find(Boolean) ||
+      fallbackPaidDate ||
+      (isPaidFromAdvanceDone ? po?.completedAt || po?.poDate : undefined);
+
+    if (allInstallmentsPaid || isPaidFromAdvanceDone || isOverrideFullPaid) {
+      return {
+        mode: 'PAID_FULL' as const,
+        paidDate: latestPaidDate,
+        paidCount: Math.max(paidInstallments.length, paidDntts.length),
+        totalCount: totalInstallments,
+      };
+    }
+
+    const paidCount = Math.max(paidInstallments.length, paidDntts.length);
+    if (paidCount > 0 || forcePartialPaid) {
+      return {
+        mode: 'PARTIAL' as const,
+        paidDate: latestPaidDate,
+        paidCount: paidCount || 1,
+        totalCount: totalInstallments,
+      };
+    }
+
+    return null;
+  }, [
+    po,
+    paymentRequests,
+    forceFullPaid,
+    forcePartialPaid,
+    fallbackPaidDate,
+    overrideStatusText,
+    prog.statusText,
+  ]);
 
   return (
     <div className="space-y-1">
@@ -110,9 +255,19 @@ export const ThreeStepPoProgress: React.FC<ThreeStepPoProgressProps> = ({
           ĐNTT
         </span>
       </div>
-      <div className={`text-[11px] leading-snug ${statusTextCls(prog.statusTone)}`}>
-        {overrideStatusText || prog.statusText}
-      </div>
+      {paymentStamp ? (
+        <PaymentStatusStamp
+          mode={paymentStamp.mode}
+          paidDate={paymentStamp.paidDate}
+          paidCount={paymentStamp.paidCount}
+          totalCount={paymentStamp.totalCount}
+          testId={stampTestId}
+        />
+      ) : (
+        <div className={`text-[11px] leading-snug ${statusTextCls(prog.statusTone)}`}>
+          {overrideStatusText || prog.statusText}
+        </div>
+      )}
     </div>
   );
 };

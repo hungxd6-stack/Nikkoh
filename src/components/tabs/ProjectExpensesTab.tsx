@@ -108,7 +108,7 @@ import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
 import { CurrencyInput } from '../CurrencyInput';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
-import { ThreeStepPoProgress } from '../PartnerDocumentTray';
+import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
@@ -1910,6 +1910,33 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       !isInactive &&
                       entryDisplayValue > 0 &&
                       m.paidTotal >= entryDisplayValue;
+                    const isPartiallyPaid =
+                      !isInactive &&
+                      !isFullyPaid &&
+                      (m.paidTotal > 0 ||
+                        pipeline.paidDntts.length > 0 ||
+                        Boolean(linkedPo?.installments.some((i) => i.isPaid)));
+                    const latestKt02PaidDate =
+                      [...pipeline.paidDntts]
+                        .reverse()
+                        .map((r) => r.paidDate || r.paidAt)
+                        .find(Boolean) ||
+                      [...(linkedPo?.installments ?? [])]
+                        .filter((i) => i.isPaid)
+                        .reverse()
+                        .map((i) => i.paidDate)
+                        .find(Boolean) ||
+                      [...(entry.installments ?? [])]
+                        .filter((i) => i.amount > 0)
+                        .reverse()
+                        .map((i) => i.date || i.approvedAt)
+                        .find(Boolean) ||
+                      undefined;
+                    const paidInstallmentCount = Math.max(
+                      pipeline.paidDntts.length,
+                      (linkedPo?.installments ?? []).filter((i) => i.isPaid).length,
+                      (entry.installments ?? []).filter((i) => i.amount > 0).length
+                    );
 
                     return (
                       <tr
@@ -2011,6 +2038,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               overrideStatusText={
                                 isFullyPaid ? 'Đã thanh toán 100%' : undefined
                               }
+                              forceFullPaid={isFullyPaid}
+                              forcePartialPaid={isPartiallyPaid}
+                              fallbackPaidDate={latestKt02PaidDate}
+                              stampTestId={`kt02-paid-stamp-${entry.id}`}
                             />
                           ) : (
                             <div className="space-y-1">
@@ -2034,15 +2065,19 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                 </span>
                               </div>
                               <div className="text-[11px] leading-snug text-slate-600">
-                                {isFullyPaid && entry.isSettled ? (
-                                  <span
-                                    data-testid={`kt02-paid-stamp-${entry.id}`}
-                                    className="inline-flex items-center rounded border-2 border-rose-600 bg-rose-50 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-rose-700"
-                                  >
-                                    ĐÃ THANH TOÁN
-                                  </span>
-                                ) : isFullyPaid ? (
-                                  'Đã thanh toán 100%'
+                                {isFullyPaid ? (
+                                  <PaymentStatusStamp
+                                    mode="PAID_FULL"
+                                    paidDate={latestKt02PaidDate}
+                                    testId={`kt02-paid-stamp-${entry.id}`}
+                                  />
+                                ) : isPartiallyPaid ? (
+                                  <PaymentStatusStamp
+                                    mode="PARTIAL"
+                                    paidCount={paidInstallmentCount}
+                                    paidDate={latestKt02PaidDate}
+                                    testId={`kt02-partial-stamp-${entry.id}`}
+                                  />
                                 ) : (
                                   renderStatusText(entry, pipeline)
                                 )}
@@ -2296,6 +2331,33 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   !isInactive &&
                   entryDisplayValue > 0 &&
                   m.paidTotal >= entryDisplayValue;
+                const isPartiallyPaid =
+                  !isInactive &&
+                  !isFullyPaid &&
+                  (m.paidTotal > 0 ||
+                    pipeline.paidDntts.length > 0 ||
+                    Boolean(linkedPo?.installments.some((i) => i.isPaid)));
+                const latestKt02PaidDate =
+                  [...pipeline.paidDntts]
+                    .reverse()
+                    .map((r) => r.paidDate || r.paidAt)
+                    .find(Boolean) ||
+                  [...(linkedPo?.installments ?? [])]
+                    .filter((i) => i.isPaid)
+                    .reverse()
+                    .map((i) => i.paidDate)
+                    .find(Boolean) ||
+                  [...(entry.installments ?? [])]
+                    .filter((i) => i.amount > 0)
+                    .reverse()
+                    .map((i) => i.date || i.approvedAt)
+                    .find(Boolean) ||
+                  undefined;
+                const paidInstallmentCount = Math.max(
+                  pipeline.paidDntts.length,
+                  (linkedPo?.installments ?? []).filter((i) => i.isPaid).length,
+                  (entry.installments ?? []).filter((i) => i.amount > 0).length
+                );
 
                 return (
                   <div
@@ -2373,13 +2435,30 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </div>
                     )}
 
-                    {!isInactive && linkedPo && (
+                    {!isInactive && linkedPo ? (
                       <ThreeStepPoProgress
                         po={linkedPo}
                         paymentRequests={project.paymentRequests ?? []}
                         overrideStatusText={isFullyPaid ? 'Đã thanh toán 100%' : undefined}
+                        forceFullPaid={isFullyPaid}
+                        forcePartialPaid={isPartiallyPaid}
+                        fallbackPaidDate={latestKt02PaidDate}
+                        stampTestId={`kt02-mobile-paid-stamp-${entry.id}`}
                       />
-                    )}
+                    ) : !isInactive && isFullyPaid ? (
+                      <PaymentStatusStamp
+                        mode="PAID_FULL"
+                        paidDate={latestKt02PaidDate}
+                        testId={`kt02-mobile-paid-stamp-${entry.id}`}
+                      />
+                    ) : !isInactive && isPartiallyPaid ? (
+                      <PaymentStatusStamp
+                        mode="PARTIAL"
+                        paidCount={paidInstallmentCount}
+                        paidDate={latestKt02PaidDate}
+                        testId={`kt02-mobile-partial-stamp-${entry.id}`}
+                      />
+                    ) : null}
 
                     <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 font-mono-tabular">
                       <div>

@@ -74,7 +74,7 @@ import {
 import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
-import { ThreeStepPoProgress } from '../PartnerDocumentTray';
+import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray';
 import {
   PoSupplementPatch,
   RequestMissingInfoModal,
@@ -1330,16 +1330,38 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             <ThreeStepPoProgress
                               po={po}
                               paymentRequests={paymentRequests}
+                              forceFullPaid={row.isPaid}
+                              stampTestId={`po-paid-stamp-${row.id}`}
                             />
                           ) : (
-                            <div>
-                              <div className="text-xs font-semibold text-slate-800">
-                                {row.purchasingStep.statusText}
-                              </div>
+                            <div className="space-y-1">
+                              {!row.isPaid && (
+                                <div className="text-xs font-semibold text-slate-800">
+                                  {row.purchasingStep.statusText}
+                                </div>
+                              )}
                               {renderChecklistSteps(row)}
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                {row.accountantStep.statusText}
-                              </div>
+                              {row.isPaid ? (
+                                <PaymentStatusStamp
+                                  mode="PAID_FULL"
+                                  paidDate={
+                                    row.expense?.accountantCompletedAt ||
+                                    row.expense?.directorDnttApprovedAt ||
+                                    row.expense?.date
+                                  }
+                                  testId={`po-paid-stamp-${row.id}`}
+                                />
+                              ) : row.paidAmount > 0 && row.paidAmount < row.totalAmount ? (
+                                <PaymentStatusStamp
+                                  mode="PARTIAL"
+                                  paidDate={row.expense?.date}
+                                  testId={`po-partial-stamp-${row.id}`}
+                                />
+                              ) : (
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {row.accountantStep.statusText}
+                                </div>
+                              )}
                             </div>
                           )}
                         </td>
@@ -1460,6 +1482,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       <ThreeStepPoProgress
                         po={po}
                         paymentRequests={paymentRequests}
+                        forceFullPaid={row.isPaid}
+                        stampTestId={`po-mobile-paid-stamp-${row.id}`}
+                      />
+                    ) : row.isPaid ? (
+                      <PaymentStatusStamp
+                        mode="PAID_FULL"
+                        paidDate={
+                          row.expense?.accountantCompletedAt ||
+                          row.expense?.directorDnttApprovedAt ||
+                          row.expense?.date
+                        }
+                        testId={`po-mobile-paid-stamp-${row.id}`}
+                      />
+                    ) : row.paidAmount > 0 && row.paidAmount < row.totalAmount ? (
+                      <PaymentStatusStamp
+                        mode="PARTIAL"
+                        paidDate={row.expense?.date}
+                        testId={`po-mobile-partial-stamp-${row.id}`}
                       />
                     ) : (
                       <div className="text-xs font-semibold text-slate-700">
