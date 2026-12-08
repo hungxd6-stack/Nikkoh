@@ -425,8 +425,12 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
           projectEnd={project.endDate}
           todayStr={todayStr}
           canEditDates={canUpdateProgress}
+          canEditProgress={canUpdateProgress}
           onUpdateTaskDates={(taskId, newStart, newEnd) =>
             onUpdateTaskDates(project.id, taskId, newStart, newEnd)
+          }
+          onUpdateTaskProgress={(taskId, actualProgress) =>
+            onUpdateTaskActualProgress(project.id, taskId, actualProgress)
           }
         />
       )}

@@ -5805,6 +5805,10 @@ export default function App() {
     taskId: string,
     actualProgress: number
   ) => {
+    const safeProgress = Math.max(
+      0,
+      Math.min(100, Math.round(Number.isFinite(actualProgress) ? actualProgress : 0))
+    );
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -5812,7 +5816,7 @@ export default function App() {
           ? {
               ...p,
               scheduleTasks: p.scheduleTasks.map((t) =>
-                t.id === taskId ? { ...t, actualProgress } : t
+                t.id === taskId ? { ...t, actualProgress: safeProgress } : t
               ),
             }
           : p
