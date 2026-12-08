@@ -5,16 +5,20 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  FileSpreadsheet,
   History,
+  Plus,
   RotateCcw,
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   ClientPaymentStageKey,
   ClientPaymentTerms,
+  ClientSettlementDeduction,
   Project,
   UserAccount,
 } from '../types/nikkoh';
@@ -106,7 +110,16 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   const [draftWarrantyRetentionPct, setDraftWarrantyRetentionPct] = useState<number>(
     schedule.warrantyRetentionPercent
   );
+  const [draftDeductions, setDraftDeductions] = useState<ClientSettlementDeduction[]>(
+    schedule.settlementDeductions
+  );
   const [termsError, setTermsError] = useState<string | null>(null);
+
+  // Quick Inline Deduction Composer (collapsed by default behind optional button)
+  const [showQuickDeductionForm, setShowQuickDeductionForm] = useState(false);
+  const [quickDeductionTitle, setQuickDeductionTitle] = useState('');
+  const [quickDeductionAmount, setQuickDeductionAmount] = useState<number>(0);
+  const [quickDeductionError, setQuickDeductionError] = useState<string | null>(null);
 
   const openConfirmModal = (stage: ClientPaymentStageKey, expectedAmount: number) => {
     setConfirmStage(stage);
@@ -211,6 +224,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
     setDraftTerms({ ...schedule.terms });
     setDraftWarrantyMonths(schedule.warrantyDurationMonths);
     setDraftWarrantyRetentionPct(schedule.warrantyRetentionPercent);
+    setDraftDeductions(schedule.settlementDeductions.map((d) => ({ ...d })));
     setTermsError(null);
     setShowTermsModal(true);
   };
@@ -227,6 +241,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
       terms: draftTerms,
       warrantyDurationMonths: draftWarrantyMonths,
       warrantyRetentionPercent: draftWarrantyRetentionPct,
+      settlementDeductions: draftDeductions,
     });
     if (res && !res.ok) {
       setTermsError(res.error || 'Không thể lưu điều khoản thanh toán.');
@@ -234,9 +249,72 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
     }
     setFeedback({
       type: 'ok',
-      text: 'Đã cập nhật điều khoản Tạm ứng, Thanh toán Hợp đồng & Bảo hành thành công.',
+      text: 'Đã cập nhật giá trị Quyết toán CĐT, khoản khấu trừ và điều khoản thanh toán thành công.',
     });
     setShowTermsModal(false);
+  };
+
+  const handleQuickAddDeduction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateClientPaymentTerms) return;
+    const title = quickDeductionTitle.trim();
+    const amount = Math.max(0, Math.round(Number(quickDeductionAmount) || 0));
+    if (!title) {
+      setQuickDeductionError('Vui lòng nhập nội dung / số hợp đồng bù trừ.');
+      return;
+    }
+    if (amount <= 0) {
+      setQuickDeductionError('Số tiền khấu trừ phải lớn hơn 0 VNĐ.');
+      return;
+    }
+    const nextDeductions: ClientSettlementDeduction[] = [
+      ...schedule.settlementDeductions,
+      {
+        id: `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        amount,
+        createdById: currentUser.id,
+        createdByName: currentUser.name,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    const res = await onUpdateClientPaymentTerms(project.id, {
+      terms: schedule.terms,
+      warrantyDurationMonths: schedule.warrantyDurationMonths,
+      warrantyRetentionPercent: schedule.warrantyRetentionPercent,
+      settlementDeductions: nextDeductions,
+    });
+    if (res && !res.ok) {
+      setQuickDeductionError(res.error || 'Không thể lưu khoản khấu trừ.');
+      return;
+    }
+    setQuickDeductionTitle('');
+    setQuickDeductionAmount(0);
+    setQuickDeductionError(null);
+    setShowQuickDeductionForm(false);
+    setFeedback({
+      type: 'ok',
+      text: `Đã thêm khoản khấu trừ / bù trừ "${title}" (-${formatVND(amount)}) vào đợt Thanh toán Quyết toán.`,
+    });
+  };
+
+  const handleRemoveQuickDeduction = async (deductionId: string) => {
+    if (!onUpdateClientPaymentTerms) return;
+    const nextDeductions = schedule.settlementDeductions.filter((d) => d.id !== deductionId);
+    const res = await onUpdateClientPaymentTerms(project.id, {
+      terms: schedule.terms,
+      warrantyDurationMonths: schedule.warrantyDurationMonths,
+      warrantyRetentionPercent: schedule.warrantyRetentionPercent,
+      settlementDeductions: nextDeductions,
+    });
+    if (res && !res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Không thể xóa khoản khấu trừ.' });
+      return;
+    }
+    setFeedback({
+      type: 'ok',
+      text: 'Đã xóa khoản khấu trừ / bù trừ và cập nhật lại số tiền Thanh toán Quyết toán.',
+    });
   };
 
   const confirmingRow = confirmStage
@@ -388,6 +466,96 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               </p>
               <p className="mt-0.5 leading-relaxed">{schedule.warrantyRow.guaranteeAlertMessage}</p>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng */}
+      {(schedule.hasActualSettlementOverride ||
+        schedule.totalSettlementDeductions > 0 ||
+        Boolean(schedule.settlementAddendumNumber)) && (
+        <div
+          data-testid="client-settlement-reconciliation-strip"
+          className="rounded-xl border border-indigo-200 bg-indigo-50/45 p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+              <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
+              <span>Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)</span>
+              {schedule.settlementAddendumNumber && (
+                <span className="font-mono-tabular font-semibold text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded text-[11px]">
+                  {schedule.settlementAddendumNumber}
+                </span>
+              )}
+            </div>
+            {canEditTerms && onUpdateClientPaymentTerms && (
+              <button
+                type="button"
+                onClick={openTermsModal}
+                className="text-[11px] font-semibold text-indigo-800 hover:text-slate-900 underline cursor-pointer"
+              >
+                Điều chỉnh quyết toán
+              </button>
+            )}
+          </div>
+
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-3 ${
+              schedule.totalSettlementDeductions > 0 ? 'lg:grid-cols-4' : ''
+            } gap-2.5 text-xs`}
+          >
+            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+              <p className="text-[11px] text-slate-500 font-medium">
+                Giá trị Hợp đồng gốc (Gồm VAT)
+              </p>
+              <p className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5">
+                {formatVND(schedule.originalContractValue)}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+              <p className="text-[11px] text-slate-500 font-medium">
+                Phát sinh Tăng / Giảm quyết toán
+              </p>
+              <p
+                className={`text-sm font-bold font-mono-tabular mt-0.5 ${
+                  schedule.settlementVariance > 0
+                    ? 'text-emerald-700'
+                    : schedule.settlementVariance < 0
+                    ? 'text-rose-700'
+                    : 'text-slate-700'
+                }`}
+              >
+                {schedule.settlementVariance > 0 ? '+' : ''}
+                {formatVND(schedule.settlementVariance)}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-indigo-300 bg-white px-3 py-2">
+              <p className="text-[11px] text-indigo-800 font-semibold">
+                Giá trị Quyết toán CĐT cuối cùng
+              </p>
+              <p
+                data-testid="reconciliation-final-settlement"
+                className="text-sm font-extrabold font-mono-tabular text-indigo-950 mt-0.5"
+              >
+                {formatVND(schedule.effectiveContractValue)}
+              </p>
+            </div>
+
+            {schedule.totalSettlementDeductions > 0 && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50/60 px-3 py-2">
+                <p className="text-[11px] text-rose-800 font-semibold">
+                  Khấu trừ / Bù trừ hợp đồng ({schedule.settlementDeductions.length})
+                </p>
+                <p
+                  data-testid="reconciliation-total-deductions"
+                  className="text-sm font-extrabold font-mono-tabular text-rose-700 mt-0.5"
+                >
+                  -{formatVND(schedule.totalSettlementDeductions)}
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -748,19 +916,187 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         </div>
       </div>
 
+      {/* Khoản Khấu trừ / Bù trừ Hợp đồng khi Quyết toán (Tùy chọn, ẩn mặc định nếu chưa có) */}
+      {(schedule.settlementDeductions.length > 0 || (canEditTerms && onUpdateClientPaymentTerms)) && (
+        <div
+          data-testid="client-settlement-deductions-section"
+          className="space-y-2.5"
+        >
+          {schedule.settlementDeductions.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/45 p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-bold text-slate-900">
+                  Các khoản khấu trừ / bù trừ hợp đồng khi quyết toán ({schedule.settlementDeductions.length})
+                </p>
+                <span className="font-mono-tabular font-bold text-rose-700">
+                  Tổng trừ vào Đợt Quyết toán: -{formatVND(schedule.totalSettlementDeductions)}
+                </span>
+              </div>
+              <div className="divide-y divide-amber-200/70 bg-white rounded-lg border border-amber-200/70">
+                {schedule.settlementDeductions.map((item) => (
+                  <div
+                    key={item.id}
+                    className="px-3 py-2 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">{item.title}</p>
+                      {item.note && <p className="text-[11px] text-slate-500">{item.note}</p>}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono-tabular font-bold text-rose-700 whitespace-nowrap">
+                        -{formatVND(item.amount)}
+                      </span>
+                      {canEditTerms && onUpdateClientPaymentTerms && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveQuickDeduction(item.id)}
+                          className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          title="Xóa khoản khấu trừ"
+                          aria-label="Xóa khoản khấu trừ"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {canEditTerms && onUpdateClientPaymentTerms && (
+            !showQuickDeductionForm ? (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  data-testid="toggle-quick-deduction-form-btn"
+                  onClick={() => {
+                    setShowQuickDeductionForm(true);
+                    setQuickDeductionError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-slate-400 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-slate-600" />
+                  <span>Thêm khoản khấu trừ / bù trừ hợp đồng (Nếu có)</span>
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleQuickAddDeduction}
+                data-testid="quick-deduction-inline-form"
+                className="rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-slate-900">
+                    Thêm khoản khấu trừ / bù trừ hợp đồng (Tự động trừ vào Thanh toán Quyết toán)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickDeductionForm(false);
+                      setQuickDeductionError(null);
+                    }}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                    aria-label="Đóng biểu mẫu khấu trừ"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-7">
+                    <label
+                      htmlFor="quick-deduction-title"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Nội dung / Số hợp đồng bù trừ *
+                    </label>
+                    <input
+                      id="quick-deduction-title"
+                      type="text"
+                      value={quickDeductionTitle}
+                      onChange={(e) => setQuickDeductionTitle(e.target.value)}
+                      placeholder="VD: HĐ thu mua thanh lý máy điều hòa & FCU số 02/2026"
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="quick-deduction-amount"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Số tiền khấu trừ (VNĐ) *
+                    </label>
+                    <CurrencyInput
+                      id="quick-deduction-amount"
+                      value={quickDeductionAmount}
+                      onChangeValue={setQuickDeductionAmount}
+                      placeholder="VD: 117.700.000"
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold text-rose-700 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    />
+                  </div>
+                </div>
+                {quickDeductionError && (
+                  <p className="text-rose-700 font-medium">{quickDeductionError}</p>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowQuickDeductionForm(false);
+                      setQuickDeductionError(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="submit-quick-deduction-btn"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Lưu khoản khấu trừ</span>
+                  </button>
+                </div>
+              </form>
+            )
+          )}
+        </div>
+      )}
+
       {/* Summary Footer Row — 4 Crisp Cashflow KPI Cells */}
       <div
         data-testid="client-payment-cashflow-summary"
         className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1"
       >
         <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
-          <p className="text-[11px] font-medium text-slate-500">Tổng giá trị HĐ hiệu lực</p>
+          <p className="text-[11px] font-medium text-slate-500">
+            {schedule.hasActualSettlementOverride
+              ? 'Giá trị Quyết toán CĐT cuối cùng'
+              : 'Tổng giá trị HĐ hiệu lực'}
+          </p>
           <p
             data-testid="summary-effective-contract"
             className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5"
           >
             {formatVND(schedule.effectiveContractValue)}
           </p>
+          {schedule.hasActualSettlementOverride && (
+            <p className="text-[11px] font-mono-tabular text-slate-500 mt-0.5">
+              HĐ gốc: {formatVND(schedule.originalContractValue)} (
+              <span
+                className={
+                  schedule.settlementVariance >= 0
+                    ? 'text-emerald-700 font-semibold'
+                    : 'text-rose-700 font-semibold'
+                }
+              >
+                {schedule.settlementVariance > 0 ? '+' : ''}
+                {formatVND(schedule.settlementVariance)}
+              </span>
+              )
+            </p>
+          )}
         </div>
 
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5">
@@ -781,6 +1117,11 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
           >
             {formatVND(schedule.totalRemainingFromClient)}
           </p>
+          {schedule.totalSettlementDeductions > 0 && (
+            <p className="text-[11px] font-mono-tabular text-rose-700 mt-0.5">
+              Đã trừ khấu trừ: -{formatVND(schedule.totalSettlementDeductions)}
+            </p>
+          )}
         </div>
 
         <div
@@ -1070,11 +1411,20 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               <div className="flex-1 overflow-y-auto p-5 space-y-3">
                 <ContractPaymentTermsFields
                   idPrefix="inline-terms"
-                  contractValue={schedule.effectiveContractValue}
+                  contractValue={schedule.originalContractValue}
                   terms={draftTerms}
                   warrantyDurationMonths={draftWarrantyMonths}
                   warrantyRetentionPercent={draftWarrantyRetentionPct}
                   referenceHandoverDate={project.completedDate || project.endDate}
+                  showSettlementReconciliation={true}
+                  settlementDeductions={draftDeductions}
+                  onChangeSettlementDeductions={setDraftDeductions}
+                  priorCollectedStages={{
+                    advance1Received: Boolean(schedule.stages[0]?.received),
+                    advance1Actual: schedule.stages[0]?.actualAmount ?? 0,
+                    payment2Received: Boolean(schedule.stages[1]?.received),
+                    payment2Actual: schedule.stages[1]?.actualAmount ?? 0,
+                  }}
                   onChangeTerms={setDraftTerms}
                   onChangeWarrantyDurationMonths={setDraftWarrantyMonths}
                   onChangeWarrantyRetentionPercent={setDraftWarrantyRetentionPct}

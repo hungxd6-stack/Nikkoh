@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Clock, Lock, RotateCcw, Save, X } from 'lucide-react';
 import {
   ClientPaymentTerms,
+  ClientSettlementDeduction,
   DirectoryPartner,
   Project,
   ProjectContractor,
@@ -19,6 +20,7 @@ import {
 } from '../utils/warranty';
 import {
   normalizeClientPaymentTerms,
+  normalizeClientPaymentTracking,
   validateClientPaymentTerms,
 } from '../utils/clientPayments';
 import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
@@ -79,6 +81,9 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   const [clientPaymentTerms, setClientPaymentTerms] = useState<ClientPaymentTerms>(() =>
     normalizeClientPaymentTerms(project)
   );
+  const [settlementDeductions, setSettlementDeductions] = useState<ClientSettlementDeduction[]>(() =>
+    normalizeClientPaymentTracking(project).settlementDeductions ?? []
+  );
   const [suppliersRaw, setSuppliersRaw] = useState<string>(
     project.suppliers.join(', ')
   );
@@ -112,6 +117,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
           warrantyDurationMonths?: string;
           warrantyRetentionPercent?: string;
           clientPaymentTerms?: ClientPaymentTerms;
+          settlementDeductions?: ClientSettlementDeduction[];
           suppliersRaw?: string;
           contractors?: ProjectContractor[];
           savedAt?: string;
@@ -137,6 +143,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
           if (typeof d.warrantyRetentionPercent === 'string')
             setWarrantyRetentionPercent(d.warrantyRetentionPercent);
           if (d.clientPaymentTerms) setClientPaymentTerms(d.clientPaymentTerms);
+          if (Array.isArray(d.settlementDeductions)) setSettlementDeductions(d.settlementDeductions);
           if (typeof d.suppliersRaw === 'string') setSuppliersRaw(d.suppliersRaw);
           if (Array.isArray(d.contractors)) setContractors(d.contractors);
           setRestoredDraftAt(d.savedAt || new Date().toISOString());
@@ -171,6 +178,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         project.warrantyRetentionPercent ?? DEFAULT_WARRANTY_RETENTION_PERCENT
       ),
       clientPaymentTerms: normalizeClientPaymentTerms(project),
+      settlementDeductions: normalizeClientPaymentTracking(project).settlementDeductions ?? [],
       suppliersRaw: project.suppliers.join(', '),
       contractors: project.contractors ?? [],
     })
@@ -194,6 +202,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       warrantyDurationMonths,
       warrantyRetentionPercent,
       clientPaymentTerms,
+      settlementDeductions,
       suppliersRaw,
       contractors,
     };
@@ -228,6 +237,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
     warrantyDurationMonths,
     warrantyRetentionPercent,
     clientPaymentTerms,
+    settlementDeductions,
     suppliersRaw,
     contractors,
   ]);
@@ -262,6 +272,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       String(project.warrantyRetentionPercent ?? DEFAULT_WARRANTY_RETENTION_PERCENT)
     );
     setClientPaymentTerms(normalizeClientPaymentTerms(project));
+    setSettlementDeductions(normalizeClientPaymentTracking(project).settlementDeductions ?? []);
     setSuppliersRaw(project.suppliers.join(', '));
     setContractors(project.contractors ?? []);
     setError('');
@@ -297,7 +308,12 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
     parsedDip,
   ]);
 
-  const previewGrossProfit = parsedContract - previewInitialBudget;
+  const effectivePreviewContract =
+    typeof clientPaymentTerms.actualSettlementValue === 'number' &&
+    clientPaymentTerms.actualSettlementValue > 0
+      ? Math.round(clientPaymentTerms.actualSettlementValue)
+      : parsedContract;
+  const previewGrossProfit = effectivePreviewContract - previewInitialBudget;
   const parsedWarrantyMonths = Math.max(0, Math.round(Number(warrantyDurationMonths) || 0));
   const parsedWarrantyPercent = Math.round(
     Math.min(50, Math.max(0, Number(warrantyRetentionPercent) || 0)) * 10
@@ -410,6 +426,13 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
           expectedAdvance1Date: clientPaymentTerms.expectedAdvance1Date || undefined,
           expectedPayment2Date: clientPaymentTerms.expectedPayment2Date || undefined,
           expectedSettlementDate: clientPaymentTerms.expectedSettlementDate || undefined,
+          actualSettlementValue:
+            typeof clientPaymentTerms.actualSettlementValue === 'number' &&
+            clientPaymentTerms.actualSettlementValue > 0
+              ? Math.round(clientPaymentTerms.actualSettlementValue)
+              : undefined,
+          settlementAddendumNumber:
+            clientPaymentTerms.settlementAddendumNumber?.trim() || undefined,
           ...(clientPaymentTerms.warrantyMode === 'BANK_GUARANTEE'
             ? {
                 warrantyGuaranteeStartDate: clientPaymentTerms.warrantyGuaranteeStartDate || undefined,
@@ -417,6 +440,14 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
               }
             : {}),
         },
+        actualSettlementValue:
+          typeof clientPaymentTerms.actualSettlementValue === 'number' &&
+          clientPaymentTerms.actualSettlementValue > 0
+            ? Math.round(clientPaymentTerms.actualSettlementValue)
+            : undefined,
+        settlementAddendumNumber:
+          clientPaymentTerms.settlementAddendumNumber?.trim() || undefined,
+        settlementDeductions,
       });
 
       if (res && res.ok === false) {
@@ -680,11 +711,26 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
             {/* Section 2b: Điều khoản Tạm ứng, Thanh toán Hợp đồng & Bảo hành */}
             <ContractPaymentTermsFields
               idPrefix="edit"
-              contractValue={parsedContract}
+              contractValue={
+                parsedContract +
+                (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0)
+              }
               terms={clientPaymentTerms}
               warrantyDurationMonths={parsedWarrantyMonths}
               warrantyRetentionPercent={parsedWarrantyPercent}
               referenceHandoverDate={project.completedDate || endDate}
+              showSettlementReconciliation={true}
+              settlementDeductions={settlementDeductions}
+              onChangeSettlementDeductions={setSettlementDeductions}
+              priorCollectedStages={(() => {
+                const tr = normalizeClientPaymentTracking(project);
+                return {
+                  advance1Received: tr.stages.ADVANCE_1.received,
+                  advance1Actual: tr.stages.ADVANCE_1.actualAmount,
+                  payment2Received: tr.stages.PAYMENT_2.received,
+                  payment2Actual: tr.stages.PAYMENT_2.actualAmount,
+                };
+              })()}
               onChangeTerms={setClientPaymentTerms}
               onChangeWarrantyDurationMonths={(months) => setWarrantyDurationMonths(String(months))}
               onChangeWarrantyRetentionPercent={(pct) => setWarrantyRetentionPercent(String(pct))}

@@ -53,40 +53,18 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
 
-  // Inline % completion editing on left WBS column
-  const [editingProgressTaskId, setEditingProgressTaskId] = useState<string | null>(null);
-  const [progressDraft, setProgressDraft] = useState<string>('');
-  const progressInputRef = useRef<HTMLInputElement | null>(null);
-  const progressCommitLockRef = useRef<boolean>(false);
+  // Direct inline % completion editing on left WBS column
+  const [progressDrafts, setProgressDrafts] = useState<Record<string, string>>({});
 
   const allowInlineProgressEdit = Boolean(canEditProgress && onUpdateTaskProgress);
 
-  useEffect(() => {
-    if (!editingProgressTaskId) return;
-    progressCommitLockRef.current = false;
-    const el = progressInputRef.current;
-    if (el) {
-      el.focus();
-      el.select();
-    }
-  }, [editingProgressTaskId]);
-
-  const startInlineProgressEdit = (task: ScheduleTask) => {
-    if (!allowInlineProgressEdit) return;
-    progressCommitLockRef.current = false;
-    setEditingProgressTaskId(task.id);
-    setProgressDraft(String(task.actualProgress));
-  };
-
-  const cancelInlineProgressEdit = () => {
-    progressCommitLockRef.current = true;
-    setEditingProgressTaskId(null);
-  };
-
   const commitInlineProgressEdit = (task: ScheduleTask, rawValue: string) => {
-    if (progressCommitLockRef.current) return;
-    progressCommitLockRef.current = true;
-    setEditingProgressTaskId(null);
+    setProgressDrafts((prev) => {
+      if (!(task.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[task.id];
+      return next;
+    });
 
     if (!allowInlineProgressEdit || !onUpdateTaskProgress) return;
     const trimmed = rawValue.trim();
@@ -97,6 +75,15 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
     if (clamped !== task.actualProgress) {
       onUpdateTaskProgress(task.id, clamped);
     }
+  };
+
+  const cancelInlineProgressEdit = (taskId: string) => {
+    setProgressDrafts((prev) => {
+      if (!(taskId in prev)) return prev;
+      const next = { ...prev };
+      delete next[taskId];
+      return next;
+    });
   };
 
   const { timelineStart, dates } = getGanttTimelineDates(tasks, projectStart, projectEnd);
@@ -384,48 +371,53 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
                     </div>
                     <div className="text-right shrink-0">
                       {allowInlineProgressEdit ? (
-                        editingProgressTaskId === task.id ? (
-                          <div className="inline-flex items-center justify-end gap-0.5 select-text">
-                            <input
-                              ref={progressInputRef}
-                              type="number"
-                              inputMode="numeric"
-                              min={0}
-                              max={100}
-                              step={1}
-                              data-testid={`gantt-progress-input-${task.id}`}
-                              aria-label={`Nhập % hoàn thành ${task.name}`}
-                              value={progressDraft}
-                              onChange={(e) => setProgressDraft(e.target.value)}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  commitInlineProgressEdit(task, progressDraft);
-                                } else if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  cancelInlineProgressEdit();
-                                }
-                              }}
-                              onBlur={() => commitInlineProgressEdit(task, progressDraft)}
-                              className="w-12 px-1 py-0.5 text-right text-[11px] font-mono-tabular font-bold text-slate-900 bg-white border border-amber-500 rounded ring-2 ring-amber-200 outline-none select-text [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                            />
-                            <span className="text-[10px] font-mono-tabular font-bold text-slate-500">
-                              %
-                            </span>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid={`gantt-progress-btn-${task.id}`}
-                            aria-label={`Chỉnh sửa % hoàn thành ${task.name}: hiện tại ${task.actualProgress}%`}
-                            title="Nhấp để nhập trực tiếp % hoàn thành (0–100)"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              startInlineProgressEdit(task);
+                        <div className="inline-flex items-center justify-end gap-0.5 select-text">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={100}
+                            step={1}
+                            data-testid={`gantt-progress-input-${task.id}`}
+                            aria-label={`Nhập % hoàn thành ${task.name}`}
+                            title="Nhập trực tiếp % hoàn thành (0–100), nhấn Enter hoặc click ra ngoài để lưu"
+                            value={
+                              task.id in progressDrafts
+                                ? progressDrafts[task.id]
+                                : String(task.actualProgress)
+                            }
+                            onFocus={(e) => {
+                              setProgressDrafts((prev) => ({
+                                ...prev,
+                                [task.id]: String(task.actualProgress),
+                              }));
+                              e.currentTarget.select();
                             }}
-                            className={`inline-flex items-center justify-end gap-0.5 rounded border border-dashed px-1.5 py-0.5 text-[11px] font-mono-tabular font-bold transition-colors cursor-text hover:border-amber-500 hover:bg-amber-50 ${
+                            onChange={(e) =>
+                              setProgressDrafts((prev) => ({
+                                ...prev,
+                                [task.id]: e.target.value,
+                              }))
+                            }
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitInlineProgressEdit(task, e.currentTarget.value);
+                                e.currentTarget.blur();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelInlineProgressEdit(task.id);
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            onBlur={(e) => {
+                              if (task.id in progressDrafts) {
+                                commitInlineProgressEdit(task, e.currentTarget.value);
+                              }
+                            }}
+                            className={`w-12 px-1 py-0.5 text-right text-[11px] font-mono-tabular font-bold rounded border transition-colors outline-none select-text focus:border-amber-500 focus:bg-white focus:text-slate-900 focus:ring-2 focus:ring-amber-200 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                               isCompleted
                                 ? 'border-emerald-300 bg-emerald-50/60 text-emerald-700'
                                 : isOverdue
@@ -434,13 +426,13 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
                                 ? 'border-red-300 bg-red-50/60 text-red-600'
                                 : isOnTrack
                                 ? 'border-blue-300 bg-blue-50/60 text-blue-700'
-                                : 'border-slate-300 bg-slate-50/80 text-slate-600'
+                                : 'border-slate-300 bg-slate-50/80 text-slate-700'
                             }`}
-                          >
-                            <span>{task.actualProgress}</span>
-                            <span className="text-[10px] opacity-75">%</span>
-                          </button>
-                        )
+                          />
+                          <span className="text-[10px] font-mono-tabular font-bold text-slate-500">
+                            %
+                          </span>
+                        </div>
                       ) : (
                         <span
                           data-testid={`gantt-progress-readonly-${task.id}`}

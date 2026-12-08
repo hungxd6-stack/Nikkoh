@@ -799,6 +799,10 @@ export interface ClientPaymentTerms {
   expectedPayment2Date?: string;
   /** Ngày dự kiến thanh toán Quyết toán (YYYY-MM-DD) */
   expectedSettlementDate?: string;
+  /** Giá trị Quyết toán CĐT thực tế (Đã gồm VAT). Nếu bỏ trống/0 thì lấy theo Giá trúng thầu HĐ + Phát sinh */
+  actualSettlementValue?: number;
+  /** Số Phụ lục Hợp đồng CĐT (nếu có khi tăng/giảm quyết toán, VD: PLHĐ số 01/2026...) */
+  settlementAddendumNumber?: string;
 }
 
 export interface ClientPaymentStageRecord {
@@ -826,9 +830,26 @@ export interface ClientPaymentRevocationLog {
   revokedAt: string;
 }
 
+export interface ClientSettlementDeduction {
+  id: string;
+  /** Tên khoản khấu trừ / Số HĐ bù trừ (VD: Hợp đồng thu mua thanh lý máy điều hòa và FCU số 02/2026/NIKKOH-DREAMGAME) */
+  title: string;
+  /** Số tiền khấu trừ / bù trừ công nợ khi quyết toán với CĐT (VNĐ, luôn >= 0) */
+  amount: number;
+  /** Ngày ký biên bản / hợp đồng bù trừ (YYYY-MM-DD, tùy chọn) */
+  date?: string;
+  /** Ghi chú thêm (tùy chọn) */
+  note?: string;
+  createdById?: string;
+  createdByName?: string;
+  createdAt?: string;
+}
+
 export interface ClientPaymentTracking {
   stages: Record<ClientPaymentStageKey, ClientPaymentStageRecord>;
   revocationHistory: ClientPaymentRevocationLog[];
+  /** Các khoản khấu trừ / bù trừ công nợ khi quyết toán với Chủ đầu tư */
+  settlementDeductions?: ClientSettlementDeduction[];
   /** Thời điểm hệ thống đã bắn cảnh báo sắp hết hạn Bảo lãnh bảo hành (15 ngày trước hạn) */
   warrantyGuaranteePreExpiryAlertSentAt?: string;
   /** Thời điểm hệ thống đã bắn cảnh báo hết hạn Bảo lãnh bảo hành (khi đến/quá ngày hết hạn) */
@@ -1479,6 +1500,12 @@ export interface ProjectInfoBudgetUpdate {
   warrantyDurationMonths?: number;
   warrantyRetentionPercent?: number;
   clientPaymentTerms?: ClientPaymentTerms;
+  /** Giá trị Quyết toán CĐT thực tế (Đã gồm VAT). Nếu <= 0 hoặc undefined thì mặc định theo Giá trúng thầu HĐ */
+  actualSettlementValue?: number;
+  /** Số Phụ lục Hợp đồng CĐT (nếu có) */
+  settlementAddendumNumber?: string;
+  /** Các khoản khấu trừ / bù trừ công nợ khi quyết toán với CĐT (nếu có) */
+  settlementDeductions?: ClientSettlementDeduction[];
 }
 
 export type NotificationTargetTab =

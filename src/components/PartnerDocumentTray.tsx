@@ -108,7 +108,7 @@ export const PaymentStatusStamp: React.FC<PaymentStatusStampProps> = ({
 
   if (mode === 'PAID_FULL') {
     return (
-      <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+      <div className="inline-flex flex-col items-start gap-0.5 pt-0.5">
         <span
           data-testid={testId}
           className="inline-block border-2 border-red-600 text-red-600 font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-sm -rotate-2 bg-red-50/60 text-[10px] leading-tight select-none shadow-2xs"
@@ -116,8 +116,8 @@ export const PaymentStatusStamp: React.FC<PaymentStatusStampProps> = ({
           {customLabel || 'ĐÃ THANH TOÁN'}
         </span>
         {formattedDate && (
-          <span className="text-[10px] font-mono-tabular font-medium text-red-700/80">
-            {formattedDate}
+          <span className="text-[10px] font-mono-tabular font-medium text-red-700/80 pl-0.5">
+            Ngày chi: {formattedDate}
           </span>
         )}
       </div>
@@ -131,7 +131,7 @@ export const PaymentStatusStamp: React.FC<PaymentStatusStampProps> = ({
       : 'ĐÃ TẠM ỨNG / ĐÃ TT ĐỢT 1');
 
   return (
-    <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+    <div className="inline-flex flex-col items-start gap-0.5 pt-0.5">
       <span
         data-testid={testId}
         className="inline-block border-2 border-amber-600 text-amber-700 font-bold uppercase tracking-wider px-2 py-0.5 rounded-sm -rotate-1 bg-amber-50/70 text-[10px] leading-tight select-none"
@@ -139,8 +139,8 @@ export const PaymentStatusStamp: React.FC<PaymentStatusStampProps> = ({
         {partialLabel}
       </span>
       {formattedDate && (
-        <span className="text-[10px] font-mono-tabular font-medium text-amber-800/80">
-          {formattedDate}
+        <span className="text-[10px] font-mono-tabular font-medium text-amber-800/80 pl-0.5">
+          Ngày chi: {formattedDate}
         </span>
       )}
     </div>
