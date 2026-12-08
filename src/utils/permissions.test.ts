@@ -115,7 +115,7 @@ test('Sensitive financial lock & Accountant tax-only edit permissions', () => {
 
   assert.equal(canViewSensitiveFinancials(sa, directProj), true);
   assert.equal(canViewSensitiveFinancials(acc, directProj), false);
-  assert.equal(canEditExpenseAmounts(acc, directProj), false);
+  assert.equal(canEditExpenseAmounts(acc, directProj), true);
   assert.equal(canEditTaxRates(acc), true);
   assert.equal(canEditExpenseAmounts(pmDirect, directProj), true);
 });

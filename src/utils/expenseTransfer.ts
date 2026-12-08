@@ -177,7 +177,7 @@ export function softDeleteKt02Entry(
     return {
       ok: false,
       error:
-        'Chỉ Giám đốc công ty, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền xóa khoản chi phí / công nợ.',
+        'Chỉ Giám đốc công ty, Kế toán, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền xóa khoản chi phí / công nợ.',
     };
   }
   const cleanReason = reason.trim();
@@ -278,7 +278,7 @@ export function transferKt02EntryToProject(
     return {
       ok: false,
       error:
-        'Chỉ Giám đốc công ty, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền điều chuyển khoản chi sang dự án khác.',
+        'Chỉ Giám đốc công ty, Kế toán, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền điều chuyển khoản chi sang dự án khác.',
     };
   }
   if (!targetProject || targetProject.id === sourceProject.id) {
@@ -451,7 +451,7 @@ export function softDeleteOtherExpense(
     return {
       ok: false,
       error:
-        'Chỉ Giám đốc công ty, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền xóa khoản chi phí.',
+        'Chỉ Giám đốc công ty, Kế toán, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền xóa khoản chi phí.',
     };
   }
   const cleanReason = reason.trim();
@@ -533,7 +533,7 @@ export function transferOtherExpenseToProject(
     return {
       ok: false,
       error:
-        'Chỉ Giám đốc công ty, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền điều chuyển khoản chi sang dự án khác.',
+        'Chỉ Giám đốc công ty, Kế toán, PM phụ trách chính hoặc Người khởi tạo dự án mới có quyền điều chuyển khoản chi sang dự án khác.',
     };
   }
   if (!targetProject || targetProject.id === sourceProject.id) {

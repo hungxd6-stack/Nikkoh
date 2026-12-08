@@ -188,14 +188,14 @@ function makeOtherExpense(overrides: Partial<ExpenseItem> = {}): ExpenseItem {
   };
 }
 
-test('canManageOrTransferExpense allows only SUPER_ADMIN, leadPmId, or createdById', () => {
+test('canManageOrTransferExpense allows SUPER_ADMIN, ACCOUNTANT, leadPmId, or createdById', () => {
   const project = makeProject();
 
   assert.equal(canManageOrTransferExpense(superAdmin, project), true);
+  assert.equal(canManageOrTransferExpense(accountant, project), true);
   assert.equal(canManageOrTransferExpense(pmA, project), true);
   assert.equal(canManageOrTransferExpense(creatorUser, project), true);
 
-  assert.equal(canManageOrTransferExpense(accountant, project), false);
   assert.equal(canManageOrTransferExpense(directorA, project), false);
   assert.equal(canManageOrTransferExpense(pmB, project), false);
   assert.equal(canManageOrTransferExpense(supervisor, project), false);
@@ -218,7 +218,7 @@ test('softDeleteKt02Entry keeps visual audit row, excludes from actual cost & bo
     project,
     entry.id,
     'Nhập trùng',
-    accountant,
+    supervisor,
     allUsers
   );
   assert.equal(denied.ok, false);

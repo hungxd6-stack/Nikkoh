@@ -138,7 +138,7 @@ export function canLeaderApproveOtherExpense(
   project: Project,
   expense: ExpenseItem
 ): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
     (project.directorId === user.id || project.createdById === user.id)
@@ -155,7 +155,7 @@ export function canAccountantProcessOtherExpense(user: UserAccount): boolean {
 }
 
 export function canDirectorApproveReimbursementDntt(user: UserAccount): boolean {
-  return user.role === 'SUPER_ADMIN';
+  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
 }
 
 export function canResubmitOtherExpenseDocs(
@@ -163,7 +163,7 @@ export function canResubmitOtherExpenseDocs(
   project: Project,
   expense: ExpenseItem
 ): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (expense.enteredById && expense.enteredById === user.id) return true;
   if (expense.enteredBy === user.name) return true;
   if (user.role === 'PM' && project.leadPmId === user.id) return true;
@@ -370,17 +370,17 @@ export function createThreeFlowExpenseItem(
     };
   }
 
+  const isExpenseAdmin =
+    actor.role === 'SUPER_ADMIN' || actor.role === 'ACCOUNTANT';
   let workflowStatus: OtherExpenseWorkflowStatus;
   if (payload.flowType === 'NEW_ADVANCE') {
-    workflowStatus =
-      actor.role === 'SUPER_ADMIN'
-        ? 'APPROVED_WAITING_ACCOUNTANT_DISBURSE'
-        : 'PENDING_LEADER_APPROVAL';
+    workflowStatus = isExpenseAdmin
+      ? 'APPROVED_WAITING_ACCOUNTANT_DISBURSE'
+      : 'PENDING_LEADER_APPROVAL';
   } else if (payload.flowType === 'COMPANY_PREPAID') {
-    workflowStatus =
-      actor.role === 'SUPER_ADMIN'
-        ? 'APPROVED_WAITING_ACCOUNTANT_RECORD'
-        : 'PENDING_LEADER_APPROVAL';
+    workflowStatus = isExpenseAdmin
+      ? 'APPROVED_WAITING_ACCOUNTANT_RECORD'
+      : 'PENDING_LEADER_APPROVAL';
   } else {
     workflowStatus = 'PENDING_ACCOUNTANT_DOC_CHECK';
   }
@@ -414,7 +414,7 @@ export function createThreeFlowExpenseItem(
     bankName: payload.bankName?.trim() || undefined,
     receiptAttachments: attachments,
     uncAttachments: [],
-    ...(actor.role === 'SUPER_ADMIN' &&
+    ...(isExpenseAdmin &&
     (payload.flowType === 'NEW_ADVANCE' || payload.flowType === 'COMPANY_PREPAID')
       ? {
           leaderReviewedById: actor.id,

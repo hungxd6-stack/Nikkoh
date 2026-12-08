@@ -1246,6 +1246,7 @@ export function submitSiteAdvanceSettlement(
   const isOwner = existing.createdById === actor.id || existing.holderName === actor.name;
   const isManager =
     actor.role === 'SUPER_ADMIN' ||
+    actor.role === 'ACCOUNTANT' ||
     actor.role === 'PROJECT_DIRECTOR' ||
     (actor.role === 'PM' && project.leadPmId === actor.id);
   const isSiteSupOnSynced =
@@ -1369,8 +1370,12 @@ export function reconcileSiteAdvanceDifference(
     if (summary.overageAmount <= 0) {
       return { ok: false, error: 'Khoản tạm ứng không có phần chi vượt cần thanh toán bổ sung.' };
     }
-    if (existing.reconciliationAction !== 'OVERAGE_PM_APPROVED' && actor.role !== 'SUPER_ADMIN') {
-      return { ok: false, error: 'Cần PM phụ trách duyệt chi bổ sung trước khi Kế toán thanh toán phần vượt tạm ứng.' };
+    if (
+      existing.reconciliationAction !== 'OVERAGE_PM_APPROVED' &&
+      actor.role !== 'SUPER_ADMIN' &&
+      actor.role !== 'ACCOUNTANT'
+    ) {
+      return { ok: false, error: 'Cần PM phụ trách duyệt chi bổ sung trước khi thanh toán phần vượt tạm ứng.' };
     }
     const updated: SiteAdvanceRequest = {
       ...existing,

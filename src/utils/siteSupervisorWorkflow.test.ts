@@ -745,10 +745,10 @@ test('Flow 2: Site Advance surplus return & overage PM-approval + Accountant pay
   assert.equal(sumOverage.difference, -2_500_000);
   assert.equal(sumOverage.overageAmount, 2_500_000);
 
-  // Accountant cannot pay overage before PM approves it
+  // Unauthorized role (PM) cannot directly pay overage
   const blockedPay = reconcileSiteAdvanceDifference(
     project2,
-    accountant,
+    pm,
     adv2Id,
     'CONFIRM_OVERAGE_PAID'
   );
@@ -765,7 +765,7 @@ test('Flow 2: Site Advance surplus return & overage PM-approval + Accountant pay
   assert.equal(pmApproveOverage.advance!.reconciliationAction, 'OVERAGE_PM_APPROVED');
   project2 = { ...project2, siteAdvances: pmApproveOverage.advances! };
 
-  // Accountant pays overage -> SETTLED
+  // Accountant pays overage -> SETTLED (also permitted directly without waiting for PM, matching SUPER_ADMIN)
   const acctPayOverage = reconcileSiteAdvanceDifference(
     project2,
     accountant,

@@ -535,14 +535,14 @@ export function syncContractorsToKt02Entries(
 // ============================================================================
 
 export function canAccountantEditKt02(user: UserAccount): boolean {
-  return user.role === 'ACCOUNTANT';
+  return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
 
 export function canLeaderApproveKt02(
   user: UserAccount,
   project: Project
 ): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (user.role === 'PROJECT_DIRECTOR') {
     return (
       !project.isDirectPM &&

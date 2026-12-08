@@ -282,8 +282,16 @@ export function canCreateAccountForRole(creator: UserAccount, targetRole: RoleId
   return false;
 }
 
+/**
+ * Quyền quản trị toàn diện trên Tab Chi phí & Công nợ (KT-02):
+ * Kế toán (ACCOUNTANT) có đầy đủ toàn bộ quyền thao tác ngang bằng Giám đốc công ty (SUPER_ADMIN).
+ */
+export function canManageAllExpenses(user: Pick<UserAccount, 'role'>): boolean {
+  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
+}
+
 export function canEditExpenseAmounts(user: UserAccount, project: Project): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (user.role === 'PROJECT_DIRECTOR' && project.directorId === user.id) return true;
   if (project.isDirectPM && user.role === 'PM' && project.leadPmId === user.id) return true;
   return false;
@@ -817,7 +825,7 @@ export function canCreateSiteAdvanceRequest(
   user: UserAccount,
   project: Project
 ): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (!isUserMemberOrWarrantyOnProject(user, project)) return false;
   return (
     user.role === 'SITE_SUPERVISOR' ||
@@ -850,13 +858,13 @@ export function isRestrictedExpensesTabViewer(
 }
 
 /**
- * Luồng 2 - Bước 2 & Duyệt chi vượt: Chỉ huy trưởng / PM phụ trách chính, GĐDA phụ trách hoặc Giám đốc.
+ * Luồng 2 - Bước 2 & Duyệt chi vượt: Chỉ huy trưởng / PM phụ trách chính, GĐDA phụ trách, Kế toán hoặc Giám đốc.
  */
 export function canApproveSiteAdvance(
   user: UserAccount,
   project: Project
 ): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
     (project.directorId === user.id || project.createdById === user.id)
@@ -882,14 +890,15 @@ export function canDisburseOrReconcileSiteAdvance(
 /**
  * Phân quyền Xóa & Điều chuyển khoản chi phí / công nợ KT-02 sang dự án khác:
  * 1. Giám đốc công ty (SUPER_ADMIN)
- * 2. PM phụ trách chính của dự án (project.leadPmId === user.id)
- * 3. Người khởi tạo dự án (project.createdById === user.id)
+ * 2. Kế toán (ACCOUNTANT) — toàn quyền ngang bằng Giám đốc trên bảng Chi phí & Công nợ
+ * 3. PM phụ trách chính của dự án (project.leadPmId === user.id)
+ * 4. Người khởi tạo dự án (project.createdById === user.id)
  */
 export function canManageOrTransferExpense(
   user: UserAccount,
   project: Project
 ): boolean {
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
   if (project.leadPmId && project.leadPmId === user.id) return true;
   if (project.createdById && project.createdById === user.id) return true;
   return false;
