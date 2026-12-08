@@ -786,6 +786,7 @@ export interface UpsertPurchaseOrderPayload {
   contractNumber: string;
   installments: PoPaymentInstallment[];
   finalSettlementAmount?: number;
+  finalSettlementNote?: string;
   bankAccountNumber: string;
   bankName: string;
   bankAccountHolder: string;
@@ -1003,6 +1004,7 @@ export function upsertPurchaseOrder(
         typeof payload.finalSettlementAmount === 'number' && payload.finalSettlementAmount >= 0
           ? Math.round(payload.finalSettlementAmount)
           : undefined,
+      finalSettlementNote: payload.finalSettlementNote?.trim() || undefined,
       bankAccountNumber: payload.bankAccountNumber.trim(),
       bankName: payload.bankName.trim(),
       bankAccountHolder: effectiveBankHolder,
@@ -1333,6 +1335,10 @@ export function upsertPurchaseOrder(
       typeof payload.finalSettlementAmount === 'number' && payload.finalSettlementAmount >= 0
         ? Math.round(payload.finalSettlementAmount)
         : undefined,
+    finalSettlementNote:
+      payload.finalSettlementNote !== undefined
+        ? payload.finalSettlementNote.trim() || undefined
+        : existing.finalSettlementNote,
     bankAccountNumber: payload.bankAccountNumber.trim(),
     bankName: payload.bankName.trim(),
     bankAccountHolder: effectiveBankHolder,
@@ -1897,6 +1903,13 @@ export function syncPurchaseOrderToKt02(
     (sum, item) => sum + computePoFinancials(item).preTaxAmount,
     0
   );
+  const childAddendumAfterTax = childAddendums.reduce(
+    (sum, item) => sum + computePoFinancials(item).totalAmount,
+    0
+  );
+  const combinedSettledAmount = fin.hasFinalSettlement
+    ? fin.finalSettlementAmount! + childAddendumAfterTax
+    : 0;
 
   const paidPoInstallments: Kt02Installment[] = [po, ...childAddendums].flatMap(
     (pkgPo) => {
@@ -1947,7 +1960,7 @@ export function syncPurchaseOrderToKt02(
       installments: mergedInstallments,
       isSettled: fin.hasFinalSettlement ? true : target.isSettled,
       settledAmount: fin.hasFinalSettlement
-        ? fin.finalSettlementAmount!
+        ? combinedSettledAmount
         : target.settledAmount,
       hasWarrantyRetention: po.warrantyMode === 'RETENTION',
       warrantyPercent:
@@ -1980,7 +1993,7 @@ export function syncPurchaseOrderToKt02(
     requestedAdvanceAmount: fin.installments[0]?.computedAmount ?? 0,
     installments: paidPoInstallments,
     isSettled: fin.hasFinalSettlement,
-    settledAmount: fin.hasFinalSettlement ? fin.finalSettlementAmount! : 0,
+    settledAmount: fin.hasFinalSettlement ? combinedSettledAmount : 0,
     hasWarrantyRetention: po.warrantyMode === 'RETENTION',
     warrantyPercent:
       po.warrantyMode === 'RETENTION' ? po.warrantyRetentionPercent : 0,

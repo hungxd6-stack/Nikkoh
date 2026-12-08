@@ -158,6 +158,7 @@ export function buildLivePurchaseOrderFromPayload(
     hdgktgData: existingPo?.hdgktgData,
     installments: payload.installments ?? existingPo?.installments ?? [],
     finalSettlementAmount: payload.finalSettlementAmount,
+    finalSettlementNote: payload.finalSettlementNote ?? existingPo?.finalSettlementNote,
     bankAccountNumber: payload.bankAccountNumber || '',
     bankName: payload.bankName || '',
     bankAccountHolder: payload.bankAccountHolder || payload.partnerName || '',

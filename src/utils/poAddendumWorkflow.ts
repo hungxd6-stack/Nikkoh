@@ -46,16 +46,10 @@ export function isPoFullyPaid(
   const installments = po.installments ?? [];
   if (installments.length === 0) return false;
 
-  const allInstallmentsPaid = installments.every((inst) => {
-    if (inst.isPaid) return true;
-    return paymentRequests.some(
-      (r) =>
-        r.poId === po.id &&
-        r.installmentId === inst.id &&
-        r.status === 'PAID'
-    );
-  });
-  if (allInstallmentsPaid) return true;
+  const targetTotal =
+    fin.hasFinalSettlement && typeof fin.finalSettlementAmount === 'number'
+      ? fin.finalSettlementAmount
+      : fin.totalAmount;
 
   const paidSum = installments.reduce((sum, inst) => {
     const matchedPaidPr = paymentRequests.find(
@@ -65,12 +59,36 @@ export function isPoFullyPaid(
         r.status === 'PAID'
     );
     if (inst.isPaid || matchedPaidPr) {
-      return sum + (matchedPaidPr?.actualPaymentAmount || matchedPaidPr?.requestedAmount || inst.amount);
+      return (
+        sum +
+        (matchedPaidPr?.actualPaymentAmount ||
+          matchedPaidPr?.requestedAmount ||
+          inst.amount)
+      );
     }
     return sum;
   }, 0);
 
-  return fin.totalAmount > 0 && paidSum >= fin.totalAmount;
+  if (targetTotal > 0 && paidSum >= targetTotal) return true;
+
+  // Khi giữ lại bảo hành (ví dụ 5%), coi như đã thanh toán đủ đợt thi công nếu tất cả các đợt đều đã chi và tổng chi >= (Tổng quyết toán - Bảo hành).
+  // Ngược lại, hồ sơ mới chi 1 phần (VD: import KT-02 mới có 1 đợt tạm ứng 30% đã chi) sẽ KHÔNG bị khóa cứng.
+  const remainingBeforeWarranty = Math.max(0, targetTotal - fin.warrantyRetentionAmount - paidSum);
+  const allInstallmentsPaid = installments.every((inst) => {
+    if (inst.isPaid) return true;
+    return paymentRequests.some(
+      (r) =>
+        r.poId === po.id &&
+        r.installmentId === inst.id &&
+        r.status === 'PAID'
+    );
+  });
+
+  if (allInstallmentsPaid && targetTotal > 0 && remainingBeforeWarranty <= 0) {
+    return true;
+  }
+
+  return false;
 }
 
 export function buildAddendumPoNumber(
@@ -256,8 +274,12 @@ export function computePartnerAddendumKt02Summary(
     0
   );
 
+  const baseAfterTax =
+    rootFin.hasFinalSettlement && typeof rootFin.finalSettlementAmount === 'number'
+      ? rootFin.finalSettlementAmount
+      : rootFin.totalAmount;
   const combinedPreTax = rootFin.preTaxAmount + addendumPreTaxTotal;
-  const combinedAfterTax = rootFin.totalAmount + addendumAfterTaxTotal;
+  const combinedAfterTax = baseAfterTax + addendumAfterTaxTotal;
 
   const packagePos = [rootPo, ...addendums];
   const paidTotal = packagePos.reduce((sum, poItem) => {

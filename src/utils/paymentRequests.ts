@@ -35,6 +35,10 @@ export interface UpsertPaymentRequestPayload {
   beneficiaryName?: string;
   bankName?: string;
   requestDate?: string;
+  /** Trường hợp A: Giá trị nghiệm thu quyết toán thực tế của HĐ gốc (VNĐ). Truyền `null` để đặt lại theo HĐ gốc. */
+  finalSettlementAmount?: number | null;
+  /** Ghi chú căn cứ biên bản nghiệm thu khối lượng thực tế (Trường hợp A) */
+  finalSettlementNote?: string;
 }
 
 export interface ConfirmPaymentRequestPaidPayload {
@@ -1019,4 +1023,277 @@ export function confirmPaymentRequestPaid(
 
 export function getCompletedPendingPaymentRequests(project: Project): PaymentRequest[] {
   return (project.paymentRequests ?? []).filter((r) => r.status === 'COMPLETED');
+}
+
+export interface PriorPaidInstallmentDetail {
+  id: string;
+  label: string;
+  amount: number;
+  paidDate?: string;
+  poNumber?: string;
+}
+
+export interface AddendumContractDetail {
+  poId: string;
+  poNumber: string;
+  contractNumber: string;
+  amount: number;
+}
+
+export interface FinalSettlementDnttBreakdown {
+  /** Có phải Đợt Quyết toán (Đợt cuối) hay không */
+  isFinalStage: boolean;
+  /** (1) Giá trị Hợp đồng gốc đã ký (bao gồm VAT; với tổ thợ là Gross) */
+  baseContractAmount: number;
+  /** Giá trị nghiệm thu quyết toán thực tế của riêng HĐ gốc (mặc định = baseContractAmount nếu chưa điều chỉnh) */
+  actualBaseAcceptanceAmount: number;
+  /** (2) Chênh lệch Nghiệm thu khối lượng thực tế (+/-) = actualBaseAcceptanceAmount - baseContractAmount */
+  volumeAdjustmentDelta: number;
+  /** Chỉ hiển thị dòng (2) nếu có tăng/giảm khối lượng so với HĐ gốc */
+  hasVolumeAdjustment: boolean;
+  /** Ghi chú căn cứ biên bản nghiệm thu khối lượng */
+  volumeAdjustmentNote: string;
+  /** (3) Tổng giá trị Phụ lục Hợp đồng phát sinh (Trường hợp B) */
+  addendumTotal: number;
+  /** Chỉ hiển thị dòng (3) nếu có lập Phụ lục HĐ phát sinh */
+  hasAddendums: boolean;
+  /** Chi tiết từng Phụ lục HĐ phát sinh */
+  addendums: AddendumContractDetail[];
+  /** (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3) */
+  totalFinalSettlement: number;
+  /** (5) Tổng giá trị đã Tạm ứng / Thanh toán các đợt trước (không bao gồm đợt hiện tại) */
+  priorPaidTotal: number;
+  /** Chi tiết từng đợt đã chi trước đó */
+  priorPaidItems: PriorPaidInstallmentDetail[];
+  /** Chuỗi tóm tắt chi tiết các đợt đã chi (VD: "Đợt 1 đã chi 20.055.600 VND") */
+  priorPaidDetailText: string;
+  /** (6) Giá trị giữ lại Bảo hành (VNĐ) */
+  warrantyRetentionAmount: number;
+  /** Phần trăm giữ lại Bảo hành (%) */
+  warrantyRetentionPercent: number;
+  /** Số tháng bảo hành */
+  warrantyMonths: number;
+  /** (7) Giá trị thanh toán quyết toán lần này = Math.max(0, (4) - (5) - (6)) */
+  thisTimePayment: number;
+}
+
+const FINAL_STAGE_LABEL_REGEX = /quyết\s*toán|đợt\s*cuối|thanh\s*lý|final|settlement/i;
+
+/**
+ * Xác định 1 phiếu ĐNTT có phải là Đợt Quyết toán (Đợt cuối) hay không:
+ * - Nhãn đợt chứa "quyết toán" / "đợt cuối" / "thanh lý", HOẶC
+ * - Là đợt cuối cùng trong danh sách `po.installments` (khi PO có >= 2 đợt).
+ */
+export function isFinalSettlementPaymentRequest(
+  po: PurchaseOrder | null | undefined,
+  paymentRequest: Pick<PaymentRequest, 'installmentId' | 'installmentLabel' | 'installmentOrder'>
+): boolean {
+  if (FINAL_STAGE_LABEL_REGEX.test(paymentRequest.installmentLabel || '')) {
+    return true;
+  }
+  const installments = po?.installments ?? [];
+  if (installments.length >= 2) {
+    const idx = installments.findIndex((i) => i.id === paymentRequest.installmentId);
+    if (idx >= 0 && idx === installments.length - 1) return true;
+    if (idx < 0 && paymentRequest.installmentOrder >= installments.length) return true;
+  }
+  return false;
+}
+
+/**
+ * Tính bảng đối chiếu chênh lệch 7 dòng minh bạch cho Phiếu ĐNTT Đợt Quyết toán (Đợt cuối):
+ * (1) Giá trị HĐ gốc đã ký
+ * (2) Chênh lệch Nghiệm thu khối lượng thực tế (+/-) — chỉ hiện nếu !== 0
+ * (3) Giá trị Phụ lục HĐ phát sinh (nếu có) — chỉ hiện nếu có phụ lục
+ * (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3)
+ * (5) Trừ: Giá trị đã Tạm ứng / Thanh toán các đợt trước
+ * (6) Trừ: Giá trị giữ lại Bảo hành (nếu có)
+ * (7) Giá trị thanh toán quyết toán lần này = max(0, (4) - (5) - (6))
+ */
+export function computeFinalSettlementDnttBreakdown(
+  project: Pick<Project, 'purchaseOrders' | 'paymentRequests'>,
+  po: PurchaseOrder | null | undefined,
+  paymentRequest: Pick<
+    PaymentRequest,
+    | 'id'
+    | 'poId'
+    | 'installmentId'
+    | 'installmentLabel'
+    | 'installmentOrder'
+    | 'contractTotalAmount'
+    | 'actualPaymentAmount'
+    | 'requestedAmount'
+    | 'status'
+  >,
+  override?: {
+    actualBaseAcceptanceAmount?: number | null;
+    volumeAdjustmentNote?: string;
+  }
+): FinalSettlementDnttBreakdown {
+  const allPos = project.purchaseOrders ?? [];
+  const allReqs = project.paymentRequests ?? [];
+
+  const isFinalStage = isFinalSettlementPaymentRequest(po, paymentRequest);
+
+  if (!po) {
+    const base = Math.max(0, Math.round(paymentRequest.contractTotalAmount || 0));
+    const thisPay = Math.max(
+      0,
+      Math.round(paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0)
+    );
+    return {
+      isFinalStage,
+      baseContractAmount: base,
+      actualBaseAcceptanceAmount: base,
+      volumeAdjustmentDelta: 0,
+      hasVolumeAdjustment: false,
+      volumeAdjustmentNote: '',
+      addendumTotal: 0,
+      hasAddendums: false,
+      addendums: [],
+      totalFinalSettlement: base,
+      priorPaidTotal: 0,
+      priorPaidItems: [],
+      priorPaidDetailText: '',
+      warrantyRetentionAmount: 0,
+      warrantyRetentionPercent: 0,
+      warrantyMonths: 0,
+      thisTimePayment: thisPay,
+    };
+  }
+
+  const rootPo =
+    po.isAddendum && po.parentPoId
+      ? allPos.find((p) => p.id === po.parentPoId) ?? po
+      : po;
+  const rootFin = computePoFinancials(rootPo);
+  const baseContractAmount = rootFin.totalAmount;
+
+  // Phụ lục HĐ phát sinh (Trường hợp B) gắn vào PO gốc
+  const childAddendumPos = allPos.filter(
+    (p) =>
+      p.id !== rootPo.id &&
+      p.isAddendum === true &&
+      p.parentPoId === rootPo.id &&
+      !p.isPaidFromAdvance
+  );
+  const addendums: AddendumContractDetail[] = childAddendumPos.map((a) => ({
+    poId: a.id,
+    poNumber: formatPoDisplayNumber(a.poNumber, a.revision),
+    contractNumber: a.contractNumber?.trim() || formatPoDisplayNumber(a.poNumber, a.revision),
+    amount: computePoFinancials(a).totalAmount,
+  }));
+  const addendumTotal = addendums.reduce((s, a) => s + a.amount, 0);
+  const hasAddendums = addendums.length > 0 && addendumTotal !== 0;
+
+  // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng/Giảm của HĐ gốc
+  const rawAcceptance =
+    override && override.actualBaseAcceptanceAmount !== undefined
+      ? override.actualBaseAcceptanceAmount
+      : rootFin.hasFinalSettlement
+      ? rootFin.finalSettlementAmount!
+      : null;
+
+  const actualBaseAcceptanceAmount =
+    typeof rawAcceptance === 'number' && Number.isFinite(rawAcceptance) && rawAcceptance >= 0
+      ? Math.round(rawAcceptance)
+      : baseContractAmount;
+
+  const volumeAdjustmentDelta = actualBaseAcceptanceAmount - baseContractAmount;
+  const hasVolumeAdjustment = volumeAdjustmentDelta !== 0;
+  const volumeAdjustmentNote = (
+    override?.volumeAdjustmentNote ??
+    rootPo.finalSettlementNote ??
+    ''
+  ).trim();
+
+  // (4) TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG = (1) + (2) + (3)
+  const totalFinalSettlement = Math.max(
+    0,
+    baseContractAmount + volumeAdjustmentDelta + addendumTotal
+  );
+
+  // (5) Các đợt đã Tạm ứng / Thanh toán trước đó (loại trừ chính đợt đang xem)
+  const packagePos = [rootPo, ...childAddendumPos];
+  const priorPaidItems: PriorPaidInstallmentDetail[] = [];
+  for (const pkgPo of packagePos) {
+    const pkgFin = pkgPo.id === rootPo.id ? rootFin : computePoFinancials(pkgPo);
+    for (let i = 0; i < pkgFin.installments.length; i++) {
+      const inst = pkgFin.installments[i];
+      if (pkgPo.id === paymentRequest.poId && inst.id === paymentRequest.installmentId) {
+        continue;
+      }
+      const matchedPaidPr = allReqs.find(
+        (r) =>
+          r.id !== paymentRequest.id &&
+          r.poId === pkgPo.id &&
+          r.installmentId === inst.id &&
+          r.status === 'PAID'
+      );
+      if (inst.isPaid || matchedPaidPr) {
+        const paidAmt = Math.max(
+          0,
+          Math.round(
+            matchedPaidPr?.actualPaymentAmount ||
+              matchedPaidPr?.requestedAmount ||
+              inst.computedAmount
+          )
+        );
+        if (paidAmt > 0) {
+          const shortLabel = inst.label?.trim() || `Đợt ${i + 1}`;
+          priorPaidItems.push({
+            id: `${pkgPo.id}:${inst.id}`,
+            label: pkgPo.isAddendum ? `${shortLabel} (${pkgPo.poNumber})` : shortLabel,
+            amount: paidAmt,
+            paidDate: matchedPaidPr?.paidDate || inst.paidDate,
+            poNumber: pkgPo.poNumber,
+          });
+        }
+      }
+    }
+  }
+  const priorPaidTotal = priorPaidItems.reduce((s, item) => s + item.amount, 0);
+  const priorPaidDetailText = priorPaidItems
+    .map(
+      (item) =>
+        `${item.label} đã chi ${new Intl.NumberFormat('vi-VN').format(item.amount)} VND`
+    )
+    .join('; ');
+
+  // (6) Giá trị giữ lại Bảo hành (tính trên Tổng giá trị quyết toán cuối cùng)
+  const warrantyRetentionPercent =
+    rootPo.warrantyMode === 'RETENTION'
+      ? Math.max(0, Math.min(30, Number(rootPo.warrantyRetentionPercent) || 0))
+      : 0;
+  const warrantyMonths = Math.max(0, Number(rootPo.warrantyMonths) || 0);
+  const warrantyRetentionAmount =
+    warrantyRetentionPercent > 0
+      ? Math.round((totalFinalSettlement * warrantyRetentionPercent) / 100)
+      : 0;
+
+  // (7) Giá trị thanh toán quyết toán lần này
+  const computedThisTime = Math.max(
+    0,
+    totalFinalSettlement - priorPaidTotal - warrantyRetentionAmount
+  );
+
+  return {
+    isFinalStage,
+    baseContractAmount,
+    actualBaseAcceptanceAmount,
+    volumeAdjustmentDelta,
+    hasVolumeAdjustment,
+    volumeAdjustmentNote,
+    addendumTotal,
+    hasAddendums,
+    addendums,
+    totalFinalSettlement,
+    priorPaidTotal,
+    priorPaidItems,
+    priorPaidDetailText,
+    warrantyRetentionAmount,
+    warrantyRetentionPercent,
+    warrantyMonths,
+    thisTimePayment: computedThisTime,
+  };
 }

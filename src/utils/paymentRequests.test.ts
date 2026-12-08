@@ -4,10 +4,12 @@ import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
 import { computeKt02RowMetrics } from './kt02';
 import {
   completePaymentRequest,
+  computeFinalSettlementDnttBreakdown,
   confirmPaymentRequestPaid,
   syncPaymentRequestsWithPurchaseOrders,
   upsertPaymentRequestDetails,
 } from './paymentRequests';
+import { isPoFullyPaid } from './poAddendumWorkflow';
 import { evaluatePurchaseOrdersTabAlerts } from './projectAlerts';
 import { computePoFinancials } from './purchaseOrders';
 import { normalizeLegacyProject } from './questBoard';
@@ -313,3 +315,130 @@ test('Rejects unauthorized adjustment or overpayment above requested installment
   });
   assert.equal(overPay.ok, false);
 });
+
+test('isPoFullyPaid unlocks partially-paid PO (including single paid advance from KT-02) and locks only when remaining <= 0', () => {
+  // KT-02 imported PO: contract = 200M (100% gross), only 1 advance installment of 60M recorded as paid
+  const partialKt02Po = mkPo({
+    preTaxAmount: 200_000_000,
+    vatPercent: 0,
+    warrantyMode: 'NONE',
+    warrantyRetentionPercent: 0,
+    installments: [
+      {
+        id: 'inst-adv-1',
+        label: 'Đợt 1 - Tạm ứng',
+        percent: 30,
+        amount: 60_000_000,
+        dueCondition: 'Đã chi từ KT-02',
+        isPaid: true,
+        paidDate: '2026-06-10',
+      },
+    ],
+  });
+  assert.equal(isPoFullyPaid(partialKt02Po, []), false);
+
+  // Full payment: paidSum === 200M -> locked
+  const fullPo = mkPo({
+    preTaxAmount: 200_000_000,
+    vatPercent: 0,
+    warrantyMode: 'NONE',
+    warrantyRetentionPercent: 0,
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1',
+        percent: 30,
+        amount: 60_000_000,
+        dueCondition: 'Tạm ứng',
+        isPaid: true,
+      },
+      {
+        id: 'inst-2',
+        label: 'Đợt 2 - Quyết toán',
+        percent: 70,
+        amount: 140_000_000,
+        dueCondition: 'Quyết toán',
+        isPaid: true,
+      },
+    ],
+  });
+  assert.equal(isPoFullyPaid(fullPo, []), true);
+
+  // If Case A finalSettlementAmount increases to 220M after 200M paid -> unlocked again
+  const increasedSettlementPo = { ...fullPo, finalSettlementAmount: 220_000_000 };
+  assert.equal(isPoFullyPaid(increasedSettlementPo, []), false);
+});
+
+test('computeFinalSettlementDnttBreakdown calculates all 7 reconciliation rows for Case A volume delta + Case B addendum', () => {
+  const rootPo = mkPo({
+    id: 'po-root',
+    preTaxAmount: 100_000_000,
+    vatPercent: 0,
+    warrantyMode: 'RETENTION',
+    warrantyRetentionPercent: 5,
+    warrantyMonths: 12,
+    finalSettlementAmount: 95_000_000, // Case A: giảm khối lượng -5.000.000 VND
+    finalSettlementNote: 'Căn cứ BB nghiệm thu KL số 01/2026',
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1',
+        percent: 20,
+        amount: 20_055_600,
+        dueCondition: 'Tạm ứng',
+        isPaid: true,
+        paidDate: '2026-06-05',
+      },
+      {
+        id: 'inst-2',
+        label: 'Đợt 2 - Quyết toán',
+        percent: 80,
+        amount: 79_944_400,
+        dueCondition: 'Quyết toán',
+        isPaid: false,
+      },
+    ],
+  });
+
+  const addendumPo = mkPo({
+    id: 'po-ps-01',
+    poNumber: '2026.06.10 - TAV - NIKKOH - NK-2026-969 - 00-PS01',
+    contractNumber: 'PL01/1006/2026/HĐTC/NIKKOH-TAV',
+    isAddendum: true,
+    parentPoId: 'po-root',
+    preTaxAmount: 15_000_000, // Case B: +15.000.000 VND
+    vatPercent: 0,
+    installments: [],
+  });
+
+  const project = mkProject([rootPo, addendumPo]);
+  const synced = syncPaymentRequestsWithPurchaseOrders(project);
+  const finalReq = synced.paymentRequests.find(
+    (r) => r.poId === 'po-root' && r.installmentId === 'inst-2'
+  )!;
+
+  const bd = computeFinalSettlementDnttBreakdown(
+    { purchaseOrders: synced.purchaseOrders, paymentRequests: synced.paymentRequests },
+    rootPo,
+    finalReq
+  );
+
+  assert.equal(bd.isFinalStage, true);
+  assert.equal(bd.baseContractAmount, 100_000_000);
+  assert.equal(bd.hasVolumeAdjustment, true);
+  assert.equal(bd.volumeAdjustmentDelta, -5_000_000);
+  assert.equal(bd.volumeAdjustmentNote, 'Căn cứ BB nghiệm thu KL số 01/2026');
+  assert.equal(bd.hasAddendums, true);
+  assert.equal(bd.addendumTotal, 15_000_000);
+  assert.equal(bd.addendums[0].contractNumber, 'PL01/1006/2026/HĐTC/NIKKOH-TAV');
+  // (4) = 100M - 5M + 15M = 110M
+  assert.equal(bd.totalFinalSettlement, 110_000_000);
+  // (5) = 20.055.600
+  assert.equal(bd.priorPaidTotal, 20_055_600);
+  assert.ok(bd.priorPaidDetailText.includes('Đợt 1 đã chi 20.055.600 VND'));
+  // (6) = 5% of 110M = 5.5M
+  assert.equal(bd.warrantyRetentionAmount, 5_500_000);
+  // (7) = 110M - 20.055.600 - 5.5M = 84.444.400
+  assert.equal(bd.thisTimePayment, 84_444_400);
+});
+
