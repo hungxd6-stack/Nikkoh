@@ -436,8 +436,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
 }) => {
-  const canManageAllExpenses =
-    currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT';
+  const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
+  const canManageAllExpenses = isSuperAdmin || currentUser.role === 'ACCOUNTANT';
   const isAccountant = canManageAllExpenses || canAccountantEditKt02(currentUser);
   const isLeaderApprover =
     canManageAllExpenses || canLeaderApproveKt02(currentUser, project);
@@ -453,21 +453,26 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     canManageAllExpenses || canViewSensitiveFinancials(currentUser, project);
   const canManageOrTransfer =
     canManageAllExpenses || canManageOrTransferExpense(currentUser, project);
-  const isProjectSettlementLocked = Boolean(
-    project.settlementCompletedDate && project.settlementCompletedDate.trim()
-  );
+  // Chỉ khóa ghi nhận chi phí nội bộ đối với Kế toán/nhân sự khác khi dự án đã
+  // "Hoàn thành & Quyết toán xong" (đã chi thưởng xong). Giám đốc (SUPER_ADMIN) KHÔNG BAO GIỜ bị khóa.
+  // Không khóa chỉ vì CĐT đã thanh toán đủ 100% (Còn lại 0 đ) hay đã có ngày quyết toán CĐT.
+  const isProjectFinalClosed =
+    project.stage === 'COMPLETED' && project.bonusSettlement?.status === 'PAID';
+  const isInternalExpenseLocked = !isSuperAdmin && isProjectFinalClosed;
+  const internalExpenseLockReason =
+    'Dự án đã hoàn thành, chốt quyết toán sổ sách và chi thưởng xong — Đã khóa đối với Kế toán (chỉ Giám đốc mới có quyền điều chỉnh).';
   const canAccountantRecordTaxOrInternal =
-    canManageAllExpenses && !isProjectSettlementLocked;
+    canManageAllExpenses && !isInternalExpenseLocked;
   const canShowKt02Import = useMemo(
     () =>
       isProjectPastEndDate(project.endDate) &&
-      !isProjectSettlementLocked &&
+      !isInternalExpenseLocked &&
       Boolean(onImportKt02Excel) &&
       (canManageAllExpenses ||
         ['PROJECT_DIRECTOR', 'PM', 'PURCHASING'].includes(currentUser.role)),
     [
       project.endDate,
-      isProjectSettlementLocked,
+      isInternalExpenseLocked,
       onImportKt02Excel,
       canManageAllExpenses,
       currentUser.role,
@@ -1184,7 +1189,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
   const handleSubmitTaxFeeQuickAdd = async (parentExp: ExpenseItem) => {
     if (!canAccountantRecordTaxOrInternal) {
-      setTaxFeeError('Dự án đã chốt quyết toán — Không thể bổ sung thêm Thuế/Phí.');
+      setTaxFeeError(internalExpenseLockReason);
       return;
     }
     const cleanAmount = Math.round(Number(taxFeeAmount) || 0);
@@ -1242,11 +1247,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       canManageAllExpenses &&
       DIRECT_ACCOUNTING_CATEGORIES.has(otherExpCategory);
 
-    if (isDirectAccounting && isProjectSettlementLocked) {
-      const msg =
-        'Dự án đã chốt quyết toán — Đã khóa hạch toán bổ sung Thuế TNCN / Phí hóa đơn / Chi phí không hóa đơn.';
-      setOtherExpFormError(msg);
-      setFeedback({ type: 'err', text: msg });
+    if (isDirectAccounting && isInternalExpenseLocked) {
+      setOtherExpFormError(internalExpenseLockReason);
+      setFeedback({ type: 'err', text: internalExpenseLockReason });
       return;
     }
 
@@ -1675,14 +1678,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               <button
                 type="button"
                 data-testid="record-internal-expense-btn"
-                disabled={isProjectSettlementLocked}
+                disabled={isInternalExpenseLocked}
                 title={
-                  isProjectSettlementLocked
-                    ? 'Dự án đã chốt quyết toán — Đã khóa ghi nhận chi phí nội bộ'
+                  isInternalExpenseLocked
+                    ? internalExpenseLockReason
                     : 'Ghi nhận chi phí nội bộ (Không qua PO) — Bao gồm Thuế TNCN, Phí hóa đơn, Chi phí quản lý'
                 }
                 onClick={() => {
-                  if (isProjectSettlementLocked) return;
+                  if (isInternalExpenseLocked) return;
                   setOtherExpFormError(null);
                   setOtherExpFlowType('COMPANY_PREPAID');
                   setOtherExpCategory('Chi phí quản lý');
@@ -1693,7 +1696,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 }}
                 className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold leading-tight cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isProjectSettlementLocked ? (
+                {isInternalExpenseLocked ? (
                   <Lock className="w-3.5 h-3.5 shrink-0" />
                 ) : (
                   <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -3378,15 +3381,28 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         )}
 
                         {!isInactive &&
-                          canAccountantRecordTaxOrInternal &&
+                          canManageAllExpenses &&
                           !exp.isNoPersonalTransfer && (
                             <button
                               type="button"
                               data-testid={`add-tax-fee-btn-${exp.id}`}
-                              onClick={() => handleOpenTaxFeeQuickAdd(exp, expAfterTax)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-semibold cursor-pointer"
+                              disabled={isInternalExpenseLocked}
+                              title={
+                                isInternalExpenseLocked
+                                  ? internalExpenseLockReason
+                                  : 'Bổ sung Thuế TNCN / Phí xử lý hóa đơn (Hạch toán trực tiếp vào chi phí dự án)'
+                              }
+                              onClick={() => {
+                                if (isInternalExpenseLocked) return;
+                                handleOpenTaxFeeQuickAdd(exp, expAfterTax);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                              <Plus className="w-3.5 h-3.5" />
+                              {isInternalExpenseLocked ? (
+                                <Lock className="w-3.5 h-3.5" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
                               <span>Thuế TNCN / Phí HĐ</span>
                             </button>
                           )}
