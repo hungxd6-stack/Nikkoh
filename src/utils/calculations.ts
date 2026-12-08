@@ -42,9 +42,17 @@ export function calculateExpenseAfterTax(item: Pick<ExpenseItem, 'preTaxAmount' 
   return Math.round(item.preTaxAmount + vatAmount + tncnAmount);
 }
 
-export function getEffectiveContractValue(project: Project): number {
-  const variationsTotal = project.contractVariations.reduce((sum, v) => sum + v.amount, 0);
+export function getOriginalContractValue(project: Project): number {
+  const variationsTotal = (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0);
   return project.contractValue + variationsTotal;
+}
+
+export function getEffectiveContractValue(project: Project): number {
+  const actualSettlement = project.clientPaymentTerms?.actualSettlementValue;
+  if (typeof actualSettlement === 'number' && Number.isFinite(actualSettlement) && actualSettlement > 0) {
+    return Math.round(actualSettlement);
+  }
+  return getOriginalContractValue(project);
 }
 
 export function calculateExpectedCostBudget(
@@ -150,6 +158,18 @@ export function applyProjectInfoBudgetUpdate(
       ? Math.round(Math.min(50, Math.max(0, updates.warrantyRetentionPercent)) * 10) / 10
       : project.warrantyRetentionPercent ?? 5;
 
+  const rawActualSettlement =
+    updates.clientPaymentTerms?.actualSettlementValue ?? updates.actualSettlementValue;
+  const cleanedActualSettlement =
+    typeof rawActualSettlement === 'number' &&
+    Number.isFinite(rawActualSettlement) &&
+    rawActualSettlement > 0
+      ? Math.round(rawActualSettlement)
+      : undefined;
+  const cleanedAddendumNumber =
+    (updates.clientPaymentTerms?.settlementAddendumNumber ?? updates.settlementAddendumNumber)
+      ?.trim() || undefined;
+
   const nextClientPaymentTerms = updates.clientPaymentTerms
     ? {
         advance1Percent: Math.round(Math.min(100, Math.max(0, updates.clientPaymentTerms.advance1Percent)) * 10) / 10,
@@ -169,8 +189,23 @@ export function applyProjectInfoBudgetUpdate(
           updates.clientPaymentTerms.expectedPayment2Date?.trim() || undefined,
         expectedSettlementDate:
           updates.clientPaymentTerms.expectedSettlementDate?.trim() || undefined,
+        actualSettlementValue: cleanedActualSettlement,
+        settlementAddendumNumber: cleanedAddendumNumber,
       }
-    : project.clientPaymentTerms;
+    : cleanedActualSettlement !== undefined || cleanedAddendumNumber !== undefined
+      ? {
+          advance1Percent: project.clientPaymentTerms?.advance1Percent ?? 30,
+          payment2Percent: project.clientPaymentTerms?.payment2Percent ?? 40,
+          warrantyMode: project.clientPaymentTerms?.warrantyMode ?? 'CASH_RETENTION',
+          warrantyGuaranteeStartDate: project.clientPaymentTerms?.warrantyGuaranteeStartDate,
+          warrantyGuaranteeEndDate: project.clientPaymentTerms?.warrantyGuaranteeEndDate,
+          expectedAdvance1Date: project.clientPaymentTerms?.expectedAdvance1Date,
+          expectedPayment2Date: project.clientPaymentTerms?.expectedPayment2Date,
+          expectedSettlementDate: project.clientPaymentTerms?.expectedSettlementDate,
+          actualSettlementValue: cleanedActualSettlement,
+          settlementAddendumNumber: cleanedAddendumNumber,
+        }
+      : project.clientPaymentTerms;
 
   const guaranteeDateChanged =
     Boolean(updates.clientPaymentTerms) &&
@@ -178,14 +213,41 @@ export function applyProjectInfoBudgetUpdate(
       project.clientPaymentTerms?.warrantyGuaranteeEndDate !==
         nextClientPaymentTerms?.warrantyGuaranteeEndDate);
 
-  const nextClientPaymentTracking =
-    guaranteeDateChanged && project.clientPaymentTracking
-      ? {
-          ...project.clientPaymentTracking,
-          warrantyGuaranteePreExpiryAlertSentAt: undefined,
-          warrantyGuaranteeExpiryAlertSentAt: undefined,
-        }
-      : project.clientPaymentTracking;
+  const sanitizedDeductions = Array.isArray(updates.settlementDeductions)
+    ? updates.settlementDeductions
+        .map((d) => ({
+          ...d,
+          id: d.id?.trim() || `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: (d.title ?? '').trim(),
+          amount: Number.isFinite(Number(d.amount)) ? Math.max(0, Math.round(Number(d.amount))) : 0,
+          date: d.date?.trim() || undefined,
+          note: d.note?.trim() || undefined,
+        }))
+        .filter((d) => d.title.length > 0 && d.amount > 0)
+    : undefined;
+
+  let nextClientPaymentTracking = project.clientPaymentTracking;
+  if (guaranteeDateChanged && nextClientPaymentTracking) {
+    nextClientPaymentTracking = {
+      ...nextClientPaymentTracking,
+      warrantyGuaranteePreExpiryAlertSentAt: undefined,
+      warrantyGuaranteeExpiryAlertSentAt: undefined,
+    };
+  }
+  if (sanitizedDeductions !== undefined) {
+    const baseTracking = nextClientPaymentTracking ?? {
+      stages: {
+        ADVANCE_1: { stage: 'ADVANCE_1' as const, received: false, actualAmount: 0 },
+        PAYMENT_2: { stage: 'PAYMENT_2' as const, received: false, actualAmount: 0 },
+        SETTLEMENT: { stage: 'SETTLEMENT' as const, received: false, actualAmount: 0 },
+      },
+      revocationHistory: [],
+    };
+    nextClientPaymentTracking = {
+      ...baseTracking,
+      settlementDeductions: sanitizedDeductions,
+    };
+  }
 
   return {
     ...project,

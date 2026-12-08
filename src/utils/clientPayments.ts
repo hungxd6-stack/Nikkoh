@@ -4,6 +4,7 @@ import {
   ClientPaymentStageRecord,
   ClientPaymentTerms,
   ClientPaymentTracking,
+  ClientSettlementDeduction,
   Project,
   UserAccount,
   WarrantyGuaranteeMode,
@@ -11,6 +12,7 @@ import {
 import {
   calculateExpenseAfterTax,
   getEffectiveContractValue,
+  getOriginalContractValue,
   isExpenseApproved,
 } from './calculations';
 import { computeKt02ProjectTotals } from './kt02';
@@ -83,6 +85,24 @@ export function createEmptyClientPaymentTracking(): ClientPaymentTracking {
   };
 }
 
+export function sanitizeSettlementDeductions(
+  items?: ClientSettlementDeduction[] | null
+): ClientSettlementDeduction[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return items
+    .map((item, idx) => ({
+      id: item.id?.trim() || `csd-${idx + 1}`,
+      title: (item.title ?? '').trim(),
+      amount: Number.isFinite(Number(item.amount)) ? Math.max(0, Math.round(Number(item.amount))) : 0,
+      date: item.date?.trim() || undefined,
+      note: item.note?.trim() || undefined,
+      createdById: item.createdById || undefined,
+      createdByName: item.createdByName || undefined,
+      createdAt: item.createdAt || undefined,
+    }))
+    .filter((item) => item.title.length > 0 && item.amount > 0);
+}
+
 export function normalizeClientPaymentTerms(
   project?: Pick<Project, 'clientPaymentTerms' | 'warrantyRetentionPercent'> | null
 ): ClientPaymentTerms {
@@ -97,6 +117,12 @@ export function normalizeClientPaymentTerms(
     typeof raw?.payment2Percent === 'number' && Number.isFinite(raw.payment2Percent)
       ? clampPercent(raw.payment2Percent)
       : DEFAULT_PAYMENT_2_PERCENT;
+  const actualSettlementValue =
+    typeof raw?.actualSettlementValue === 'number' &&
+    Number.isFinite(raw.actualSettlementValue) &&
+    raw.actualSettlementValue > 0
+      ? Math.round(raw.actualSettlementValue)
+      : undefined;
 
   return {
     advance1Percent,
@@ -107,6 +133,8 @@ export function normalizeClientPaymentTerms(
     expectedAdvance1Date: raw?.expectedAdvance1Date?.trim() || undefined,
     expectedPayment2Date: raw?.expectedPayment2Date?.trim() || undefined,
     expectedSettlementDate: raw?.expectedSettlementDate?.trim() || undefined,
+    actualSettlementValue,
+    settlementAddendumNumber: raw?.settlementAddendumNumber?.trim() || undefined,
   };
 }
 
@@ -141,6 +169,7 @@ export function normalizeClientPaymentTracking(
       SETTLEMENT: normalizeStage('SETTLEMENT'),
     },
     revocationHistory: Array.isArray(raw.revocationHistory) ? raw.revocationHistory : [],
+    settlementDeductions: sanitizeSettlementDeductions(raw.settlementDeductions),
     warrantyGuaranteePreExpiryAlertSentAt:
       raw.warrantyGuaranteePreExpiryAlertSentAt || undefined,
     warrantyGuaranteeExpiryAlertSentAt: raw.warrantyGuaranteeExpiryAlertSentAt || undefined,
@@ -259,7 +288,20 @@ export interface ClientPaymentStageScheduleRow {
 }
 
 export interface ClientPaymentScheduleSummary {
+  /** Giá trị HĐ gốc (Đã gồm VAT + Phát sinh đã duyệt) trước khi chốt giá trị Quyết toán CĐT */
+  originalContractValue: number;
+  /** Giá trị Quyết toán CĐT cuối cùng (bằng actualSettlementValue nếu đã nhập > 0, ngược lại bằng originalContractValue) */
   effectiveContractValue: number;
+  /** True khi đã nhập Giá trị Quyết toán CĐT cuối cùng khác mặc định */
+  hasActualSettlementOverride: boolean;
+  /** Chênh lệch Tăng (+) / Giảm (-) giữa Quyết toán CĐT cuối cùng và Hợp đồng gốc */
+  settlementVariance: number;
+  /** Số Phụ lục Hợp đồng CĐT (nếu có) */
+  settlementAddendumNumber?: string;
+  /** Danh sách khoản khấu trừ / bù trừ hợp đồng khi quyết toán */
+  settlementDeductions: ClientSettlementDeduction[];
+  /** Tổng tiền khấu trừ / bù trừ hợp đồng */
+  totalSettlementDeductions: number;
   terms: ClientPaymentTerms;
   validation: PaymentTermsValidationResult;
   warrantyDurationMonths: number;
@@ -293,13 +335,27 @@ export function calculateClientPaymentSchedule(
   project: Project,
   todayStr: string = new Date().toISOString().slice(0, 10)
 ): ClientPaymentScheduleSummary {
+  const originalContractValue = getOriginalContractValue(project);
   const effectiveContractValue = getEffectiveContractValue(project);
   const terms = normalizeClientPaymentTerms(project);
   const tracking = normalizeClientPaymentTracking(project);
+  const hasActualSettlementOverride =
+    typeof terms.actualSettlementValue === 'number' && terms.actualSettlementValue > 0;
+  const settlementVariance = effectiveContractValue - originalContractValue;
+  const settlementDeductions = tracking.settlementDeductions ?? [];
+  const totalSettlementDeductions = settlementDeductions.reduce(
+    (sum, item) => sum + Math.max(0, Math.round(item.amount || 0)),
+    0
+  );
+
   const warrantyDurationMonths = normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
   const warrantyRetentionPercent = normalizeWarrantyRetentionPercent(project.warrantyRetentionPercent);
   const validation = validateClientPaymentTerms(terms, warrantyRetentionPercent);
   const isBankGuarantee = terms.warrantyMode === 'BANK_GUARANTEE';
+
+  const s1 = tracking.stages.ADVANCE_1;
+  const s2 = tracking.stages.PAYMENT_2;
+  const s3 = tracking.stages.SETTLEMENT;
 
   const advance1Expected = Math.round(
     (effectiveContractValue * Math.max(0, validation.advance1Percent)) / 100
@@ -310,16 +366,37 @@ export function calculateClientPaymentSchedule(
   const warrantyRetentionExpected = isBankGuarantee
     ? 0
     : Math.round((effectiveContractValue * validation.warrantyRetentionAppliedPercent) / 100);
-  const settlementExpected = validation.isValid
-    ? Math.max(
-        0,
-        effectiveContractValue - advance1Expected - payment2Expected - warrantyRetentionExpected
-      )
-    : Math.round((effectiveContractValue * Math.max(0, validation.settlementPercent)) / 100);
 
-  const s1 = tracking.stages.ADVANCE_1;
-  const s2 = tracking.stages.PAYMENT_2;
-  const s3 = tracking.stages.SETTLEMENT;
+  let settlementExpected: number;
+  if (hasActualSettlementOverride || totalSettlementDeductions > 0) {
+    const priorCollectedOrExpected =
+      (s1.received ? s1.actualAmount : advance1Expected) +
+      (s2.received ? s2.actualAmount : payment2Expected);
+    settlementExpected = Math.max(
+      0,
+      effectiveContractValue -
+        priorCollectedOrExpected -
+        totalSettlementDeductions -
+        warrantyRetentionExpected
+    );
+  } else {
+    settlementExpected = validation.isValid
+      ? Math.max(
+          0,
+          effectiveContractValue - advance1Expected - payment2Expected - warrantyRetentionExpected
+        )
+      : Math.round((effectiveContractValue * Math.max(0, validation.settlementPercent)) / 100);
+  }
+
+  const settlementNotes: string[] = [];
+  if (isBankGuarantee && validation.mergedWarrantyPercent > 0) {
+    settlementNotes.push(`Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành`);
+  }
+  if (totalSettlementDeductions > 0) {
+    settlementNotes.push(
+      `Đã trừ ${settlementDeductions.length} khoản khấu trừ / bù trừ (${new Intl.NumberFormat('vi-VN').format(totalSettlementDeductions)} đ)`
+    );
+  }
 
   const stages: ClientPaymentStageScheduleRow[] = [
     {
@@ -360,10 +437,7 @@ export function calculateClientPaymentSchedule(
       voucherNumber: s3.voucherNumber,
       confirmedByName: s3.confirmedByName,
       confirmedAt: s3.confirmedAt,
-      note:
-        isBankGuarantee && validation.mergedWarrantyPercent > 0
-          ? `Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành`
-          : undefined,
+      note: settlementNotes.length > 0 ? settlementNotes.join(' · ') : undefined,
     },
   ];
 
@@ -428,7 +502,10 @@ export function calculateClientPaymentSchedule(
   // Cashflow reconciliation totals
   const receivedFromStages = stages.reduce((sum, row) => sum + (row.received ? row.actualAmount : 0), 0);
   const totalReceivedFromClient = receivedFromStages + recoveredAmount;
-  const totalRemainingFromClient = Math.max(0, effectiveContractValue - totalReceivedFromClient);
+  const totalRemainingFromClient = Math.max(
+    0,
+    effectiveContractValue - totalReceivedFromClient - totalSettlementDeductions
+  );
 
   const legacyApprovedPaid = (project.expenses ?? [])
     .filter(isExpenseApproved)
@@ -438,7 +515,13 @@ export function calculateClientPaymentSchedule(
   const netCashflowGap = totalReceivedFromClient - actualCashOutflow;
 
   return {
+    originalContractValue,
     effectiveContractValue,
+    hasActualSettlementOverride,
+    settlementVariance,
+    settlementAddendumNumber: terms.settlementAddendumNumber,
+    settlementDeductions,
+    totalSettlementDeductions,
     terms,
     validation,
     warrantyDurationMonths,
@@ -485,9 +568,14 @@ export function canEditClientPaymentTerms(
   user: Pick<UserAccount, 'id' | 'role'>,
   project: Pick<Project, 'createdById' | 'directorId'>
 ): boolean {
-  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (
+    user.role === 'SUPER_ADMIN' ||
+    user.role === 'ACCOUNTANT' ||
+    user.role === 'PROJECT_DIRECTOR'
+  ) {
+    return true;
+  }
   if (project.createdById === user.id) return true;
-  if (user.role === 'PROJECT_DIRECTOR' && project.directorId === user.id) return true;
   return false;
 }
 
@@ -499,6 +587,7 @@ export interface UpdateClientPaymentTermsPayload {
   terms: ClientPaymentTerms;
   warrantyDurationMonths?: number;
   warrantyRetentionPercent?: number;
+  settlementDeductions?: ClientSettlementDeduction[];
 }
 
 export function applyUpdateClientPaymentTerms(
@@ -525,6 +614,14 @@ export function applyUpdateClientPaymentTerms(
       ? normalizeWarrantyDurationMonths(payload.warrantyDurationMonths)
       : normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
 
+  const rawActualSettlement = payload.terms.actualSettlementValue;
+  const cleanedActualSettlement =
+    typeof rawActualSettlement === 'number' &&
+    Number.isFinite(rawActualSettlement) &&
+    rawActualSettlement > 0
+      ? Math.round(rawActualSettlement)
+      : undefined;
+
   const cleanedTerms: ClientPaymentTerms = {
     advance1Percent: clampPercent(payload.terms.advance1Percent),
     payment2Percent: clampPercent(payload.terms.payment2Percent),
@@ -541,6 +638,8 @@ export function applyUpdateClientPaymentTerms(
     expectedAdvance1Date: payload.terms.expectedAdvance1Date?.trim() || undefined,
     expectedPayment2Date: payload.terms.expectedPayment2Date?.trim() || undefined,
     expectedSettlementDate: payload.terms.expectedSettlementDate?.trim() || undefined,
+    actualSettlementValue: cleanedActualSettlement,
+    settlementAddendumNumber: payload.terms.settlementAddendumNumber?.trim() || undefined,
   };
 
   const validation = validateClientPaymentTerms(cleanedTerms, nextRetention);
@@ -553,8 +652,14 @@ export function applyUpdateClientPaymentTerms(
     project.clientPaymentTerms?.warrantyMode !== cleanedTerms.warrantyMode ||
     project.clientPaymentTerms?.warrantyGuaranteeEndDate !== cleanedTerms.warrantyGuaranteeEndDate;
 
+  const nextDeductions =
+    payload.settlementDeductions !== undefined
+      ? sanitizeSettlementDeductions(payload.settlementDeductions)
+      : existingTracking.settlementDeductions ?? [];
+
   const updatedTracking: ClientPaymentTracking = {
     ...existingTracking,
+    settlementDeductions: nextDeductions,
     warrantyGuaranteePreExpiryAlertSentAt: guaranteeDateChanged
       ? undefined
       : existingTracking.warrantyGuaranteePreExpiryAlertSentAt,

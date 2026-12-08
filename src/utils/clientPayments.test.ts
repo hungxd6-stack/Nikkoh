@@ -2,6 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { Project, UserAccount } from '../types/nikkoh';
 import {
+  applyProjectInfoBudgetUpdate,
+  calculateBonusDistribution,
+  getEffectiveContractValue,
+} from './calculations';
+import {
   applyConfirmClientPaymentStage,
   applyRevokeClientPaymentStage,
   applyUpdateClientPaymentTerms,
@@ -450,5 +455,123 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     assert.equal(resetGreen.segments[1].overdueLabel, undefined);
     assert.equal(resetGreen.hasAnyOverdue, false);
   });
+
+  it('reconciles CĐT final settlement value (+/- variance + addendum), updates profit/bonus pool, and subtracts settlement deductions from Thanh toán Quyết toán', () => {
+    const director = makeUser({ id: 'u-gd', name: 'Trần Bảo Long', role: 'PROJECT_DIRECTOR' });
+    const accountant = makeUser({ id: 'u-acc', name: 'Lê Thu Hà', role: 'ACCOUNTANT' });
+
+    const base = makeProject({
+      contractValue: 1_800_000_000,
+      stage: 'COMPLETED',
+      handoverAccepted: true,
+      bonusPoolRate: 10,
+      warrantyRetentionPercent: 5,
+      expenses: [
+        {
+          id: 'exp-cost-1',
+          category: 'Vật tư hoàn thiện',
+          description: 'Chi phí thực tế toàn dự án',
+          preTaxAmount: 1_200_000_000,
+          vatPercent: 0,
+          tncnPercent: 0,
+          approvalStatus: 'Đã duyệt',
+          enteredBy: 'Lê Thu Hà',
+          enteredByRole: 'ACCOUNTANT',
+          attachmentName: 'cost.pdf',
+          date: '2026-05-01',
+        },
+      ],
+      clientPaymentTerms: {
+        advance1Percent: 30,
+        payment2Percent: 40,
+        warrantyMode: 'BANK_GUARANTEE',
+      },
+    });
+
+    // Confirm Advance 1 (540M) & Payment 2 (720M) based on original 1.8B contract
+    const afterAdv1 = applyConfirmClientPaymentStage(base, accountant, {
+      stage: 'ADVANCE_1',
+      actualAmount: 540_000_000,
+      receivedDate: '2026-01-20',
+    });
+    assert.equal(afterAdv1.ok, true);
+    if (!afterAdv1.ok) return;
+
+    const afterPay2 = applyConfirmClientPaymentStage(afterAdv1.project, accountant, {
+      stage: 'PAYMENT_2',
+      actualAmount: 720_000_000,
+      receivedDate: '2026-03-15',
+    });
+    assert.equal(afterPay2.ok, true);
+    if (!afterPay2.ok) return;
+
+    // Director updates Final CĐT Settlement to 1,756,367,280 (-43,632,720) with PLHĐ số 01 & 117,700,000 deduction
+    const updated = applyUpdateClientPaymentTerms(afterPay2.project, director, {
+      terms: {
+        advance1Percent: 30,
+        payment2Percent: 40,
+        warrantyMode: 'BANK_GUARANTEE',
+        actualSettlementValue: 1_756_367_280,
+        settlementAddendumNumber: 'PLHĐ số 01/2026',
+      },
+      warrantyDurationMonths: 12,
+      warrantyRetentionPercent: 5,
+      settlementDeductions: [
+        {
+          id: 'csd-1',
+          title: 'HĐ thu mua thanh lý máy điều hòa & FCU số 02/2026',
+          amount: 117_700_000,
+        },
+      ],
+    });
+    assert.equal(updated.ok, true);
+    if (!updated.ok) return;
+
+    // 1. Effective contract value, profit, and bonus pool automatically reflect 1,756,367,280
+    assert.equal(getEffectiveContractValue(updated.project), 1_756_367_280);
+    const bonusSummary = calculateBonusDistribution(updated.project, [director, accountant], '2026-06-01');
+    assert.equal(bonusSummary.effectiveContractValue, 1_756_367_280);
+    assert.equal(bonusSummary.netProfit, 1_756_367_280 - 1_200_000_000);
+    assert.ok(bonusSummary.bonusPoolAmount > 0);
+
+    // 2. Schedule reconciliation & settlement deduction math:
+    // 1,756,367,280 - 540,000,000 - 720,000,000 - 117,700,000 - 0 (bank guarantee) = 378,667,280
+    const sched = calculateClientPaymentSchedule(updated.project, '2026-06-01');
+    assert.equal(sched.originalContractValue, 1_800_000_000);
+    assert.equal(sched.effectiveContractValue, 1_756_367_280);
+    assert.equal(sched.hasActualSettlementOverride, true);
+    assert.equal(sched.settlementVariance, -43_632_720);
+    assert.equal(sched.settlementAddendumNumber, 'PLHĐ số 01/2026');
+    assert.equal(sched.totalSettlementDeductions, 117_700_000);
+    assert.equal(sched.stages[2].expectedAmount, 378_667_280);
+    assert.equal(sched.totalReceivedFromClient, 1_260_000_000);
+    assert.equal(sched.totalRemainingFromClient, 378_667_280);
+
+    // 3. Preserved through applyProjectInfoBudgetUpdate without wiping confirmed stages
+    const edited = applyProjectInfoBudgetUpdate(updated.project, {
+      name: updated.project.name,
+      client: updated.project.client,
+      location: updated.project.location,
+      startDate: updated.project.startDate,
+      endDate: updated.project.endDate,
+      contractValue: updated.project.contractValue,
+      estimatedSubcontractorCost: updated.project.estimatedSubcontractorCost,
+      estimatedMaterialCost: updated.project.estimatedMaterialCost,
+      managementCost: updated.project.managementCost,
+      diplomaticCost: updated.project.diplomaticCost,
+      expectedProfitMargin: updated.project.expectedProfitMargin,
+      bonusPoolRate: updated.project.bonusPoolRate,
+      suppliers: updated.project.suppliers,
+      clientPaymentTerms: updated.project.clientPaymentTerms,
+      settlementDeductions: updated.project.clientPaymentTracking?.settlementDeductions,
+    });
+    const afterEditSched = calculateClientPaymentSchedule(edited, '2026-06-01');
+    assert.equal(afterEditSched.effectiveContractValue, 1_756_367_280);
+    assert.equal(afterEditSched.totalSettlementDeductions, 117_700_000);
+    assert.equal(afterEditSched.stages[0].received, true);
+    assert.equal(afterEditSched.stages[1].received, true);
+    assert.equal(afterEditSched.stages[2].expectedAmount, 378_667_280);
+  });
 });
+
 
