@@ -286,7 +286,10 @@ import {
 import {
   emitSystemNotification,
   isNotificationTargetedToUser,
+  playNotificationChime,
+  syncWebPushSubscription,
   triggerDevicePushNotification,
+  triggerDeviceVibration,
 } from './services/notificationService';
 import {
   enrichNotificationNavigationMetadata,
@@ -310,6 +313,7 @@ import { ProjectCreateModal } from './components/ProjectCreateModal';
 import { ProjectEditModal } from './components/ProjectEditModal';
 import { StaffProfileModal } from './components/StaffProfileModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
+import { RealtimeNotificationToast } from './components/RealtimeNotificationToast';
 import {
   clearDirectoryPartnerHighlights,
   countPartnerEditedFields,
@@ -362,12 +366,14 @@ export default function App() {
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [activeToastNotif, setActiveToastNotif] = useState<AppNotification | null>(null);
 
   const isRemoteSyncRef = useRef(false);
   const lastTouchMsRef = useRef(0);
   const lastProjectsRefreshMsRef = useRef(0);
   const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
   const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
   const currentUserRef = useRef<UserAccount | null>(null);
 
@@ -472,6 +478,9 @@ export default function App() {
       }
 
       isRemoteSyncRef.current = true;
+      for (const n of hydrated.notifications) {
+        seenNotifIdsRef.current.add(n.id);
+      }
       setState({ ...hydrated, users: nextUsers });
       if (restoredUser) {
         setCurrentUserId(restoredUser.id);
@@ -483,6 +492,9 @@ export default function App() {
       onRefreshState: (fresh) => {
         if (!active) return;
         isRemoteSyncRef.current = true;
+        for (const n of fresh.notifications) {
+          seenNotifIdsRef.current.add(n.id);
+        }
         setState((prev) => ({
           ...fresh,
           notifications: mergeAppNotifications(prev.notifications, fresh.notifications),
@@ -490,17 +502,26 @@ export default function App() {
       },
       onThongBaoInsert: (notif) => {
         if (!active) return;
-        let wasInserted = false;
+        const alreadySeen = seenNotifIdsRef.current.has(notif.id);
+        seenNotifIdsRef.current.add(notif.id);
         setState((prev) => {
           if (prev.notifications.some((n) => n.id === notif.id)) return prev;
-          wasInserted = true;
           return {
             ...prev,
             notifications: mergeAppNotifications(prev.notifications, [notif]),
           };
         });
-        if (wasInserted && isNotificationTargetedToUser(notif, currentUserRef.current)) {
-          triggerDevicePushNotification(notif);
+        if (
+          !alreadySeen &&
+          !notif.read &&
+          isNotificationTargetedToUser(notif, currentUserRef.current)
+        ) {
+          setActiveToastNotif(notif);
+          const pushed = triggerDevicePushNotification(notif);
+          if (!pushed) {
+            playNotificationChime();
+            triggerDeviceVibration([200, 100, 200]);
+          }
         }
       },
       onThongBaoUpdate: (notif) => {
@@ -868,10 +889,26 @@ export default function App() {
     }));
   };
 
+  // Tự động làm mới đăng ký Web Push (Auto Re-subscribe) khi đăng nhập hoặc quay lại App trên điện thoại
+  useEffect(() => {
+    if (!currentUserId) return;
+    void syncWebPushSubscription(currentUserId);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncWebPushSubscription(currentUserId);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [currentUserId]);
+
   const handleAdminUpdateUser = (
     userId: string,
     updates: {
       name: string;
+      email?: string;
       phone: string;
       role: RoleId;
       subRoleLabel?: string;
@@ -7815,8 +7852,34 @@ export default function App() {
           onLogout={() => {
             clearStoredAuthSession();
             setSessionNotice(null);
+            setActiveToastNotif(null);
             setCurrentUserId(null);
             setSelectedProjectId(null);
+          }}
+        />
+
+        <RealtimeNotificationToast
+          notification={activeToastNotif}
+          onDismiss={() => setActiveToastNotif(null)}
+          onOpen={(notif) => {
+            setActiveToastNotif(null);
+            if (!notif.read) {
+              handleMarkNotificationRead(notif.id);
+            }
+            if (!notif.projectId) return;
+            const found =
+              latestProjectsByIdRef.current[notif.projectId] ??
+              state.projects.find((p) => p.id === notif.projectId);
+            if (!found || !canViewProject(found, currentUser)) return;
+            touchActivity();
+            const resolved = resolveNotificationNavigationTarget(notif, found);
+            setSelectedProjectId(found.id);
+            setNavSection('projects');
+            setWorkspaceInitialTab(resolved.targetTab as DetailTab);
+            setNotificationDeepLink({
+              nonce: Date.now(),
+              ...resolved,
+            });
           }}
         />
 

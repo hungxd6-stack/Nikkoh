@@ -63,6 +63,8 @@ import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import {
   authenticateUser,
   AuthResult,
+  getAlternateSuperAdminEmails,
+  isSuperAdminEmailAlias,
   mapAccountStatusToVN,
   mapVNToAccountStatus,
   normalizeIdentifier,
@@ -882,10 +884,34 @@ export async function authenticateWithNhanSu(
       const { data, error } = await supabase
         .from(SUPABASE_TABLES.nhanSu)
         .select('*')
-        .eq('email', normId)
+        .ilike('email', normId)
         .maybeSingle();
       if (!error && data) {
         matchedRow = data as NhanSuRow;
+      } else if (isSuperAdminEmailAlias(normId)) {
+        // Hỗ trợ đăng nhập song song cho Giám đốc bằng hungxd6@gmail.com hoặc admin@nikkoh.vn
+        const altEmails = getAlternateSuperAdminEmails(normId);
+        for (const altEmail of altEmails) {
+          const altRes = await supabase
+            .from(SUPABASE_TABLES.nhanSu)
+            .select('*')
+            .ilike('email', altEmail)
+            .maybeSingle();
+          if (!altRes.error && altRes.data && (altRes.data as NhanSuRow).vai_tro === 'SUPER_ADMIN') {
+            matchedRow = altRes.data as NhanSuRow;
+            break;
+          }
+        }
+        if (!matchedRow) {
+          const saRes = await supabase
+            .from(SUPABASE_TABLES.nhanSu)
+            .select('*')
+            .eq('id', 'u-sa')
+            .maybeSingle();
+          if (!saRes.error && saRes.data && (saRes.data as NhanSuRow).vai_tro === 'SUPER_ADMIN') {
+            matchedRow = saRes.data as NhanSuRow;
+          }
+        }
       }
     } else {
       const { data, error } = await supabase
@@ -999,6 +1025,37 @@ export async function updateNhanSuDirect(user: UserAccount): Promise<void> {
       updated_at: new Date().toISOString(),
     })
     .eq('id', user.id);
+}
+
+/**
+ * Đồng bộ token Web Push (`push_subscription`) mới nhất của thiết bị lên bảng `nhan_su`.
+ * Bỏ qua an toàn nếu bảng `nhan_su` trên Supabase chưa có cột `push_subscription`.
+ */
+export async function saveUserPushSubscriptionDirect(
+  userId: string,
+  subscription: PushSubscriptionJSON | null
+): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase || !userId) return false;
+  const serialized = subscription ? JSON.stringify(subscription) : null;
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.nhanSu)
+      .update({
+        push_subscription: serialized,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    if (error && /updated_at/i.test(error.message || '')) {
+      const retry = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({ push_subscription: serialized })
+        .eq('id', userId);
+      return !retry.error;
+    }
+    return !error;
+  } catch {
+    return false;
+  }
 }
 
 export async function deleteNhanSuDirect(userId: string): Promise<void> {

@@ -18,7 +18,9 @@ import { getRoleLabel, getRoleShortLabel } from '../utils/formatters';
 import {
   BrowserPushPermission,
   getBrowserNotificationPermission,
+  isIosSafariNonStandalone,
   requestBrowserNotificationPermission,
+  syncWebPushSubscription,
 } from '../services/notificationService';
 import { NikkohLogo } from './NikkohLogo';
 
@@ -57,6 +59,14 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
     getBrowserNotificationPermission()
   );
   const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
+  const [iosHintDismissed, setIosHintDismissed] = useState(() => {
+    try {
+      return sessionStorage.getItem('nikkoh_ios_a2hs_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showIosHint] = useState(() => isIosSafariNonStandalone());
   const [requestingPush, setRequestingPush] = useState(false);
 
   useEffect(() => {
@@ -120,6 +130,9 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
     try {
       const next = await requestBrowserNotificationPermission();
       setPushPermission(next);
+      if (next === 'granted') {
+        void syncWebPushSubscription(currentUser.id);
+      }
     } finally {
       setRequestingPush(false);
     }
@@ -127,6 +140,32 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
 
   return (
     <div className="no-print shrink-0">
+      {showIosHint && !iosHintDismissed && (
+        <div
+          data-testid="ios-a2hs-hint-bar"
+          className="bg-sky-50 border-b border-sky-200 px-3 sm:px-6 py-1.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-sky-950"
+        >
+          <span className="leading-snug">
+            📱 Trên iPhone: Bấm nút <strong>Chia sẻ (□↑)</strong> →{' '}
+            <strong>Thêm vào Màn hình chính</strong> để nhận thông báo đẩy 24/7.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setIosHintDismissed(true);
+              try {
+                sessionStorage.setItem('nikkoh_ios_a2hs_dismissed', '1');
+              } catch {
+                // ignore
+              }
+            }}
+            aria-label="Ẩn gợi ý cài đặt trên iPhone"
+            className="p-1 rounded text-sky-700 hover:bg-sky-100 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <header className="h-16 bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
         {/* Zone 1: Official Header Logo (visible on compact/desktop) + Breadcrumb */}
         <div className="min-w-0 flex-1 flex items-center gap-3 text-xs sm:text-sm">

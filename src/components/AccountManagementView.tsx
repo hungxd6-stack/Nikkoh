@@ -37,6 +37,7 @@ interface AccountManagementViewProps {
     userId: string,
     updates: {
       name: string;
+      email?: string;
       phone: string;
       role: RoleId;
       subRoleLabel?: string;
@@ -92,6 +93,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   // Edit User Modal
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
   const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState<RoleId>('PM');
   const [editSubRole, setEditSubRole] = useState('Thiết kế & Marketing');
@@ -199,6 +201,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const openEditModal = (u: UserAccount) => {
     setEditingUser(u);
     setEditName(u.name);
+    setEditEmail(u.email);
     setEditPhone(u.phone);
     setEditRole(u.role);
     setEditSubRole(u.subRoleLabel ?? 'Thiết kế & Marketing');
@@ -214,6 +217,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     if (!editingUser) return;
     const res = onAdminUpdateUser(editingUser.id, {
       name: editName,
+      email: editEmail,
       phone: editPhone,
       role: editRole,
       subRoleLabel: editRole === 'DESIGN_MARKETING' ? editSubRole : undefined,
@@ -228,7 +232,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     }
     setBanner({
       type: 'success',
-      text: `Đã cập nhật vai trò, chức vụ và mức lương cho nhân sự ${editName}.`,
+      text: `Đã cập nhật thông tin, email đăng nhập và phân quyền cho nhân sự ${editName} (giữ nguyên toàn bộ liên kết dự án).`,
     });
     setEditingUser(null);
   };
@@ -1141,6 +1145,28 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                   onChange={(e) => setEditPhone(e.target.value)}
                   className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono-tabular"
                 />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Email đăng nhập{' '}
+                  <span className="font-normal text-slate-500">
+                    (Cập nhật không làm mất liên kết dự án cũ)
+                  </span>
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  data-testid="edit-user-email-input"
+                  className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+                {editingUser.role === 'SUPER_ADMIN' && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    Tài khoản Giám đốc luôn hỗ trợ đăng nhập song song bằng cả{' '}
+                    <strong>hungxd6@gmail.com</strong> và <strong>admin@nikkoh.vn</strong>.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Vai trò</label>
