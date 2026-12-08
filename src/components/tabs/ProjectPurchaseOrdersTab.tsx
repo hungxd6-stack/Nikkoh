@@ -1532,7 +1532,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           initialTab={workspaceInitialTab}
           initialInstallmentId={workspaceInstallmentId}
           canManage={canStrictEditOrDeletePo}
-          canEditDntt={canStrictEditOrDeletePo && canEditDntt}
+          canEditDntt={
+            canEditDntt &&
+            (canStrictEditOrDeletePo ||
+              currentUser.role === 'ACCOUNTANT' ||
+              currentUser.role === 'SUPER_ADMIN' ||
+              currentUser.role === 'PURCHASING')
+          }
           canConfirmPaid={canConfirmPaid}
           isAccountant={isAccountant}
           canDelete={Boolean(

@@ -59,6 +59,7 @@ import {
 } from '../utils/permissions';
 import {
   computePartnerAddendumKt02Summary,
+  isPoFullyPaid,
   resolveAddendumRouting,
 } from '../utils/poAddendumWorkflow';
 import {
@@ -279,8 +280,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   const header = useMemo(() => resolveUnifiedPoHeader(effectivePo), [effectivePo]);
   const paymentRequests = project.paymentRequests ?? [];
 
-  // Khóa cứng 100% khi PO đã có thanh toán (bất kỳ đợt isPaid hoặc ĐNTT status === 'PAID')
-  const isPaidLocked = Boolean(
+  // Có ít nhất 1 đợt đã chi (dùng để bảo vệ xóa cứng & hiển thị trạng thái thanh toán một phần)
+  const hasAnyPaidInstallment = Boolean(
     effectivePo &&
       editingPo &&
       (effectivePo.installments.some((i) => i.isPaid) ||
@@ -289,18 +290,31 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ))
   );
 
+  // CHỈ khóa cứng toàn bộ hồ sơ khi đã thanh toán đủ 100% giá trị quyết toán cuối cùng (remainingAmount <= 0)
+  const isFullyPaidLocked = Boolean(
+    effectivePo && editingPo && isPoFullyPaid(effectivePo, paymentRequests)
+  );
+  const isPaidLocked = isFullyPaidLocked;
+
   const isDelegatedAccountantPo =
     isAccountant && isAccountantPoDelegated(project, users);
 
-  // PURCHASING, SUPER_ADMIN, hoặc Kế toán được ủy quyền/Auto-Fallback lập PO khi chưa thanh toán
+  // PURCHASING, SUPER_ADMIN, hoặc Kế toán được ủy quyền/Auto-Fallback lập PO khi chưa thanh toán đủ 100%
   const canEditOrDeletePoContract =
-    checkCanEditOrDeletePoContract(currentUser, isPaidLocked, project, users) &&
+    checkCanEditOrDeletePoContract(currentUser, isFullyPaidLocked, project, users) &&
     canManage;
+
+  // Purchasing, Kế toán và Giám đốc luôn được cập nhật ĐNTT các đợt chưa chi (kể cả khi Đợt 1 đã chi)
+  const canEditUnpaidDnttByRole =
+    !isFullyPaidLocked &&
+    (currentUser.role === 'PURCHASING' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      currentUser.role === 'SUPER_ADMIN');
 
   // PM (leadPmId) & Giám sát (chỉ LABOR/SUPPLIER do mình đề xuất) CHỈ được nhập liệu đúng các ô Purchasing đã bấm BỔ SUNG
   const canSupplementOnly = Boolean(
     editingPo &&
-      canPmOrSupervisorSupplementPo(currentUser, effectivePo, isPaidLocked, project) &&
+      canPmOrSupervisorSupplementPo(currentUser, effectivePo, isFullyPaidLocked, project) &&
       (onSubmitSupplement || onOpenSupplementModal)
   );
 
@@ -841,16 +855,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               <span
                 data-testid="unified-po-status-badge"
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
-                  isPaidLocked
+                  isFullyPaidLocked
                     ? 'bg-emerald-600 text-white'
+                    : hasAnyPaidInstallment
+                    ? 'bg-amber-100 text-amber-900 border border-amber-400'
                     : effectivePo?.status === 'COMPLETED'
                     ? 'bg-sky-100 text-sky-900 border border-sky-300'
                     : 'bg-amber-100 text-amber-900 border border-amber-300'
                 }`}
               >
-                {isPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                {isPaidLocked
-                  ? 'Đã thanh toán'
+                {isFullyPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                {isFullyPaidLocked
+                  ? 'Đã thanh toán 100%'
+                  : hasAnyPaidInstallment
+                  ? 'Đã thanh toán một phần'
                   : effectivePo?.status === 'COMPLETED'
                   ? 'Đã gửi Kế toán'
                   : isUnsavedDraft
@@ -1091,33 +1109,87 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 : 'hidden'
             }
           >
-            {!effectivePo.isPaidFromAdvance && installments.length > 1 && (
-              <div className="no-print px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-slate-500 font-semibold mr-1">
-                  Đợt thanh toán:
-                </span>
-                {installments.map((inst, idx) => {
-                  const active = inst.id === activeInstallmentId;
-                  return (
+            {!effectivePo.isPaidFromAdvance && installments.length > 0 && (
+              <div className="no-print px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-slate-500 font-semibold mr-1">
+                    Đợt thanh toán:
+                  </span>
+                  {installments.map((inst, idx) => {
+                    const active = inst.id === activeInstallmentId;
+                    const instIsPaid =
+                      inst.isPaid ||
+                      paymentRequests.some(
+                        (r) =>
+                          r.poId === effectivePo.id &&
+                          r.installmentId === inst.id &&
+                          r.status === 'PAID'
+                      );
+                    return (
+                      <button
+                        key={inst.id}
+                        type="button"
+                        onClick={() => setSelectedInstallmentId(inst.id)}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border inline-flex items-center gap-1 ${
+                          active
+                            ? instIsPaid
+                              ? 'bg-rose-700 text-white border-rose-800'
+                              : 'bg-emerald-600 text-white border-emerald-700'
+                            : instIsPaid
+                            ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {instIsPaid && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                        <span>
+                          {inst.label || `Đợt ${idx + 1}`} ({inst.percent}%)
+                        </span>
+                        {instIsPaid && (
+                          <span className="text-[9px] uppercase font-bold tracking-tight opacity-95">
+                            · Đã chi
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {!isFullyPaidLocked &&
+                  hasAnyPaidInstallment &&
+                  installments.every(
+                    (i) =>
+                      i.isPaid ||
+                      paymentRequests.some(
+                        (r) =>
+                          r.poId === effectivePo.id &&
+                          r.installmentId === i.id &&
+                          r.status === 'PAID'
+                      )
+                  ) &&
+                  canEditOrDeletePoContract && (
                     <button
-                      key={inst.id}
                       type="button"
-                      onClick={() => setSelectedInstallmentId(inst.id)}
-                      className={`px-3 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border ${
-                        active
-                          ? 'bg-emerald-600 text-white border-emerald-700'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      data-testid="unified-add-next-installment-btn"
+                      onClick={() => {
+                        setIsEditingMode(true);
+                        setActiveTab('PO');
+                        scrollContainerRef.current?.scrollTo({ top: 0 });
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
                     >
-                      {inst.label || `Đợt ${idx + 1}`} ({inst.percent}%)
-                      {inst.isPaid ? ' ✓' : ''}
+                      <Plus className="w-3 h-3" />
+                      <span>Thêm đợt TT / Quyết toán tiếp theo</span>
                     </button>
-                  );
-                })}
+                  )}
               </div>
             )}
 
-            {livePaymentRequest ? (
+            {livePaymentRequest ? (() => {
+              const isActiveDnttPaid = livePaymentRequest.status === 'PAID';
+              const canEditCurrentDntt =
+                !isActiveDnttPaid &&
+                !isFullyPaidLocked &&
+                (canEditUnpaidDnttByRole || (canEditOrDeletePoContract && canEditDntt));
+              return (
               <PaymentRequestPdfModal
                 embedded
                 isUnsavedDraft={isUnsavedDraft}
@@ -1125,13 +1197,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 paymentRequest={livePaymentRequest}
                 currentUser={currentUser}
                 companyLogoUrl={companyLogoUrl}
-                canEdit={canEditOrDeletePoContract && canEditDntt}
+                canEdit={canEditCurrentDntt}
                 onClose={onClose}
                 onSaveDetails={async (reqId, updates) => {
-                  if (isPaidLocked) {
+                  if (isActiveDnttPaid || isFullyPaidLocked) {
                     return {
                       ok: false,
-                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                      error: isFullyPaidLocked
+                        ? 'Hồ sơ đã thanh toán đủ 100% quyết toán và đã khóa chỉnh sửa.'
+                        : 'Phiếu ĐNTT của đợt này đã thanh toán và đã khóa chỉnh sửa. Vui lòng chọn đợt tiếp theo hoặc Đợt Quyết toán.',
                     };
                   }
                   if (!editingPo || !onUpsertPaymentRequest) {
@@ -1143,10 +1217,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   return onUpsertPaymentRequest(reqId, updates);
                 }}
                 onCompleteRequest={async (reqId) => {
-                  if (isPaidLocked) {
+                  if (isActiveDnttPaid || isFullyPaidLocked) {
                     return {
                       ok: false,
-                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                      error: isFullyPaidLocked
+                        ? 'Hồ sơ đã thanh toán đủ 100% quyết toán và đã khóa chỉnh sửa.'
+                        : 'Phiếu ĐNTT của đợt này đã thanh toán.',
                     };
                   }
                   if (!editingPo || !onCompletePaymentRequest) {
@@ -1155,12 +1231,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   return onCompletePaymentRequest(reqId);
                 }}
                 onAccountantApprovePrint={
-                  !isPaidLocked && editingPo && onAccountantApprovePaymentRequestPrint
+                  !isActiveDnttPaid &&
+                  !isFullyPaidLocked &&
+                  editingPo &&
+                  onAccountantApprovePaymentRequestPrint
                     ? (reqId) => onAccountantApprovePaymentRequestPrint(reqId)
                     : undefined
                 }
                 onAccountantReturn={
-                  !isPaidLocked && editingPo && onAccountantReturnPaymentRequest
+                  !isActiveDnttPaid &&
+                  !isFullyPaidLocked &&
+                  editingPo &&
+                  onAccountantReturnPaymentRequest
                     ? (reqId, reason) =>
                         onAccountantReturnPaymentRequest(reqId, reason)
                     : undefined
@@ -1188,7 +1270,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   }
                 }}
               />
-            ) : (
+              );
+            })() : (
               <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-2">
                 <Receipt className="w-10 h-10 text-slate-400 mx-auto" />
                 <h3 className="text-sm font-bold text-slate-900">
@@ -1648,13 +1731,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa — CHỈ hiện cho PURCHASING & SUPER_ADMIN khi chưa thanh toán */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {isPaidLocked ? (
+            {isFullyPaidLocked ? (
               <span
                 data-testid="unified-paid-lock-badge"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Đã thanh toán — Đã khóa chỉnh sửa</span>
+                <span>Đã thanh toán 100% — Đã khóa chỉnh sửa</span>
               </span>
             ) : canEditOrDeletePoContract ? (
               <>
@@ -1705,7 +1788,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </button>
                 )}
 
-                {editingPo && canDelete && onDeletePo && (
+                {editingPo && canDelete && !hasAnyPaidInstallment && onDeletePo && (
                   !confirmDelete ? (
                     <button
                       type="button"

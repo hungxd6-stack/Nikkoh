@@ -1912,15 +1912,12 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       entry.isSettled && entry.settledAmount > 0
                         ? entry.settledAmount
                         : m.contractValueAfterTax || m.paidTotal;
-                    const isPaidLocked =
-                      !isInactive &&
-                      (pipeline.paidDntts.length > 0 ||
-                        Boolean(linkedPo?.installments.some((i) => i.isPaid)) ||
-                        m.paidTotal > 0);
                     const isFullyPaid =
                       !isInactive &&
                       entryDisplayValue > 0 &&
-                      m.paidTotal >= entryDisplayValue;
+                      m.remainingTotal <= 0;
+                    const isFullyPaidLocked = isFullyPaid;
+                    const isPaidLocked = isFullyPaidLocked;
                     const isPartiallyPaid =
                       !isInactive &&
                       !isFullyPaid &&
@@ -2067,12 +2064,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                 <ArrowRight className="h-3 w-3 text-slate-300 shrink-0" />
                                 <span
                                   className={`inline-flex items-center rounded border px-1.5 py-0.5 ${
-                                    isPaidLocked
+                                    isFullyPaid
                                       ? 'border-emerald-300 bg-emerald-50 text-emerald-800 font-bold'
+                                      : isPartiallyPaid
+                                      ? 'border-amber-300 bg-amber-50 text-amber-800 font-bold'
                                       : 'border-slate-200 bg-white text-slate-400'
                                   }`}
                                 >
-                                  {isPaidLocked ? '✓ ĐNTT' : 'ĐNTT'}
+                                  {isFullyPaid || isPartiallyPaid ? '✓ ĐNTT' : 'ĐNTT'}
                                 </span>
                               </div>
                               <div className="text-[11px] leading-snug text-slate-600">
@@ -2201,7 +2200,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               )}
                               <span
                                 data-testid={`kt02-locked-badge-${entry.id}`}
-                                title="Chứng từ đã đóng dấu ĐÃ THANH TOÁN — Khóa Sửa/Xóa vĩnh viễn"
+                                title="Đã thanh toán đủ 100% giá trị quyết toán — Khóa Sửa/Xóa vĩnh viễn"
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold whitespace-nowrap"
                               >
                                 <Lock className="w-3 h-3 text-slate-500" />
@@ -2333,15 +2332,12 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   entry.isSettled && entry.settledAmount > 0
                     ? entry.settledAmount
                     : m.contractValueAfterTax || m.paidTotal;
-                const isPaidLocked =
-                  !isInactive &&
-                  (pipeline.paidDntts.length > 0 ||
-                    Boolean(linkedPo?.installments.some((i) => i.isPaid)) ||
-                    m.paidTotal > 0);
                 const isFullyPaid =
                   !isInactive &&
                   entryDisplayValue > 0 &&
-                  m.paidTotal >= entryDisplayValue;
+                  m.remainingTotal <= 0;
+                const isFullyPaidLocked = isFullyPaid;
+                const isPaidLocked = isFullyPaidLocked;
                 const isPartiallyPaid =
                   !isInactive &&
                   !isFullyPaid &&
@@ -4460,12 +4456,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       {detailModalEntry && (() => {
         const dm = computeKt02RowMetrics(detailModalEntry);
         const dp = resolveKt02PipelineState(detailModalEntry, project);
-        const dmPaidLocked =
-          dp.paidDntts.length > 0 || dm.paidTotal > 0;
         const dmDisplayTotal =
           detailModalEntry.isSettled && detailModalEntry.settledAmount > 0
             ? detailModalEntry.settledAmount
             : dm.contractValueAfterTax || dm.paidTotal;
+        const dmPaidLocked = dmDisplayTotal > 0 && dm.remainingTotal <= 0;
         return (
           <div
             className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4"

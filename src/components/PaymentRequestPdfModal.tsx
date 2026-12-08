@@ -17,6 +17,7 @@ import { PaymentRequest, Project, UserAccount } from '../types/nikkoh';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   buildPaymentRequestPdfFilename,
+  computeFinalSettlementDnttBreakdown,
   ConfirmPaymentRequestPaidPayload,
   stripRemainderSuffix,
   UpsertPaymentRequestPayload,
@@ -82,6 +83,13 @@ function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
 
 function formatNumberPlain(value: number): string {
   return new Intl.NumberFormat('vi-VN').format(Math.round(Number(value) || 0));
+}
+
+function formatSignedNumberPlain(value: number): string {
+  const rounded = Math.round(Number(value) || 0);
+  if (rounded > 0) return `+${formatNumberPlain(rounded)}`;
+  if (rounded < 0) return `-${formatNumberPlain(Math.abs(rounded))}`;
+  return '0';
 }
 
 export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
@@ -275,14 +283,86 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     () => (project.purchaseOrders ?? []).find((p) => p.id === paymentRequest.poId),
     [project.purchaseOrders, paymentRequest.poId]
   );
+  const rootPo = useMemo(() => {
+    if (!linkedPo) return undefined;
+    if (linkedPo.isAddendum && linkedPo.parentPoId) {
+      return (
+        (project.purchaseOrders ?? []).find((p) => p.id === linkedPo.parentPoId) ??
+        linkedPo
+      );
+    }
+    return linkedPo;
+  }, [linkedPo, project.purchaseOrders]);
   const isLaborContract = Boolean(
     paymentRequest.isLaborTncnContract || linkedPo?.partnerType === 'LABOR'
   );
+
+  // Trường hợp A: Nghiệm thu khối lượng thực tế Tăng / Giảm của HĐ gốc ngay tại Đợt Quyết toán
+  const savedSettlementBreakdown = useMemo(
+    () => computeFinalSettlementDnttBreakdown(project, linkedPo, paymentRequest),
+    [project, linkedPo, paymentRequest]
+  );
+  const [settlementInputAmount, setSettlementInputAmount] = useState<number>(
+    savedSettlementBreakdown.actualBaseAcceptanceAmount
+  );
+  const [settlementInputNote, setSettlementInputNote] = useState<string>(
+    savedSettlementBreakdown.volumeAdjustmentNote
+  );
+  const [settlementDirty, setSettlementDirty] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSettlementInputAmount(savedSettlementBreakdown.actualBaseAcceptanceAmount);
+    setSettlementInputNote(savedSettlementBreakdown.volumeAdjustmentNote);
+    setSettlementDirty(false);
+  }, [
+    paymentRequest.id,
+    savedSettlementBreakdown.actualBaseAcceptanceAmount,
+    savedSettlementBreakdown.volumeAdjustmentNote,
+  ]);
+
+  const settlementBreakdown = useMemo(
+    () =>
+      settlementDirty && !isPaid
+        ? computeFinalSettlementDnttBreakdown(project, linkedPo, paymentRequest, {
+            actualBaseAcceptanceAmount: settlementInputAmount,
+            volumeAdjustmentNote: settlementInputNote,
+          })
+        : savedSettlementBreakdown,
+    [
+      settlementDirty,
+      isPaid,
+      project,
+      linkedPo,
+      paymentRequest,
+      settlementInputAmount,
+      settlementInputNote,
+      savedSettlementBreakdown,
+    ]
+  );
+
+  const canEditFinalSettlement =
+    !isPaid &&
+    !isUnsavedDraft &&
+    settlementBreakdown.isFinalStage &&
+    canEdit &&
+    (currentUser.role === 'PURCHASING' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      currentUser.role === 'SUPER_ADMIN');
+
+  const showSettlementTable =
+    settlementBreakdown.isFinalStage &&
+    Boolean(linkedPo) &&
+    (!isLaborContract ||
+      settlementBreakdown.hasVolumeAdjustment ||
+      settlementBreakdown.hasAddendums ||
+      settlementBreakdown.priorPaidTotal > 0);
 
   const displayedActualAmount = isPaid
     ? paymentRequest.actualPaymentAmount
     : editMode
     ? actualPaymentAmount
+    : showSettlementTable
+    ? settlementBreakdown.thisTimePayment
     : paymentRequest.actualPaymentAmount;
 
   const displayedLaborGross = useMemo(() => {
@@ -329,10 +409,90 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const amountInWords = useMemo(
     () =>
       `${numberToVietnameseWords(displayedActualAmount)}${
-        isLaborContract ? './.' : '.'
+        isLaborContract || showSettlementTable ? './.' : '.'
       }`,
-    [displayedActualAmount, isLaborContract]
+    [displayedActualAmount, isLaborContract, showSettlementTable]
   );
+
+  const handleSaveFinalSettlement = async () => {
+    if (!canEditFinalSettlement) return;
+    const cleanAmt = Math.max(0, Math.round(Number(settlementInputAmount) || 0));
+    const cleanNote =
+      settlementInputNote.trim() ||
+      (cleanAmt !== settlementBreakdown.baseContractAmount
+        ? 'Căn cứ Biên bản nghiệm thu khối lượng thực tế'
+        : '');
+    const preview = computeFinalSettlementDnttBreakdown(
+      project,
+      linkedPo,
+      paymentRequest,
+      {
+        actualBaseAcceptanceAmount: cleanAmt,
+        volumeAdjustmentNote: cleanNote,
+      }
+    );
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await onSaveDetails(paymentRequest.id, {
+      finalSettlementAmount: cleanAmt,
+      finalSettlementNote: cleanNote,
+      contractTotalAmount: preview.totalFinalSettlement,
+      requestedAmount: preview.thisTimePayment,
+      actualPaymentAmount: preview.thisTimePayment,
+    });
+    setSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể lưu giá trị nghiệm thu quyết toán.');
+      return;
+    }
+    setContractTotalAmount(preview.totalFinalSettlement);
+    setRequestedAmount(preview.thisTimePayment);
+    setActualPaymentAmount(preview.thisTimePayment);
+    setAcctPayAmount(preview.thisTimePayment);
+    setSettlementDirty(false);
+    setSuccessMsg(
+      `Đã cập nhật Giá trị Nghiệm thu Quyết toán Thực tế = ${formatVND(
+        cleanAmt
+      )} và tự động đồng bộ Tổng HĐ / Quyết toán & Công nợ trên Bảng KT-02.`
+    );
+  };
+
+  const handleResetFinalSettlement = async () => {
+    if (!canEditFinalSettlement) return;
+    const preview = computeFinalSettlementDnttBreakdown(
+      project,
+      linkedPo,
+      paymentRequest,
+      {
+        actualBaseAcceptanceAmount: null,
+        volumeAdjustmentNote: '',
+      }
+    );
+    setSaving(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await onSaveDetails(paymentRequest.id, {
+      finalSettlementAmount: null,
+      finalSettlementNote: '',
+      contractTotalAmount: preview.totalFinalSettlement,
+      requestedAmount: preview.thisTimePayment,
+      actualPaymentAmount: preview.thisTimePayment,
+    });
+    setSaving(false);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'Không thể đặt lại giá trị theo HĐ gốc.');
+      return;
+    }
+    setSettlementInputAmount(preview.baseContractAmount);
+    setSettlementInputNote('');
+    setContractTotalAmount(preview.totalFinalSettlement);
+    setRequestedAmount(preview.thisTimePayment);
+    setActualPaymentAmount(preview.thisTimePayment);
+    setAcctPayAmount(preview.thisTimePayment);
+    setSettlementDirty(false);
+    setSuccessMsg('Đã đặt lại giá trị quyết toán về đúng Hợp đồng gốc và đồng bộ Bảng KT-02.');
+  };
 
   const acctRemainderPreview = useMemo(() => {
     const reqAmt = Math.max(0, Math.round(paymentRequest.requestedAmount));
@@ -1129,6 +1289,143 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
+          {/* Trường hợp A — Nhập Giá trị Nghiệm thu Quyết toán Thực tế (Không cần Phụ lục HĐ / PO mới) */}
+          {canEditFinalSettlement && (
+            <div
+              data-testid="dntt-final-settlement-panel"
+              className="no-print rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-3 text-xs shadow-sm"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="font-bold text-indigo-950">
+                    Nghiệm thu Quyết toán Thực tế — Tăng / Giảm khối lượng HĐ gốc (Trường hợp A)
+                  </p>
+                  <p className="text-[11px] text-indigo-800/90 mt-0.5">
+                    Dùng khi khối lượng thực tế của hạng mục trong HĐ gốc tăng/giảm (không cần Phụ lục HĐ &amp; không cần PO mới). Tự động cập nhật Tổng HĐ / Quyết toán &amp; Công nợ trên KT-02.
+                  </p>
+                </div>
+                <div className="text-right font-mono-tabular text-[11px] shrink-0">
+                  <span className="text-slate-600">HĐ gốc đã ký: </span>
+                  <strong className="text-slate-900">
+                    {formatVND(settlementBreakdown.baseContractAmount)}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className="sm:col-span-4">
+                  <label className="block font-semibold text-slate-800 mb-1">
+                    Giá trị Nghiệm thu Quyết toán Thực tế (VNĐ)
+                  </label>
+                  <CurrencyInput
+                    data-testid="dntt-final-settlement-amount-input"
+                    value={settlementInputAmount}
+                    onChangeValue={(val) => {
+                      setSettlementInputAmount(val);
+                      setSettlementDirty(true);
+                    }}
+                    className="w-full px-3 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono-tabular font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block font-semibold text-slate-800 mb-1">
+                    Ghi chú căn cứ nghiệm thu
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="dntt-final-settlement-note-input"
+                    value={settlementInputNote}
+                    onChange={(e) => {
+                      setSettlementInputNote(e.target.value);
+                      setSettlementDirty(true);
+                    }}
+                    placeholder="Căn cứ Biên bản nghiệm thu khối lượng thực tế"
+                    className="w-full px-3 py-1.5 rounded-lg border border-indigo-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="sm:col-span-3 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="dntt-save-final-settlement-btn"
+                    disabled={saving}
+                    onClick={() => void handleSaveFinalSettlement()}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5 shrink-0" />
+                    <span>Lưu quyết toán</span>
+                  </button>
+                  {typeof rootPo?.finalSettlementAmount === 'number' && (
+                    <button
+                      type="button"
+                      data-testid="dntt-reset-final-settlement-btn"
+                      disabled={saving}
+                      onClick={() => void handleResetFinalSettlement()}
+                      title="Đặt lại về đúng giá trị Hợp đồng gốc"
+                      className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 border-t border-indigo-200/80 text-[11px] font-mono-tabular">
+                <span>
+                  <span className="font-sans text-slate-600">Chênh lệch KL: </span>
+                  <strong
+                    className={
+                      settlementBreakdown.volumeAdjustmentDelta > 0
+                        ? 'text-amber-800'
+                        : settlementBreakdown.volumeAdjustmentDelta < 0
+                        ? 'text-sky-800'
+                        : 'text-slate-600'
+                    }
+                  >
+                    {formatSignedNumberPlain(settlementBreakdown.volumeAdjustmentDelta)} VND
+                  </strong>
+                </span>
+                {settlementBreakdown.hasAddendums && (
+                  <span>
+                    <span className="font-sans text-slate-600">
+                      Phụ lục HĐ ({settlementBreakdown.addendums.length}):{' '}
+                    </span>
+                    <strong className="text-indigo-900">
+                      +{formatNumberPlain(settlementBreakdown.addendumTotal)} VND
+                    </strong>
+                  </span>
+                )}
+                <span>
+                  <span className="font-sans text-slate-600">Tổng quyết toán: </span>
+                  <strong className="text-slate-950">
+                    {formatNumberPlain(settlementBreakdown.totalFinalSettlement)} VND
+                  </strong>
+                </span>
+                <span>
+                  <span className="font-sans text-slate-600">Đã chi trước: </span>
+                  <strong className="text-emerald-700">
+                    -{formatNumberPlain(settlementBreakdown.priorPaidTotal)} VND
+                  </strong>
+                </span>
+                {settlementBreakdown.warrantyRetentionAmount > 0 && (
+                  <span>
+                    <span className="font-sans text-slate-600">
+                      Giữ BH ({settlementBreakdown.warrantyRetentionPercent}%):{' '}
+                    </span>
+                    <strong className="text-amber-800">
+                      -{formatNumberPlain(settlementBreakdown.warrantyRetentionAmount)} VND
+                    </strong>
+                  </span>
+                )}
+                <span>
+                  <span className="font-sans text-slate-600">Thực trả đợt này: </span>
+                  <strong className="text-indigo-950">
+                    {formatNumberPlain(settlementBreakdown.thisTimePayment)} VND
+                  </strong>
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf — Times New Roman 12pt / 1.45, xóa sạch nền vàng khi in) */}
           <div className="overflow-x-auto print:overflow-visible">
             <div
@@ -1216,7 +1513,189 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
 
             {/* Payment Value Table */}
-            {isLaborContract ? (
+            {showSettlementTable ? (
+              <table
+                data-testid="dntt-settlement-reconciliation-table"
+                className="w-full border-collapse border border-slate-800 text-[12.5px] mb-3"
+              >
+                <thead>
+                  <tr className="bg-slate-100 font-bold text-center">
+                    <th className="border border-slate-800 px-2.5 py-2 text-left w-[42%]">
+                      <div>Nội dung thanh toán / Đối chiếu quyết toán</div>
+                      <div className="font-normal text-[11px]">
+                        Payment &amp; Final Settlement Reconciliation
+                      </div>
+                    </th>
+                    <th className="border border-slate-800 px-2.5 py-2 text-right w-[24%]">
+                      <div>
+                        {isLaborContract ? 'Amount (Gross)' : 'Amount (included VAT)'}
+                      </div>
+                      <div className="font-normal text-[11px]">
+                        {isLaborContract
+                          ? 'Giá trị (VNĐ)'
+                          : 'Giá trị (bao gồm VAT)'}
+                      </div>
+                    </th>
+                    <th className="border border-slate-800 px-2 py-2 w-[8%]">Đơn vị</th>
+                    <th className="border border-slate-800 px-2.5 py-2 text-left w-[26%]">
+                      Ghi chú
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {/* 1. Giá trị Hợp đồng gốc đã ký */}
+                  <tr data-testid="dntt-settlement-row-base">
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <strong>Giá trị Hợp đồng gốc đã ký:</strong>
+                    </td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
+                      {formatNumberPlain(settlementBreakdown.baseContractAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      {isLaborContract ? 'Giá trị Gross HĐ gốc' : 'Bao gồm VAT'}
+                    </td>
+                  </tr>
+
+                  {/* 2. Chênh lệch Nghiệm thu khối lượng thực tế (+/-) — CHỈ HIỆN nếu có tăng/giảm */}
+                  {settlementBreakdown.hasVolumeAdjustment && (
+                    <tr data-testid="dntt-settlement-row-volume-delta">
+                      <td className="border border-slate-800 px-2.5 py-2">
+                        <span>Chênh lệch Nghiệm thu khối lượng thực tế (+/-):</span>
+                      </td>
+                      <td
+                        className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
+                          settlementBreakdown.volumeAdjustmentDelta > 0
+                            ? 'text-slate-950'
+                            : 'text-slate-950'
+                        }`}
+                      >
+                        {formatSignedNumberPlain(settlementBreakdown.volumeAdjustmentDelta)}
+                      </td>
+                      <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                      <td className="border border-slate-800 px-2.5 py-2 text-[11.5px] italic">
+                        {settlementBreakdown.volumeAdjustmentNote ||
+                          'Căn cứ Biên bản nghiệm thu khối lượng thực tế'}
+                      </td>
+                    </tr>
+                  )}
+
+                  {/* 3. Giá trị Phụ lục Hợp đồng phát sinh (Nếu có) — CHỈ HIỆN nếu có lập Phụ lục */}
+                  {settlementBreakdown.hasAddendums && (
+                    <tr data-testid="dntt-settlement-row-addendum">
+                      <td className="border border-slate-800 px-2.5 py-2">
+                        <span>Giá trị Phụ lục Hợp đồng phát sinh (Nếu có):</span>
+                      </td>
+                      <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
+                        +{formatNumberPlain(settlementBreakdown.addendumTotal)}
+                      </td>
+                      <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                      <td className="border border-slate-800 px-2.5 py-2 text-[11.5px] italic">
+                        Số Phụ lục HĐ:{' '}
+                        {settlementBreakdown.addendums
+                          .map((a) => a.contractNumber)
+                          .join(', ')}
+                      </td>
+                    </tr>
+                  )}
+
+                  {/* 4. TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG */}
+                  <tr
+                    data-testid="dntt-settlement-row-total"
+                    className="bg-slate-100 font-bold"
+                  >
+                    <td className="border border-slate-800 px-2.5 py-2 uppercase">
+                      TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:
+                    </td>
+                    <td
+                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular ${
+                        postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
+                      }`}
+                    >
+                      {formatNumberPlain(settlementBreakdown.totalFinalSettlement)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px] font-normal">
+                      {settlementBreakdown.hasVolumeAdjustment &&
+                      settlementBreakdown.hasAddendums
+                        ? '= (1) + (2) + (3)'
+                        : settlementBreakdown.hasVolumeAdjustment
+                        ? '= HĐ gốc + Chênh lệch KL'
+                        : settlementBreakdown.hasAddendums
+                        ? '= HĐ gốc + Phụ lục HĐ'
+                        : 'Theo giá trị HĐ gốc'}
+                    </td>
+                  </tr>
+
+                  {/* 5. Trừ: Giá trị đã Tạm ứng / Thanh toán các đợt trước */}
+                  <tr data-testid="dntt-settlement-row-prior-paid">
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <span>Trừ: Giá trị đã Tạm ứng / Thanh toán các đợt trước:</span>
+                    </td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
+                      {settlementBreakdown.priorPaidTotal > 0
+                        ? `-${formatNumberPlain(settlementBreakdown.priorPaidTotal)}`
+                        : '0'}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      {settlementBreakdown.priorPaidDetailText ||
+                        'Chưa thanh toán đợt trước'}
+                    </td>
+                  </tr>
+
+                  {/* 6. Trừ: Giá trị giữ lại Bảo hành (Nếu có) */}
+                  <tr data-testid="dntt-settlement-row-warranty">
+                    <td className="border border-slate-800 px-2.5 py-2">
+                      <span>Trừ: Giá trị giữ lại Bảo hành (Nếu có):</span>
+                    </td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
+                      {settlementBreakdown.warrantyRetentionAmount > 0
+                        ? `-${formatNumberPlain(
+                            settlementBreakdown.warrantyRetentionAmount
+                          )}`
+                        : '0'}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      {settlementBreakdown.warrantyRetentionAmount > 0
+                        ? `Giữ lại ${settlementBreakdown.warrantyRetentionPercent}%${
+                            settlementBreakdown.warrantyMonths > 0
+                              ? ` (${settlementBreakdown.warrantyMonths} tháng)`
+                              : ''
+                          }`
+                        : 'Không áp dụng'}
+                    </td>
+                  </tr>
+
+                  {/* 7. Dòng tổng cuối cùng tô nền xám đậm */}
+                  <tr
+                    data-testid="dntt-settlement-row-final-payable"
+                    className="bg-slate-300 font-bold text-slate-950"
+                  >
+                    <td className="border border-slate-800 px-2.5 py-2.5">
+                      <div>This time payment</div>
+                      <div className="text-[12px]">
+                        Giá trị thanh toán quyết toán lần này
+                      </div>
+                    </td>
+                    <td
+                      data-testid="dntt-actual-payment-cell"
+                      className={`border border-slate-800 px-2.5 py-2.5 text-right font-mono-tabular text-[13px] ${fieldHighlight(
+                        'actualPaymentAmount',
+                        true
+                      )}`}
+                    >
+                      {formatNumberPlain(displayedActualAmount)}
+                    </td>
+                    <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
+                    <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
+                      {paymentRequest.accountantAdjustmentNote || note || ''}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            ) : isLaborContract ? (
               <table
                 data-testid="dntt-labor-breakdown-table"
                 className="w-full border-collapse border border-slate-800 text-[12.5px] mb-3"

@@ -122,6 +122,7 @@ import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
 import { evaluateWorkspaceTabPendingCounts } from '../utils/projectAlerts';
 import type { NotificationDeepLinkRequest } from '../utils/notificationNavigation';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
+import { isPoFullyPaid } from '../utils/poAddendumWorkflow';
 import {
   CompleteWarrantyIncidentPayload,
   ConfirmWarrantyRecoveryPayload,
@@ -2974,14 +2975,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         );
         if (!targetPo || !canUserOpenPoInWorkspace(currentUser, targetPo)) return null;
         const canManagePoModal = canManagePurchaseOrders(currentUser, project);
-        const isPaidPoLocked =
+        const hasAnyPaidInstallment =
           targetPo.installments.some((i) => i.isPaid) ||
           (project.paymentRequests ?? []).some(
             (r) => r.poId === targetPo.id && r.status === 'PAID'
           );
+        const isFullyPaidLocked = isPoFullyPaid(targetPo, project.paymentRequests ?? []);
         const canStrictEditOrDeletePo =
-          canEditOrDeletePoContract(currentUser, isPaidPoLocked, project, users) &&
+          canEditOrDeletePoContract(currentUser, isFullyPaidLocked, project, users) &&
           canManagePoModal;
+        const canEditDnttRole =
+          !isFullyPaidLocked &&
+          canManagePaymentRequests(currentUser, project) &&
+          (currentUser.role === 'PURCHASING' ||
+            currentUser.role === 'ACCOUNTANT' ||
+            currentUser.role === 'SUPER_ADMIN');
         return (
           <UnifiedPoWorkspaceModal
             key={expenseWorkspaceTarget.sessionId}
@@ -2994,10 +3002,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             initialTab={expenseWorkspaceTarget.initialTab}
             initialInstallmentId={expenseWorkspaceTarget.installmentId}
             canManage={canStrictEditOrDeletePo}
-            canEditDntt={canStrictEditOrDeletePo && canManagePaymentRequests(currentUser, project)}
+            canEditDntt={canEditDnttRole}
             canConfirmPaid={canMarkPoInstallmentPaid(currentUser, project)}
             isAccountant={currentUser.role === 'ACCOUNTANT'}
-            canDelete={canStrictEditOrDeletePo}
+            canDelete={canStrictEditOrDeletePo && !hasAnyPaidInstallment}
             onClose={() => setExpenseWorkspaceTarget(null)}
             onSavePo={async (payload) => {
               if (!onUpsertPurchaseOrder) {
@@ -3011,7 +3019,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 : undefined
             }
             onDeletePo={
-              onDeletePurchaseOrder && !isPaidPoLocked
+              onDeletePurchaseOrder && !hasAnyPaidInstallment
                 ? async (poId) => {
                     await onDeletePurchaseOrder(project.id, poId);
                     setExpenseWorkspaceTarget(null);

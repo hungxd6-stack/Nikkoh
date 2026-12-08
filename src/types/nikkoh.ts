@@ -1380,6 +1380,8 @@ export interface PurchaseOrder {
   contractNumber: string;
   installments: PoPaymentInstallment[];
   finalSettlementAmount?: number;
+  /** Ghi chú căn cứ nghiệm thu quyết toán khối lượng thực tế (Trường hợp A — không cần Phụ lục HĐ) */
+  finalSettlementNote?: string;
   bankAccountNumber: string;
   bankName: string;
   bankAccountHolder: string;

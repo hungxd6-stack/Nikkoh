@@ -3589,10 +3589,81 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
+    let nextPurchaseOrders = synced.purchaseOrders;
+    let nextKt02Entries = project.kt02Entries ?? [];
+
+    // Trường hợp A: Cập nhật Giá trị Nghiệm thu Quyết toán Thực tế ngay tại Phiếu ĐNTT Đợt Quyết toán
+    // -> Lưu vào PO gốc, cập nhật số tiền đợt cuối (nếu chưa chi) & tự động đồng bộ KT-02
+    if (
+      updates.finalSettlementAmount !== undefined ||
+      updates.finalSettlementNote !== undefined
+    ) {
+      const targetReq = res.paymentRequest;
+      const targetPo = nextPurchaseOrders.find((p) => p.id === targetReq.poId);
+      if (targetPo) {
+        const rootPo =
+          targetPo.isAddendum && targetPo.parentPoId
+            ? nextPurchaseOrders.find((p) => p.id === targetPo.parentPoId) ?? targetPo
+            : targetPo;
+        const isClearingSettlement = updates.finalSettlementAmount === null;
+        const nextSettlementAmt = isClearingSettlement
+          ? undefined
+          : typeof updates.finalSettlementAmount === 'number' &&
+            Number.isFinite(updates.finalSettlementAmount) &&
+            updates.finalSettlementAmount >= 0
+          ? Math.round(updates.finalSettlementAmount)
+          : rootPo.finalSettlementAmount;
+        const nextSettlementNote =
+          updates.finalSettlementNote !== undefined
+            ? updates.finalSettlementNote.trim() || undefined
+            : isClearingSettlement
+            ? undefined
+            : rootPo.finalSettlementNote;
+
+        const nowIso = new Date().toISOString();
+        const updatedRootPo: PurchaseOrder = {
+          ...rootPo,
+          finalSettlementAmount: nextSettlementAmt,
+          finalSettlementNote: nextSettlementNote,
+          installments:
+            rootPo.id === targetPo.id &&
+            typeof updates.requestedAmount === 'number' &&
+            updates.requestedAmount >= 0
+              ? rootPo.installments.map((inst) =>
+                  inst.id === targetReq.installmentId && !inst.isPaid
+                    ? { ...inst, amount: Math.round(updates.requestedAmount!) }
+                    : inst
+                )
+              : rootPo.installments,
+          updatedAt: nowIso,
+        };
+        nextPurchaseOrders = nextPurchaseOrders.map((p) =>
+          p.id === updatedRootPo.id ? updatedRootPo : p
+        );
+
+        const kt02Sync = syncPurchaseOrderToKt02(
+          updatedRootPo,
+          nextKt02Entries,
+          currentUser,
+          nowIso,
+          res.paymentRequests,
+          nextPurchaseOrders
+        );
+        nextKt02Entries = isClearingSettlement
+          ? kt02Sync.entries.map((entry) =>
+              entry.id === kt02Sync.entryId
+                ? { ...entry, isSettled: false, settledAmount: 0, updatedAt: nowIso }
+                : entry
+            )
+          : kt02Sync.entries;
+      }
+    }
+
     const updatedProj: Project = {
       ...project,
-      purchaseOrders: synced.purchaseOrders,
+      purchaseOrders: nextPurchaseOrders,
       paymentRequests: res.paymentRequests,
+      kt02Entries: nextKt02Entries,
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
