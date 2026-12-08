@@ -1373,54 +1373,340 @@ export function parseKt02SheetRows(
   };
 }
 
+export interface Kt02RawWorkbookItem {
+  id: string;
+  name: string;
+  workContent: string;
+  category: 'ADVANCE' | 'LABOR' | 'SUBCONTRACTOR';
+  contractValue: number;
+  paidValue: number;
+  settlementValue: number;
+  remainingValue: number;
+  note: string;
+  hasVat: boolean;
+  netValue: number;
+  taxTncn: number;
+}
+
+export interface Kt02RawWorkbookResult {
+  items: Kt02RawWorkbookItem[];
+  clientContractTotal: number;
+  clientPaidTotal: number;
+}
+
+export function parseKt02Workbook(arrayBuffer: ArrayBuffer) {
+  const workbook = XLSX.read(arrayBuffer, { type: 'array', cellFormula: false });
+  const items: any[] = [];
+  let clientContractTotal = 0;
+  let clientPaidTotal = 0;
+
+  const toNum = (v: any): number => {
+    if (typeof v === 'number' && !isNaN(v)) return Math.round(v);
+    if (!v) return 0;
+    const cleaned = String(v).replace(/[^\d.-]/g, '');
+    const n = Number(cleaned);
+    return isNaN(n) ? 0 : Math.round(n);
+  };
+
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    const rows: any[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+    if (!rows || rows.length < 5) continue;
+
+    let headerRowIdx = -1;
+    let colContract = 8;
+    let colPaid = 20;
+    let colSettlement = 25;
+    let colNote = 30;
+
+    for (let r = 0; r < rows.length; r++) {
+      const rowStr = rows[r].map((c) => String(c || '').toUpperCase()).join('|');
+      if (rowStr.includes('NHÀ THẦU') || rowStr.includes('GIÁ TRỊ')) {
+        headerRowIdx = r;
+        rows[r].forEach((cell, idx) => {
+          const t = String(cell || '').toUpperCase().replace(/\s+/g, ' ').trim();
+          if (t.includes('GIÁ TRỊ THEO HĐ') || t.includes('/BG/PO')) colContract = idx;
+          else if (t === 'ĐÃ THANH TOÁN' || t.includes('ĐÃ THANH TOÁN')) colPaid = idx;
+          else if (t.includes('GIÁ TRỊ QUYẾT TOÁN')) colSettlement = idx;
+          else if (t.includes('GHI CHÚ')) colNote = idx;
+        });
+        break;
+      }
+    }
+
+    const startRow = headerRowIdx >= 0 ? headerRowIdx + 1 : 0;
+
+    for (let r = startRow; r < rows.length; r++) {
+      const row = rows[r];
+      const fullText = row.map((c) => String(c || '').toUpperCase()).join(' ');
+
+      if (fullText.includes('HỢP ĐỒNG CHỦ ĐẦU TƯ')) {
+        clientContractTotal = toNum(row[colContract]);
+        clientPaidTotal = toNum(row[colPaid]);
+        continue;
+      }
+
+      if (fullText.includes('TỔNG CỘNG') || fullText.includes('TOTAL')) {
+        continue;
+      }
+
+      // Bỏ qua dòng đánh số cột (-1, -2, -3...)
+      if (String(row[0] || '').trim() === '-1' || String(row[colContract] || '').trim() === '-3') {
+        continue;
+      }
+
+      // Tìm tên nhà thầu/khoản chi ở cột C..G (index 2..6)
+      let name = '';
+      for (let c = 2; c <= 6; c++) {
+        const val = String(row[c] || '').replace(/\s+/g, ' ').trim();
+        if (val && val.length >= 2 && isNaN(Number(val))) {
+          name = val;
+          break;
+        }
+      }
+
+      const contractValue = toNum(row[colContract]);
+      if (!name || contractValue <= 0) continue;
+
+      // Tìm nội dung công việc ở 1-2 dòng bên dưới (không có tiền ở colContract)
+      let workContent = '';
+      for (let offset = 1; offset <= 2; offset++) {
+        if (r + offset < rows.length) {
+          const nextRow = rows[r + offset];
+          if (toNum(nextRow[colContract]) === 0) {
+            for (let c = 2; c <= 6; c++) {
+              const sub = String(nextRow[c] || '').replace(/\s+/g, ' ').trim();
+              if (sub && sub.length >= 2 && !sub.toUpperCase().includes('TỔNG CỘNG') && !sub.toUpperCase().includes('HỢP ĐỒNG CHỦ ĐẦU TƯ')) {
+                workContent = sub;
+                break;
+              }
+            }
+          }
+          if (workContent) break;
+        }
+      }
+
+      // Gom ghi chú từ colNote - 2 đến hết hàng
+      const noteParts: string[] = [];
+      for (let c = Math.max(colSettlement + 1, colNote - 2); c < row.length; c++) {
+        const nVal = String(row[c] || '').replace(/\s+/g, ' ').trim();
+        if (nVal && isNaN(Number(nVal.replace(/[%.,-]/g, '')))) {
+          noteParts.push(nVal);
+        }
+      }
+      const note = noteParts.join(' · ');
+      const upperNote = note.toUpperCase();
+
+      let paidValue = toNum(row[colPaid]);
+      if (upperNote.includes('CHƯA TT')) {
+        paidValue = 0; // Sửa lỗi Excel gõ nhầm cột đã thanh toán khi ghi chú là CHƯA TT
+      }
+      const settlementValue = toNum(row[colSettlement]) || contractValue;
+
+      const isLabor = upperNote.includes('TNCN 10%') || name.toUpperCase().includes('NHÂN CÔNG');
+      const isAdvance = upperNote.includes('CHƯA HOÀN ỨNG') || upperNote.includes('TẠM ỨNG');
+
+      items.push({
+        id: `kt02-row-${items.length + 1}-${Date.now()}`,
+        name,
+        workContent: workContent || name,
+        category: isAdvance ? 'ADVANCE' : isLabor ? 'LABOR' : 'SUBCONTRACTOR',
+        contractValue,
+        paidValue,
+        settlementValue,
+        remainingValue: Math.max(0, settlementValue - paidValue),
+        note,
+        hasVat: !upperNote.includes('KHÔNG BAO GỒM VAT') && !isLabor && !isAdvance,
+        netValue: isLabor ? Math.round(contractValue * 0.9) : contractValue,
+        taxTncn: isLabor ? contractValue - Math.round(contractValue * 0.9) : 0,
+      });
+    }
+  }
+
+  return { items, clientContractTotal, clientPaidTotal };
+}
+
+function classifyMappedKt02Item(rawItem: Kt02RawWorkbookItem): Kt02ImportClassification {
+  if (rawItem.category === 'ADVANCE') return 'SITE_ADVANCE';
+  if (rawItem.category === 'LABOR') return 'LABOR';
+
+  const nameAscii = normUpperAscii(rawItem.name);
+  const scopeAscii = normUpperAscii(rawItem.workContent);
+  const combined = `${nameAscii} ${scopeAscii}`;
+
+  const isCompany =
+    /\b(CONG TY|CTY|CT\s+TNHH|TNHH|CO PHAN|CP\b|VIET NAM|CORP|LTD|JSC)\b/.test(nameAscii);
+
+  if (
+    !isCompany &&
+    /(HO SO OHS|\bOHS\b|DOI BAO VE|BAO VE|TOA NHA|LAI VAY|KHOAN VAY|BAO HIEM|\bBH\s*CT\b|CHI PHI\s+(THI CONG\s+)?TOA NHA|CHI PHI\s+LAI\s+VAY)/.test(
+      combined
+    )
+  ) {
+    return 'OTHER';
+  }
+
+  return 'SUBCONTRACTOR';
+}
+
 /**
- * Hàm chuẩn đọc file Excel Form KT-02 (.xls / .xlsx) từ ArrayBuffer / Uint8Array
- * sử dụng SheetJS `XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' })`.
+ * Ánh xạ 1-đối-1 toàn bộ kết quả của `parseKt02Workbook` sang cấu trúc hiển thị
+ * cho Modal Đối soát & Nạp tự động (tuyệt đối KHÔNG lọc bỏ bất kỳ dòng nào).
+ */
+export function buildKt02ParseResultFromWorkbook(
+  raw: Kt02RawWorkbookResult,
+  fileName = 'Form_KT02.xlsx'
+): Kt02ExcelParseResult {
+  const warnings: string[] = [];
+
+  const mappedItems: Kt02ImportedRowItem[] = raw.items.map((rawItem, idx) => {
+    const classification = classifyMappedKt02Item(rawItem);
+    const upperNote = String(rawItem.note || '').toUpperCase();
+    const asciiNote = normUpperAscii(rawItem.note || '');
+    const contractTotal = Math.max(0, Math.round(rawItem.contractValue || 0));
+
+    if (classification === 'SITE_ADVANCE') {
+      const advanceDisbursed = contractTotal;
+      let advanceSettled = 0;
+      if (rawItem.settlementValue > 0 && rawItem.settlementValue < advanceDisbursed) {
+        advanceSettled = Math.round(rawItem.settlementValue);
+      } else if (rawItem.paidValue > 0 && rawItem.paidValue < advanceDisbursed) {
+        advanceSettled = Math.round(rawItem.paidValue);
+      } else {
+        const noteSettled = parseSettledAmountFromAdvanceNote(rawItem.note || '');
+        if (noteSettled > 0 && noteSettled <= advanceDisbursed) {
+          advanceSettled = noteSettled;
+        }
+      }
+      const advanceRemaining = Math.max(0, advanceDisbursed - advanceSettled);
+
+      return {
+        id: rawItem.id || `kt02-row-${idx + 1}-${Date.now()}`,
+        stt: String(idx + 1),
+        vendorName: rawItem.name,
+        workScope: rawItem.workContent || rawItem.name,
+        classification: 'SITE_ADVANCE',
+        paymentStatus: advanceRemaining > 0 ? 'PARTIAL_PAID' : 'PAID_100',
+        contractTotal: advanceDisbursed,
+        variationAmount: 0,
+        paidAmount: advanceDisbursed,
+        rawPaidAmount: rawItem.paidValue,
+        remainingAmount: advanceRemaining,
+        rawNote: rawItem.note || '',
+        vatPercent: 0,
+        includesVat: false,
+        isTncn10: false,
+        laborNetAmount: 0,
+        laborTncnTax: 0,
+        advanceDisbursed,
+        advanceSettled,
+        advanceRemaining,
+        hasPaidMismatchWarning: false,
+        sourceRowNumbers: [idx + 1],
+        selected: true,
+      };
+    }
+
+    const paidAmount = Math.max(0, Math.round(rawItem.paidValue || 0));
+    const isMarkedUnpaid =
+      upperNote.includes('CHƯA TT') || asciiNote.includes('CHUA TT');
+
+    let paymentStatus: Kt02ImportPaymentStatus;
+    if (isMarkedUnpaid || paidAmount <= 0) {
+      paymentStatus = 'UNPAID';
+    } else if (paidAmount >= contractTotal) {
+      paymentStatus = 'PAID_100';
+    } else {
+      paymentStatus = 'PARTIAL_PAID';
+    }
+
+    const remainingAmount =
+      paymentStatus === 'PAID_100' ? 0 : Math.max(0, contractTotal - paidAmount);
+
+    const isLabor = classification === 'LABOR';
+    const explicitVatMatch = asciiNote.match(/VAT\s*(\d{1,2})\s*%/);
+    const explicitlyNoVat =
+      !rawItem.hasVat || /KHONG\s+(BAO\s+GOM\s+)?VAT/.test(asciiNote);
+
+    let includesVat = false;
+    let vatPercent = 0;
+    if (!isLabor && !explicitlyNoVat) {
+      if (explicitVatMatch) {
+        vatPercent = Number(explicitVatMatch[1]) || 8;
+        includesVat = vatPercent > 0;
+      } else if (classification !== 'OTHER') {
+        includesVat = true;
+        vatPercent = 8;
+      }
+    }
+
+    return {
+      id: rawItem.id || `kt02-row-${idx + 1}-${Date.now()}`,
+      stt: String(idx + 1),
+      vendorName: rawItem.name,
+      workScope: rawItem.workContent || rawItem.name,
+      classification,
+      paymentStatus,
+      contractTotal,
+      variationAmount: 0,
+      paidAmount,
+      rawPaidAmount: paidAmount,
+      remainingAmount,
+      rawNote: rawItem.note || '',
+      vatPercent,
+      includesVat,
+      isTncn10: isLabor,
+      laborNetAmount: isLabor ? rawItem.netValue : 0,
+      laborTncnTax: isLabor ? rawItem.taxTncn : 0,
+      advanceDisbursed: 0,
+      advanceSettled: 0,
+      advanceRemaining: 0,
+      hasPaidMismatchWarning: false,
+      sourceRowNumbers: [idx + 1],
+      selected: true,
+    };
+  });
+
+  if (mappedItems.length === 0) {
+    warnings.push(
+      'Không tìm thấy dòng dữ liệu nhà thầu/chi phí hợp lệ trong file Excel. Vui lòng kiểm tra đúng mẫu Form KT-02.'
+    );
+  }
+
+  const clientContractValue = Math.max(0, Math.round(raw.clientContractTotal || 0));
+  const clientPaidAmount = Math.max(0, Math.round(raw.clientPaidTotal || 0));
+
+  return {
+    fileName,
+    sheetName: 'KT-02',
+    detectedProjectName: '',
+    clientContract: {
+      contractValue: clientContractValue,
+      paidAmount: clientPaidAmount,
+      remainingAmount: Math.max(0, clientContractValue - clientPaidAmount),
+      rawLabel: 'Hợp đồng Chủ đầu tư thanh toán',
+      found: clientContractValue > 0 || clientPaidAmount > 0,
+    },
+    items: mappedItems,
+    warnings,
+    totalRowsScanned: mappedItems.length,
+  };
+}
+
+function toArrayBuffer(data: ArrayBuffer | Uint8Array): ArrayBuffer {
+  if (data instanceof ArrayBuffer) return data;
+  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+}
+
+/**
+ * Hàm chuẩn đọc file Excel Form KT-02 (.xls / .xlsx) gọi trực tiếp `parseKt02Workbook`.
  */
 export function parseKt02ExcelFile(
   data: ArrayBuffer | Uint8Array,
   fileName = 'Form_KT02.xlsx'
 ): Kt02ExcelParseResult {
-  const wb = XLSX.read(data, { type: 'array' });
-  const sheetNames = wb.SheetNames ?? [];
-  if (sheetNames.length === 0) {
-    return {
-      fileName,
-      sheetName: '',
-      detectedProjectName: '',
-      clientContract: {
-        contractValue: 0,
-        paidAmount: 0,
-        remainingAmount: 0,
-        rawLabel: '',
-        found: false,
-      },
-      items: [],
-      warnings: ['File Excel không có trang tính (sheet) nào.'],
-      totalRowsScanned: 0,
-    };
-  }
-
-  // Ưu tiên sheet có tên chứa KT-02 / KT02 / CONG NO / THANH TOAN
-  const preferredSheetName =
-    sheetNames.find((name) => {
-      const u = normUpperAscii(name);
-      return (
-        u.includes('KT-02') ||
-        u.includes('KT02') ||
-        u.includes('CONG NO') ||
-        u.includes('THANH TOAN')
-      );
-    }) ?? sheetNames[0];
-
-  const sheet = wb.Sheets[preferredSheetName];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    raw: true,
-    defval: '',
-  });
-
-  return parseKt02SheetRows(rows, fileName, preferredSheetName);
+  const raw = parseKt02Workbook(toArrayBuffer(data));
+  return buildKt02ParseResultFromWorkbook(raw, fileName);
 }
 
 /** Alias giữ tương thích ngược cho các component/test đang import parseKt02ExcelWorkbook */
@@ -1501,6 +1787,7 @@ function isKt02EntryFromPreviousImport(entry: Kt02Entry, projectId?: string): bo
   const note = entry.note || '';
   return (
     entry.id.startsWith('kt02-imp-') ||
+    entry.id.startsWith('kt02-row-') ||
     (Boolean(projectId) && entry.id.startsWith(`kt02-${projectId}-`)) ||
     entry.purchaseOrderId?.startsWith('po-kt02-') === true ||
     note.includes('Import KT-02') ||
@@ -1515,6 +1802,7 @@ function isPurchaseOrderFromPreviousImport(po: PurchaseOrder, projectId?: string
   return (
     po.id.startsWith('po-kt02-') ||
     po.linkedKt02EntryId?.startsWith('kt02-imp-') === true ||
+    po.linkedKt02EntryId?.startsWith('kt02-row-') === true ||
     (Boolean(projectId) && po.linkedKt02EntryId?.startsWith(`kt02-${projectId}-`) === true) ||
     ref.includes('Import Form KT-02') ||
     ref.includes('Import KT-02') ||
@@ -1623,7 +1911,8 @@ export function applyKt02ExcelImportToProject(
   let poSeqCounter = nextPurchaseOrders.length + 1;
 
   selectedItems.forEach((item, index) => {
-    const uniqueKey = `${project.id}-${index}-${batchTs}`;
+    const itemIdToken = (item.id || `row-${index + 1}-${batchTs}`).replace(/^kt02-/, '');
+    const uniqueKey = `${project.id}-${index}-${itemIdToken}`;
 
     // =========================================================================
     // LUỒNG 3: TẠM ỨNG CÔNG TRƯỜNG CHƯA HOÀN ỨNG -> Sổ Tạm ứng & Hoàn ứng

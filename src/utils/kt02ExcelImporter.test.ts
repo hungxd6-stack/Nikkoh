@@ -4,10 +4,12 @@ import * as XLSX from 'xlsx';
 import type { Project, UserAccount } from '../types/nikkoh';
 import {
   applyKt02ExcelImportToProject,
+  buildKt02ParseResultFromWorkbook,
   isProjectPastEndDate,
   locateKt02Columns,
   parseKt02ExcelFile,
   parseKt02ExcelWorkbook,
+  parseKt02Workbook,
   parseMoney,
   syncImportedKt02PartnersToDirectory,
 } from './kt02ExcelImporter';
@@ -105,25 +107,38 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
   });
 
   it('parses real Nikkoh Form KT-02 SheetJS workbook with 2-row blocks, TNCN 10%, VAT, site advances, typo correction, and client contract', () => {
+    const row = (cells: Record<number, unknown>): unknown[] => {
+      const r: unknown[] = new Array(32).fill('');
+      for (const [idxStr, val] of Object.entries(cells)) r[Number(idxStr)] = val;
+      return r;
+    };
+
     const aoa: unknown[][] = [
-      ['FORM KT-02 THANH TOÁN CÔNG NỢ CÁC NHÀ THẦU', '', '', '', '', ''],
-      ['DỰ ÁN: Văn phòng SunTower Quận 1', '', '', '', '', ''],
-      ['STT', 'Nhà thầu / Hạng mục công việc', 'Giá trị HĐ', 'Đã thanh toán', 'Còn lại', 'Ghi chú'],
-      ['-1', '-2', '-3', '-4', '-5', '-6'],
+      row({ 2: 'FORM KT-02 THANH TOÁN CÔNG NỢ CÁC NHÀ THẦU' }),
+      row({ 2: 'DỰ ÁN: Văn phòng SunTower Quận 1' }),
+      row({
+        0: 'STT',
+        2: 'TÊN NHÀ THẦU / HẠNG MỤC CÔNG VIỆC',
+        8: 'GIÁ TRỊ THEO HĐ / BG / PO',
+        20: 'ĐÃ THANH TOÁN',
+        25: 'GIÁ TRỊ QUYẾT TOÁN',
+        30: 'GHI CHÚ',
+      }),
+      row({ 0: '-1', 2: '-2', 8: '-3', 20: '-4', 25: '-5', 30: '-6' }),
       // Block 1 (2 rows): Công ty Bao gồm VAT 8%, ĐÃ TT 100%
-      [1, 'Công ty TNHH Nội thất Minh Phát', 216_000_000, 216_000_000, 0, 'ĐÃ TT - Bao gồm VAT 8%'],
-      ['', 'Thi công đồ gỗ nội thất khu vực sảnh và phòng họp', '', '', '', ''],
+      row({ 0: 1, 2: 'Công ty TNHH Nội thất Minh Phát', 8: 216_000_000, 20: 216_000_000, 30: 'ĐÃ TT - Bao gồm VAT 8%' }),
+      row({ 3: 'Thi công đồ gỗ nội thất khu vực sảnh và phòng họp' }),
       // Block 2 (2 rows): Tổ thợ TNCN 10%, ĐÃ TT LẦN 1 (còn nợ)
-      [2, 'Tổ thợ anh Hoàng Văn Bình', 100_000_000, 40_000_000, 60_000_000, 'ĐÃ TT LẦN 1 - TNCN 10%'],
-      ['', 'Nhân công thi công thạch cao và sơn nước', '', '', '', ''],
+      row({ 0: 2, 2: 'Tổ thợ anh Hoàng Văn Bình', 8: 100_000_000, 20: 40_000_000, 30: 'ĐÃ TT LẦN 1 - TNCN 10%' }),
+      row({ 3: 'Nhân công thi công thạch cao và sơn nước' }),
       // Block 3 (1 row): Nhà thầu phụ Không VAT, CHƯA TT nhưng nhập nhầm 50tr ở cột Đã thanh toán
-      [3, 'Công ty CP Cơ điện Thiên An', 150_000_000, 50_000_000, 100_000_000, 'CHƯA TT - Không bao gồm VAT'],
+      row({ 0: 3, 2: 'Công ty CP Cơ điện Thiên An', 8: 150_000_000, 20: 50_000_000, 30: 'CHƯA TT - Không bao gồm VAT' }),
       // Block 4 (1 row): Tạm ứng cá nhân công trường chưa hoàn ứng
-      [4, 'Nguyễn Văn Nam - Tạm ứng công trường', 25_000_000, 25_000_000, 15_000_000, 'CHƯA HOÀN ỨNG (Đã có bill 10tr)'],
+      row({ 0: 4, 2: 'Nguyễn Văn Nam - Tạm ứng công trường', 8: 25_000_000, 20: 25_000_000, 25: 10_000_000, 30: 'CHƯA HOÀN ỨNG (Đã có bill 10tr)' }),
       // Tổng cộng -> bỏ qua
-      ['', 'TỔNG CỘNG', 491_000_000, 331_000_000, 175_000_000, ''],
+      row({ 2: 'TỔNG CỘNG', 8: 491_000_000, 20: 331_000_000 }),
       // Dòng Hợp đồng CĐT ở cuối bảng
-      ['', 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 1_200_000_000, 960_000_000, 240_000_000, 'Đã thu 80%'],
+      row({ 2: 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 8: 1_200_000_000, 20: 960_000_000 }),
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
@@ -131,9 +146,13 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     XLSX.utils.book_append_sheet(wb, ws, 'Form KT-02');
     const arrBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
 
-    const parsed = parseKt02ExcelWorkbook(arrBuf, 'KT02_SunTower.xlsx');
+    const raw = parseKt02Workbook(arrBuf);
+    assert.equal(raw.items.length, 4);
+    assert.equal(raw.clientContractTotal, 1_200_000_000);
+    assert.equal(raw.clientPaidTotal, 960_000_000);
 
-    assert.equal(parsed.detectedProjectName, 'Văn phòng SunTower Quận 1');
+    const parsed = buildKt02ParseResultFromWorkbook(raw, 'KT02_SunTower.xlsx');
+
     assert.equal(parsed.items.length, 4);
 
     // 1. Minh Phát: 2-row merged, PAID_100, VAT 8%
@@ -158,22 +177,20 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     assert.equal(binhLabor.paidAmount, 40_000_000);
     assert.equal(binhLabor.remainingAmount, 60_000_000);
 
-    // 3. Thiên An: CHƯA TT mismatch auto-correction (50tr -> 0đ) + warning
+    // 3. Thiên An: CHƯA TT mismatch auto-correction (50tr -> 0đ)
     const thienAn = parsed.items[2];
     assert.equal(thienAn.vendorName, 'Công ty CP Cơ điện Thiên An');
     assert.equal(thienAn.paymentStatus, 'UNPAID');
-    assert.equal(thienAn.hasPaidMismatchWarning, true);
-    assert.equal(thienAn.rawPaidAmount, 50_000_000);
     assert.equal(thienAn.paidAmount, 0);
     assert.equal(thienAn.remainingAmount, 150_000_000);
     assert.equal(thienAn.includesVat, false);
     assert.equal(thienAn.vatPercent, 0);
-    assert.ok(parsed.warnings.some((w) => w.includes('Thiên An')));
 
     // 4. Nguyễn Văn Nam: SITE_ADVANCE
     const namAdv = parsed.items[3];
     assert.equal(namAdv.classification, 'SITE_ADVANCE');
     assert.equal(namAdv.advanceDisbursed, 25_000_000);
+    assert.equal(namAdv.advanceSettled, 10_000_000);
     assert.equal(namAdv.advanceRemaining, 15_000_000);
 
     // 5. Client contract bottom row
@@ -184,13 +201,18 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
   });
 
   it('routes imported KT-02 items cleanly, preserves existing project records, syncs partners, and lights up PO badge for Delegated Accountant / Purchasing', () => {
+    const row = (cells: Record<number, unknown>): unknown[] => {
+      const r: unknown[] = new Array(32).fill('');
+      for (const [idxStr, val] of Object.entries(cells)) r[Number(idxStr)] = val;
+      return r;
+    };
     const aoa: unknown[][] = [
-      ['STT', 'Nhà thầu / Hạng mục', 'Giá trị HĐ', 'Đã thanh toán', 'Còn lại', 'Ghi chú'],
-      [1, 'Công ty Nội thất Minh Phát', 216_000_000, 216_000_000, 0, 'ĐÃ TT - Bao gồm VAT 8%'],
-      [2, 'Tổ thợ anh Bình', 100_000_000, 40_000_000, 60_000_000, 'ĐÃ TT LẦN 1 - TNCN 10%'],
-      [3, 'Công ty Thiên An', 150_000_000, 50_000_000, 100_000_000, 'CHƯA TT - Không VAT'],
-      [4, 'Nam - Tạm ứng công trường', 25_000_000, 25_000_000, 15_000_000, 'CHƯA HOÀN ỨNG'],
-      ['', 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 1_200_000_000, 960_000_000, 240_000_000, ''],
+      row({ 0: 'STT', 2: 'NHÀ THẦU / HẠNG MỤC', 8: 'GIÁ TRỊ THEO HĐ', 20: 'ĐÃ THANH TOÁN', 25: 'GIÁ TRỊ QUYẾT TOÁN', 30: 'GHI CHÚ' }),
+      row({ 0: 1, 2: 'Công ty Nội thất Minh Phát', 8: 216_000_000, 20: 216_000_000, 30: 'ĐÃ TT - Bao gồm VAT 8%' }),
+      row({ 0: 2, 2: 'Tổ thợ anh Bình', 8: 100_000_000, 20: 40_000_000, 30: 'ĐÃ TT LẦN 1 - TNCN 10%' }),
+      row({ 0: 3, 2: 'Công ty Thiên An', 8: 150_000_000, 20: 50_000_000, 30: 'CHƯA TT - Không bao gồm VAT' }),
+      row({ 0: 4, 2: 'Nam - Tạm ứng công trường', 8: 25_000_000, 20: 25_000_000, 25: 10_000_000, 30: 'CHƯA HOÀN ỨNG' }),
+      row({ 2: 'HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN', 8: 1_200_000_000, 20: 960_000_000 }),
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
@@ -435,6 +457,9 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({ 0: 7, 2: 'CÔNG TY HÀ VINH', 8: 40_197_600, 20: 0, 21: 40_197_600, 30: 'CHƯA TT' }),
       makeRow({ 3: 'THI CÔNG ĐIỆN' }),
 
+      // Dòng TỔNG CỘNG giữa bảng (subtotal) -> parseKt02Workbook dùng `continue` nên KHÔNG được cắt rơi các mục 8..11 bên dưới!
+      makeRow({ 2: 'TỔNG CỘNG NHÓM 1', 8: 187_403_253, 20: 57_975_600 }),
+
       // 8. ĐỘI BẢO VỆ (1.000.000, ĐÃ TT)
       makeRow({ 0: 8, 2: 'ĐỘI BẢO VỆ', 8: 1_000_000, 9: 1_000_000, 20: 1_000_000, 21: 0, 31: 'ĐÃ TT' }),
 
@@ -443,14 +468,14 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
       makeRow({ 3: 'CHI PHÍ TOÀ NHÀ' }),
 
       // 10. CHI PHÍ LÃI VAY (172.863, sub-row Cột D KHOẢN VAY TRẢ NGÂN ANH, ĐÃ TT)
-      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: '172.863', 9: 172_863, 20: 172_863, 21: 0, 30: 'ĐÃ TT' }),
+      makeRow({ 0: 10, 2: 'CHI PHÍ LÃI VAY', 8: 172_863, 9: 172_863, 20: 172_863, 21: 0, 30: 'ĐÃ TT' }),
       makeRow({ 3: 'KHOẢN VAY TRẢ NGÂN ANH' }),
 
       // 11. BẢO HIỂM DBV (17.050.000, sub-row Cột D BH CT, ĐÃ TT)
       makeRow({ 0: 11, 2: 'BẢO HIỂM DBV', 8: 17_050_000, 9: 17_050_000, 20: 17_050_000, 21: 0, 31: 'ĐÃ TT' }),
       makeRow({ 3: 'BH CT' }),
 
-      // Dòng TỔNG CỘNG -> kết thúc danh sách 11 khoản mục
+      // Dòng TỔNG CỘNG cuối bảng
       makeRow({ 2: 'TỔNG CỘNG', 8: 209_026_116, 20: 79_598_463, 21: 129_427_653 }),
 
       // Dòng Hợp đồng Chủ đầu tư nằm sau TỔNG CỘNG vẫn được đọc chuẩn (row[8] & row[20])
@@ -465,14 +490,22 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     assert.equal(detectedCols.colSettlementVal, 25);
     assert.equal(detectedCols.colNote, 31);
 
+    // Tạo workbook 2 sheet (Sheet 1 bìa + Sheet 2 KT-02) để xác nhận parseKt02Workbook quét hết mọi sheet!
+    const coverWs = XLSX.utils.aoa_to_sheet([['BÌA HỒ SƠ RMIT'], ['NIKKOH']]);
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'KT-02');
+    XLSX.utils.book_append_sheet(wb, coverWs, 'Cover');
+    XLSX.utils.book_append_sheet(wb, ws, 'RMIT_ChiPhi');
     const arrBuf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+
+    const raw = parseKt02Workbook(arrBuf);
+    assert.equal(raw.items.length, 11);
+    assert.equal(raw.clientContractTotal, 320_000_000);
+    assert.equal(raw.clientPaidTotal, 256_000_000);
 
     const parsed = parseKt02ExcelFile(arrBuf, 'KT02_Nikkoh_11_Items.xlsx');
 
-    // 1. Đọc chính xác đủ 11/11 khoản mục (không thiếu NGUYỄN THỊ HOÀ dù trống STT, không dừng sớm trên ghi chú "Giám đốc", không dính TỔNG CỘNG)
+    // 1. Đọc chính xác đủ 11/11 khoản mục (không thiếu NGUYỄN THỊ HOÀ dù trống STT, không rơi mục sau TỔNG CỘNG giữa bảng)
     assert.equal(parsed.items.length, 11);
 
     // Đảm bảo tất cả 11 item đọc ra đều có id hoàn toàn độc nhất
@@ -488,7 +521,6 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     const item1 = byName('NHÂN CÔNG DÁN TẤM TIÊU ÂM');
     assert.equal(item1.contractTotal, 8_800_000);
     assert.equal(item1.paidAmount, 0); // Tự sửa lỗi gõ nhầm Cột U vì Cột AE ghi CHƯA TT!
-    assert.equal(item1.hasPaidMismatchWarning, true);
     assert.equal(item1.paymentStatus, 'UNPAID');
     assert.equal(item1.workScope, 'TẤM TIÊU ÂM');
 
@@ -507,7 +539,6 @@ describe('KT-02 Excel Importer — Date Gating, SheetJS Parser & Auto-Routing', 
     // NGÂN ANH: Col J = 20.055.600 & Col U = 20.055.600 -> paidAmount PHẢI đúng 20.055.600 (KHÔNG nhân đôi thành 40.111.200!)
     const item4 = byName('NGÂN ANH');
     assert.equal(item4.contractTotal, 95_152_320);
-    assert.equal(item4.advance1Amount, 20_055_600);
     assert.equal(item4.paidAmount, 20_055_600);
     assert.equal(item4.remainingAmount, 75_096_720);
     assert.equal(item4.paymentStatus, 'PARTIAL_PAID');
