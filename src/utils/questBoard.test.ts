@@ -10,7 +10,10 @@ import {
   canViewProject,
 } from './permissions';
 import {
+  applyBypassGddaToDirectPm,
   getOpenQuestSlotsForUser,
+  hasActiveProjectDirector,
+  hasProjectExecutionActivity,
   normalizeLegacyProject,
   shouldShowProjectInActiveTab,
   shouldShowProjectInQuestTab,
@@ -289,4 +292,121 @@ test('isQuestClosed removes project from Tab 1 Quest Board, clears unfilled slot
   assert.equal(normalized.materials.length, 1);
   assert.equal(shouldShowProjectInQuestTab(normalized, pur1), false);
 });
+
+test('Auto-bypass 48h GĐDA wait when no ACTIVE PROJECT_DIRECTOR exists', () => {
+  const admin = mkUser('u-sa', 'SUPER_ADMIN', 'Giám đốc');
+  const pm1 = mkUser('u-pm1', 'PM', 'PM 1');
+  const inactiveGdda: UserAccount = {
+    ...mkUser('u-gd-off', 'PROJECT_DIRECTOR', 'GĐDA đã khóa'),
+    status: 'PENDING_APPROVAL',
+  };
+  const activeGdda = mkUser('u-gd-on', 'PROJECT_DIRECTOR', 'GĐDA active');
+
+  assert.equal(hasActiveProjectDirector([admin, pm1, inactiveGdda]), false);
+  assert.equal(hasActiveProjectDirector([admin, pm1, activeGdda]), true);
+
+  const waitingProj = mkRunningProject({
+    id: 'p-777',
+    code: 'NK-2026-777',
+    name: 'DG - DEMOLISHION BOWLING',
+    contractValue: 1_800_000_000,
+    stage: 'WAITING_DIRECTOR_CLAIM',
+    directorId: null,
+    directorClaimDeadline: '2026-12-09T00:00:00.000Z',
+    isDirectPM: false,
+    isQuestClosed: false,
+  });
+
+  // Không có GĐDA ACTIVE -> tự động chuyển Giao thẳng PM & sang Tab 2 Đang thực hiện
+  const autoNormalized = normalizeLegacyProject(waitingProj, [admin, pm1, inactiveGdda]);
+  assert.equal(autoNormalized.isDirectPM, true);
+  assert.equal(autoNormalized.directorId, null);
+  assert.equal(autoNormalized.directorClaimDeadline, undefined);
+  assert.equal(autoNormalized.stage, 'IN_EXECUTION');
+  assert.equal(autoNormalized.isQuestClosed, true);
+  assert.equal(shouldShowProjectInQuestTab(autoNormalized, admin), false);
+  assert.equal(shouldShowProjectInActiveTab(autoNormalized, admin), true);
+
+  // Có GĐDA ACTIVE & chưa có hoạt động thực tế -> giữ nguyên chờ GĐDA
+  const keptWaiting = normalizeLegacyProject(waitingProj, [admin, pm1, activeGdda]);
+  assert.equal(keptWaiting.stage, 'WAITING_DIRECTOR_CLAIM');
+  assert.equal(keptWaiting.isDirectPM, false);
+
+  // Nút "Giao thẳng PM (Bỏ qua GĐDA)" tắt đếm ngược và chuyển sang Đang thực hiện
+  const manuallyBypassed = applyBypassGddaToDirectPm(
+    keptWaiting,
+    admin.name,
+    '2026-12-07T10:00:00.000Z'
+  );
+  assert.equal(manuallyBypassed.isDirectPM, true);
+  assert.equal(manuallyBypassed.directorId, null);
+  assert.equal(manuallyBypassed.directorClaimDeadline, undefined);
+  assert.equal(manuallyBypassed.stage, 'IN_EXECUTION');
+  assert.equal(manuallyBypassed.isQuestClosed, true);
+});
+
+test('Auto-closes Quest Board and routes to Tab 2 when project has real execution activity', () => {
+  const admin = mkUser('u-sa', 'SUPER_ADMIN', 'Giám đốc');
+  const activeGdda = mkUser('u-gd-on', 'PROJECT_DIRECTOR', 'GĐDA active');
+
+  const emptyWaiting = mkRunningProject({
+    stage: 'WAITING_DIRECTOR_CLAIM',
+    directorId: null,
+    isQuestClosed: false,
+    expenses: [],
+    kt02Entries: [],
+    purchaseOrders: [],
+    dailyReports: [],
+  });
+  assert.equal(hasProjectExecutionActivity(emptyWaiting), false);
+
+  // Soft-deleted expense does NOT count as execution activity
+  const withDeletedExpense = mkRunningProject({
+    ...emptyWaiting,
+    expenses: [
+      {
+        id: 'e-del',
+        category: 'Chi phí quản lý',
+        description: 'Đã xóa',
+        preTaxAmount: 1_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: '',
+        date: '2026-12-01',
+        deletedAt: '2026-12-02T00:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(hasProjectExecutionActivity(withDeletedExpense), false);
+
+  // Active client payment immediately hides from Tab 1 and shows in Tab 2
+  const withClientPayment = mkRunningProject({
+    ...emptyWaiting,
+    clientPaymentTracking: {
+      stages: {
+        ADVANCE_1: {
+          stage: 'ADVANCE_1',
+          received: true,
+          actualAmount: 500_000_000,
+          receivedDate: '2026-12-05',
+        },
+        PAYMENT_2: { stage: 'PAYMENT_2', received: false, actualAmount: 0 },
+        SETTLEMENT: { stage: 'SETTLEMENT', received: false, actualAmount: 0 },
+      },
+      revocationHistory: [],
+    },
+  });
+  assert.equal(hasProjectExecutionActivity(withClientPayment), true);
+  assert.equal(shouldShowProjectInQuestTab(withClientPayment, admin), false);
+  assert.equal(shouldShowProjectInActiveTab(withClientPayment, admin), true);
+
+  // normalizeLegacyProject promotes it to IN_EXECUTION + isQuestClosed = true even if active GĐDA exists
+  const normalized = normalizeLegacyProject(withClientPayment, [admin, activeGdda]);
+  assert.equal(normalized.stage, 'IN_EXECUTION');
+  assert.equal(normalized.isQuestClosed, true);
+  assert.equal(normalized.isDirectPM, true);
+});
+
 

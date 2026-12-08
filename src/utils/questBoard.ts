@@ -33,6 +33,62 @@ const TEAM_QUEST_ROLE_SET = new Set<RoleId>([
   'DESIGN_MARKETING',
 ]);
 
+export function hasActiveProjectDirector(users: UserAccount[]): boolean {
+  return users.some((u) => u.role === 'PROJECT_DIRECTOR' && u.status === 'ACTIVE');
+}
+
+/**
+ * Kiểm tra dự án đã phát sinh hoạt động triển khai thực tế:
+ * - Đã thu tiền từ CĐT (bất kỳ đợt nào đã nhận hoặc có actualAmount > 0), HOẶC
+ * - Đã có PO (Đơn đặt hàng), HOẶC
+ * - Đã có Chi phí / Công nợ KT-02 (chưa xóa), HOẶC
+ * - Đã có Báo cáo ngày công trường.
+ */
+export function hasProjectExecutionActivity(project: Project): boolean {
+  const stages = project.clientPaymentTracking?.stages;
+  if (stages) {
+    const hasClientPayment = Object.values(stages).some(
+      (s) => Boolean(s) && (Boolean(s.received) || (Number(s.actualAmount) || 0) > 0)
+    );
+    if (hasClientPayment) return true;
+  }
+
+  if ((project.purchaseOrders ?? []).length > 0) return true;
+  if ((project.expenses ?? []).some((e) => !e.deletedAt)) return true;
+  if ((project.kt02Entries ?? []).some((e) => !e.deletedAt)) return true;
+  if ((project.dailyReports ?? []).length > 0) return true;
+
+  return false;
+}
+
+/**
+ * Chuyển nhanh dự án đang chờ GĐDA sang chế độ Giao thẳng PM (Không GĐDA)
+ * và đưa sang Tab 2: Đang thực hiện, tắt hoàn toàn đếm ngược 48h & Quest Board.
+ */
+export function applyBypassGddaToDirectPm(
+  project: Project,
+  actorName = 'Hệ thống tự động',
+  nowIso = new Date().toISOString()
+): Project {
+  const note =
+    project.directPMNote?.trim() ||
+    'Chuyển sang chế độ Giao thẳng PM (Bỏ qua chờ GĐDA).';
+  return {
+    ...project,
+    isDirectPM: true,
+    directorId: null,
+    directorClaimDeadline: undefined,
+    directPMNote: note,
+    stage:
+      project.stage === 'COMPLETED' || project.handoverAccepted
+        ? project.stage
+        : 'IN_EXECUTION',
+    isQuestClosed: true,
+    questClosedAt: project.questClosedAt || nowIso,
+    questClosedBy: project.questClosedBy || actorName,
+  };
+}
+
 export function isUserOnProjectTeam(
   project: Project,
   user: UserAccount
@@ -88,6 +144,9 @@ export function shouldShowProjectInQuestTab(
   if (project.isQuestClosed) {
     return false;
   }
+  if (hasProjectExecutionActivity(project)) {
+    return false;
+  }
   const tab = getProjectTabStatus(project);
   if (tab === 'COMPLETED') {
     return false;
@@ -119,7 +178,10 @@ export function shouldShowProjectInActiveTab(
   project: Project,
   user: UserAccount
 ): boolean {
-  if (getProjectTabStatus(project) !== 'ACTIVE') {
+  const tab = getProjectTabStatus(project);
+  const isEffectivelyActive =
+    tab === 'ACTIVE' || (tab === 'PENDING' && hasProjectExecutionActivity(project));
+  if (!isEffectivelyActive) {
     return false;
   }
   if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') {
@@ -289,14 +351,61 @@ export function normalizeLegacyProject(
     isQuestClosed: Boolean(project.isQuestClosed),
   };
 
-  if (baseNormalized.purchaseOrders && baseNormalized.purchaseOrders.length > 0) {
-    const synced = syncPaymentRequestsWithPurchaseOrders(baseNormalized);
+  let resolvedProject = baseNormalized;
+  const isCompleted =
+    resolvedProject.stage === 'COMPLETED' || Boolean(resolvedProject.handoverAccepted);
+
+  // Tự động bỏ qua bước chờ 48h GĐDA nếu hệ thống chưa có tài khoản PROJECT_DIRECTOR nào ACTIVE
+  if (
+    !isCompleted &&
+    resolvedProject.stage === 'WAITING_DIRECTOR_CLAIM' &&
+    users.length > 0 &&
+    !hasActiveProjectDirector(users)
+  ) {
+    resolvedProject = {
+      ...resolvedProject,
+      isDirectPM: true,
+      directorId: null,
+      directorClaimDeadline: undefined,
+      directPMNote:
+        resolvedProject.directPMNote?.trim() ||
+        'Tự động chuyển Giao thẳng PM do công ty chưa có nhân sự GĐDA đang hoạt động.',
+      stage: 'IN_EXECUTION',
+      isQuestClosed: true,
+    };
+  }
+
+  // Tự động đóng Quest Board & chuyển sang Đang thực hiện nếu dự án đã có hoạt động triển khai thực tế
+  if (!isCompleted && hasProjectExecutionActivity(resolvedProject)) {
+    const wasWaitingGdda =
+      resolvedProject.stage === 'WAITING_DIRECTOR_CLAIM' && !resolvedProject.directorId;
+    resolvedProject = {
+      ...resolvedProject,
+      isQuestClosed: true,
+      ...(resolvedProject.stage === 'WAITING_DIRECTOR_CLAIM' ||
+      resolvedProject.stage === 'OPEN_QUEST_BOARD'
+        ? { stage: 'IN_EXECUTION' as const }
+        : {}),
+      ...(wasWaitingGdda
+        ? {
+            isDirectPM: true,
+            directorClaimDeadline: undefined,
+            directPMNote:
+              resolvedProject.directPMNote?.trim() ||
+              'Tự động đóng chờ GĐDA do dự án đã phát sinh triển khai thực tế.',
+          }
+        : {}),
+    };
+  }
+
+  if (resolvedProject.purchaseOrders && resolvedProject.purchaseOrders.length > 0) {
+    const synced = syncPaymentRequestsWithPurchaseOrders(resolvedProject);
     return {
-      ...baseNormalized,
+      ...resolvedProject,
       purchaseOrders: synced.purchaseOrders,
       paymentRequests: synced.paymentRequests,
     };
   }
 
-  return baseNormalized;
+  return resolvedProject;
 }
