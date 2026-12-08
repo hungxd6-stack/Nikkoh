@@ -1,4 +1,6 @@
 import {
+  ClientPaymentTerms,
+  ClientSettlementAddendum,
   ContractorEditLog,
   DepartedBonusDecision,
   ExpenseCategory,
@@ -42,17 +44,96 @@ export function calculateExpenseAfterTax(item: Pick<ExpenseItem, 'preTaxAmount' 
   return Math.round(item.preTaxAmount + vatAmount + tncnAmount);
 }
 
-export function getOriginalContractValue(project: Project): number {
+export function sanitizeSettlementAddenda(
+  items?: ClientSettlementAddendum[] | null
+): ClientSettlementAddendum[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return items
+    .map((item, idx) => ({
+      id: item.id?.trim() || `csa-${idx + 1}`,
+      addendumNumber: (item.addendumNumber ?? '').trim(),
+      amount: Number.isFinite(Number(item.amount)) ? Math.round(Number(item.amount)) : 0,
+      note: item.note?.trim() || undefined,
+    }))
+    .filter((item) => item.addendumNumber.length > 0 || item.amount !== 0);
+}
+
+export interface ClientSettlementBreakdown {
+  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT + contractVariations nếu có) */
+  originalContractValue: number;
+  /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (VNĐ) */
+  actualOriginalContractValue: number;
+  /** Chênh lệch Tăng/Giảm (2) - (1) */
+  originalContractVariance: number;
+  /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) */
+  settlementAddenda: ClientSettlementAddendum[];
+  /** Tổng giá trị các Phụ lục Hợp đồng (3) */
+  totalAddendaAmount: number;
+  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) */
+  finalSettlementValue: number;
+  /** Tổng chênh lệch (4) - (1) */
+  totalVariance: number;
+  /** True nếu có điều chỉnh nghiệm thu (2) khác (1) hoặc có Phụ lục (3) */
+  hasSettlementAdjustment: boolean;
+}
+
+export function computeClientSettlementBreakdown(
+  originalContractValueRaw: number,
+  terms?: Pick<
+    ClientPaymentTerms,
+    'actualOriginalContractValue' | 'settlementAddenda' | 'actualSettlementValue'
+  > | null
+): ClientSettlementBreakdown {
+  const originalContractValue = Math.max(0, Math.round(Number(originalContractValueRaw) || 0));
+  const settlementAddenda = sanitizeSettlementAddenda(terms?.settlementAddenda);
+  const totalAddendaAmount = settlementAddenda.reduce(
+    (sum, item) => sum + Math.round(item.amount || 0),
+    0
+  );
+
+  let actualOriginalContractValue = originalContractValue;
+  if (
+    typeof terms?.actualOriginalContractValue === 'number' &&
+    Number.isFinite(terms.actualOriginalContractValue) &&
+    terms.actualOriginalContractValue >= 0
+  ) {
+    actualOriginalContractValue = Math.round(terms.actualOriginalContractValue);
+  } else if (
+    settlementAddenda.length === 0 &&
+    typeof terms?.actualSettlementValue === 'number' &&
+    Number.isFinite(terms.actualSettlementValue) &&
+    terms.actualSettlementValue > 0
+  ) {
+    // Tương thích ngược với dữ liệu đã lưu chỉ có actualSettlementValue
+    actualOriginalContractValue = Math.round(terms.actualSettlementValue);
+  }
+
+  const finalSettlementValue = Math.max(0, actualOriginalContractValue + totalAddendaAmount);
+  const originalContractVariance = actualOriginalContractValue - originalContractValue;
+  const totalVariance = finalSettlementValue - originalContractValue;
+  const hasSettlementAdjustment =
+    actualOriginalContractValue !== originalContractValue || settlementAddenda.length > 0;
+
+  return {
+    originalContractValue,
+    actualOriginalContractValue,
+    originalContractVariance,
+    settlementAddenda,
+    totalAddendaAmount,
+    finalSettlementValue,
+    totalVariance,
+    hasSettlementAdjustment,
+  };
+}
+
+export function getOriginalContractValue(project: Pick<Project, 'contractValue' | 'contractVariations'>): number {
   const variationsTotal = (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0);
   return project.contractValue + variationsTotal;
 }
 
 export function getEffectiveContractValue(project: Project): number {
-  const actualSettlement = project.clientPaymentTerms?.actualSettlementValue;
-  if (typeof actualSettlement === 'number' && Number.isFinite(actualSettlement) && actualSettlement > 0) {
-    return Math.round(actualSettlement);
-  }
-  return getOriginalContractValue(project);
+  const original = getOriginalContractValue(project);
+  return computeClientSettlementBreakdown(original, project.clientPaymentTerms).finalSettlementValue;
 }
 
 export function calculateExpectedCostBudget(
@@ -158,14 +239,30 @@ export function applyProjectInfoBudgetUpdate(
       ? Math.round(Math.min(50, Math.max(0, updates.warrantyRetentionPercent)) * 10) / 10
       : project.warrantyRetentionPercent ?? 5;
 
+  const updatedOriginalContract =
+    contractValue + (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0);
+  const rawActualOriginal = updates.clientPaymentTerms?.actualOriginalContractValue;
+  const cleanedActualOriginal =
+    typeof rawActualOriginal === 'number' &&
+    Number.isFinite(rawActualOriginal) &&
+    rawActualOriginal >= 0
+      ? Math.round(rawActualOriginal)
+      : undefined;
+  const cleanedAddenda =
+    updates.clientPaymentTerms?.settlementAddenda !== undefined
+      ? sanitizeSettlementAddenda(updates.clientPaymentTerms.settlementAddenda)
+      : undefined;
+
   const rawActualSettlement =
     updates.clientPaymentTerms?.actualSettlementValue ?? updates.actualSettlementValue;
-  const cleanedActualSettlement =
-    typeof rawActualSettlement === 'number' &&
-    Number.isFinite(rawActualSettlement) &&
-    rawActualSettlement > 0
-      ? Math.round(rawActualSettlement)
-      : undefined;
+  const fallbackBreakdown = computeClientSettlementBreakdown(updatedOriginalContract, {
+    actualOriginalContractValue: cleanedActualOriginal,
+    settlementAddenda: cleanedAddenda,
+    actualSettlementValue: rawActualSettlement,
+  });
+  const cleanedActualSettlement = fallbackBreakdown.hasSettlementAdjustment
+    ? fallbackBreakdown.finalSettlementValue
+    : undefined;
   const cleanedAddendumNumber =
     (updates.clientPaymentTerms?.settlementAddendumNumber ?? updates.settlementAddendumNumber)
       ?.trim() || undefined;
@@ -189,6 +286,8 @@ export function applyProjectInfoBudgetUpdate(
           updates.clientPaymentTerms.expectedPayment2Date?.trim() || undefined,
         expectedSettlementDate:
           updates.clientPaymentTerms.expectedSettlementDate?.trim() || undefined,
+        actualOriginalContractValue: cleanedActualOriginal,
+        settlementAddenda: cleanedAddenda && cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
         actualSettlementValue: cleanedActualSettlement,
         settlementAddendumNumber: cleanedAddendumNumber,
       }
@@ -202,6 +301,8 @@ export function applyProjectInfoBudgetUpdate(
           expectedAdvance1Date: project.clientPaymentTerms?.expectedAdvance1Date,
           expectedPayment2Date: project.clientPaymentTerms?.expectedPayment2Date,
           expectedSettlementDate: project.clientPaymentTerms?.expectedSettlementDate,
+          actualOriginalContractValue: cleanedActualOriginal,
+          settlementAddenda: cleanedAddenda && cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
           actualSettlementValue: cleanedActualSettlement,
           settlementAddendumNumber: cleanedAddendumNumber,
         }

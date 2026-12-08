@@ -572,6 +572,113 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     assert.equal(afterEditSched.stages[1].received, true);
     assert.equal(afterEditSched.stages[2].expectedAmount, 378_667_280);
   });
+
+  it('computes exact Dream Games 4-component settlement and residual Thanh toán Quyết toán = 425,775,872 đ', () => {
+    const director = makeUser({ id: 'u-gd', name: 'Trần Bảo Long', role: 'PROJECT_DIRECTOR' });
+    const accountant = makeUser({ id: 'u-acc', name: 'Lê Thu Hà', role: 'ACCOUNTANT' });
+
+    const dreamGames = makeProject({
+      name: 'Dream Games',
+      contractValue: 2_021_485_680,
+      stage: 'COMPLETED',
+      handoverAccepted: true,
+      bonusPoolRate: 10,
+      warrantyRetentionPercent: 5,
+      expenses: [
+        {
+          id: 'exp-dg-1',
+          category: 'Vật tư hoàn thiện',
+          description: 'Tổng chi phí thực tế Dream Games',
+          preTaxAmount: 1_300_000_000,
+          vatPercent: 0,
+          tncnPercent: 0,
+          approvalStatus: 'Đã duyệt',
+          enteredBy: 'Lê Thu Hà',
+          enteredByRole: 'ACCOUNTANT',
+          attachmentName: 'dg.pdf',
+          date: '2026-05-01',
+        },
+      ],
+      clientPaymentTerms: {
+        advance1Percent: 30,
+        payment2Percent: 30,
+        warrantyMode: 'BANK_GUARANTEE',
+      },
+    });
+
+    // (1) HĐ gốc = 2,021,485,680
+    // (2) Nghiệm thu thực tế HĐ gốc = 1,600,000,000 (giảm -421,485,680)
+    // (3) Phụ lục Appendix 01/PLHĐ/NIKKOH-DREAM GAMES = +156,367,280
+    // (4) Tổng Quyết toán = 1,600,000,000 + 156,367,280 = 1,756,367,280
+    // Khấu trừ bù trừ = 117,700,000, BH = 0 (Bảo lãnh ngân hàng)
+    const updated = applyUpdateClientPaymentTerms(dreamGames, director, {
+      terms: {
+        advance1Percent: 30,
+        payment2Percent: 30,
+        warrantyMode: 'BANK_GUARANTEE',
+        actualOriginalContractValue: 1_600_000_000,
+        settlementAddenda: [
+          {
+            id: 'csa-dg-1',
+            addendumNumber: 'Appendix 01/PLHĐ/NIKKOH-DREAM GAMES',
+            amount: 156_367_280,
+          },
+        ],
+      },
+      warrantyDurationMonths: 12,
+      warrantyRetentionPercent: 5,
+      settlementDeductions: [
+        {
+          id: 'csd-dg-1',
+          title: 'HĐ thu mua thanh lý máy điều hòa & FCU số 02/2026',
+          amount: 117_700_000,
+        },
+      ],
+    });
+    assert.equal(updated.ok, true);
+    if (!updated.ok) return;
+
+    // Verify BEFORE Stage 1 & Stage 2 are marked received
+    const schedBefore = calculateClientPaymentSchedule(updated.project, '2026-06-01');
+    assert.equal(schedBefore.originalContractValue, 2_021_485_680);
+    assert.equal(schedBefore.actualOriginalContractValue, 1_600_000_000);
+    assert.equal(schedBefore.originalContractVariance, -421_485_680);
+    assert.equal(schedBefore.totalAddendaAmount, 156_367_280);
+    assert.equal(schedBefore.effectiveContractValue, 1_756_367_280);
+    // Stage 1 & Stage 2 strictly 30% * 2,021,485,680 = 606,445,704 each
+    assert.equal(schedBefore.stages[0].expectedAmount, 606_445_704);
+    assert.equal(schedBefore.stages[1].expectedAmount, 606_445_704);
+    // Settlement = 1,756,367,280 - 606,445,704 - 606,445,704 - 0 - 117,700,000 = 425,775,872
+    assert.equal(schedBefore.stages[2].expectedAmount, 425_775_872);
+
+    // Profit & Bonus pool follow (4) = 1,756,367,280
+    assert.equal(getEffectiveContractValue(updated.project), 1_756_367_280);
+    const bonus = calculateBonusDistribution(updated.project, [director, accountant], '2026-06-01');
+    assert.equal(bonus.effectiveContractValue, 1_756_367_280);
+    assert.equal(bonus.netProfit, 1_756_367_280 - 1_300_000_000);
+
+    // Confirm Stage 1 & Stage 2 at 606,445,704 each -> Settlement & remaining both = 425,775,872
+    const after1 = applyConfirmClientPaymentStage(updated.project, accountant, {
+      stage: 'ADVANCE_1',
+      actualAmount: 606_445_704,
+      receivedDate: '2026-01-20',
+    });
+    assert.equal(after1.ok, true);
+    if (!after1.ok) return;
+
+    const after2 = applyConfirmClientPaymentStage(after1.project, accountant, {
+      stage: 'PAYMENT_2',
+      actualAmount: 606_445_704,
+      receivedDate: '2026-03-20',
+    });
+    assert.equal(after2.ok, true);
+    if (!after2.ok) return;
+
+    const schedAfter = calculateClientPaymentSchedule(after2.project, '2026-06-01');
+    assert.equal(schedAfter.stages[2].expectedAmount, 425_775_872);
+    assert.equal(schedAfter.totalReceivedFromClient, 1_212_891_408);
+    assert.equal(schedAfter.totalRemainingFromClient, 425_775_872);
+  });
 });
 
 
