@@ -13,7 +13,8 @@ import {
   Building2,
 } from 'lucide-react';
 import {
-  parseKt02ExcelFile,
+  buildKt02ParseResultFromWorkbook,
+  parseKt02Workbook,
   type Kt02ExcelParseResult,
   type Kt02ImportApplyOptions,
   type Kt02ImportClassification,
@@ -118,7 +119,8 @@ export const Kt02ExcelImportModal: React.FC<Kt02ExcelImportModalProps> = ({
     setIsReading(true);
     try {
       const buffer = await file.arrayBuffer();
-      const parsed = parseKt02ExcelFile(buffer, file.name);
+      const raw = parseKt02Workbook(buffer);
+      const parsed = buildKt02ParseResultFromWorkbook(raw, file.name);
       setParseResult(parsed);
       setItems(parsed.items);
       setApplyClientContract(parsed.clientContract.found);
