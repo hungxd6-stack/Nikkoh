@@ -1186,13 +1186,41 @@ export async function fetchLatestThongBao(limit = 200): Promise<AppNotification[
 export async function markThongBaoReadDirect(id: string): Promise<void> {
   if (!isSupabaseConfigured || !supabase || !id) return;
   try {
-    await supabase
+    const { error } = await supabase
       .from(SUPABASE_TABLES.thongBao)
       .update({
         da_doc: true,
         updated_at: new Date().toISOString(),
       })
       .eq('id', id);
+    if (error && /updated_at|column|schema cache/i.test(error.message || '')) {
+      await supabase
+        .from(SUPABASE_TABLES.thongBao)
+        .update({ da_doc: true })
+        .eq('id', id);
+    }
+  } catch {
+    // Graceful no-op if thong_bao table is unavailable
+  }
+}
+
+export async function markThongBaoManyReadDirect(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (!isSupabaseConfigured || !supabase || uniqueIds.length === 0) return;
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.thongBao)
+      .update({
+        da_doc: true,
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', uniqueIds);
+    if (error && /updated_at|column|schema cache/i.test(error.message || '')) {
+      await supabase
+        .from(SUPABASE_TABLES.thongBao)
+        .update({ da_doc: true })
+        .in('id', uniqueIds);
+    }
   } catch {
     // Graceful no-op if thong_bao table is unavailable
   }

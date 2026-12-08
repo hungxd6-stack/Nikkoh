@@ -195,6 +195,7 @@ import {
   upsertPaymentRequestDetails,
 } from './utils/paymentRequests';
 import {
+  applyBypassGddaToDirectPm,
   normalizeLegacyProject,
   shouldShowProjectInQuestTab,
 } from './utils/questBoard';
@@ -267,6 +268,7 @@ import {
   fetchLatestThongBao,
   hydrateNikkohState,
   insertNhanSuDirect,
+  markThongBaoManyReadDirect,
   markThongBaoReadDirect,
   NikkohAppState,
   subscribeToNikkohRealtime,
@@ -1434,6 +1436,32 @@ export default function App() {
           : p
       ),
     }));
+  };
+
+  const handleBypassGddaToDirectPm = (projectId: string) => {
+    if (!currentUser || currentUser.role !== 'SUPER_ADMIN') return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+    const updatedProj = applyBypassGddaToDirectPm(target, currentUser.name, nowIso);
+    void updateDuAnDirect(updatedProj);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    setProjectInitialTab('ACTIVE');
+    dispatchAppNotification({
+      id: `n-bypass-gdda-${projectId}-${Date.now()}`,
+      title: `Chuyển Giao thẳng PM — ${updatedProj.code}`,
+      message: `${currentUser.name} đã bỏ qua bước chờ GĐDA cho dự án "${updatedProj.name}" và chuyển thẳng sang Tab Đang thực hiện.`,
+      type: 'info',
+      projectId: updatedProj.id,
+      targetTab: 'overview',
+      targetRoles: ['SUPER_ADMIN', 'PM', 'ACCOUNTANT'],
+      createdAt: nowIso,
+      read: false,
+    });
   };
 
   const handleAssignGddaOverride = (projectId: string, directorId: string) => {
@@ -7032,6 +7060,18 @@ export default function App() {
     }));
   };
 
+  const handleMarkAllNotificationsRead = (ids: string[]) => {
+    const idSet = new Set(ids.filter(Boolean));
+    if (idSet.size === 0) return;
+    void markThongBaoManyReadDirect(Array.from(idSet));
+    updateState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) =>
+        idSet.has(n.id) ? { ...n, read: true } : n
+      ),
+    }));
+  };
+
   // Company Warehouse (KCT) & Requisition Handlers
   const handleAddWarehouseItem = (item: WarehouseItem) => {
     updateState((prev) => {
@@ -7746,6 +7786,7 @@ export default function App() {
           companyLogoUrl={state.companyLogoUrl}
           onSelectUserId={handleSelectUserId}
           onMarkNotificationRead={handleMarkNotificationRead}
+          onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
           onSelectProjectFromNotification={(pid) => {
             const found = state.projects.find((p) => p.id === pid);
             if (found && canViewProject(found, currentUser)) {
@@ -8034,6 +8075,7 @@ export default function App() {
               onClaimProjectAsGdda={handleClaimProjectAsGdda}
               onRejectProjectAsGdda={handleRejectProjectAsGdda}
               onAssignGddaOverride={handleAssignGddaOverride}
+              onBypassGddaToDirectPm={handleBypassGddaToDirectPm}
               onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
               onAssignQuestSlotUser={assignUserToQuestSlot}
               onCloseProjectQuest={handleCloseProjectQuest}

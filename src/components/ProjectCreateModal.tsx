@@ -357,7 +357,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   }, [contractValue, expectedProfitAmount, bonusPoolRate]);
 
   const autoSmall = isAutoSmallProject(contractValue);
-  const effectiveDirectPM = isSuperAdmin && (autoSmall || manualDirectPM);
+  const noActiveGdda = activeGddas.length === 0;
+  const effectiveDirectPM = isSuperAdmin && (autoSmall || noActiveGdda || manualDirectPM);
 
   // Dynamically selected actual staff for Bonus Share Allocation (ZERO blank slots)
   const selectedBonusMembers = useMemo<BonusMemberInput[]>(() => {
@@ -744,8 +745,12 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     // Flow 1: SUPER_ADMIN creates -> Activates immediately
     if (isSuperAdmin) {
       if (effectiveDirectPM) {
-        const rolesToOpen = Array.from(new Set<RoleId>(['PM', ...enabledRoles]));
+        const hasInvitedOrOpenStaff = enabledRoles.length > 0;
+        const rolesToOpen = hasInvitedOrOpenStaff
+          ? Array.from(new Set<RoleId>(['PM', ...enabledRoles]))
+          : [];
         const questSlots = buildQuestSlots(rolesToOpen, nowIso);
+        const startDirectlyInExecution = noActiveGdda && !hasInvitedOrOpenStaff;
         const proj: Project = {
           ...commonBase,
           isDirectPM: true,
@@ -754,8 +759,11 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
             directPMNote.trim() ||
             (autoSmall
               ? 'Dự án nhỏ (< 1 tỷ): tự động giao thẳng PM điều hành.'
+              : noActiveGdda
+              ? 'Chưa có nhân sự GĐDA (PROJECT_DIRECTOR) đang hoạt động: tự động chuyển Giao thẳng PM.'
               : 'Giám đốc chọn chế độ Giao thẳng PM (dự án đơn giản).'),
-          stage: 'OPEN_QUEST_BOARD',
+          stage: noActiveGdda ? 'IN_EXECUTION' : 'OPEN_QUEST_BOARD',
+          isQuestClosed: startDirectlyInExecution || noActiveGdda,
           directorId: null,
           teamMemberIds: [],
           leadPmId: null,
@@ -765,7 +773,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         return;
       }
 
-      // Standard project: assign chosen GĐDA directly OR open 48h GĐDA pool
+      // Standard project: assign chosen GĐDA directly OR open 48h GĐDA pool (only when >=1 ACTIVE GĐDA exists)
       if (selectedGddaId) {
         const questSlots = buildQuestSlots(enabledRoles, nowIso);
         const proj: Project = {
@@ -778,6 +786,24 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           teamMemberIds: [selectedGddaId],
           leadPmId: null,
           questSlots,
+        };
+        finalizeAndCreate(proj);
+        return;
+      }
+
+      if (activeGddas.length === 0) {
+        const proj: Project = {
+          ...commonBase,
+          isDirectPM: true,
+          isAutoSmallProject: false,
+          directPMNote:
+            'Chưa có nhân sự GĐDA (PROJECT_DIRECTOR) đang hoạt động: tự động chuyển Giao thẳng PM.',
+          stage: 'IN_EXECUTION',
+          isQuestClosed: true,
+          directorId: null,
+          teamMemberIds: [],
+          leadPmId: null,
+          questSlots: buildQuestSlots(enabledRoles, nowIso),
         };
         finalizeAndCreate(proj);
         return;
@@ -1209,11 +1235,15 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                       4. Phân luồng Điều phối &amp; Chọn Nhân sự kèm Bảng Review KPI (24h)
                     </h4>
                   </div>
-                  {autoSmall && isSuperAdmin && (
+                  {autoSmall && isSuperAdmin ? (
                     <span className="text-xs font-semibold text-amber-700">
                       Dự án &lt; 1 tỷ · Tự động bật Giao thẳng PM
                     </span>
-                  )}
+                  ) : noActiveGdda && isSuperAdmin ? (
+                    <span className="text-xs font-semibold text-emerald-700">
+                      Chưa có GĐDA hoạt động · Tự động bật Giao thẳng PM
+                    </span>
+                  ) : null}
                 </div>
 
                 {/* Super Admin Routing Toggle + GĐDA Selection with KPI Cards */}
@@ -1223,16 +1253,18 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                       <input
                         type="checkbox"
                         checked={effectiveDirectPM}
-                        disabled={autoSmall}
+                        disabled={autoSmall || noActiveGdda}
                         onChange={(e) => setManualDirectPM(e.target.checked)}
                         className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900"
                       />
                       <div className="text-xs">
                         <p className="font-semibold text-slate-900">
-                          Chế độ Giao thẳng PM (Dự án nhỏ &lt; 1 tỷ hoặc đơn giản, không cần GĐDA)
+                          Chế độ Giao thẳng PM (Dự án nhỏ &lt; 1 tỷ, đơn giản hoặc chưa có GĐDA)
                         </p>
                         <p className="text-slate-500 mt-0.5">
-                          PM điều phối trực tiếp, áp dụng cơ cấu chia thưởng Trường hợp 2 và Giám đốc công ty duyệt chi KT-02.
+                          {noActiveGdda && !autoSmall
+                            ? 'Công ty hiện chưa có tài khoản Giám đốc dự án (PROJECT_DIRECTOR) đang hoạt động. Hệ thống tự động bỏ qua bước chờ 48h GĐDA và đưa thẳng dự án sang Đang thực hiện.'
+                            : 'PM điều phối trực tiếp, áp dụng cơ cấu chia thưởng Trường hợp 2 và Giám đốc công ty duyệt chi KT-02.'}
                         </p>
                       </div>
                     </label>

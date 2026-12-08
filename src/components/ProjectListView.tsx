@@ -54,6 +54,7 @@ interface ProjectListViewProps {
   onClaimProjectAsGdda: (projectId: string) => void;
   onRejectProjectAsGdda: (projectId: string) => void;
   onAssignGddaOverride: (projectId: string, directorId: string) => void;
+  onBypassGddaToDirectPm?: (projectId: string) => void;
   onClaimQuestSlot: (projectId: string, role: RoleId) => void;
   onAssignQuestSlotUser: (projectId: string, role: RoleId, userId: string) => void;
   onCloseProjectQuest?: (projectId: string) => void;
@@ -76,6 +77,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   onClaimProjectAsGdda,
   onRejectProjectAsGdda,
   onAssignGddaOverride,
+  onBypassGddaToDirectPm,
   onClaimQuestSlot,
   onAssignQuestSlotUser,
   onCloseProjectQuest,
@@ -384,7 +386,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             </span>
                           </p>
                           <p className="text-slate-500 mt-0.5">
-                            Quá 48h chưa có GĐDA nhận, Giám đốc công ty có thể chỉ định trực tiếp GĐDA phụ trách.
+                            {activeGddas.length === 0
+                              ? 'Hiện chưa có tài khoản Giám đốc dự án (PROJECT_DIRECTOR) nào đang hoạt động. Bấm "Giao thẳng PM (Bỏ qua GĐDA)" để tắt đếm ngược và chuyển ngay sang Đang thực hiện.'
+                              : 'Quá 48h chưa có GĐDA nhận, Giám đốc công ty có thể chỉ định trực tiếp GĐDA hoặc chuyển Giao thẳng PM.'}
                           </p>
                         </div>
                       </div>
@@ -412,36 +416,54 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         )}
 
                         {currentUser.role === 'SUPER_ADMIN' && (
-                          <div className="flex items-center gap-2">
-                            <select
-                              aria-label={`Chọn GĐDA chỉ định cho ${p.name}`}
-                              value={gddaSelectMap[p.id] ?? activeGddas[0]?.id ?? ''}
-                              onChange={(e) =>
-                                setGddaSelectMap((prev) => ({
-                                  ...prev,
-                                  [p.id]: e.target.value,
-                                }))
-                              }
-                              className="px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-                            >
-                              {activeGddas.map((g) => (
-                                <option key={g.id} value={g.id}>
-                                  {g.name}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onAssignGddaOverride(
-                                  p.id,
-                                  gddaSelectMap[p.id] ?? activeGddas[0]?.id ?? ''
-                                )
-                              }
-                              className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              Chỉ định Giám đốc dự án
-                            </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {activeGddas.length > 0 && (
+                              <>
+                                <select
+                                  aria-label={`Chọn GĐDA chỉ định cho ${p.name}`}
+                                  value={gddaSelectMap[p.id] ?? activeGddas[0]?.id ?? ''}
+                                  onChange={(e) =>
+                                    setGddaSelectMap((prev) => ({
+                                      ...prev,
+                                      [p.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                                >
+                                  {activeGddas.map((g) => (
+                                    <option key={g.id} value={g.id}>
+                                      {g.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onAssignGddaOverride(
+                                      p.id,
+                                      gddaSelectMap[p.id] ?? activeGddas[0]?.id ?? ''
+                                    )
+                                  }
+                                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                                >
+                                  Chỉ định Giám đốc dự án
+                                </button>
+                              </>
+                            )}
+                            {onBypassGddaToDirectPm && (
+                              <button
+                                type="button"
+                                data-testid={`bypass-gdda-btn-${p.id}`}
+                                onClick={() => {
+                                  onBypassGddaToDirectPm(p.id);
+                                  setActiveTab('ACTIVE');
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Giao thẳng PM (Bỏ qua GĐDA)</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
