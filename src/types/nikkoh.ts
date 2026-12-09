@@ -53,6 +53,8 @@ export interface UserAccount {
   /** Thông tin tài khoản ngân hàng cá nhân để nhận chi thưởng dự án */
   bankAccountNumber?: string;
   bankName?: string;
+  /** URL ảnh chữ ký điện tử trong suốt (PNG) lưu trên Supabase Storage (nikkoh_files) */
+  signatureUrl?: string;
   /** Danh sách ID dự án được cấp quyền truy cập (dành cho Đối tác bên ngoài) */
   assignedProjectIds?: string[];
   /** Đơn vị công tác / Tên tổ chức của Đối tác */
@@ -1191,6 +1193,15 @@ export interface PaymentRequestEditLog {
   editedAt: string;
 }
 
+/** Dấu vết chữ ký điện tử & phê duyệt từng cấp (CHỈ áp dụng cho PO và ĐNTT) */
+export interface DocumentSignatureStamp {
+  userId: string;
+  userName: string;
+  roleLabel?: string;
+  signatureUrl?: string;
+  signedAt: string;
+}
+
 export interface PaymentRequest {
   id: string;
   requestNumber: string;
@@ -1240,6 +1251,11 @@ export interface PaymentRequest {
   accountantApprovedForPrint?: boolean;
   accountantApprovedAt?: string;
   accountantApprovedByName?: string;
+  /** Chữ ký điện tử phê duyệt đa cấp trên Phiếu ĐNTT */
+  requesterSignature?: DocumentSignatureStamp;
+  accountantApproval?: DocumentSignatureStamp;
+  technicalApproval?: DocumentSignatureStamp;
+  directorApproval?: DocumentSignatureStamp;
   returnedReason?: string;
   returnedByName?: string;
   returnedAt?: string;
@@ -1400,6 +1416,10 @@ export interface PurchaseOrder {
   completedAt?: string;
   completedById?: string;
   completedByName?: string;
+  /** Chữ ký điện tử phê duyệt đa cấp trên Đơn đặt hàng (PO) */
+  requesterSignature?: DocumentSignatureStamp;
+  pmApproval?: DocumentSignatureStamp;
+  directorApproval?: DocumentSignatureStamp;
   postCompletionEditedFields: string[];
   contractStatus: PoDocumentStatus;
   contractCompletedAt?: string;

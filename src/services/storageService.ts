@@ -27,7 +27,8 @@ export type StorageFolder =
   | 'expenses'
   | 'purchase-orders'
   | 'field-proposals'
-  | 'site-advances';
+  | 'site-advances'
+  | 'signatures';
 
 export interface UploadResult {
   ok: boolean;
@@ -136,7 +137,8 @@ export async function compressImageFileForUpload(
 export async function uploadFileToNikkohStorage(
   file: File,
   folder: StorageFolder,
-  projectId?: string
+  projectId?: string,
+  options?: { preserveTransparency?: boolean }
 ): Promise<UploadResult> {
   if (!ALLOWED_MIME_TYPES.has(file.type) && !ALLOWED_EXTENSIONS.test(file.name || '')) {
     return {
@@ -146,7 +148,11 @@ export async function uploadFileToNikkohStorage(
     };
   }
 
-  const processedFile = await compressImageFileForUpload(file);
+  const shouldSkipCompress =
+    Boolean(options?.preserveTransparency) || folder === 'signatures';
+  const processedFile = shouldSkipCompress
+    ? file
+    : await compressImageFileForUpload(file);
 
   if (processedFile.size > MAX_FILE_SIZE_BYTES) {
     return {
@@ -160,7 +166,20 @@ export async function uploadFileToNikkohStorage(
   const objectPath = `${scopePrefix}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}_${safeName}`;
 
   if (!isSupabaseConfigured || !supabase) {
-    // Local preview fallback without storing base64 in state/DB
+    // Local fallback: for lightweight transparent PNG signatures, encode as data URL so it survives reloads
+    if (folder === 'signatures' && typeof FileReader !== 'undefined') {
+      const dataUrl = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve(URL.createObjectURL(processedFile));
+        reader.readAsDataURL(processedFile);
+      });
+      return {
+        ok: true,
+        publicUrl: dataUrl || URL.createObjectURL(processedFile),
+        fileName: processedFile.name,
+      };
+    }
     const previewUrl = URL.createObjectURL(processedFile);
     return {
       ok: true,

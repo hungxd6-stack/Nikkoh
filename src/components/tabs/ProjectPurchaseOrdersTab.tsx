@@ -108,6 +108,11 @@ interface ProjectPurchaseOrdersTabProps {
     projectId: string,
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePurchaseOrderTier?: (
+    projectId: string,
+    poId: string,
+    tier: 'PM' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDeletePurchaseOrder?: (
     projectId: string,
     poId: string
@@ -155,6 +160,11 @@ interface ProjectPurchaseOrdersTabProps {
   onAccountantApprovePaymentRequestPrint?: (
     projectId: string,
     requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePaymentRequestTier?: (
+    projectId: string,
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantReturnPaymentRequest?: (
     projectId: string,
@@ -292,6 +302,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onClearExternalTriggers,
   onUpsertPurchaseOrder,
   onCompletePurchaseOrder,
+  onApprovePurchaseOrderTier,
   onDeletePurchaseOrder,
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
@@ -301,6 +312,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
+  onApprovePaymentRequestTier,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onJumpToExpensesTab,
@@ -1601,6 +1613,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               ? (poId) => onCompletePurchaseOrder(project.id, poId)
               : undefined
           }
+          onApprovePoTier={
+            onApprovePurchaseOrderTier
+              ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
+              : undefined
+          }
           onDeletePo={onDeletePurchaseOrder ? (poId) => handleDeletePo(poId) : undefined}
           onMarkInstallmentPaid={
             onMarkPoInstallmentPaid
@@ -1655,6 +1672,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             onAccountantApprovePaymentRequestPrint
               ? (reqId) =>
                   onAccountantApprovePaymentRequestPrint(project.id, reqId)
+              : undefined
+          }
+          onApproveDnttTier={
+            onApprovePaymentRequestTier
+              ? (reqId, tier) => onApprovePaymentRequestTier(project.id, reqId, tier)
               : undefined
           }
           onAccountantReturnPaymentRequest={

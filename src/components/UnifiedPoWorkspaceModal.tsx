@@ -125,6 +125,10 @@ interface UnifiedPoWorkspaceModalProps {
   onCompletePo?: (
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePoTier?: (
+    poId: string,
+    tier: 'PM' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDeletePo?: (poId: string) => Promise<void> | void;
   onMarkInstallmentPaid?: (
     poId: string,
@@ -166,6 +170,10 @@ interface UnifiedPoWorkspaceModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantApprovePaymentRequestPrint?: (
     requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveDnttTier?: (
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantReturnPaymentRequest?: (
     requestId: string,
@@ -229,6 +237,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onSubmitSupplement,
   onSavePo,
   onCompletePo,
+  onApprovePoTier,
   onDeletePo,
   onMarkInstallmentPaid,
   onUpdateLinkedContract,
@@ -238,6 +247,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
+  onApproveDnttTier,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onRequestMissingInfo,
@@ -1002,8 +1012,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 embedded
                 project={project}
                 po={effectivePo}
+                currentUser={currentUser}
+                users={users}
                 companyLogoUrl={companyLogoUrl}
                 canManage={canEditOrDeletePoContract}
+                onCompletePo={
+                  editingPo && onCompletePo ? () => onCompletePo(editingPo.id) : undefined
+                }
+                onApprovePoTier={
+                  editingPo && onApprovePoTier
+                    ? (tier) => onApprovePoTier(editingPo.id, tier)
+                    : undefined
+                }
                 onClose={onClose}
               />
             </div>
@@ -1016,6 +1036,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               embedded
               project={project}
               po={effectivePo}
+              currentUser={currentUser}
+              users={users}
               companyLogoUrl={companyLogoUrl}
               canManage={false}
               onClose={onClose}
@@ -1196,6 +1218,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 project={project}
                 paymentRequest={livePaymentRequest}
                 currentUser={currentUser}
+                users={users}
                 companyLogoUrl={companyLogoUrl}
                 canEdit={canEditCurrentDntt}
                 onClose={onClose}
@@ -1236,6 +1259,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   editingPo &&
                   onAccountantApprovePaymentRequestPrint
                     ? (reqId) => onAccountantApprovePaymentRequestPrint(reqId)
+                    : undefined
+                }
+                onApproveDnttTier={
+                  editingPo && onApproveDnttTier
+                    ? (reqId, tier) => onApproveDnttTier(reqId, tier)
                     : undefined
                 }
                 onAccountantReturn={

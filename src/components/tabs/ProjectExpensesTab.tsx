@@ -263,6 +263,11 @@ interface ProjectExpensesTabProps {
     projectId: string,
     requestId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePaymentRequestTier?: (
+    projectId: string,
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantReturnPaymentRequest?: (
     projectId: string,
     requestId: string,
@@ -432,6 +437,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
+  onApprovePaymentRequestTier,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
@@ -4433,6 +4439,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           project={project}
           paymentRequest={activePoDntt}
           currentUser={currentUser}
+          users={users}
           companyLogoUrl={companyLogoUrl}
           canEdit={canEditPoDntt}
           onClose={() => setActivePoDnttId(null)}
@@ -4451,6 +4458,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           onAccountantApprovePrint={
             onAccountantApprovePaymentRequestPrint
               ? async (reqId) => onAccountantApprovePaymentRequestPrint(project.id, reqId)
+              : undefined
+          }
+          onApproveDnttTier={
+            onApprovePaymentRequestTier
+              ? async (reqId, tier) => onApprovePaymentRequestTier(project.id, reqId, tier)
               : undefined
           }
           onAccountantReturn={

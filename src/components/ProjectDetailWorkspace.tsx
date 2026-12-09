@@ -430,6 +430,11 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePurchaseOrderTier?: (
+    projectId: string,
+    poId: string,
+    tier: 'PM' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDeletePurchaseOrder?: (
     projectId: string,
     poId: string
@@ -482,6 +487,11 @@ interface ProjectDetailWorkspaceProps {
   onAccountantApprovePaymentRequestPrint?: (
     projectId: string,
     requestId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApprovePaymentRequestTier?: (
+    projectId: string,
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantReturnPaymentRequest?: (
     projectId: string,
@@ -775,6 +785,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onRequestPoMissingInfo,
   onSubmitPoSupplement,
   onCompletePurchaseOrder,
+  onApprovePurchaseOrderTier,
   onDeletePurchaseOrder,
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
@@ -789,6 +800,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
+  onApprovePaymentRequestTier,
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
@@ -2610,6 +2622,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onRequestPoMissingInfo={onRequestPoMissingInfo}
           onSubmitPoSupplement={onSubmitPoSupplement}
           onCompletePurchaseOrder={onCompletePurchaseOrder}
+          onApprovePurchaseOrderTier={onApprovePurchaseOrderTier}
           onDeletePurchaseOrder={onDeletePurchaseOrder}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
           onUpdateLinkedContract={onUpdateLinkedContract}
@@ -2619,6 +2632,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
           onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
+          onApprovePaymentRequestTier={onApprovePaymentRequestTier}
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onCreateFieldPoProposal={onCreateFieldPoProposal}
@@ -2703,6 +2717,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
           onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
+          onApprovePaymentRequestTier={onApprovePaymentRequestTier}
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onImportKt02Excel={onImportKt02Excel}
@@ -3088,6 +3103,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 ? (poId) => onCompletePurchaseOrder(project.id, poId)
                 : undefined
             }
+            onApprovePoTier={
+              onApprovePurchaseOrderTier
+                ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
+                : undefined
+            }
             onDeletePo={
               onDeletePurchaseOrder && !hasAnyPaidInstallment
                 ? async (poId) => {
@@ -3147,6 +3167,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onAccountantApprovePaymentRequestPrint={
               onAccountantApprovePaymentRequestPrint
                 ? (reqId) => onAccountantApprovePaymentRequestPrint(project.id, reqId)
+                : undefined
+            }
+            onApproveDnttTier={
+              onApprovePaymentRequestTier
+                ? (reqId, tier) => onApprovePaymentRequestTier(project.id, reqId, tier)
                 : undefined
             }
             onAccountantReturnPaymentRequest={

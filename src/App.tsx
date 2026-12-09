@@ -273,6 +273,7 @@ import {
   markThongBaoReadDirect,
   NikkohAppState,
   saveUserBankInfoDirect,
+  saveUserSignatureDirect,
   subscribeToNikkohRealtime,
   syncStateChangesToSupabase,
   updateChiPhiStatusDirect,
@@ -314,6 +315,16 @@ import { PartnerDirectoryView } from './components/PartnerDirectoryView';
 import { ProjectCreateModal } from './components/ProjectCreateModal';
 import { ProjectEditModal } from './components/ProjectEditModal';
 import { StaffProfileModal } from './components/StaffProfileModal';
+import { SignatureEditorModal } from './components/SignatureEditorModal';
+import {
+  applyDnttTierApproval,
+  applyPoTierApproval,
+  canApproveAsDirector,
+  canApproveDnttAsAccountant,
+  canApproveDnttAsTechnical,
+  canApprovePoAsPm,
+  canEditUserSignature,
+} from './utils/documentApprovals';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { RealtimeNotificationToast } from './components/RealtimeNotificationToast';
 import {
@@ -366,6 +377,7 @@ export default function App() {
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [showCreateProjectModal, setShowCreateProjectModal] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [showMySignatureModal, setShowMySignatureModal] = useState(false);
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeToastNotif, setActiveToastNotif] = useState<AppNotification | null>(null);
@@ -3658,8 +3670,11 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
+    const stampedPo = applyPoTierApproval(res.purchaseOrder, 'REQUESTER', currentUser);
+    const stampedPos = res.purchaseOrders.map((p) => (p.id === poId ? stampedPo : p));
+
     const kt02Sync = syncPurchaseOrderToKt02(
-      res.purchaseOrder,
+      stampedPo,
       project.kt02Entries ?? [],
       currentUser,
       undefined,
@@ -3667,7 +3682,7 @@ export default function App() {
     );
     const baseUpdatedProj: Project = {
       ...project,
-      purchaseOrders: res.purchaseOrders,
+      purchaseOrders: stampedPos,
       kt02Entries: kt02Sync.entries,
     };
     const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
@@ -3682,16 +3697,97 @@ export default function App() {
     }));
 
     const poDisplay = formatPoDisplayNumber(
-      res.purchaseOrder.poNumber,
-      res.purchaseOrder.revision
+      stampedPo.poNumber,
+      stampedPo.revision
     );
     dispatchAppNotification({
       id: `n-po-done-${poId}-${Date.now()}`,
-      title: `Hoàn thành Đơn đặt hàng ${poDisplay} — ${project.code}`,
-      message: `${currentUser.name} đã chốt hoàn thành PO cho "${res.purchaseOrder.partnerName}".`,
+      title: `Chờ phê duyệt PO ${poDisplay} — ${project.code}`,
+      message: `${currentUser.name} đã ký & gửi duyệt Đơn đặt hàng (PO) cho "${stampedPo.partnerName}".`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PM'],
+      targetUserIds: Array.from(
+        new Set([project.createdById, project.leadPmId ?? '', project.directorId ?? ''].filter(Boolean))
+      ),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleUpdateUserSignature = async (
+    userId: string,
+    signatureUrl: string | null
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || !canEditUserSignature(currentUser, userId)) {
+      return { ok: false, error: 'Bạn chỉ có thể cập nhật chữ ký của chính mình (hoặc là Giám đốc).' };
+    }
+    const cleanUrl = signatureUrl ? signatureUrl.trim() : undefined;
+    await saveUserSignatureDirect(userId, cleanUrl ?? null);
+    updateState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === userId ? { ...u, signatureUrl: cleanUrl } : u
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const handleApprovePurchaseOrderTier = async (
+    projectId: string,
+    poId: string,
+    tier: 'PM' | 'DIRECTOR'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    if (tier === 'PM' && !canApprovePoAsPm(currentUser, project)) {
+      return { ok: false, error: 'Chỉ PM phụ trách dự án hoặc GĐDA mới có quyền phê duyệt bước này.' };
+    }
+    if (tier === 'DIRECTOR' && !canApproveAsDirector(currentUser)) {
+      return { ok: false, error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền phê duyệt cuối cùng & đóng dấu APPROVED.' };
+    }
+
+    const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!existingPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+
+    const nextPo = applyPoTierApproval(existingPo, tier, currentUser);
+    const nextPos = (project.purchaseOrders ?? []).map((p) => (p.id === poId ? nextPo : p));
+    const updatedProj: Project = { ...project, purchaseOrders: nextPos };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const poDisplay = formatPoDisplayNumber(nextPo.poNumber, nextPo.revision);
+    dispatchAppNotification({
+      id: `n-po-approve-${tier.toLowerCase()}-${poId}-${Date.now()}`,
+      title:
+        tier === 'DIRECTOR'
+          ? `APPROVED — Giám đốc đã duyệt PO ${poDisplay} (${project.code})`
+          : `PM/GĐDA đã duyệt PO ${poDisplay} — Chờ Giám đốc (${project.code})`,
+      message:
+        tier === 'DIRECTOR'
+          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho PO "${nextPo.partnerName}".`
+          : `${currentUser.name} đã ký duyệt cấp PM/GĐDA cho PO "${nextPo.partnerName}".`,
       type: 'success',
-      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PROJECT_DIRECTOR'],
-      targetUserIds: [project.createdById].filter(Boolean),
+      targetRoles:
+        tier === 'DIRECTOR'
+          ? ['PURCHASING', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PM']
+          : ['SUPER_ADMIN', 'PURCHASING', 'ACCOUNTANT'],
+      targetUserIds: [existingPo.createdById].filter(Boolean),
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: poId,
@@ -4002,8 +4098,11 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
+    const stampedPr = applyDnttTierApproval(res.paymentRequest, 'REQUESTER', currentUser);
+    const stampedPrs = res.paymentRequests.map((r) => (r.id === requestId ? stampedPr : r));
+
     const linkedPo = synced.purchaseOrders.find(
-      (p) => p.id === res.paymentRequest!.poId
+      (p) => p.id === stampedPr.poId
     );
     const nextKt02Entries = linkedPo
       ? syncPurchaseOrderToKt02(
@@ -4011,35 +4110,107 @@ export default function App() {
           project.kt02Entries ?? [],
           currentUser,
           undefined,
-          res.paymentRequests
+          stampedPrs
         ).entries
       : project.kt02Entries ?? [];
 
     const baseUpdatedProj: Project = {
       ...project,
       purchaseOrders: synced.purchaseOrders,
-      paymentRequests: res.paymentRequests,
+      paymentRequests: stampedPrs,
       kt02Entries: nextKt02Entries,
     };
     const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
-    const pr = res.paymentRequest;
+    const pr = stampedPr;
     dispatchAppNotification({
       id: `n-dntt-done-${requestId}-${Date.now()}`,
-      title: `KHẨN — Chờ Kế toán xử lý (Đã đủ PO & ĐNTT) — ${project.code}`,
-      message: `${currentUser.name} đã hoàn tất & gửi ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}. Đã mở khóa chi tiền trên bảng KT-02.`,
+      title: `Chờ phê duyệt ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message: `${currentUser.name} đã ký & gửi duyệt ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}.`,
       type: 'danger',
-      targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+      targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM'],
       targetUserIds: Array.from(
-        new Set([project.createdById, project.leadPmId ?? ''].filter(Boolean))
+        new Set([project.createdById, project.leadPmId ?? '', project.directorId ?? ''].filter(Boolean))
       ),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: requestId,
+      targetSubTab: 'DNTT',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleApprovePaymentRequestTier = async (
+    projectId: string,
+    requestId: string,
+    tier: 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR'
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    if (tier === 'ACCOUNTANT' && !canApproveDnttAsAccountant(currentUser)) {
+      return { ok: false, error: 'Chỉ Kế toán (ACCOUNTANT) mới có quyền ký duyệt cột Phòng Kế toán.' };
+    }
+    if (tier === 'TECHNICAL' && !canApproveDnttAsTechnical(currentUser, project)) {
+      return { ok: false, error: 'Chỉ PM / GĐDA phụ trách mới có quyền ký duyệt cột Phòng Kỹ thuật.' };
+    }
+    if (tier === 'DIRECTOR' && !canApproveAsDirector(currentUser)) {
+      return { ok: false, error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền phê duyệt cuối cùng & đóng dấu APPROVED.' };
+    }
+
+    const existingPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
+    if (!existingPr) return { ok: false, error: 'Không tìm thấy Phiếu ĐNTT.' };
+
+    const nextPr = applyDnttTierApproval(existingPr, tier, currentUser);
+    const nextPrs = (project.paymentRequests ?? []).map((r) =>
+      r.id === requestId ? nextPr : r
+    );
+    const updatedProj: Project = { ...project, paymentRequests: nextPrs };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const tierLabel =
+      tier === 'ACCOUNTANT'
+        ? 'Phòng Kế toán'
+        : tier === 'TECHNICAL'
+        ? 'Phòng Kỹ thuật / PM'
+        : 'Giám đốc';
+    dispatchAppNotification({
+      id: `n-dntt-approve-${tier.toLowerCase()}-${requestId}-${Date.now()}`,
+      title:
+        tier === 'DIRECTOR'
+          ? `APPROVED — Giám đốc đã duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`
+          : `${tierLabel} đã duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`,
+      message:
+        tier === 'DIRECTOR'
+          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}".`
+          : `${currentUser.name} đã ký duyệt cấp ${tierLabel} cho ĐNTT "${nextPr.partnerName}".`,
+      type: 'success',
+      targetRoles:
+        tier === 'DIRECTOR'
+          ? ['ACCOUNTANT', 'PURCHASING', 'PROJECT_DIRECTOR', 'PM']
+          : ['SUPER_ADMIN', 'ACCOUNTANT', 'PURCHASING'],
+      targetUserIds: [existingPr.createdById].filter(Boolean),
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: requestId,
@@ -4154,9 +4325,19 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
+    const stampedPrs = res.paymentRequests.map((r) => {
+      if (r.id !== requestId) return r;
+      if (currentUser.role === 'ACCOUNTANT' && !r.accountantApproval) {
+        return applyDnttTierApproval(r, 'ACCOUNTANT', currentUser);
+      }
+      if (currentUser.role === 'SUPER_ADMIN' && !r.directorApproval) {
+        return applyDnttTierApproval(r, 'DIRECTOR', currentUser);
+      }
+      return r;
+    });
     const updatedProj: Project = {
       ...project,
-      paymentRequests: res.paymentRequests,
+      paymentRequests: stampedPrs,
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
@@ -7883,6 +8064,7 @@ export default function App() {
             });
           }}
           onOpenChangePassword={() => setShowChangePasswordModal(true)}
+          onOpenMySignature={() => setShowMySignatureModal(true)}
           onLogout={() => {
             clearStoredAuthSession();
             setSessionNotice(null);
@@ -8002,6 +8184,7 @@ export default function App() {
               onRequestPoMissingInfo={handleRequestPoMissingInfo}
               onSubmitPoSupplement={handleSubmitPoSupplement}
               onCompletePurchaseOrder={handleCompletePurchaseOrder}
+              onApprovePurchaseOrderTier={handleApprovePurchaseOrderTier}
               onDeletePurchaseOrder={handleDeletePurchaseOrder}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
@@ -8019,6 +8202,7 @@ export default function App() {
               onUpsertPaymentRequest={handleUpsertPaymentRequest}
               onCompletePaymentRequest={handleCompletePaymentRequest}
               onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}
+              onApprovePaymentRequestTier={handleApprovePaymentRequestTier}
               onAccountantReturnPaymentRequest={handleAccountantReturnPaymentRequest}
               onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
               onImportKt02Excel={handleImportKt02Excel}
@@ -8156,6 +8340,7 @@ export default function App() {
               onPermanentDeleteUser={handlePermanentDeleteUser}
               onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
               onUpdateCompanyLogo={handleUpdateCompanyLogo}
+              onUpdateUserSignature={handleUpdateUserSignature}
             />
           ) : (
             <ProjectListView
@@ -8275,6 +8460,14 @@ export default function App() {
           viewer={currentUser}
           projects={state.projects}
           onClose={() => setProfileModalStaff(null)}
+        />
+      )}
+
+      {showMySignatureModal && !isExternalPartner(currentUser) && (
+        <SignatureEditorModal
+          targetUser={currentUser}
+          onClose={() => setShowMySignatureModal(false)}
+          onSaveSignature={handleUpdateUserSignature}
         />
       )}
     </div>

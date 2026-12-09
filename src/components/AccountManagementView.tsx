@@ -8,6 +8,7 @@ import {
   Edit3,
   KeyRound,
   Lock,
+  PenTool,
   Shield,
   Trash2,
   Upload,
@@ -25,6 +26,7 @@ import {
 import { hashPassword, validatePasswordStrength } from '../utils/authCrypto';
 import { getArchiveRetentionInfo, normalizePhone } from '../utils/accounts';
 import { uploadFileToNikkohStorage } from '../services/storageService';
+import { SignatureEditorModal } from './SignatureEditorModal';
 
 interface AccountManagementViewProps {
   currentUser: UserAccount;
@@ -53,6 +55,10 @@ interface AccountManagementViewProps {
   onPermanentDeleteUser?: (userId: string) => { ok: boolean; error?: string };
   onOpenStaffProfile: (staff: UserAccount) => void;
   onUpdateCompanyLogo?: (logoUrl: string) => void;
+  onUpdateUserSignature?: (
+    userId: string,
+    signatureUrl: string | null
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
@@ -69,8 +75,10 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   onPermanentDeleteUser,
   onOpenStaffProfile,
   onUpdateCompanyLogo,
+  onUpdateUserSignature,
 }) => {
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const [signatureTarget, setSignatureTarget] = useState<UserAccount | null>(null);
   const [directoryTab, setDirectoryTab] = useState<'active' | 'archived'>('active');
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -736,8 +744,24 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                     </div>
                   </div>
 
-                  {isSuperAdmin && (
+                  {(isSuperAdmin || u.id === currentUser.id) && (
                     <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {onUpdateUserSignature && (
+                        <button
+                          type="button"
+                          onClick={() => setSignatureTarget(u)}
+                          className={`flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                            u.signatureUrl
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                              : 'border-sky-300 bg-sky-50 text-sky-900'
+                          }`}
+                        >
+                          <PenTool className="w-3.5 h-3.5" />
+                          <span>{u.signatureUrl ? 'Chữ ký (Đã lưu)' : 'Tải chữ ký'}</span>
+                        </button>
+                      )}
+                      {isSuperAdmin && (
+                      <>
                       <button
                         type="button"
                         onClick={() => openEditModal(u)}
@@ -781,6 +805,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                             <span>Xóa hẳn</span>
                           </button>
                         </div>
+                      )}
+                      </>
                       )}
                     </div>
                   )}
@@ -865,10 +891,46 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                             Chờ đổi mật khẩu lần đầu
                           </p>
                         )}
+                        {u.signatureUrl && (
+                          <p className="text-[10.5px] text-emerald-700 mt-0.5 inline-flex items-center gap-1">
+                            <PenTool className="w-3 h-3" />
+                            <span>Đã có mẫu chữ ký</span>
+                          </p>
+                        )}
+                        {!isSuperAdmin && u.id === currentUser.id && onUpdateUserSignature && (
+                          <button
+                            type="button"
+                            onClick={() => setSignatureTarget(u)}
+                            className="mt-1 inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-300 bg-sky-50 hover:bg-sky-100 text-[10.5px] font-semibold text-sky-900 cursor-pointer"
+                          >
+                            <PenTool className="w-3 h-3" />
+                            <span>{u.signatureUrl ? 'Đổi chữ ký' : 'Mẫu chữ ký'}</span>
+                          </button>
+                        )}
                       </td>
                       {isSuperAdmin && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            {onUpdateUserSignature && (
+                              <button
+                                type="button"
+                                data-testid={`staff-signature-btn-${u.id}`}
+                                onClick={() => setSignatureTarget(u)}
+                                title={
+                                  u.signatureUrl
+                                    ? 'Xem / thay mẫu chữ ký điện tử (PO & ĐNTT)'
+                                    : 'Tải lên mẫu chữ ký điện tử (PO & ĐNTT)'
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                  u.signatureUrl
+                                    ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                                    : 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900'
+                                }`}
+                              >
+                                <PenTool className="w-3 h-3" />
+                                <span>Chữ ký</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openEditModal(u)}
@@ -1240,6 +1302,49 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                   className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
               </div>
+              {onUpdateUserSignature && (
+                <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {users.find((x) => x.id === editingUser.id)?.signatureUrl ? (
+                      <div className="bg-white border border-slate-200 rounded px-2.5 py-1 shrink-0">
+                        <img
+                          src={users.find((x) => x.id === editingUser.id)?.signatureUrl}
+                          alt={`Chữ ký ${editingUser.name}`}
+                          className="h-9 max-w-[110px] object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-slate-200/70 flex items-center justify-center shrink-0">
+                        <PenTool className="w-4 h-4 text-slate-500" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900">Mẫu chữ ký điện tử</p>
+                      <p className="text-[11px] text-slate-500">
+                        {users.find((x) => x.id === editingUser.id)?.signatureUrl
+                          ? 'Đã lưu PNG trong suốt — tự động chèn vào PO & ĐNTT'
+                          : 'Chưa có mẫu chữ ký (chỉ dùng cho PO & ĐNTT)'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSignatureTarget(
+                        users.find((x) => x.id === editingUser.id) ?? editingUser
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <PenTool className="w-3.5 h-3.5" />
+                    <span>
+                      {users.find((x) => x.id === editingUser.id)?.signatureUrl
+                        ? 'Cập nhật chữ ký'
+                        : 'Tải lên & Xử lý chữ ký'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {editError && <p className="text-xs text-red-600 font-semibold">{editError}</p>}
@@ -1443,6 +1548,26 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Modal: Electronic Signature Canvas Editor */}
+      {signatureTarget && onUpdateUserSignature && (
+        <SignatureEditorModal
+          targetUser={users.find((x) => x.id === signatureTarget.id) ?? signatureTarget}
+          onClose={() => setSignatureTarget(null)}
+          onSaveSignature={async (userId, signatureUrl) => {
+            const res = await onUpdateUserSignature(userId, signatureUrl);
+            if (res.ok) {
+              setBanner({
+                type: 'success',
+                text: signatureUrl
+                  ? `Đã lưu mẫu chữ ký điện tử trong suốt cho ${signatureTarget.name}.`
+                  : `Đã xóa mẫu chữ ký điện tử của ${signatureTarget.name}.`,
+              });
+            }
+            return res;
+          }}
+        />
       )}
     </div>
   );

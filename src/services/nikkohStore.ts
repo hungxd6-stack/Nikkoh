@@ -257,9 +257,11 @@ interface NhanSuRow {
   ngay_tao: string;
   so_tai_khoan?: string | null;
   ten_ngan_hang?: string | null;
+  chu_ky_url?: string | null;
 }
 
 const STAFF_BANK_CACHE_KEY = 'nikkoh_staff_bank_cache';
+const STAFF_SIGNATURE_CACHE_KEY = 'nikkoh_staff_signature_cache';
 
 function readStaffBankCache(): Record<string, { bankAccountNumber: string; bankName: string }> {
   if (typeof window === 'undefined' || !window.localStorage) return {};
@@ -283,6 +285,33 @@ function writeStaffBankCacheEntry(
     const cache = readStaffBankCache();
     cache[userId] = { bankAccountNumber, bankName };
     window.localStorage.setItem(STAFF_BANK_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readStaffSignatureCache(): Record<string, string> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(STAFF_SIGNATURE_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStaffSignatureCacheEntry(userId: string, signatureUrl: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage || !userId) return;
+  try {
+    const cache = readStaffSignatureCache();
+    if (signatureUrl) {
+      cache[userId] = signatureUrl;
+    } else {
+      delete cache[userId];
+    }
+    window.localStorage.setItem(STAFF_SIGNATURE_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // ignore storage quota errors
   }
@@ -349,6 +378,8 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
       (r.so_tai_khoan ?? '').trim() || readStaffBankCache()[r.id]?.bankAccountNumber || undefined,
     bankName:
       (r.ten_ngan_hang ?? '').trim() || readStaffBankCache()[r.id]?.bankName || undefined,
+    signatureUrl:
+      (r.chu_ky_url ?? '').trim() || readStaffSignatureCache()[r.id] || undefined,
   };
 }
 
@@ -1128,6 +1159,39 @@ export async function saveUserBankInfoDirect(
     }
   } catch {
     // Graceful no-op if remote table does not yet have bank columns
+  }
+}
+
+/**
+ * Lưu URL ảnh chữ ký điện tử trong suốt (PNG) vào bảng `nhan_su` (`chu_ky_url`)
+ * kèm bộ nhớ đệm localStorage. Bỏ qua an toàn nếu remote DB chưa có cột `chu_ky_url`.
+ */
+export async function saveUserSignatureDirect(
+  userId: string,
+  signatureUrl: string | null
+): Promise<boolean> {
+  if (!userId) return false;
+  const cleanUrl = signatureUrl ? signatureUrl.trim() : null;
+  writeStaffSignatureCacheEntry(userId, cleanUrl);
+  if (!isSupabaseConfigured || !supabase) return true;
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.nhanSu)
+      .update({
+        chu_ky_url: cleanUrl,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    if (error && /updated_at/i.test(error.message || '')) {
+      const retry = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({ chu_ky_url: cleanUrl })
+        .eq('id', userId);
+      return !retry.error;
+    }
+    return !error;
+  } catch {
+    return false;
   }
 }
 

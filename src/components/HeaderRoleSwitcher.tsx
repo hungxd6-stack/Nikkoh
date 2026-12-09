@@ -10,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   Mail,
+  PenTool,
   Users,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ interface HeaderRoleSwitcherProps {
   onSelectProjectFromNotification: (projectId: string) => void;
   onSelectNotification?: (notif: AppNotification) => void;
   onOpenChangePassword: () => void;
+  onOpenMySignature?: () => void;
   onLogout: () => void;
 }
 
@@ -51,6 +53,7 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
   onSelectProjectFromNotification,
   onSelectNotification,
   onOpenChangePassword,
+  onOpenMySignature,
   onLogout,
 }) => {
   const [showNotifMenu, setShowNotifMenu] = useState(false);
@@ -389,6 +392,29 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
               </div>
             )}
           </div>
+
+          {/* Self-service Electronic Signature button */}
+          {onOpenMySignature && (
+            <button
+              type="button"
+              data-testid="header-my-signature-btn"
+              onClick={onOpenMySignature}
+              aria-label="Mẫu chữ ký điện tử"
+              title={
+                currentUser.signatureUrl
+                  ? 'Xem / cập nhật mẫu chữ ký điện tử cá nhân (PO & ĐNTT)'
+                  : 'Tải lên mẫu chữ ký điện tử cá nhân (PO & ĐNTT)'
+              }
+              className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+                currentUser.signatureUrl
+                  ? 'border-emerald-200 bg-emerald-50/60 hover:bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+              }`}
+            >
+              <PenTool className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Chữ ký</span>
+            </button>
+          )}
 
           {/* Self-service Change Password button */}
           <button

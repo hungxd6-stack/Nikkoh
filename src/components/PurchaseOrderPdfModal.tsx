@@ -1,29 +1,44 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Pencil,
   Printer,
+  ShieldCheck,
   X,
 } from 'lucide-react';
-import { Project, PurchaseOrder } from '../types/nikkoh';
+import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
 import { formatDateVN } from '../utils/formatters';
 import {
   computePoFinancials,
   formatPoDisplayNumber,
   getWarrantyModeLabel,
 } from '../utils/purchaseOrders';
+import {
+  canApproveAsDirector,
+  canApprovePoAsPm,
+  resolveSignatureImageUrl,
+} from '../utils/documentApprovals';
+import { ApprovedRedStamp } from './ApprovedRedStamp';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
 
 interface PurchaseOrderPdfModalProps {
   project: Project;
   po: PurchaseOrder;
+  currentUser?: UserAccount;
+  users?: UserAccount[];
   companyLogoUrl?: string;
   canManage: boolean;
   onClose: () => void;
   onEdit?: () => void;
-  onCompletePo?: () => Promise<void> | void;
+  onCompletePo?: () =>
+    | Promise<void | { ok: boolean; error?: string }>
+    | { ok: boolean; error?: string }
+    | void;
+  onApprovePoTier?: (
+    tier: 'PM' | 'DIRECTOR'
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenContract?: () => void;
   onOpenDntt?: () => void;
   embedded?: boolean;
@@ -38,11 +53,14 @@ function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
 export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   project,
   po,
+  currentUser,
+  users = [],
   companyLogoUrl,
   canManage,
   onClose,
   onEdit,
   onCompletePo,
+  onApprovePoTier,
   onOpenContract,
   onOpenDntt,
   embedded = false,
@@ -50,6 +68,52 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const fin = useMemo(() => computePoFinancials(po), [po]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const dateParts = splitIsoDate(po.poDate);
+  const [approvingTier, setApprovingTier] = useState<'SUBMIT' | 'PM' | 'DIRECTOR' | null>(null);
+  const [approvalFeedback, setApprovalFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const canPmApprove = Boolean(
+    currentUser && onApprovePoTier && canApprovePoAsPm(currentUser, project)
+  );
+  const canDirectorApprove = Boolean(
+    currentUser && onApprovePoTier && canApproveAsDirector(currentUser)
+  );
+  const canRequesterSubmit = Boolean(
+    canManage &&
+      onCompletePo &&
+      (po.status === 'DRAFT' ||
+        po.postCompletionEditedFields.length > 0 ||
+        !po.requesterSignature)
+  );
+
+  const requesterSigUrl =
+    resolveSignatureImageUrl(po.requesterSignature, users) ||
+    (po.status === 'COMPLETED' && po.createdById
+      ? users.find((u) => u.id === po.createdById)?.signatureUrl
+      : undefined);
+  const pmSigUrl = resolveSignatureImageUrl(po.pmApproval, users);
+  const directorSigUrl = resolveSignatureImageUrl(po.directorApproval, users);
+
+  const handleRunApprove = async (tier: 'PM' | 'DIRECTOR') => {
+    if (!onApprovePoTier) return;
+    setApprovingTier(tier);
+    setApprovalFeedback(null);
+    const res = await onApprovePoTier(tier);
+    setApprovingTier(null);
+    if (!res.ok) {
+      setApprovalFeedback({ type: 'err', text: res.error || 'Không thể phê duyệt PO.' });
+      return;
+    }
+    setApprovalFeedback({
+      type: 'ok',
+      text:
+        tier === 'DIRECTOR'
+          ? 'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED lên Đơn đặt hàng (PO).'
+          : 'PM / GĐDA đã phê duyệt & chèn chữ ký điện tử lên Đơn đặt hàng (PO).',
+    });
+  };
 
   useEffect(() => {
     if (embedded) return;
@@ -219,7 +283,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Hoàn tất &amp; Gửi Kế toán</span>
+                    <span>✓ Hoàn tất &amp; Gửi duyệt</span>
                   </button>
                 )}
               <button
@@ -238,6 +302,136 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
         {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
+          {/* Multi-tier Electronic Approval Strip (No-Print — works in both standalone & embedded modes) */}
+          {(currentUser || po.requesterSignature || po.pmApproval || po.directorApproval) && (
+            <div
+              data-testid="po-approval-strip"
+              className="no-print max-w-[900px] mx-auto mb-3 bg-white border border-slate-200 rounded-xl p-3 shadow-xs space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-1">
+                    <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+                    Phê duyệt PO:
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      po.requesterSignature || po.status === 'COMPLETED'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    {po.requesterSignature || po.status === 'COMPLETED' ? '✓' : '①'} Người lập
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      po.pmApproval
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {po.pmApproval ? `✓ PM/GĐDA: ${po.pmApproval.userName}` : '② Chờ PM/GĐDA'}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold ${
+                      po.directorApproval
+                        ? 'bg-red-50 text-red-700 border border-red-300'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {po.directorApproval ? '✓ APPROVED (Giám đốc)' : '③ Chờ Giám đốc'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canRequesterSubmit && (
+                    <button
+                      type="button"
+                      data-testid="po-submit-approval-btn"
+                      disabled={approvingTier !== null}
+                      onClick={async () => {
+                        if (!onCompletePo) return;
+                        setApprovingTier('SUBMIT');
+                        setApprovalFeedback(null);
+                        const res = await onCompletePo();
+                        setApprovingTier(null);
+                        if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+                          setApprovalFeedback({
+                            type: 'err',
+                            text: res.error || 'Không thể gửi duyệt PO.',
+                          });
+                        } else {
+                          setApprovalFeedback({
+                            type: 'ok',
+                            text: 'Đã chốt gửi duyệt & chèn chữ ký Người đề nghị lên PO.',
+                          });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>✓ Hoàn tất &amp; Gửi duyệt</span>
+                    </button>
+                  )}
+
+                  {canPmApprove && !po.pmApproval && (
+                    <button
+                      type="button"
+                      data-testid="po-approve-pm-btn"
+                      disabled={approvingTier !== null}
+                      onClick={() => void handleRunApprove('PM')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {approvingTier === 'PM' ? 'Đang ký duyệt...' : '✓ PM / GĐDA Phê duyệt PO'}
+                      </span>
+                    </button>
+                  )}
+
+                  {canDirectorApprove && !po.directorApproval && (
+                    <button
+                      type="button"
+                      data-testid="po-approve-director-btn"
+                      disabled={approvingTier !== null}
+                      onClick={() => void handleRunApprove('DIRECTOR')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {approvingTier === 'DIRECTOR'
+                          ? 'Đang đóng dấu...'
+                          : '✓ Giám đốc Phê duyệt (APPROVED)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {approvalFeedback && (
+                <div
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                    approvalFeedback.type === 'ok'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border border-rose-200'
+                  }`}
+                >
+                  {approvalFeedback.text}
+                </div>
+              )}
+
+              {currentUser &&
+                !currentUser.signatureUrl &&
+                ((canRequesterSubmit && !po.requesterSignature) ||
+                  (canPmApprove && !po.pmApproval) ||
+                  (canDirectorApprove && !po.directorApproval)) && (
+                  <p className="text-[10.5px] text-amber-800">
+                    Mẹo: Tài khoản của bạn chưa tải ảnh chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên; chữ ký sẽ tự động hiện vào khung ký tên ngay sau khi lưu).
+                  </p>
+                )}
+            </div>
+          )}
+
           <div
             data-testid="po-pdf-sheet"
             className="min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-8 bg-white text-slate-950 text-[12px] leading-relaxed shadow-sm border border-slate-200 print:shadow-none print:border-0 print:p-0"
@@ -704,24 +898,66 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <p className="text-[10px] italic text-slate-600">
                   (Ký, họ tên/ Sign, full name)
                 </p>
-                <div className="h-16" />
-                <p className="font-semibold">{po.createdByName}</p>
+                <div className="h-[76px] flex items-center justify-center relative my-1">
+                  {requesterSigUrl && (
+                    <img
+                      src={requesterSigUrl}
+                      alt={`Chữ ký ${po.requesterSignature?.userName || po.createdByName}`}
+                      data-testid="po-sig-img-requester"
+                      className="max-h-[68px] max-w-[165px] object-contain select-none"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                </div>
+                <p className="font-semibold">
+                  {po.requesterSignature?.userName || po.createdByName}
+                </p>
               </div>
               <div>
                 <p className="font-bold">Giám đốc dự án/ Project manager</p>
                 <p className="text-[10px] italic text-slate-600">
                   (Ký, họ tên/ Sign, full name)
                 </p>
-                <div className="h-16" />
-                <p className="font-semibold">&nbsp;</p>
+                <div className="h-[76px] flex items-center justify-center relative my-1">
+                  {pmSigUrl && (
+                    <img
+                      src={pmSigUrl}
+                      alt={`Chữ ký ${po.pmApproval?.userName || 'PM / GĐDA'}`}
+                      data-testid="po-sig-img-pm"
+                      className="max-h-[68px] max-w-[165px] object-contain select-none"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                </div>
+                <p className="font-semibold">{po.pmApproval?.userName || '\u00A0'}</p>
               </div>
-              <div>
+              <div className="relative">
                 <p className="font-bold">Giám đốc/ Director</p>
                 <p className="text-[10px] italic text-slate-600">
                   (Ký, họ tên, đóng dấu / Sign, full name, seal)
                 </p>
-                <div className="h-16" />
-                <p className="font-bold">Nguyễn Duy Hưng</p>
+                <div className="h-[76px] flex items-center justify-center relative my-1">
+                  {directorSigUrl && (
+                    <img
+                      src={directorSigUrl}
+                      alt={`Chữ ký ${po.directorApproval?.userName || 'Nguyễn Duy Hưng'}`}
+                      data-testid="po-sig-img-director"
+                      className="max-h-[68px] max-w-[165px] object-contain select-none relative z-10"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                  {po.directorApproval && (
+                    <div className="absolute -top-2 -right-2 sm:right-0 z-20 pointer-events-none">
+                      <ApprovedRedStamp
+                        approvedDate={po.directorApproval.signedAt}
+                        size="md"
+                      />
+                    </div>
+                  )}
+                </div>
+                <p className="font-bold">
+                  {po.directorApproval?.userName || 'Nguyễn Duy Hưng'}
+                </p>
               </div>
             </div>
           </div>
