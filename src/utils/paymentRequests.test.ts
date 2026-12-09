@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
 import { computeKt02RowMetrics } from './kt02';
+import { applyDnttTierApproval } from './documentApprovals';
 import {
   completePaymentRequest,
   computeFinalSettlementDnttBreakdown,
+  computePoDnttRemainingSummary,
   confirmPaymentRequestPaid,
+  createAdHocPaymentRequest,
   syncPaymentRequestsWithPurchaseOrders,
   upsertPaymentRequestDetails,
 } from './paymentRequests';
@@ -441,4 +444,281 @@ test('computeFinalSettlementDnttBreakdown calculates all 7 reconciliation rows f
   // (7) = 110M - 20.055.600 - 5.5M = 84.444.400
   assert.equal(bd.thisTimePayment, 84_444_400);
 });
+
+test('createAdHocPaymentRequest splits independent dnttList installments while keeping Đợt 1 PAID & APPROVED immutable', () => {
+  const pur = mkUser('u-pur', 'PURCHASING', 'Lê Thu Mua');
+  const acct = mkUser('u-acct', 'ACCOUNTANT', 'Nguyễn Kế Toán');
+  const dir = mkUser('u-dir', 'SUPER_ADMIN', 'Nguyễn Duy Hưng');
+  dir.signatureUrl = 'https://example.com/sig-dir.png';
+  acct.signatureUrl = 'https://example.com/sig-acct.png';
+  pur.signatureUrl = 'https://example.com/sig-pur.png';
+
+  const approvedPo = mkPo({
+    preTaxAmount: 200_000_000,
+    vatPercent: 0,
+    warrantyMode: 'NONE',
+    warrantyRetentionPercent: 0,
+    directorApproval: {
+      userId: dir.id,
+      userName: dir.name,
+      roleLabel: 'Giám đốc',
+      signatureUrl: dir.signatureUrl,
+      signedAt: '2026-06-11T09:00:00.000Z',
+    },
+    installments: [
+      {
+        id: 'inst-1',
+        label: 'Đợt 1 - Tạm ứng',
+        percent: 25,
+        amount: 50_000_000,
+        dueCondition: 'Tạm ứng',
+        isPaid: false,
+      },
+      {
+        id: 'inst-2',
+        label: 'Đợt Quyết toán',
+        percent: 75,
+        amount: 150_000_000,
+        dueCondition: 'Quyết toán',
+        isPaid: false,
+      },
+    ],
+  });
+
+  let project = mkProject([approvedPo]);
+  const initialSync = syncPaymentRequestsWithPurchaseOrders(project, pur);
+  project = {
+    ...project,
+    purchaseOrders: initialSync.purchaseOrders,
+    paymentRequests: initialSync.paymentRequests,
+  };
+
+  // Complete, Director approve & Accountant pay Đợt 1
+  const d1 = project.paymentRequests!.find((r) => r.installmentId === 'inst-1')!;
+  const d1Completed = completePaymentRequest(
+    project.paymentRequests!,
+    pur,
+    d1.id,
+    '2026-06-12T08:00:00.000Z',
+    project.purchaseOrders
+  );
+  assert.equal(d1Completed.ok, true);
+  const d1ReqSigned = applyDnttTierApproval(
+    d1Completed.paymentRequest!,
+    'REQUESTER',
+    pur,
+    '2026-06-12T08:00:00.000Z'
+  );
+  const d1DirApproved = applyDnttTierApproval(
+    d1ReqSigned,
+    'DIRECTOR',
+    dir,
+    '2026-06-12T10:00:00.000Z'
+  );
+  project = {
+    ...project,
+    paymentRequests: project.paymentRequests!.map((r) =>
+      r.id === d1.id ? d1DirApproved : r
+    ),
+  };
+  const d1Paid = confirmPaymentRequestPaid(
+    project,
+    acct,
+    d1.id,
+    {
+      paidAmount: 50_000_000,
+      paidDate: '2026-06-15',
+      voucherNumber: 'UNC-001',
+    },
+    '2026-06-15T14:00:00.000Z'
+  );
+  assert.equal(d1Paid.ok, true);
+  project = d1Paid.project!;
+
+  // Check remaining summary before ad-hoc split (available = 150M)
+  const poAfterD1 = project.purchaseOrders![0];
+  const summaryBefore = computePoDnttRemainingSummary(project, poAfterD1);
+  assert.equal(summaryBefore.availableAmount, 150_000_000);
+
+  // Reject invalid amounts
+  const invalidZero = createAdHocPaymentRequest(project, pur, poAfterD1.id, {
+    label: 'Đợt 2 - Đột xuất',
+    amount: 0,
+  });
+  assert.equal(invalidZero.ok, false);
+  const invalidOver = createAdHocPaymentRequest(project, pur, poAfterD1.id, {
+    label: 'Đợt 2 - Đột xuất',
+    amount: 160_000_000,
+  });
+  assert.equal(invalidOver.ok, false);
+
+  // Create Đợt 2 - Đột xuất = 60M even though PO already has directorApproval & Đợt 1 is PAID
+  const adHocRes = createAdHocPaymentRequest(
+    project,
+    pur,
+    poAfterD1.id,
+    {
+      label: 'Đợt 2 - Đột xuất',
+      amount: 60_000_000,
+      reason: 'Chi bổ sung vật tư tiến độ',
+      requestDate: '2026-06-20',
+    },
+    '2026-06-20T09:00:00.000Z'
+  );
+  assert.equal(adHocRes.ok, true);
+  project = adHocRes.project!;
+  const poAfterAdHoc = project.purchaseOrders![0];
+
+  // PO now has 3 installments: Đợt 1 (50M PAID), Đợt 2 - Đột xuất (60M DRAFT), Đợt Quyết toán (90M DRAFT)
+  assert.equal(poAfterAdHoc.installments.length, 3);
+  assert.equal(poAfterAdHoc.installments[0].amount, 50_000_000);
+  assert.equal(poAfterAdHoc.installments[0].isPaid, true);
+  assert.equal(poAfterAdHoc.installments[1].label, 'Đợt 2 - Đột xuất');
+  assert.equal(poAfterAdHoc.installments[1].amount, 60_000_000);
+  assert.equal(poAfterAdHoc.installments[2].label, 'Đợt Quyết toán');
+  assert.equal(poAfterAdHoc.installments[2].amount, 90_000_000);
+  assert.equal(poAfterAdHoc.dnttList?.length, 3);
+
+  // Đợt 1 signatures, stamp, paidDate & amount remain 100% untouched
+  const d1Preserved = poAfterAdHoc.dnttList!.find((r) => r.installmentId === 'inst-1')!;
+  assert.equal(d1Preserved.status, 'PAID');
+  assert.equal(d1Preserved.actualPaymentAmount, 50_000_000);
+  assert.equal(d1Preserved.paidDate, '2026-06-15');
+  assert.equal(d1Preserved.directorApproval?.signedAt, '2026-06-12T10:00:00.000Z');
+  assert.equal(d1Preserved.requesterSignature?.signedAt, '2026-06-12T08:00:00.000Z');
+  assert.ok(d1Preserved.accountantApproval?.userId === acct.id);
+
+  // Verify Đợt 2 cumulative breakdown shows Đợt 1 paid with date + remaining 90M
+  const d2Pr = adHocRes.paymentRequest!;
+  const bd2 = computeFinalSettlementDnttBreakdown(project, poAfterAdHoc, d2Pr);
+  assert.equal(bd2.isMultiInstallmentView, true);
+  assert.equal(bd2.totalFinalSettlement, 200_000_000);
+  assert.equal(bd2.priorPaidTotal, 50_000_000);
+  assert.equal(bd2.priorPaidItems.length, 1);
+  assert.equal(bd2.priorPaidItems[0].paidDate, '2026-06-15');
+  assert.equal(bd2.remainingUnpaidAfterThis, 90_000_000);
+
+  // Verify viewing Đợt 1 does NOT include Đợt 2 in priorPaidItems
+  const bd1 = computeFinalSettlementDnttBreakdown(project, poAfterAdHoc, d1Preserved);
+  assert.equal(bd1.priorPaidTotal, 0);
+  assert.equal(bd1.priorPaidItems.length, 0);
+
+  // Run full 3-step lifecycle on Đợt 2 - Đột xuất
+  const d2Submitted = applyDnttTierApproval(
+    completePaymentRequest(
+      project.paymentRequests!,
+      pur,
+      d2Pr.id,
+      '2026-06-21T08:00:00.000Z',
+      project.purchaseOrders
+    ).paymentRequest!,
+    'REQUESTER',
+    pur,
+    '2026-06-21T08:00:00.000Z'
+  );
+  const d2Approved = applyDnttTierApproval(
+    d2Submitted,
+    'DIRECTOR',
+    dir,
+    '2026-06-21T09:00:00.000Z'
+  );
+  project = {
+    ...project,
+    paymentRequests: project.paymentRequests!.map((r) =>
+      r.id === d2Pr.id ? d2Approved : r
+    ),
+  };
+  const d2Paid = confirmPaymentRequestPaid(
+    project,
+    acct,
+    d2Pr.id,
+    {
+      paidAmount: 60_000_000,
+      paidDate: '2026-06-22',
+      voucherNumber: 'UNC-002',
+    },
+    '2026-06-22T10:00:00.000Z'
+  );
+  assert.equal(d2Paid.ok, true);
+
+  // Verify Đợt 3 cumulative breakdown lists both Đợt 1 & Đợt 2 with dates and remaining = 0
+  const projAfterD2 = d2Paid.project!;
+  const poFinal = projAfterD2.purchaseOrders![0];
+  const d3Pr = poFinal.dnttList!.find((r) => r.installmentId === 'inst-2')!;
+  const bd3 = computeFinalSettlementDnttBreakdown(projAfterD2, poFinal, d3Pr);
+  assert.equal(bd3.isMultiInstallmentView, true);
+  assert.equal(bd3.priorPaidTotal, 110_000_000);
+  assert.equal(bd3.priorPaidItems.length, 2);
+  assert.equal(bd3.priorPaidItems[0].paidDate, '2026-06-15');
+  assert.equal(bd3.priorPaidItems[1].paidDate, '2026-06-22');
+  assert.equal(bd3.thisTimePayment, 90_000_000);
+  assert.equal(bd3.remainingUnpaidAfterThis, 0);
+});
+
+test('createAdHocPaymentRequest handles LABOR Net <-> 10% TNCN <-> Gross split and append when no DRAFT exists', () => {
+  const pur = mkUser('u-pur', 'PURCHASING', 'Lê Thu Mua');
+  const laborPo = mkPo({
+    id: 'po-labor-split',
+    partnerType: 'LABOR',
+    preTaxAmount: 100_000_000,
+    vatPercent: 0,
+    warrantyMode: 'NONE',
+    warrantyRetentionPercent: 0,
+    installments: [
+      {
+        id: 'inst-l1',
+        label: 'Đợt 1 - Tạm ứng',
+        percent: 50,
+        amount: 50_000_000, // Gross 50M -> Net 45M
+        dueCondition: 'Tạm ứng',
+        isPaid: true,
+        paidDate: '2026-06-05',
+      },
+    ],
+  });
+  let project = mkProject([laborPo]);
+  const synced = syncPaymentRequestsWithPurchaseOrders(project, pur);
+  project = {
+    ...project,
+    purchaseOrders: synced.purchaseOrders,
+    paymentRequests: synced.paymentRequests,
+  };
+
+  // Remaining available Net = 45M (Gross 50M). Request ad-hoc 18M Net (= 20M Gross, 2M TNCN)
+  const summary = computePoDnttRemainingSummary(project, project.purchaseOrders![0]);
+  assert.equal(summary.isLabor, true);
+  assert.equal(summary.availableAmount, 45_000_000);
+
+  const res = createAdHocPaymentRequest(
+    project,
+    pur,
+    laborPo.id,
+    {
+      label: 'Đợt 2 - Đột xuất',
+      amount: 18_000_000,
+      reason: 'Thanh toán công thợ tuần 2',
+      requestDate: '2026-06-10',
+    },
+    '2026-06-10T08:00:00.000Z'
+  );
+  assert.equal(res.ok, true);
+  const created = res.paymentRequest!;
+  assert.equal(created.isLaborTncnContract, true);
+  assert.equal(created.actualPaymentAmount, 18_000_000);
+  assert.equal(created.laborGrossAmount, 20_000_000);
+  assert.equal(created.laborTncnTaxAmount, 2_000_000);
+  assert.equal(res.purchaseOrder!.installments.length, 2);
+  assert.equal(res.purchaseOrder!.dnttList?.length, 2);
+
+  // Remaining after Đợt 2 (Gross 100M - 50M prior - 20M current = 30M Gross)
+  const bd = computeFinalSettlementDnttBreakdown(
+    res.project!,
+    res.purchaseOrder!,
+    created
+  );
+  assert.equal(bd.isMultiInstallmentView, true);
+  assert.equal(bd.priorPaidTotal, 50_000_000);
+  assert.equal(bd.remainingUnpaidAfterThis, 30_000_000);
+});
+
 

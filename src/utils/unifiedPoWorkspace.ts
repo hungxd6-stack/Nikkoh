@@ -252,7 +252,7 @@ export function buildLivePaymentRequestForPo(
   );
 
   if (!saved) return fresh;
-  if (saved.status === 'PAID') return saved;
+  if (saved.status === 'PAID' || Boolean(saved.directorApproval)) return saved;
 
   return {
     ...saved,
