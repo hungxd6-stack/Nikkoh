@@ -16,7 +16,7 @@ import {
 } from '../utils/purchaseOrders';
 import {
   canApproveAsDirector,
-  canApprovePoAsPm,
+  resolveAutoPmApprovalStamp,
   resolveSignatureImageUrl,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
@@ -74,9 +74,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     text: string;
   } | null>(null);
 
-  const canPmApprove = Boolean(
-    currentUser && onApprovePoTier && canApprovePoAsPm(currentUser, project)
-  );
   const canDirectorApprove = Boolean(
     currentUser && onApprovePoTier && canApproveAsDirector(currentUser)
   );
@@ -87,13 +84,24 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
         po.postCompletionEditedFields.length > 0 ||
         !po.requesterSignature)
   );
+  const isPurchasingSubmitted = Boolean(po.requesterSignature || po.status === 'COMPLETED');
+  const isPoFullyPaid = fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
+
+  const effectivePmStamp = useMemo(
+    () =>
+      po.pmApproval ||
+      (isPurchasingSubmitted || po.linkedFieldProposalId || po.proposalOrigin === 'DRAFT_FROM_PROPOSAL'
+        ? resolveAutoPmApprovalStamp(project, po, users)
+        : undefined),
+    [po, project, users, isPurchasingSubmitted]
+  );
 
   const requesterSigUrl =
     resolveSignatureImageUrl(po.requesterSignature, users) ||
     (po.status === 'COMPLETED' && po.createdById
       ? users.find((u) => u.id === po.createdById)?.signatureUrl
       : undefined);
-  const pmSigUrl = resolveSignatureImageUrl(po.pmApproval, users);
+  const pmSigUrl = resolveSignatureImageUrl(effectivePmStamp, users);
   const directorSigUrl = resolveSignatureImageUrl(po.directorApproval, users);
 
   const handleRunApprove = async (tier: 'PM' | 'DIRECTOR') => {
@@ -108,10 +116,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     }
     setApprovalFeedback({
       type: 'ok',
-      text:
-        tier === 'DIRECTOR'
-          ? 'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED lên Đơn đặt hàng (PO).'
-          : 'PM / GĐDA đã phê duyệt & chèn chữ ký điện tử lên Đơn đặt hàng (PO).',
+      text: 'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED lên Đơn đặt hàng (PO).',
     });
   };
 
@@ -283,7 +288,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>✓ Hoàn tất &amp; Gửi duyệt</span>
+                    <span>✓ Chốt &amp; Gửi duyệt</span>
                   </button>
                 )}
               <button
@@ -302,36 +307,41 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
         {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
-          {/* Multi-tier Electronic Approval Strip (No-Print — works in both standalone & embedded modes) */}
-          {(currentUser || po.requesterSignature || po.pmApproval || po.directorApproval) && (
+          {/* 4-Step Streamlined Electronic Approval Strip (PM already approved at proposal step) */}
+          {(currentUser || po.requesterSignature || effectivePmStamp || po.directorApproval) && (
             <div
               data-testid="po-approval-strip"
               className="no-print max-w-[900px] mx-auto mb-3 bg-white border border-slate-200 rounded-xl p-3 shadow-xs space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-1">
+                  <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-0.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Phê duyệt PO:
+                    Tiến trình PO:
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
-                      po.requesterSignature || po.status === 'COMPLETED'
+                      effectivePmStamp
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
+                    title="PM chỉ duyệt 1 lần duy nhất ở bước khởi tạo đề xuất — chữ ký tự động điền vào PO"
                   >
-                    {po.requesterSignature || po.status === 'COMPLETED' ? '✓' : '①'} Người lập
+                    1. PM đã duyệt đề xuất {effectivePmStamp ? '✓' : ''}
                   </span>
+                  <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
-                      po.pmApproval
+                      isPurchasingSubmitted
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
-                    {po.pmApproval ? `✓ PM/GĐDA: ${po.pmApproval.userName}` : '② Chờ PM/GĐDA'}
+                    {isPurchasingSubmitted
+                      ? '2. Purchasing đã lập PO ✓'
+                      : '2. Chờ Purchasing chốt PO'}
                   </span>
+                  <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
                       po.directorApproval
@@ -339,7 +349,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
-                    {po.directorApproval ? '✓ APPROVED (Giám đốc)' : '③ Chờ Giám đốc'}
+                    {po.directorApproval
+                      ? '3. Giám đốc APPROVED ✓'
+                      : '3. Chờ Giám đốc duyệt'}
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      isPoFullyPaid
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    {isPoFullyPaid ? '4. Đã thanh toán ✓' : '4. Thanh toán'}
                   </span>
                 </div>
 
@@ -358,34 +380,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
                           setApprovalFeedback({
                             type: 'err',
-                            text: res.error || 'Không thể gửi duyệt PO.',
+                            text: res.error || 'Không thể chốt & gửi duyệt PO.',
                           });
                         } else {
                           setApprovalFeedback({
                             type: 'ok',
-                            text: 'Đã chốt gửi duyệt & chèn chữ ký Người đề nghị lên PO.',
+                            text: 'Đã chốt PO, tự động chèn chữ ký Purchasing & PM và chuyển thẳng Giám đốc phê duyệt.',
                           });
                         }
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Hoàn tất &amp; Gửi duyệt</span>
-                    </button>
-                  )}
-
-                  {canPmApprove && !po.pmApproval && (
-                    <button
-                      type="button"
-                      data-testid="po-approve-pm-btn"
-                      disabled={approvingTier !== null}
-                      onClick={() => void handleRunApprove('PM')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        {approvingTier === 'PM' ? 'Đang ký duyệt...' : '✓ PM / GĐDA Phê duyệt PO'}
-                      </span>
+                      <span>✓ Chốt &amp; Gửi duyệt</span>
                     </button>
                   )}
 
@@ -423,7 +430,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               {currentUser &&
                 !currentUser.signatureUrl &&
                 ((canRequesterSubmit && !po.requesterSignature) ||
-                  (canPmApprove && !po.pmApproval) ||
                   (canDirectorApprove && !po.directorApproval)) && (
                   <p className="text-[10.5px] text-amber-800">
                     Mẹo: Tài khoản của bạn chưa tải ảnh chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên; chữ ký sẽ tự động hiện vào khung ký tên ngay sau khi lưu).
@@ -922,14 +928,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {pmSigUrl && (
                     <img
                       src={pmSigUrl}
-                      alt={`Chữ ký ${po.pmApproval?.userName || 'PM / GĐDA'}`}
+                      alt={`Chữ ký ${effectivePmStamp?.userName || 'PM / GĐDA'}`}
                       data-testid="po-sig-img-pm"
                       className="max-h-[68px] max-w-[165px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
                     />
                   )}
                 </div>
-                <p className="font-semibold">{po.pmApproval?.userName || '\u00A0'}</p>
+                <p className="font-semibold">{effectivePmStamp?.userName || '\u00A0'}</p>
               </div>
               <div className="relative">
                 <p className="font-bold">Giám đốc/ Director</p>

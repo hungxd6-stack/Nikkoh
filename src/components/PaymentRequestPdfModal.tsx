@@ -35,7 +35,7 @@ import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
 import {
   canApproveAsDirector,
   canApproveDnttAsAccountant,
-  canApproveDnttAsTechnical,
+  resolveAutoPmApprovalStamp,
   resolveSignatureImageUrl,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
@@ -130,14 +130,14 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const canApproveAcctTier = Boolean(
     !isUnsavedDraft && onApproveDnttTier && canApproveDnttAsAccountant(currentUser)
   );
-  const canApproveTechTier = Boolean(
-    !isUnsavedDraft && onApproveDnttTier && canApproveDnttAsTechnical(currentUser, project)
-  );
   const canApproveDirTier = Boolean(
     !isUnsavedDraft && onApproveDnttTier && canApproveAsDirector(currentUser)
   );
   const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
   const isPaid = paymentRequest.status === 'PAID';
+  const isPurchasingSubmitted = Boolean(
+    paymentRequest.requesterSignature || paymentRequest.status === 'COMPLETED' || isPaid
+  );
   const isApprovedForPrint =
     Boolean(paymentRequest.accountantApprovedForPrint) ||
     Boolean(paymentRequest.accountantApproval) ||
@@ -146,13 +146,26 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const canExportPdf =
     isApprovedForPrint || paymentRequest.status === 'COMPLETED' || canAccountantApprove;
 
+  const linkedPoForSig = useMemo(
+    () => (project.purchaseOrders ?? []).find((p) => p.id === paymentRequest.poId),
+    [project.purchaseOrders, paymentRequest.poId]
+  );
+  const effectiveTechStamp = useMemo(
+    () =>
+      paymentRequest.technicalApproval ||
+      (isPurchasingSubmitted || linkedPoForSig?.pmApproval
+        ? resolveAutoPmApprovalStamp(project, linkedPoForSig, users)
+        : undefined),
+    [paymentRequest.technicalApproval, isPurchasingSubmitted, project, linkedPoForSig, users]
+  );
+
   const requesterSigUrl =
     resolveSignatureImageUrl(paymentRequest.requesterSignature, users) ||
     ((paymentRequest.status === 'COMPLETED' || isPaid) && paymentRequest.createdById
       ? users.find((u) => u.id === paymentRequest.createdById)?.signatureUrl
       : undefined);
   const acctSigUrl = resolveSignatureImageUrl(paymentRequest.accountantApproval, users);
-  const techSigUrl = resolveSignatureImageUrl(paymentRequest.technicalApproval, users);
+  const techSigUrl = resolveSignatureImageUrl(effectiveTechStamp, users);
   const dirSigUrl = resolveSignatureImageUrl(paymentRequest.directorApproval, users);
 
   useEffect(() => {
@@ -881,7 +894,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Hoàn tất &amp; Gửi duyệt</span>
+                      <span>✓ Chốt &amp; Gửi duyệt</span>
                     </button>
                   )}
                 </>
@@ -1464,7 +1477,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf — Times New Roman 12pt / 1.45, xóa sạch nền vàng khi in) */}
-          {/* Multi-tier Electronic Approval Strip for ĐNTT (No-Print) */}
+          {/* 4-Step Streamlined Electronic Approval Strip for ĐNTT (PM already approved at proposal step) */}
           {!isUnsavedDraft && (
             <div
               data-testid="dntt-approval-strip"
@@ -1472,26 +1485,33 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-1">
+                  <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-0.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Phê duyệt ĐNTT:
+                    Tiến trình ĐNTT:
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
-                      paymentRequest.requesterSignature ||
-                      paymentRequest.status === 'COMPLETED' ||
-                      isPaid
+                      effectiveTechStamp
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
+                    title="PM chỉ duyệt 1 lần duy nhất ở bước khởi tạo đề xuất — chữ ký tự động điền vào cột Phòng Kỹ thuật"
                   >
-                    {paymentRequest.requesterSignature ||
-                    paymentRequest.status === 'COMPLETED' ||
-                    isPaid
-                      ? '✓'
-                      : '①'}{' '}
-                    Người đề nghị
+                    1. PM đã duyệt đề xuất {effectiveTechStamp ? '✓' : ''}
                   </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      isPurchasingSubmitted
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
+                    {isPurchasingSubmitted
+                      ? '2. Purchasing đã lập ĐNTT ✓'
+                      : '2. Chờ Purchasing chốt ĐNTT'}
+                  </span>
+                  <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
                       paymentRequest.accountantApproval
@@ -1500,20 +1520,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     }`}
                   >
                     {paymentRequest.accountantApproval
-                      ? `✓ Kế toán: ${paymentRequest.accountantApproval.userName}`
-                      : '② Chờ Kế toán'}
+                      ? '3a. Kế toán đã duyệt ✓'
+                      : '3a. Chờ Kế toán duyệt'}
                   </span>
-                  <span
-                    className={`px-2 py-0.5 rounded font-semibold ${
-                      paymentRequest.technicalApproval
-                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                    }`}
-                  >
-                    {paymentRequest.technicalApproval
-                      ? `✓ Kỹ thuật: ${paymentRequest.technicalApproval.userName}`
-                      : '③ Chờ Kỹ thuật/PM'}
-                  </span>
+                  <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
                       paymentRequest.directorApproval
@@ -1521,7 +1531,19 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
-                    {paymentRequest.directorApproval ? '✓ APPROVED (Giám đốc)' : '④ Chờ Giám đốc'}
+                    {paymentRequest.directorApproval
+                      ? '3b. Giám đốc APPROVED ✓'
+                      : '3b. Chờ Giám đốc duyệt'}
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      isPaid
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    {isPaid ? '4. Đã thanh toán ✓' : '4. Thanh toán'}
                   </span>
                 </div>
 
@@ -1538,7 +1560,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>✓ Hoàn tất &amp; Gửi duyệt</span>
+                        <span>✓ Chốt &amp; Gửi duyệt</span>
                       </button>
                     )}
 
@@ -1558,41 +1580,14 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           setErrorMsg(res.error || 'Không thể phê duyệt ĐNTT.');
                         } else {
                           setSuccessMsg(
-                            'Phòng Kế toán đã phê duyệt & chèn chữ ký điện tử lên Phiếu ĐNTT.'
+                            'Kế toán đã duyệt & chèn chữ ký lên Phiếu ĐNTT — đã chuyển Giám đốc phê duyệt (APPROVED).'
                           );
                         }
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Kế toán Phê duyệt ĐNTT</span>
-                    </button>
-                  )}
-
-                  {canApproveTechTier && !paymentRequest.technicalApproval && (
-                    <button
-                      type="button"
-                      data-testid="dntt-approve-technical-btn"
-                      disabled={saving}
-                      onClick={async () => {
-                        if (!onApproveDnttTier) return;
-                        setSaving(true);
-                        setErrorMsg(null);
-                        setSuccessMsg(null);
-                        const res = await onApproveDnttTier(paymentRequest.id, 'TECHNICAL');
-                        setSaving(false);
-                        if (!res.ok) {
-                          setErrorMsg(res.error || 'Không thể phê duyệt ĐNTT.');
-                        } else {
-                          setSuccessMsg(
-                            'Phòng Kỹ thuật / PM đã phê duyệt & chèn chữ ký điện tử lên Phiếu ĐNTT.'
-                          );
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Kỹ thuật / PM Phê duyệt ĐNTT</span>
+                      <span>✓ Kế toán Duyệt ĐNTT</span>
                     </button>
                   )}
 
@@ -1612,7 +1607,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           setErrorMsg(res.error || 'Không thể phê duyệt ĐNTT.');
                         } else {
                           setSuccessMsg(
-                            'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED lên Phiếu ĐNTT.'
+                            'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED — đã mở khóa Kế toán giải ngân.'
                           );
                         }
                       }}
@@ -1627,7 +1622,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
               {!currentUser.signatureUrl &&
                 ((canApproveAcctTier && !paymentRequest.accountantApproval) ||
-                  (canApproveTechTier && !paymentRequest.technicalApproval) ||
                   (canApproveDirTier && !paymentRequest.directorApproval)) && (
                   <p className="text-[10.5px] text-amber-800">
                     Mẹo: Tài khoản của bạn chưa có mẫu chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên &amp; tách nền tự động).
@@ -2233,7 +2227,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   {techSigUrl && (
                     <img
                       src={techSigUrl}
-                      alt={`Chữ ký ${paymentRequest.technicalApproval?.userName || 'Kỹ thuật / PM'}`}
+                      alt={`Chữ ký ${effectiveTechStamp?.userName || 'Kỹ thuật / PM'}`}
                       data-testid="dntt-sig-img-technical"
                       className="max-h-[72px] max-w-[140px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
@@ -2241,7 +2235,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   )}
                 </div>
                 <p className="font-semibold text-[12px]">
-                  {paymentRequest.technicalApproval?.userName || ''}
+                  {effectiveTechStamp?.userName || ''}
                 </p>
               </div>
               <div className="relative">

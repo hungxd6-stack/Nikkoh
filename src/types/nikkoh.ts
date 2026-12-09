@@ -1043,6 +1043,10 @@ export interface FieldPoProposal {
   isPaidFromAdvance: boolean;
   linkedAdvanceId?: string;
   status: FieldPoProposalStatus;
+  /** true khi PM/GĐDA đã duyệt đề xuất của Giám sát hoặc chính PM tự gửi đề xuất */
+  pmApproved?: boolean;
+  /** Snapshot URL ảnh chữ ký trong suốt (PNG) của PM lưu ngay ở bước khởi tạo đề xuất */
+  pmSignatureUrl?: string;
   pmReviewedById?: string;
   pmReviewedByName?: string;
   pmReviewedAt?: string;
