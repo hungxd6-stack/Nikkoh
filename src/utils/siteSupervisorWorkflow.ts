@@ -469,7 +469,7 @@ export function computeAdvanceReconciliation(
 
 export function createFieldPoProposal(
   project: Project,
-  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'> & { signatureUrl?: string },
   payload: CreateFieldPoProposalPayload,
   nowIso = new Date().toISOString()
 ): FieldPoProposalMutationResult {
@@ -540,14 +540,21 @@ export function createFieldPoProposal(
     linkedAdvanceId = targetAdvance.id;
   }
 
+  const isPmDirectSubmit =
+    actor.role === 'PM' || actor.role === 'PROJECT_DIRECTOR' || actor.role === 'SUPER_ADMIN';
+
   const initialHistory: FieldPoProposalHistoryEntry[] = [
     {
       at: nowIso,
       actorId: actor.id,
       actorName: actor.name,
       actorRole: actor.role,
-      action: 'SUBMITTED',
-      note: payload.isPaidFromAdvance
+      action: isPmDirectSubmit ? 'PM_APPROVED' : 'SUBMITTED',
+      note: isPmDirectSubmit
+        ? payload.isPaidFromAdvance
+          ? 'PM trực tiếp gửi đề xuất (Chi từ tạm ứng) — Tự động duyệt & chuyển thẳng Purchasing'
+          : 'PM trực tiếp gửi đề xuất (Nguồn tiền mới) — Tự động duyệt & chuyển thẳng Purchasing'
+        : payload.isPaidFromAdvance
         ? 'Giám sát gửi đề xuất (Chi từ tạm ứng công trường) — Chờ PM phê duyệt'
         : 'Giám sát gửi đề xuất (Nguồn tiền mới) — Chờ PM phê duyệt',
     },
@@ -584,8 +591,21 @@ export function createFieldPoProposal(
     hasInvoice: payload.targetType === 'LABOR' ? false : Boolean(payload.hasInvoice),
     isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
     linkedAdvanceId,
-    // BẮT BUỘC qua bước PM phê duyệt trước khi chuyển sang Purchasing / Kế toán
-    status: 'PENDING_PM_APPROVAL',
+    // Nếu chính PM/GĐDA gửi -> tự động duyệt 1 lần & chuyển thẳng Purchasing kèm chữ ký PM
+    // Nếu Giám sát gửi -> chờ PM phê duyệt trước khi sang Purchasing
+    status: isPmDirectSubmit ? 'PENDING_PURCHASING' : 'PENDING_PM_APPROVAL',
+    ...(isPmDirectSubmit
+      ? {
+          pmApproved: true,
+          pmSignatureUrl: actor.signatureUrl || undefined,
+          pmReviewedById: actor.id,
+          pmReviewedByName: actor.name,
+          pmReviewedAt: nowIso,
+          pmAdvanceDecision: payload.isPaidFromAdvance
+            ? ('APPROVED_ADVANCE' as const)
+            : undefined,
+        }
+      : {}),
     history: initialHistory,
     createdById: actor.id,
     createdByName: actor.name,
@@ -612,7 +632,7 @@ export type PmFieldProposalReviewDecision =
  */
 export function reviewFieldPoProposalByPm(
   project: Project,
-  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'> & { signatureUrl?: string },
   proposalId: string,
   decision: PmFieldProposalReviewDecision,
   note = '',
@@ -682,6 +702,8 @@ export function reviewFieldPoProposalByPm(
       status: 'PENDING_PURCHASING',
       isPaidFromAdvance: false,
       linkedAdvanceId: undefined,
+      pmApproved: true,
+      pmSignatureUrl: actor.signatureUrl || undefined,
       pmReviewedById: actor.id,
       pmReviewedByName: actor.name,
       pmReviewedAt: nowIso,
@@ -718,6 +740,8 @@ export function reviewFieldPoProposalByPm(
   const updated: FieldPoProposal = {
     ...existing,
     status: 'PENDING_PURCHASING',
+    pmApproved: true,
+    pmSignatureUrl: actor.signatureUrl || undefined,
     pmReviewedById: actor.id,
     pmReviewedByName: actor.name,
     pmReviewedAt: nowIso,

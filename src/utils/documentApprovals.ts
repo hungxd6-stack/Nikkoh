@@ -84,20 +84,85 @@ export function resolveSignatureImageUrl(
 }
 
 /**
+ * Tự động lấy thông tin phê duyệt & chữ ký PM từ bước khởi tạo đề xuất đầu vào
+ * (KHÔNG yêu cầu PM phải bấm duyệt lại ở bước PO và ĐNTT).
+ * Thứ tự ưu tiên:
+ *   1. `po.pmApproval` đã lưu sẵn
+ *   2. Đề xuất công trường (`FieldPoProposal`) liên kết đã có `pmApproved` / `pmReviewedById`
+ *   3. Người gửi đề xuất `DRAFT_FROM_PROPOSAL` nếu là PM / GĐDA
+ *   4. PM phụ trách dự án (`project.leadPmId`) hoặc GĐDA (`project.directorId`)
+ */
+export function resolveAutoPmApprovalStamp(
+  project: Project,
+  po: PurchaseOrder | undefined,
+  users: UserAccount[] = [],
+  fallbackNowIso = new Date().toISOString()
+): DocumentSignatureStamp | undefined {
+  if (po?.pmApproval) {
+    const liveSig = resolveSignatureImageUrl(po.pmApproval, users);
+    return liveSig && liveSig !== po.pmApproval.signatureUrl
+      ? { ...po.pmApproval, signatureUrl: liveSig }
+      : po.pmApproval;
+  }
+
+  // 2. Check linked FieldPoProposal
+  const linkedProposal = po
+    ? (project.fieldPoProposals ?? []).find(
+        (fp) =>
+          (po.linkedFieldProposalId && fp.id === po.linkedFieldProposalId) ||
+          fp.linkedPoId === po.id
+      )
+    : undefined;
+  if (linkedProposal && (linkedProposal.pmApproved || linkedProposal.pmReviewedById)) {
+    const matchedPm = linkedProposal.pmReviewedById
+      ? users.find((u) => u.id === linkedProposal.pmReviewedById)
+      : undefined;
+    return {
+      userId: linkedProposal.pmReviewedById || matchedPm?.id || '',
+      userName: linkedProposal.pmReviewedByName || matchedPm?.name || 'PM Dự án',
+      roleLabel: matchedPm ? getRoleLabel(matchedPm.role) : 'Quản lý dự án (PM)',
+      signatureUrl: matchedPm?.signatureUrl || linkedProposal.pmSignatureUrl || undefined,
+      signedAt: linkedProposal.pmReviewedAt || linkedProposal.createdAt || fallbackNowIso,
+    };
+  }
+
+  // 3. Check Smart PO Proposal submitted directly by PM / GĐDA
+  if (po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' && po.proposalSubmittedById) {
+    const submitter = users.find((u) => u.id === po.proposalSubmittedById);
+    if (submitter && (submitter.role === 'PM' || submitter.role === 'PROJECT_DIRECTOR')) {
+      return buildSignatureStamp(submitter, po.proposalSubmittedAt || po.createdAt || fallbackNowIso);
+    }
+  }
+
+  // 4. Default to project's assigned Lead PM (or GĐDA if no PM assigned)
+  const leadPm =
+    (project.leadPmId ? users.find((u) => u.id === project.leadPmId) : undefined) ||
+    (project.directorId ? users.find((u) => u.id === project.directorId) : undefined);
+  if (leadPm) {
+    return buildSignatureStamp(leadPm, po?.createdAt || fallbackNowIso);
+  }
+
+  return undefined;
+}
+
+/**
  * Áp dụng chữ ký phê duyệt 1 cấp lên Đơn đặt hàng (PO).
+ * Khi Người lập (Purchasing) chốt gửi duyệt, tự động chèn luôn `pmApproval` từ bước khởi tạo.
  * KHÔNG động chạm tới Hợp đồng (HĐTC / HĐGKTG).
  */
 export function applyPoTierApproval(
   po: PurchaseOrder,
   tier: PoApprovalTier,
   actor: UserAccount,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  autoPmStamp?: DocumentSignatureStamp
 ): PurchaseOrder {
   const stamp = buildSignatureStamp(actor, nowIso);
   if (tier === 'REQUESTER') {
     return {
       ...po,
       requesterSignature: stamp,
+      pmApproval: po.pmApproval ?? autoPmStamp,
       updatedAt: nowIso,
     };
   }
@@ -121,18 +186,21 @@ export function applyPoTierApproval(
 
 /**
  * Áp dụng chữ ký phê duyệt 1 cấp lên Phiếu Đề nghị Thanh toán (ĐNTT).
+ * Khi Người lập (Purchasing) chốt gửi duyệt, tự động chèn luôn `technicalApproval` (chữ ký PM từ bước khởi tạo).
  */
 export function applyDnttTierApproval(
   req: PaymentRequest,
   tier: DnttApprovalTier,
   actor: UserAccount,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  autoPmStamp?: DocumentSignatureStamp
 ): PaymentRequest {
   const stamp = buildSignatureStamp(actor, nowIso);
   if (tier === 'REQUESTER') {
     return {
       ...req,
       requesterSignature: stamp,
+      technicalApproval: req.technicalApproval ?? autoPmStamp,
       updatedAt: nowIso,
     };
   }
