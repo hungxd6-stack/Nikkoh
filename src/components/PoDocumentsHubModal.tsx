@@ -165,7 +165,10 @@ export const PoDocumentsHubModal: React.FC<PoDocumentsHubModalProps> = ({
                     (r) => r.poId === po.id && r.installmentId === inst.id
                   );
                   const isPaid = inst.isPaid || pr?.status === 'PAID';
-                  const isPending = pr?.status === 'COMPLETED';
+                  const isApprovedWaitingPay =
+                    pr?.status === 'APPROVED_WAITING_PAYMENT' ||
+                    Boolean(pr?.directorApproval && !isPaid);
+                  const isPending = pr?.status === 'COMPLETED' || isApprovedWaitingPay;
                   return (
                     <div
                       key={inst.id}
@@ -192,8 +195,10 @@ export const PoDocumentsHubModal: React.FC<PoDocumentsHubModalProps> = ({
                           >
                             {isPaid
                               ? 'Đã thanh toán'
+                              : isApprovedWaitingPay
+                              ? 'APPROVED · Chờ Kế toán đi tiền'
                               : isPending
-                              ? 'Chờ Kế toán đi tiền'
+                              ? 'Chờ Giám đốc duyệt'
                               : 'Bản nháp'}
                           </span>
                         </div>

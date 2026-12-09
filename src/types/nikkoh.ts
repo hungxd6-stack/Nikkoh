@@ -1177,7 +1177,11 @@ export interface PoPaymentInstallment {
   linkedPaymentRequestId?: string;
 }
 
-export type PaymentRequestStatus = 'DRAFT' | 'COMPLETED' | 'PAID';
+export type PaymentRequestStatus =
+  | 'DRAFT'
+  | 'COMPLETED'
+  | 'APPROVED_WAITING_PAYMENT'
+  | 'PAID';
 
 export type ContractReviewStatus =
   | 'DRAFT'

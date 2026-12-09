@@ -4192,13 +4192,10 @@ export default function App() {
     const linkedPo = synced.purchaseOrders.find(
       (p) => p.id === res.paymentRequest!.poId
     );
-    const autoPmStamp = resolveAutoPmApprovalStamp(project, linkedPo, state.users);
     const stampedPr = applyDnttTierApproval(
       res.paymentRequest,
       'REQUESTER',
-      currentUser,
-      undefined,
-      autoPmStamp
+      currentUser
     );
     const stampedPrs = res.paymentRequests.map((r) => (r.id === requestId ? stampedPr : r));
 
@@ -4231,13 +4228,11 @@ export default function App() {
     const pr = stampedPr;
     dispatchAppNotification({
       id: `n-dntt-done-${requestId}-${Date.now()}`,
-      title: `Chờ Kế toán & Giám đốc duyệt ĐNTT ${pr.requestNumber} — ${project.code}`,
-      message: `${currentUser.name} đã chốt & gửi duyệt ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)} (đã đính kèm xác nhận PM/Kỹ thuật).`,
+      title: `Chờ Giám đốc duyệt (APPROVED) ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message: `${currentUser.name} đã chốt & gửi duyệt ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}.`,
       type: 'danger',
-      targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
-      targetUserIds: Array.from(
-        new Set([project.createdById, project.leadPmId ?? '', project.directorId ?? ''].filter(Boolean))
-      ),
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: [],
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: requestId,
@@ -4314,13 +4309,13 @@ export default function App() {
       id: `n-dntt-approve-${tier.toLowerCase()}-${requestId}-${Date.now()}`,
       title:
         tier === 'DIRECTOR'
-          ? `APPROVED — Giám đốc đã duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`
+          ? `APPROVED — Chờ Kế toán đi tiền ĐNTT ${nextPr.requestNumber} (${project.code})`
           : `${tierLabel} đã duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`,
       message:
         tier === 'DIRECTOR'
-          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}".`
+          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}). Đã mở khóa Kế toán giải ngân.`
           : `${currentUser.name} đã ký duyệt cấp ${tierLabel} cho ĐNTT "${nextPr.partnerName}".`,
-      type: 'success',
+      type: tier === 'DIRECTOR' ? 'danger' : 'success',
       targetRoles:
         tier === 'DIRECTOR'
           ? ['ACCOUNTANT', 'PURCHASING', 'PROJECT_DIRECTOR', 'PM']
@@ -4399,6 +4394,7 @@ export default function App() {
             project.createdById,
             project.directorId ?? '',
             project.leadPmId ?? '',
+            paidReq.createdById,
             ...(project.teamMemberIds ?? []),
           ].filter(Boolean)
         )

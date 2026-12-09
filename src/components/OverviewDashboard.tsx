@@ -115,7 +115,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const pendingDnttItems = visibleProjects.flatMap((p) =>
     (p.paymentRequests ?? [])
-      .filter((pr) => pr.status === 'COMPLETED')
+      .filter(
+        (pr) =>
+          pr.status === 'APPROVED_WAITING_PAYMENT' || pr.status === 'COMPLETED'
+      )
       .map((pr) => ({ project: p, request: pr }))
   );
 

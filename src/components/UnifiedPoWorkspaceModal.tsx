@@ -55,14 +55,12 @@ import {
   canInitiatePoOrAddendumProposal,
   canPmOrSupervisorSupplementPo,
   canUserOpenPoInWorkspace,
-  isAccountantPoDelegated,
 } from '../utils/permissions';
 import {
   computePartnerAddendumKt02Summary,
   isPoFullyPaid,
   resolveAddendumRouting,
 } from '../utils/poAddendumWorkflow';
-import { canSubmitDocumentForApproval } from '../utils/documentApprovals';
 import {
   getPoSupplementNote,
   MissingInfoFieldKey,
@@ -307,22 +305,16 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const isPaidLocked = isFullyPaidLocked;
 
-  // Khi Giám đốc đã bấm APPROVED -> khóa cứng sửa / xóa / gửi duyệt ở cấp PO
+  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) -> khóa cứng sửa / xóa ở cấp PO
   const isPoDirectorApproved = Boolean(
     effectivePo && editingPo && effectivePo.directorApproval
   );
   const isPoEditActionLocked = isFullyPaidLocked || isPoDirectorApproved;
 
-  const isDelegatedAccountantPo =
-    isAccountant && isAccountantPoDelegated(project, users);
-
   // PURCHASING, SUPER_ADMIN, hoặc Kế toán được ủy quyền/Auto-Fallback lập PO khi chưa thanh toán đủ 100%
   const canEditOrDeletePoContract =
     checkCanEditOrDeletePoContract(currentUser, isFullyPaidLocked, project, users) &&
     canManage;
-
-  // CHỈ Purchasing hoặc Kế toán được ủy quyền lập PO mới có quyền Chốt & Gửi duyệt
-  const canSubmitPoOrDntt = canSubmitDocumentForApproval(currentUser, project, users);
 
   // Purchasing, Kế toán và Giám đốc luôn được cập nhật ĐNTT các đợt chưa chi (kể cả khi Đợt 1 đã chi)
   const canEditUnpaidDnttByRole =
@@ -342,16 +334,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   const isBlockedByRoleScope = Boolean(
     effectivePo && !canUserOpenPoInWorkspace(currentUser, effectivePo)
   );
-
-  // Nếu đã thanh toán, đã APPROVED hoặc không thuộc nhóm PURCHASING / Kế toán ủy quyền -> ép thoát chế độ sửa ngay lập tức
-  useEffect(() => {
-    if ((!canEditOrDeletePoContract || isPoEditActionLocked) && isEditingMode) {
-      setIsEditingMode(false);
-    }
-    if ((!canEditOrDeletePoContract || isPoEditActionLocked) && confirmDelete) {
-      setConfirmDelete(false);
-    }
-  }, [canEditOrDeletePoContract, isPoEditActionLocked, isEditingMode, confirmDelete]);
 
   // Body print class + Escape to close
   useEffect(() => {
@@ -388,20 +370,36 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     );
   }, [project, effectivePo, paymentRequests, activeInstallmentId, currentUser]);
 
+  const isActiveDnttDirectorApproved = Boolean(livePaymentRequest?.directorApproval);
+  const isActiveDnttPaid = livePaymentRequest?.status === 'PAID';
+  const hasAnyDnttDirectorApproved = Boolean(
+    effectivePo &&
+      editingPo &&
+      paymentRequests.some(
+        (r) => r.poId === effectivePo.id && Boolean(r.directorApproval)
+      )
+  );
+  // Khóa sạch các nút Sửa / Xóa PO ở thanh đáy khi chứng từ đã có dấu đỏ APPROVED hoặc Đã thanh toán
+  const isBottomEditDeleteLocked = Boolean(
+    isFullyPaidLocked ||
+      isPoDirectorApproved ||
+      isActiveDnttDirectorApproved ||
+      isActiveDnttPaid
+  );
+
+  useEffect(() => {
+    if ((!canEditOrDeletePoContract || isBottomEditDeleteLocked) && isEditingMode) {
+      setIsEditingMode(false);
+    }
+    if ((!canEditOrDeletePoContract || isBottomEditDeleteLocked) && confirmDelete) {
+      setConfirmDelete(false);
+    }
+  }, [canEditOrDeletePoContract, isBottomEditDeleteLocked, isEditingMode, confirmDelete]);
+
   const fin = useMemo(
     () => (effectivePo ? computePoFinancials(effectivePo) : null),
     [effectivePo]
   );
-
-  // Tách bạch 2 bước khi Kế toán kiêm nhiệm lập PO:
-  // Bước 1: Hoàn tất PO / Hợp đồng / ĐNTT -> Bước 2: mới mở khóa nút Xác nhận Đã Thanh Toán
-  const isAccountantPoStep1Pending =
-    isDelegatedAccountantPo &&
-    (isUnsavedDraft ||
-      isEditingMode ||
-      effectivePo?.status !== 'COMPLETED' ||
-      (!effectivePo?.isPaidFromAdvance &&
-        (!livePaymentRequest || livePaymentRequest.status === 'DRAFT')));
 
   // Danh sách PO liên quan cùng đối tác (Tab Phát sinh & Phụ lục)
   const relatedPartnerPos = useMemo(() => {
@@ -543,80 +541,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       setBanner({
         type: 'ok',
         text: 'Đã lưu hồ sơ PO thành công và cập nhật bản in A4.',
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  // Primary Footer Action: Purchasing (hoặc Kế toán được ủy quyền) -> Hoàn tất & Gửi Kế toán
-  const handleCompleteAndSendToAccountant = async () => {
-    if (isPoEditActionLocked || !canSubmitPoOrDntt) return;
-    setBanner(null);
-    setBusyAction('SUBMIT');
-    try {
-      let savedPo: PurchaseOrder | null = editingPo;
-      if (formActionRef.current) {
-        savedPo = await formActionRef.current.validateAndSave();
-        if (!savedPo) {
-          setIsEditingMode(true);
-          setActiveTab('PO');
-          scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-          setBanner({
-            type: 'err',
-            text: 'Vui lòng hoàn thiện đầy đủ thông tin bắt buộc ở Tab PO trước khi gửi Kế toán.',
-          });
-          setBusyAction(null);
-          return;
-        }
-      }
-      if (!savedPo) {
-        setBanner({
-          type: 'err',
-          text: 'Chưa có dữ liệu Đơn đặt hàng (PO) để hoàn tất.',
-        });
-        setBusyAction(null);
-        return;
-      }
-
-      if (onCompletePo) {
-        const poRes = await onCompletePo(savedPo.id);
-        if (poRes && poRes.ok === false) {
-          setBanner({
-            type: 'err',
-            text: poRes.error || 'Không thể hoàn tất Đơn đặt hàng (PO).',
-          });
-          setBusyAction(null);
-          return;
-        }
-      }
-
-      const savedFin = computePoFinancials(savedPo);
-      if (savedFin.needsContract && onCompleteLinkedContract) {
-        await onCompleteLinkedContract(savedPo.id);
-      }
-
-      if (!savedPo.isPaidFromAdvance && onCompletePaymentRequest) {
-        const targetInstId =
-          activeInstallmentId || savedPo.installments?.[0]?.id || null;
-        if (targetInstId) {
-          const matchedReq =
-            paymentRequests.find(
-              (r) => r.poId === savedPo!.id && r.installmentId === targetInstId
-            ) ?? null;
-          const reqId = matchedReq?.id || `pr-${savedPo.id}-${targetInstId}`;
-          if (!matchedReq || matchedReq.status !== 'PAID') {
-            await onCompletePaymentRequest(reqId);
-          }
-        }
-      }
-
-      setIsEditingMode(false);
-      setBanner({
-        type: 'ok',
-        text: isDelegatedAccountantPo
-          ? 'Đã hoàn tất trọn bộ PO / Hợp đồng / ĐNTT — Đã mở khóa nút "Xác nhận Đã Thanh Toán" (Bước 2)!'
-          : 'Đã hoàn tất & gửi trọn bộ hồ sơ (PO / Hợp đồng / ĐNTT) sang Kế toán!',
       });
     } finally {
       setBusyAction(null);
@@ -1292,11 +1216,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     : undefined
                 }
                 onConfirmPaid={async (reqId, payload) => {
-                  if (isAccountantPoStep1Pending) {
+                  if (!livePaymentRequest.directorApproval) {
                     return {
                       ok: false,
                       error:
-                        'Vui lòng bấm "Hoàn tất PO & Chuyển đi tiền" (Bước 1) trước khi xác nhận đã thanh toán.',
+                        'Phiếu ĐNTT cần được Giám đốc phê duyệt (APPROVED) trước khi Kế toán xác nhận thanh toán.',
                     };
                   }
                   if (!editingPo || !onConfirmPaymentRequestPaid) {
@@ -1775,21 +1699,25 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa — CHỈ hiện khi chưa thanh toán & chưa Giám đốc APPROVED */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {isFullyPaidLocked ? (
+            {isFullyPaidLocked || isActiveDnttPaid ? (
               <span
                 data-testid="unified-paid-lock-badge"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Đã thanh toán 100% — Đã khóa chỉnh sửa</span>
+                <span>
+                  {isFullyPaidLocked
+                    ? 'Đã thanh toán 100% — Đã khóa chỉnh sửa'
+                    : 'Đã thanh toán — Đã khóa sửa / xóa'}
+                </span>
               </span>
-            ) : isPoDirectorApproved ? (
+            ) : isPoDirectorApproved || isActiveDnttDirectorApproved ? (
               <span
                 data-testid="unified-director-approved-lock-badge"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Giám đốc đã APPROVED — Đã khóa sửa / xóa PO</span>
+                <span>Giám đốc đã APPROVED — Đã khóa sửa / xóa</span>
               </span>
             ) : canEditOrDeletePoContract ? (
               <>
@@ -1840,7 +1768,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </button>
                 )}
 
-                {editingPo && canDelete && !hasAnyPaidInstallment && onDeletePo && (
+                {editingPo &&
+                  canDelete &&
+                  !hasAnyPaidInstallment &&
+                  !hasAnyDnttDirectorApproved &&
+                  onDeletePo && (
                   !confirmDelete ? (
                     <button
                       type="button"
@@ -1928,16 +1860,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             </button>
           </div>
 
-          {/* Nhóm phải: Hành động chính (ẨN KHI ĐÃ THANH TOÁN) + Thoát */}
+          {/* Nhóm phải: Hành động chính (Xác nhận Đã Thanh Toán sau APPROVED / Bổ sung) + Thoát */}
           <div className="flex items-center gap-1.5 shrink-0">
             {!isPaidLocked &&
               isAccountant &&
               canConfirmPaid &&
-              !isAccountantPoStep1Pending && (
+              livePaymentRequest &&
+              livePaymentRequest.status !== 'PAID' &&
+              Boolean(livePaymentRequest.directorApproval) && (
                 <button
                   type="button"
                   data-testid="unified-primary-action-btn"
-                  disabled={busyAction !== null || !livePaymentRequest}
+                  disabled={busyAction !== null}
                   onClick={() => void handleAccountantPrimaryClick()}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
                 >
@@ -1957,34 +1891,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 <span>Gửi bổ sung cho Purchasing</span>
               </button>
             )}
-
-            {canSubmitPoOrDntt &&
-              canEditOrDeletePoContract &&
-              !isPoEditActionLocked &&
-              (!isDelegatedAccountantPo || isAccountantPoStep1Pending) && (
-                <button
-                  type="button"
-                  data-testid={
-                    isDelegatedAccountantPo
-                      ? 'unified-delegated-step1-btn'
-                      : 'unified-primary-action-btn'
-                  }
-                  disabled={busyAction !== null}
-                  onClick={() => void handleCompleteAndSendToAccountant()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  {busyAction === 'SUBMIT' ? (
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  ) : (
-                    <Check className="w-4 h-4 shrink-0" />
-                  )}
-                  <span>
-                    {isDelegatedAccountantPo
-                      ? 'Hoàn tất PO & Chuyển đi tiền'
-                      : 'Hoàn tất & Gửi Kế toán'}
-                  </span>
-                </button>
-              )}
 
             <button
               type="button"

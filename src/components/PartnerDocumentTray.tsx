@@ -708,7 +708,10 @@ export const PartnerDocumentTray: React.FC<PartnerDocumentTrayProps> = ({
                 const targetPo =
                   grouped.pos.find((p) => p.id === req.poId) ?? mainPo;
                 const isPaid = req.status === 'PAID';
-                const isDone = req.status === 'COMPLETED';
+                const isApprovedWaitingPay =
+                  req.status === 'APPROVED_WAITING_PAYMENT' ||
+                  Boolean(req.directorApproval && !isPaid);
+                const isDone = req.status === 'COMPLETED' || isApprovedWaitingPay;
                 return (
                   <div
                     key={req.id}
@@ -731,8 +734,10 @@ export const PartnerDocumentTray: React.FC<PartnerDocumentTrayProps> = ({
                           >
                             {isPaid
                               ? '✓ Đã chi tiền'
+                              : isApprovedWaitingPay
+                              ? 'APPROVED · Chờ KT chi'
                               : isDone
-                              ? 'Chờ KT chi'
+                              ? 'Chờ Giám đốc duyệt'
                               : 'Bản nháp'}
                           </span>
                         </div>

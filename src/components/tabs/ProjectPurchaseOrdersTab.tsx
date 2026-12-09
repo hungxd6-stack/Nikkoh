@@ -40,6 +40,7 @@ import {
 } from '../../utils/permissions';
 import {
   ConfirmPaymentRequestPaidPayload,
+  isDnttReadyForAccountantPayment,
   UpsertPaymentRequestPayload,
 } from '../../utils/paymentRequests';
 import {
@@ -652,6 +653,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const handleDeletePo = async (poId: string) => {
     if (!onDeletePurchaseOrder) return;
     const targetPo = pos.find((p) => p.id === poId);
+    if (
+      targetPo?.directorApproval ||
+      paymentRequests.some((r) => r.poId === poId && Boolean(r.directorApproval))
+    ) {
+      return;
+    }
     const isTargetPaid = Boolean(
       targetPo &&
         (targetPo.installments.some((i) => i.isPaid) ||
@@ -802,11 +809,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       const fin = computePoFinancials(po);
       const contractRevStatus = getEffectiveContractReviewStatus(po);
 
-      // Accountant priorities: 1) Confirm ĐNTT payout (only after PO completed), 2) Approve Contract print, 3) Delegated PO drafting
+      // Accountant priorities: 1) Confirm ĐNTT payout (only after Director APPROVED), 2) Approve Contract print, 3) Delegated PO drafting
       if (isAccountant) {
         if (
           row.pendingDntt &&
           canConfirmPaid &&
+          isDnttReadyForAccountantPayment(row.pendingDntt) &&
           !(canStrictEditOrDeletePo && po.status === 'DRAFT')
         ) {
           return {
@@ -825,6 +833,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         }
         if (!canStrictEditOrDeletePo) {
           return null;
+        }
+      }
+
+      if (currentUser.role === 'SUPER_ADMIN') {
+        if (row.pendingDntt && !row.pendingDntt.directorApproval) {
+          return {
+            label: 'Duyệt ĐNTT (APPROVED)',
+            tone: 'emerald',
+            onClick: () =>
+              openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
+          };
+        }
+        if (po.status === 'COMPLETED' && !po.directorApproval) {
+          return {
+            label: 'Duyệt PO (APPROVED)',
+            tone: 'emerald',
+            onClick: () => openEditPo(po, 'PO'),
+          };
         }
       }
 
@@ -1059,7 +1085,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             Đang mở quyền Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT &amp; yêu cầu BỔ SUNG ({accountantDelegationInfo.reasonLabel}).
           </span>
           <span className="text-[11px] text-emerald-800">
-            Quy trình 2 bước: Hoàn tất PO &amp; Chuyển đi tiền → Mở khóa nút Xác nhận Đã Thanh Toán.
+            Quy trình chuẩn: Chốt &amp; Gửi duyệt → Giám đốc APPROVED → Kế toán Xác nhận Đã Thanh Toán.
           </span>
         </div>
       )}
@@ -1548,6 +1574,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           canDelete={Boolean(
             workspacePo &&
               !workspacePo.directorApproval &&
+              !paymentRequests.some(
+                (r) => r.poId === workspacePo.id && Boolean(r.directorApproval)
+              ) &&
               canEditOrDeletePoContract(
                 currentUser,
                 workspacePo.installments.some((i) => i.isPaid) ||
