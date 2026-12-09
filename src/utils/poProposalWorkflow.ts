@@ -519,7 +519,9 @@ export function resolveThreeStepProgress(
     po.installments.length > 0 && po.installments.every((i) => i.isPaid);
   const anyPaid =
     po.installments.some((i) => i.isPaid) || poReqs.some((r) => r.status === 'PAID');
-  const anyCompletedDntt = poReqs.some((r) => r.status === 'COMPLETED');
+  const anyCompletedDntt = poReqs.some(
+    (r) => r.status === 'COMPLETED' || r.status === 'APPROVED_WAITING_PAYMENT'
+  );
 
   // Special status: Purchasing requested missing info from PM/GS
   if (

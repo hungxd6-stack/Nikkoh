@@ -11,8 +11,11 @@ import {
   canEditUserSignature,
   canSubmitDocumentForApproval,
   resolveAutoPmApprovalStamp,
+  resolveDnttFooterSignatures,
   resolveSignatureImageUrl,
 } from './documentApprovals';
+import { completePaymentRequest, confirmPaymentRequestPaid } from './paymentRequests';
+import { evaluateWorkspaceTabPendingCounts } from './projectAlerts';
 import {
   createFieldPoProposal,
   resubmitFieldPoProposal,
@@ -111,7 +114,7 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(step3.contractStatus, 'DRAFT');
   });
 
-  it('applies ĐNTT 4-tier approvals and unlocks live signature fallback from updated user profile', () => {
+  it('applies streamlined 3-step ĐNTT approvals and unlocks live signature fallback from updated user profile', () => {
     const baseReq = {
       id: 'pr-1',
       status: 'DRAFT',
@@ -120,15 +123,15 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     } as PaymentRequest;
 
     const r1 = applyDnttTierApproval(baseReq, 'REQUESTER', purchasing, '2026-06-02T08:00:00Z');
-    const r2 = applyDnttTierApproval(r1, 'ACCOUNTANT', accountant, '2026-06-02T08:30:00Z');
-    const r3 = applyDnttTierApproval(r2, 'TECHNICAL', gdda, '2026-06-02T09:00:00Z');
-    const r4 = applyDnttTierApproval(r3, 'DIRECTOR', director, '2026-06-02T10:00:00Z');
+    const r2 = applyDnttTierApproval(r1, 'DIRECTOR', director, '2026-06-02T10:00:00Z');
+    const r3 = applyDnttTierApproval(r2, 'ACCOUNTANT', accountant, '2026-06-02T11:00:00Z');
 
-    assert.equal(r4.requesterSignature?.userId, purchasing.id);
-    assert.equal(r4.accountantApproval?.userId, accountant.id);
-    assert.equal(r4.accountantApprovedForPrint, true);
-    assert.equal(r4.technicalApproval?.userId, gdda.id);
-    assert.equal(r4.directorApproval?.userId, director.id);
+    assert.equal(r1.requesterSignature?.userId, purchasing.id);
+    assert.equal(r2.status, 'APPROVED_WAITING_PAYMENT');
+    assert.equal(r2.directorApproval?.userId, director.id);
+    assert.equal(r3.accountantApproval?.userId, accountant.id);
+    assert.equal(r3.accountantApprovedForPrint, true);
+    const r4 = r3;
 
     const updatedUsers = [
       { ...director, signatureUrl: 'https://cdn/sig-dir-v2.png' },
@@ -214,7 +217,7 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
       fromProp
     );
     assert.equal(dnttSubmitted.requesterSignature?.userId, purchasing.id);
-    assert.equal(dnttSubmitted.technicalApproval?.signatureUrl, 'https://cdn/sig-pm-captured.png');
+    assert.equal(dnttSubmitted.technicalApproval, undefined);
   });
 
   it('captures pmApproved & pmSignatureUrl on direct PM proposal, PM review, and PM resubmit', () => {
@@ -274,4 +277,124 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(pmResubmit.proposal?.pmApproved, true);
     assert.equal(pmResubmit.proposal?.pmSignatureUrl, 'https://cdn/sig-pm.png');
   });
+
+  it('auto-syncs 3-column signatures & APPROVED stamp for legacy PAID ĐNTTs and gates Accountant badge behind Director APPROVED', () => {
+    const users = [director, accountant, pm, gdda, purchasing, supervisor];
+
+    // 1. Legacy PAID ĐNTT without saved directorApproval / accountantApproval snapshots
+    const legacyPaid = {
+      id: 'pr-legacy-paid',
+      poId: 'po-legacy',
+      installmentId: 'inst-1',
+      requestNumber: 'DNTT-001',
+      status: 'PAID',
+      createdById: purchasing.id,
+      createdByName: purchasing.name,
+      paidById: accountant.id,
+      paidByName: accountant.name,
+      paidDate: '2026-05-20',
+      requestedAmount: 10_000_000,
+      actualPaymentAmount: 10_000_000,
+    } as PaymentRequest;
+
+    const resolvedLegacy = resolveDnttFooterSignatures(legacyPaid, users);
+    assert.equal(resolvedLegacy.requesterSigUrl, 'https://cdn/sig-pur.png');
+    assert.equal(resolvedLegacy.acctSigUrl, 'https://cdn/sig-acc.png');
+    assert.equal(resolvedLegacy.dirSigUrl, 'https://cdn/sig-dir.png');
+    assert.equal(resolvedLegacy.showDirectorApprovedStamp, true);
+
+    // 2. Full 3-step ĐNTT pipeline + badge gating
+    const poObj = {
+      id: 'po-3step',
+      poNumber: 'PO-009',
+      partnerName: 'NCC Thép Hòa Phát',
+      partnerType: 'SUPPLIER',
+      category: 'MATERIAL',
+      scopeSummary: 'Thép xây dựng',
+      totalAmount: 50_000_000,
+      status: 'COMPLETED',
+      createdById: purchasing.id,
+      createdByName: purchasing.name,
+      createdAt: '2026-06-05T08:00:00Z',
+      updatedAt: '2026-06-05T08:00:00Z',
+      installments: [
+        {
+          id: 'inst-1',
+          label: 'Đợt 1',
+          amount: 50_000_000,
+          dueDate: '2026-06-15',
+          isPaid: false,
+        },
+      ],
+      items: [],
+      editHistory: [],
+    } as unknown as PurchaseOrder;
+
+    const draftReq = {
+      id: 'pr-3step',
+      poId: 'po-3step',
+      installmentId: 'inst-1',
+      installmentLabel: 'Đợt 1',
+      requestNumber: 'DNTT-009',
+      requestDate: '2026-06-05',
+      partnerName: 'NCC Thép Hòa Phát',
+      requestedAmount: 50_000_000,
+      actualPaymentAmount: 50_000_000,
+      status: 'DRAFT',
+      createdById: purchasing.id,
+      createdByName: purchasing.name,
+      editHistory: [],
+    } as unknown as PaymentRequest;
+
+    // Step 1: Purchasing submits ĐNTT -> COMPLETED with requesterSignature (waiting for Director)
+    const completedRes = completePaymentRequest([draftReq], purchasing, 'pr-3step', '2026-06-05T09:00:00Z', [poObj]);
+    assert.equal(completedRes.ok, true);
+    const step1Req = applyDnttTierApproval(completedRes.paymentRequest!, 'REQUESTER', purchasing, '2026-06-05T09:00:00Z');
+    const projStep1 = {
+      ...project,
+      questSlots: [],
+      contractors: [],
+      suppliers: [],
+      expenses: [],
+      kt02Entries: [],
+      contractVariations: [],
+      materials: [],
+      samples: [],
+      scheduleTasks: [],
+      documents: [],
+      tasks: [],
+      milestones: [],
+      purchaseOrders: [{ ...poObj, directorApproval: { userId: director.id, userName: director.name, roleLabel: 'Giám đốc', signedAt: '2026-06-05T08:30:00Z' } }],
+      paymentRequests: [step1Req],
+    } as Project;
+
+    // Director badge should light up; Accountant badge MUST remain 0 before Director APPROVED
+    const dirCountsStep1 = evaluateWorkspaceTabPendingCounts(projStep1, director, [], '2026-06-05', users);
+    const acctCountsStep1 = evaluateWorkspaceTabPendingCounts(projStep1, accountant, [], '2026-06-05', users);
+    assert.equal(dirCountsStep1.purchaseOrders, 1);
+    assert.equal(acctCountsStep1.purchaseOrders, 0);
+
+    // Step 2: Director approves (APPROVED) -> APPROVED_WAITING_PAYMENT, Accountant badge lights up!
+    const step2Req = applyDnttTierApproval(step1Req, 'DIRECTOR', director, '2026-06-05T10:00:00Z');
+    assert.equal(step2Req.status, 'APPROVED_WAITING_PAYMENT');
+    const projStep2 = { ...projStep1, paymentRequests: [step2Req] } as Project;
+    const dirCountsStep2 = evaluateWorkspaceTabPendingCounts(projStep2, director, [], '2026-06-05', users);
+    const acctCountsStep2 = evaluateWorkspaceTabPendingCounts(projStep2, accountant, [], '2026-06-05', users);
+    assert.equal(dirCountsStep2.purchaseOrders, 0);
+    assert.equal(acctCountsStep2.purchaseOrders, 1);
+
+    // Step 3: Accountant confirms payment -> PAID + auto-stamps accountantApproval
+    const paidRes = confirmPaymentRequestPaid(
+      projStep2,
+      accountant,
+      'pr-3step',
+      { paidAmount: 50_000_000, paidDate: '2026-06-06', voucherNumber: 'UNC-999' },
+      '2026-06-06T11:00:00Z'
+    );
+    assert.equal(paidRes.ok, true);
+    assert.equal(paidRes.paidRequest?.status, 'PAID');
+    assert.equal(paidRes.paidRequest?.accountantApproval?.userId, accountant.id);
+    assert.equal(paidRes.paidRequest?.accountantApproval?.signatureUrl, 'https://cdn/sig-acc.png');
+  });
 });
+

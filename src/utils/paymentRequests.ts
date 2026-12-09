@@ -1,4 +1,5 @@
 import {
+  DocumentSignatureStamp,
   LaborWorkItem,
   PaymentRequest,
   PaymentRequestEditLog,
@@ -7,7 +8,7 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
-import { formatVND } from './formatters';
+import { formatVND, getRoleLabel } from './formatters';
 import {
   canAdjustPaymentRequestAmount,
   canConfirmPaymentRequestPaid,
@@ -19,6 +20,26 @@ import {
   suggestContractNumber,
   syncPurchaseOrderToKt02,
 } from './purchaseOrders';
+
+export function isDnttSubmittedUnpaid(
+  req: Pick<PaymentRequest, 'status'> | null | undefined
+): boolean {
+  return req?.status === 'COMPLETED' || req?.status === 'APPROVED_WAITING_PAYMENT';
+}
+
+export function isDnttReadyForAccountantPayment(
+  req:
+    | Pick<PaymentRequest, 'status' | 'directorApproval' | 'requesterSignature'>
+    | null
+    | undefined
+): boolean {
+  if (!req || req.status === 'PAID' || req.status === 'DRAFT') return false;
+  if (req.status === 'APPROVED_WAITING_PAYMENT' || Boolean(req.directorApproval)) {
+    return true;
+  }
+  // Legacy backward-compatibility: pre-signature COMPLETED requests without requesterSignature
+  return req.status === 'COMPLETED' && !req.requesterSignature;
+}
 
 export interface UpsertPaymentRequestPayload {
   projectTitleHeader?: string;
@@ -380,7 +401,10 @@ export function syncPaymentRequestsWithPurchaseOrders(
             : {}),
         };
         nextRequests.push(syncedReq);
-      } else if (existing.status === 'COMPLETED' && inst.isPaid) {
+      } else if (
+        (existing.status === 'COMPLETED' || existing.status === 'APPROVED_WAITING_PAYMENT') &&
+        inst.isPaid
+      ) {
         nextRequests.push({
           ...existing,
           status: 'PAID',
@@ -398,7 +422,10 @@ export function syncPaymentRequestsWithPurchaseOrders(
           postCompletionEditedFields: [],
           poSyncedFields: [],
         });
-      } else if (existing.status === 'COMPLETED') {
+      } else if (
+        existing.status === 'COMPLETED' ||
+        existing.status === 'APPROVED_WAITING_PAYMENT'
+      ) {
         // Propagate PO updates / Rev bumps into unpaid COMPLETED ĐNTTs while highlighting changed fields in yellow
         const nextHeader = `${po.workScope || 'Hạng mục công việc'} - ${project.name}`;
         const nextBankAcc = po.bankAccountNumber || existing.bankAccountNumber;
@@ -569,13 +596,15 @@ export function upsertPaymentRequestDetails(
       : existing.requestDate;
   const nextBasisType = updates.basisType ?? existing.basisType;
 
+  const isSubmittedStatus =
+    existing.status === 'COMPLETED' || existing.status === 'APPROVED_WAITING_PAYMENT';
   const changedFields: PaymentRequestEditLog[] = [];
   const editedKeys = new Set<string>(
-    existing.status === 'COMPLETED' ? existing.postCompletionEditedFields : []
+    isSubmittedStatus ? existing.postCompletionEditedFields : []
   );
 
   const track = (key: string, label: string, oldVal: string, newVal: string) => {
-    if (oldVal !== newVal && existing.status === 'COMPLETED') {
+    if (oldVal !== newVal && isSubmittedStatus) {
       editedKeys.add(key);
       changedFields.push({
         id: `pr-log-${Date.now()}-${changedFields.length}`,
@@ -755,6 +784,12 @@ export function accountantReturnPaymentRequestToPurchasing(
   if (existing.status === 'PAID') {
     return { ok: false, error: 'Phiếu ĐNTT đã thanh toán, không thể trả lại.' };
   }
+  if (existing.directorApproval) {
+    return {
+      ok: false,
+      error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED), không thể trả lại.',
+    };
+  }
   const trimmedReason = reason.trim();
   if (!trimmedReason) {
     return { ok: false, error: 'Vui lòng nhập lý do trả lại để Purchasing chỉnh sửa.' };
@@ -870,6 +905,18 @@ export function confirmPaymentRequestPaid(
     });
   }
 
+  const autoAccountantStamp: DocumentSignatureStamp | undefined =
+    targetReq.accountantApproval ||
+    (actor.role === 'ACCOUNTANT'
+      ? {
+          userId: actor.id,
+          userName: actor.name,
+          roleLabel: getRoleLabel(actor.role),
+          signatureUrl: actor.signatureUrl || undefined,
+          signedAt: nowIso,
+        }
+      : undefined);
+
   const paidRequest: PaymentRequest = {
     ...targetReq,
     actualPaymentAmount: paidAmount,
@@ -879,6 +926,12 @@ export function confirmPaymentRequestPaid(
     paidById: actor.id,
     paidByName: actor.name,
     paidAt: nowIso,
+    accountantApproval: autoAccountantStamp,
+    accountantApprovedForPrint: true,
+    accountantApprovedAt: targetReq.accountantApprovedAt || nowIso,
+    accountantApprovedByName:
+      targetReq.accountantApprovedByName ||
+      (actor.role === 'ACCOUNTANT' ? actor.name : undefined),
     accountantAdjustmentNote: adjustmentNote || undefined,
     postCompletionEditedFields: [],
     editHistory: [...adjustmentLogs, ...targetReq.editHistory],
@@ -1022,7 +1075,9 @@ export function confirmPaymentRequestPaid(
 }
 
 export function getCompletedPendingPaymentRequests(project: Project): PaymentRequest[] {
-  return (project.paymentRequests ?? []).filter((r) => r.status === 'COMPLETED');
+  return (project.paymentRequests ?? []).filter(
+    (r) => r.status === 'COMPLETED' || r.status === 'APPROVED_WAITING_PAYMENT'
+  );
 }
 
 export interface PriorPaidInstallmentDetail {

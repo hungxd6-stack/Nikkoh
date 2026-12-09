@@ -158,7 +158,7 @@ export function resolveKt02PipelineState(
     ? (project?.paymentRequests ?? []).filter((pr) => pr.poId === linkedPo.id)
     : [];
   const pendingAccountantDntts = linkedPaymentRequests.filter(
-    (pr) => pr.status === 'COMPLETED'
+    (pr) => pr.status === 'APPROVED_WAITING_PAYMENT' || pr.status === 'COMPLETED'
   );
   const paidDntts = linkedPaymentRequests.filter((pr) => pr.status === 'PAID');
   const draftDntts = linkedPaymentRequests.filter((pr) => pr.status === 'DRAFT');

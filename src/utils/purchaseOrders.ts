@@ -1875,7 +1875,9 @@ export function syncPurchaseOrderToKt02(
   }
 
   const linkedReqs = paymentRequests.filter((r) => r.poId === po.id);
-  const hasCompletedDntt = linkedReqs.some((r) => r.status === 'COMPLETED');
+  const hasCompletedDntt = linkedReqs.some(
+    (r) => r.status === 'COMPLETED' || r.status === 'APPROVED_WAITING_PAYMENT'
+  );
   const hasPaidDntt = linkedReqs.some((r) => r.status === 'PAID');
 
   // Tình huống A: Nếu đối tác đã có PO cũ thanh toán 100% và tạo gói độc lập mới (PO-02),

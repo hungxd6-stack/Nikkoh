@@ -209,22 +209,23 @@ export function applyPoTierApproval(
 }
 
 /**
- * Áp dụng chữ ký phê duyệt 1 cấp lên Phiếu Đề nghị Thanh toán (ĐNTT).
- * Khi Người lập (Purchasing) chốt gửi duyệt, tự động chèn luôn `technicalApproval` (chữ ký PM từ bước khởi tạo).
+ * Áp dụng chữ ký phê duyệt 1 cấp lên Phiếu Đề nghị Thanh toán (ĐNTT) theo quy trình 3 bước:
+ * - Bước 1 (`REQUESTER`): Purchasing bấm `✓ Chốt & Gửi duyệt` → lưu chữ ký Người đề nghị.
+ * - Bước 2 (`DIRECTOR`): Giám đốc bấm `✓ Giám đốc Phê duyệt (APPROVED)` → đóng dấu đỏ APPROVED & chuyển sang `APPROVED_WAITING_PAYMENT` chờ Kế toán đi tiền.
+ * - Bước 3 (`ACCOUNTANT`): Kế toán bấm `✓ Xác nhận Đã Thanh Toán` → tự động chèn chữ ký Kế toán vào cột PHÒNG KẾ TOÁN đồng thời đóng dấu đỏ ĐÃ THANH TOÁN.
  */
 export function applyDnttTierApproval(
   req: PaymentRequest,
   tier: DnttApprovalTier,
   actor: UserAccount,
   nowIso = new Date().toISOString(),
-  autoPmStamp?: DocumentSignatureStamp
+  _autoPmStamp?: DocumentSignatureStamp
 ): PaymentRequest {
   const stamp = buildSignatureStamp(actor, nowIso);
   if (tier === 'REQUESTER') {
     return {
       ...req,
       requesterSignature: stamp,
-      technicalApproval: req.technicalApproval ?? autoPmStamp,
       updatedAt: nowIso,
     };
   }
@@ -254,10 +255,138 @@ export function applyDnttTierApproval(
   }
   return {
     ...req,
-    status: req.status === 'DRAFT' ? 'COMPLETED' : req.status,
+    status: req.status === 'PAID' ? 'PAID' : 'APPROVED_WAITING_PAYMENT',
     completedAt: req.completedAt || nowIso,
     directorApproval: stamp,
     accountantApprovedForPrint: true,
     updatedAt: nowIso,
   };
 }
+
+function normalizeMatchName(name?: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export interface DnttFooterSignaturesResult {
+  requesterSigUrl?: string;
+  requesterName: string;
+  acctSigUrl?: string;
+  acctName: string;
+  dirSigUrl?: string;
+  dirName: string;
+  showDirectorApprovedStamp: boolean;
+  directorApprovedDate?: string;
+}
+
+/**
+ * Tự động đồng bộ & phân giải đầy đủ chữ ký 3 cột (NGƯỜI ĐỀ NGHỊ | PHÒNG KẾ TOÁN | GIÁM ĐỐC)
+ * cho cả phiếu ĐNTT mới lẫn các phiếu ĐÃ THANH TOÁN cũ trên Supabase chưa kịp lưu snapshot chữ ký.
+ */
+export function resolveDnttFooterSignatures(
+  paymentRequest: PaymentRequest,
+  users: UserAccount[] = []
+): DnttFooterSignaturesResult {
+  const isPaid = paymentRequest.status === 'PAID';
+  const isSubmitted = Boolean(
+    paymentRequest.requesterSignature ||
+      paymentRequest.status === 'COMPLETED' ||
+      paymentRequest.status === 'APPROVED_WAITING_PAYMENT' ||
+      isPaid
+  );
+
+  // 1. NGƯỜI ĐỀ NGHỊ (Purchasing / Người lập ĐNTT)
+  const matchedRequester =
+    (paymentRequest.requesterSignature?.userId
+      ? users.find((u) => u.id === paymentRequest.requesterSignature!.userId)
+      : undefined) ||
+    (paymentRequest.completedById
+      ? users.find((u) => u.id === paymentRequest.completedById)
+      : undefined) ||
+    (paymentRequest.createdById
+      ? users.find((u) => u.id === paymentRequest.createdById)
+      : undefined) ||
+    (isSubmitted
+      ? users.find((u) => u.role === 'PURCHASING' && u.status === 'ACTIVE') ||
+        users.find((u) => u.role === 'PURCHASING')
+      : undefined);
+
+  const requesterSigUrl =
+    resolveSignatureImageUrl(paymentRequest.requesterSignature, users) ||
+    (isSubmitted ? matchedRequester?.signatureUrl : undefined);
+  const requesterName =
+    paymentRequest.requesterSignature?.userName ||
+    paymentRequest.completedByName ||
+    paymentRequest.createdByName ||
+    matchedRequester?.name ||
+    '';
+
+  // 2. PHÒNG KẾ TOÁN (Tự động lấy từ snapshot hoặc đồng bộ từ người xác nhận chi / Kế toán ACTIVE khi đã PAID)
+  const targetAcctName = normalizeMatchName(
+    paymentRequest.accountantApproval?.userName ||
+      paymentRequest.paidByName ||
+      paymentRequest.accountantApprovedByName
+  );
+  const matchedAcct =
+    (paymentRequest.accountantApproval?.userId
+      ? users.find((u) => u.id === paymentRequest.accountantApproval!.userId)
+      : undefined) ||
+    (paymentRequest.paidById
+      ? users.find((u) => u.id === paymentRequest.paidById)
+      : undefined) ||
+    (targetAcctName
+      ? users.find((u) => normalizeMatchName(u.name) === targetAcctName)
+      : undefined) ||
+    (isPaid
+      ? users.find((u) => u.role === 'ACCOUNTANT' && u.status === 'ACTIVE') ||
+        users.find((u) => u.role === 'ACCOUNTANT')
+      : undefined);
+
+  const acctSigUrl =
+    resolveSignatureImageUrl(paymentRequest.accountantApproval, users) ||
+    (isPaid ? matchedAcct?.signatureUrl : undefined);
+  const acctName =
+    paymentRequest.accountantApproval?.userName ||
+    paymentRequest.accountantApprovedByName ||
+    paymentRequest.paidByName ||
+    (isPaid ? matchedAcct?.name : '') ||
+    '';
+
+  // 3. GIÁM ĐỐC (Tự động lấy từ snapshot directorApproval hoặc hồ sơ SUPER_ADMIN khi đã PAID)
+  const matchedDirector =
+    (paymentRequest.directorApproval?.userId
+      ? users.find((u) => u.id === paymentRequest.directorApproval!.userId)
+      : undefined) ||
+    users.find((u) => u.role === 'SUPER_ADMIN' && u.status === 'ACTIVE') ||
+    users.find((u) => u.role === 'SUPER_ADMIN');
+
+  const dirSigUrl =
+    resolveSignatureImageUrl(paymentRequest.directorApproval, users) ||
+    (isPaid ? matchedDirector?.signatureUrl : undefined);
+  const dirName =
+    paymentRequest.directorApproval?.userName ||
+    matchedDirector?.name ||
+    'Nguyễn Duy Hưng';
+  const showDirectorApprovedStamp = Boolean(paymentRequest.directorApproval) || isPaid;
+  const directorApprovedDate =
+    paymentRequest.directorApproval?.signedAt ||
+    paymentRequest.paidAt ||
+    paymentRequest.paidDate ||
+    paymentRequest.completedAt ||
+    paymentRequest.requestDate;
+
+  return {
+    requesterSigUrl,
+    requesterName,
+    acctSigUrl,
+    acctName,
+    dirSigUrl,
+    dirName,
+    showDirectorApprovedStamp,
+    directorApprovedDate,
+  };
+}
+

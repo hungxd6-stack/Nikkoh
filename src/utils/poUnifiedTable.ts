@@ -243,7 +243,9 @@ export function buildUnifiedPoTableRows(
     const fin = computePoFinancials(po);
     const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
     const poDntts = paymentRequests.filter((r) => r.poId === po.id);
-    const pendingDntt = poDntts.find((r) => r.status === 'COMPLETED');
+    const pendingDntt = poDntts.find(
+      (r) => r.status === 'APPROVED_WAITING_PAYMENT' || r.status === 'COMPLETED'
+    );
     const draftDntt = poDntts.find((r) => r.status === 'DRAFT');
     const paidDntts = poDntts.filter((r) => r.status === 'PAID');
     const latestPaidDntt = paidDntts[paidDntts.length - 1];
@@ -352,16 +354,25 @@ export function buildUnifiedPoTableRows(
       accountantSubText = po.contractReturnedReason || 'Yêu cầu Purchasing bổ sung hồ sơ';
       accountantTone = 'rose';
     } else if (pendingDntt) {
-      accountantStatusText = `Chờ Kế toán${
-        acctSentInfo
-          ? `: ${acctSentInfo.shortDate} (${acctSentInfo.relativeText})`
-          : ''
-      }`;
-      accountantSubText =
-        contractRevStatus === 'PENDING_ACCOUNTANT'
+      const isPendingDnttDirectorApproved =
+        pendingDntt.status === 'APPROVED_WAITING_PAYMENT' ||
+        Boolean(pendingDntt.directorApproval) ||
+        !pendingDntt.requesterSignature;
+      accountantStatusText = isPendingDnttDirectorApproved
+        ? `Giám đốc APPROVED — Chờ Kế toán${
+            acctSentInfo ? `: ${acctSentInfo.shortDate}` : ''
+          }`
+        : `Chờ Giám đốc duyệt ĐNTT${
+            acctSentInfo
+              ? `: ${acctSentInfo.shortDate} (${acctSentInfo.relativeText})`
+              : ''
+          }`;
+      accountantSubText = isPendingDnttDirectorApproved
+        ? contractRevStatus === 'PENDING_ACCOUNTANT'
           ? 'Chờ duyệt in HĐ & xác nhận đi tiền'
-          : 'Đủ PO & ĐNTT — Chờ đi tiền';
-      accountantTone = 'amber';
+          : 'Đủ PO & ĐNTT (APPROVED) — Chờ Kế toán đi tiền'
+        : 'ĐNTT đã chốt — Chờ Giám đốc phê duyệt (APPROVED)';
+      accountantTone = isPendingDnttDirectorApproved ? 'amber' : 'sky';
     } else if (contractRevStatus === 'PENDING_ACCOUNTANT') {
       accountantStatusText = `Chờ Kế toán duyệt in ${contractLabel}${
         acctSentInfo ? ` (${acctSentInfo.shortDate})` : ''
@@ -379,10 +390,15 @@ export function buildUnifiedPoTableRows(
     }
 
     const pendingPayAmount = poDntts
-      .filter((r) => r.status === 'COMPLETED')
+      .filter((r) => r.status === 'APPROVED_WAITING_PAYMENT' || r.status === 'COMPLETED')
       .reduce((s, r) => s + (r.actualPaymentAmount || r.requestedAmount || 0), 0);
 
-    const isWaitingAccountantPay = Boolean(pendingDntt) && !po.isPaidFromAdvance;
+    const isWaitingAccountantPay =
+      Boolean(pendingDntt) &&
+      !po.isPaidFromAdvance &&
+      (pendingDntt!.status === 'APPROVED_WAITING_PAYMENT' ||
+        Boolean(pendingDntt!.directorApproval) ||
+        !pendingDntt!.requesterSignature);
     const isAccountantDocCheck =
       fin.needsContract && contractRevStatus === 'PENDING_ACCOUNTANT';
     const isPaid = allInstallmentsPaid || (po.isPaidFromAdvance && po.status === 'COMPLETED');
