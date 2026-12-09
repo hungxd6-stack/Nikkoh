@@ -152,12 +152,10 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   const [allowPmManageSubcontractors, setAllowPmManageSubcontractors] =
     useState<boolean>(true);
 
-  // Super Admin routing controls
+  // Super Admin routing controls (tuyệt đối không tự động chọn sẵn bất kỳ nhân sự nào)
   const [manualDirectPM, setManualDirectPM] = useState<boolean>(false);
   const [directPMNote, setDirectPMNote] = useState('');
-  const [selectedGddaId, setSelectedGddaId] = useState<string>(
-    activeGddas[0]?.id ?? ''
-  );
+  const [selectedGddaId, setSelectedGddaId] = useState<string>('');
 
   // Multi-select staff per role
   const [selectedStaffByRole, setSelectedStaffByRole] = useState<
@@ -231,8 +229,21 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
             setAllowPmManageSubcontractors(d.allowPmManageSubcontractors);
           if (typeof d.manualDirectPM === 'boolean') setManualDirectPM(d.manualDirectPM);
           if (typeof d.directPMNote === 'string') setDirectPMNote(d.directPMNote);
-          if (typeof d.selectedGddaId === 'string') setSelectedGddaId(d.selectedGddaId);
-          if (d.selectedStaffByRole) setSelectedStaffByRole(d.selectedStaffByRole);
+          const activeIdSet = new Set(activeUsers.map((u) => u.id));
+          if (typeof d.selectedGddaId === 'string') {
+            setSelectedGddaId(activeIdSet.has(d.selectedGddaId) ? d.selectedGddaId : '');
+          }
+          if (d.selectedStaffByRole) {
+            const sanitizedStaffByRole: Partial<Record<RoleId, string[]>> = {};
+            for (const [roleKey, ids] of Object.entries(d.selectedStaffByRole)) {
+              if (Array.isArray(ids)) {
+                sanitizedStaffByRole[roleKey as RoleId] = ids.filter((uid) =>
+                  activeIdSet.has(uid)
+                );
+              }
+            }
+            setSelectedStaffByRole(sanitizedStaffByRole);
+          }
           if (Array.isArray(d.enabledRoles)) setEnabledRoles(d.enabledRoles);
           setRestoredDraftAt(d.savedAt || new Date().toISOString());
         }
@@ -360,12 +371,17 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   const noActiveGdda = activeGddas.length === 0;
   const effectiveDirectPM = isSuperAdmin && (autoSmall || noActiveGdda || manualDirectPM);
 
-  // Dynamically selected actual staff for Bonus Share Allocation (ZERO blank slots)
+  // Dynamically selected actual ACTIVE staff for Bonus Share Allocation (ZERO blank slots, ZERO auto-assigned roles)
+  const activeUserIdSet = useMemo(
+    () => new Set(activeUsers.map((u) => u.id)),
+    [activeUsers]
+  );
+
   const selectedBonusMembers = useMemo<BonusMemberInput[]>(() => {
     const list: BonusMemberInput[] = [];
     const seen = new Set<string>();
     const pushMember = (userId: string, role: RoleId) => {
-      if (!userId || seen.has(userId)) return;
+      if (!userId || seen.has(userId) || !activeUserIdSet.has(userId)) return;
       seen.add(userId);
       list.push({ userId, role });
     };
@@ -385,6 +401,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
 
     return list;
   }, [
+    activeUserIdSet,
     effectiveDirectPM,
     isSuperAdmin,
     selectedGddaId,
@@ -550,14 +567,28 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     );
   };
 
-  const buildQuestSlots = (roles: RoleId[], nowIso: string): QuestRoleSlot[] => {
+  const buildQuestSlots = (
+    roles: RoleId[],
+    nowIso: string,
+    directAssignChecked = false
+  ): QuestRoleSlot[] => {
     return roles.map((role) => {
-      const invited = selectedStaffByRole[role] ?? [];
+      const validSelected = (selectedStaffByRole[role] ?? []).filter((uid) =>
+        activeUserIdSet.has(uid)
+      );
+      if (directAssignChecked) {
+        return {
+          role,
+          requiredCount: Math.max(1, validSelected.length),
+          claimedUserIds: validSelected,
+          openedAt: nowIso,
+        };
+      }
       return {
         role,
-        requiredCount: Math.max(1, invited.length),
+        requiredCount: Math.max(1, validSelected.length),
         claimedUserIds: [],
-        invitedUserIds: invited.length > 0 ? invited : undefined,
+        invitedUserIds: validSelected.length > 0 ? validSelected : undefined,
         openedAt: nowIso,
       };
     });
@@ -744,13 +775,23 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
 
     // Flow 1: SUPER_ADMIN creates -> Activates immediately
     if (isSuperAdmin) {
+      const checkedActiveStaffIds = Array.from(
+        new Set(
+          RECRUITABLE_ROLES.flatMap((role) =>
+            (selectedStaffByRole[role] ?? []).filter((uid) => activeUserIdSet.has(uid))
+          )
+        )
+      );
+      const checkedPmId =
+        (selectedStaffByRole.PM ?? []).find((uid) => activeUserIdSet.has(uid)) ?? null;
+
       if (effectiveDirectPM) {
         const hasInvitedOrOpenStaff = enabledRoles.length > 0;
         const rolesToOpen = hasInvitedOrOpenStaff
           ? Array.from(new Set<RoleId>(['PM', ...enabledRoles]))
           : [];
-        const questSlots = buildQuestSlots(rolesToOpen, nowIso);
-        const startDirectlyInExecution = noActiveGdda && !hasInvitedOrOpenStaff;
+        const closeQuestImmediately = noActiveGdda;
+        const questSlots = buildQuestSlots(rolesToOpen, nowIso, closeQuestImmediately);
         const proj: Project = {
           ...commonBase,
           isDirectPM: true,
@@ -762,11 +803,12 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
               : noActiveGdda
               ? 'Chưa có nhân sự GĐDA (PROJECT_DIRECTOR) đang hoạt động: tự động chuyển Giao thẳng PM.'
               : 'Giám đốc chọn chế độ Giao thẳng PM (dự án đơn giản).'),
-          stage: noActiveGdda ? 'IN_EXECUTION' : 'OPEN_QUEST_BOARD',
-          isQuestClosed: startDirectlyInExecution || noActiveGdda,
+          stage: closeQuestImmediately ? 'IN_EXECUTION' : 'OPEN_QUEST_BOARD',
+          isQuestClosed: closeQuestImmediately,
           directorId: null,
-          teamMemberIds: [],
-          leadPmId: null,
+          // Khi đóng Quest ngay (không mở bể nhận việc), chỉ đưa ĐÚNG nhân sự được Giám đốc tích chọn vào đội ngũ
+          teamMemberIds: closeQuestImmediately ? checkedActiveStaffIds : [],
+          leadPmId: closeQuestImmediately ? checkedPmId : null,
           questSlots,
         };
         finalizeAndCreate(proj);
@@ -774,7 +816,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       }
 
       // Standard project: assign chosen GĐDA directly OR open 48h GĐDA pool (only when >=1 ACTIVE GĐDA exists)
-      if (selectedGddaId) {
+      if (selectedGddaId && activeUserIdSet.has(selectedGddaId)) {
         const questSlots = buildQuestSlots(enabledRoles, nowIso);
         const proj: Project = {
           ...commonBase,
@@ -801,9 +843,9 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           stage: 'IN_EXECUTION',
           isQuestClosed: true,
           directorId: null,
-          teamMemberIds: [],
-          leadPmId: null,
-          questSlots: buildQuestSlots(enabledRoles, nowIso),
+          teamMemberIds: checkedActiveStaffIds,
+          leadPmId: checkedPmId,
+          questSlots: buildQuestSlots(enabledRoles, nowIso, true),
         };
         finalizeAndCreate(proj);
         return;

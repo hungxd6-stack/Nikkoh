@@ -91,7 +91,22 @@ export const BonusShareEditorModal: React.FC<BonusShareEditorModalProps> = ({
   };
 
   const handleResetSuggested = () => {
-    const members = draftShares.map((s) => ({ userId: s.userId, role: s.role }));
+    const activeUserMap = new Map(
+      users.filter((u) => u.status === 'ACTIVE').map((u) => [u.id, u])
+    );
+    const validDraftMembers = draftShares
+      .filter((s) => activeUserMap.has(s.userId))
+      .map((s) => ({
+        userId: s.userId,
+        role: activeUserMap.get(s.userId)!.role,
+      }));
+    const members =
+      validDraftMembers.length > 0
+        ? validDraftMembers
+        : resolveProjectBonusShares(
+            { ...project, customBonusShares: undefined },
+            users
+          ).shares.map((s) => ({ userId: s.userId, role: s.role }));
     const suggested = computeSuggestedBonusShares(members, {
       isDirectPM: project.isDirectPM || !project.directorId,
     });

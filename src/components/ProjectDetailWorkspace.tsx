@@ -1158,21 +1158,24 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
 
   const safeUsers = users ?? [];
+  const activeSafeUsers = useMemo(
+    () => safeUsers.filter((u) => u.status === 'ACTIVE'),
+    [safeUsers]
+  );
   const safeTeamMemberIds = project.teamMemberIds ?? [];
-  const directorUser = safeUsers.find((u) => u.id === project.directorId);
-  const leadPmUser = safeUsers.find((u) => u.id === project.leadPmId);
-  const teamUsers = safeUsers.filter((u) => safeTeamMemberIds.includes(u.id));
+  const directorUser = activeSafeUsers.find((u) => u.id === project.directorId);
+  const leadPmUser = activeSafeUsers.find((u) => u.id === project.leadPmId);
+  const teamUsers = activeSafeUsers.filter((u) => safeTeamMemberIds.includes(u.id));
   const availableUsersToAdd = useMemo(
     () =>
-      safeUsers.filter(
+      activeSafeUsers.filter(
         (u) =>
-          u.status === 'ACTIVE' &&
           !isExternalPartner(u) &&
           u.role !== 'SUPER_ADMIN' &&
           !safeTeamMemberIds.includes(u.id) &&
           u.id !== project.directorId
       ),
-    [safeUsers, safeTeamMemberIds, project.directorId]
+    [activeSafeUsers, safeTeamMemberIds, project.directorId]
   );
 
   const activePMs = users.filter((u) => u.role === 'PM' && u.status === 'ACTIVE');

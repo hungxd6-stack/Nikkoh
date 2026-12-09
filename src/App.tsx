@@ -76,6 +76,10 @@ import {
   validateBonusSharesTotal,
 } from './utils/bonusShares';
 import {
+  sanitizeBonusShareItems,
+  sanitizeProjectTeamAndBonus,
+} from './utils/projectTeamSanitizer';
+import {
   applyConfirmBonusSettlementPaid,
   applyUpdateBonusMemberTncn,
   buildProjectBonusSettlement,
@@ -987,7 +991,13 @@ export default function App() {
     if (archivedUser) {
       void updateNhanSuDirect(archivedUser);
     }
-    updateState((prev) => ({ ...prev, users: res.users }));
+    updateState((prev) => {
+      const cleanedProjects = prev.projects.map((p) => {
+        if (p.stage === 'COMPLETED' || p.handoverAccepted) return p;
+        return sanitizeProjectTeamAndBonus(p, res.users).project;
+      });
+      return { ...prev, users: res.users, projects: cleanedProjects };
+    });
     return { ok: true };
   };
 
@@ -998,7 +1008,11 @@ export default function App() {
     const res = permanentlyDeleteArchivedUser(state.users, currentUser, userId);
     if (!res.ok) return { ok: false, error: res.error };
     void deleteNhanSuDirect(userId);
-    updateState((prev) => ({ ...prev, users: res.users }));
+    updateState((prev) => ({
+      ...prev,
+      users: res.users,
+      projects: prev.projects.map((p) => sanitizeProjectTeamAndBonus(p, res.users).project),
+    }));
     return { ok: true };
   };
 
@@ -1009,7 +1023,11 @@ export default function App() {
     const res = permanentlyDeleteUserByAdmin(state.users, currentUser, userId);
     if (!res.ok) return { ok: false, error: res.error };
     void deleteNhanSuDirect(userId);
-    updateState((prev) => ({ ...prev, users: res.users }));
+    updateState((prev) => ({
+      ...prev,
+      users: res.users,
+      projects: prev.projects.map((p) => sanitizeProjectTeamAndBonus(p, res.users).project),
+    }));
     return { ok: true };
   };
 
@@ -1800,14 +1818,18 @@ export default function App() {
     const target = state.projects.find((p) => p.id === projectId);
     if (!target || !canEditProjectBonusShares(currentUser, target)) return;
 
-    const validation = validateBonusSharesTotal(shares, reservePercent);
+    const sanitizedInput = sanitizeBonusShareItems(shares, reservePercent, state.users);
+    const validation = validateBonusSharesTotal(
+      sanitizedInput.shares,
+      sanitizedInput.reservePercent
+    );
     if (!validation.isValid) return;
 
-    const cleanShares = shares.map((s) => ({
+    const cleanShares = sanitizedInput.shares.map((s) => ({
       ...s,
       sharePercent: roundToTenth(s.sharePercent),
     }));
-    const cleanReserve = roundToTenth(reservePercent);
+    const cleanReserve = roundToTenth(sanitizedInput.reservePercent);
 
     const updatedProj: Project = {
       ...target,
@@ -1855,7 +1877,7 @@ export default function App() {
   ): { ok: boolean; summary?: string } => {
     if (!currentUser) return { ok: false };
     const target = state.projects.find((p) => p.id === projectId);
-    const member = state.users.find((u) => u.id === userId);
+    const member = state.users.find((u) => u.id === userId && u.status === 'ACTIVE');
     if (!target || !member) return { ok: false };
 
     const nextTeam = Array.from(new Set([...target.teamMemberIds, userId]));

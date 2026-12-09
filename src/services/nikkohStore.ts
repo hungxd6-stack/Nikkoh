@@ -80,6 +80,7 @@ import {
   toChiPhiVariationRow,
 } from '../utils/expenseSync';
 import { normalizeLegacyProject } from '../utils/questBoard';
+import { sanitizeProjectTeamAndBonus } from '../utils/projectTeamSanitizer';
 import {
   extractPartnersFromProjects,
   loadLocalPartnerDirectory,
@@ -1646,16 +1647,30 @@ export async function fetchLatestDuAnAndChiPhi(
       }
     }
 
-    const projects = duAnRows.map((row) =>
-      normalizeLegacyProject(
-        fromDuAnRow(
-          row,
-          expensesByProject.get(row.id) ?? [],
-          variationsByProject.get(row.id) ?? []
-        ),
-        users
-      )
-    );
+    const dirtyProjectsToPersist: Project[] = [];
+    const projects = duAnRows.map((row) => {
+      const rawProject = fromDuAnRow(
+        row,
+        expensesByProject.get(row.id) ?? [],
+        variationsByProject.get(row.id) ?? []
+      );
+      const sanitized = sanitizeProjectTeamAndBonus(rawProject, users);
+      const normalized = normalizeLegacyProject(sanitized.project, users);
+      if (sanitized.changed) {
+        dirtyProjectsToPersist.push(normalized);
+      }
+      return normalized;
+    });
+
+    if (dirtyProjectsToPersist.length > 0) {
+      void upsertRows(
+        SUPABASE_TABLES.duAn,
+        dirtyProjectsToPersist.map((p) => toDuAnRow(p) as unknown as Record<string, unknown>)
+      ).catch(() => {
+        // Không chặn luồng đọc nếu gặp lỗi ghi dọn dẹp tạm thời
+      });
+    }
+
     return { ok: true, projects };
   } catch (err) {
     return {
@@ -1855,16 +1870,30 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
       }
     }
 
-    const projects = duAnRows.map((row) =>
-      normalizeLegacyProject(
-        fromDuAnRow(
-          row,
-          expensesByProject.get(row.id) ?? [],
-          variationsByProject.get(row.id) ?? []
-        ),
-        users
-      )
-    );
+    const dirtyProjectsToPersist: Project[] = [];
+    const projects = duAnRows.map((row) => {
+      const rawProject = fromDuAnRow(
+        row,
+        expensesByProject.get(row.id) ?? [],
+        variationsByProject.get(row.id) ?? []
+      );
+      const sanitized = sanitizeProjectTeamAndBonus(rawProject, users);
+      const normalized = normalizeLegacyProject(sanitized.project, users);
+      if (sanitized.changed) {
+        dirtyProjectsToPersist.push(normalized);
+      }
+      return normalized;
+    });
+
+    // Tự động ghi đè ngược lên Supabase để gỡ vĩnh viễn các ID nhân sự rác (như u-1796209907379) khỏi du_an
+    if (dirtyProjectsToPersist.length > 0) {
+      void upsertRows(
+        SUPABASE_TABLES.duAn,
+        dirtyProjectsToPersist.map((p) => toDuAnRow(p) as unknown as Record<string, unknown>)
+      ).catch(() => {
+        // Không chặn luồng hydrate nếu lỗi ghi nền tạm thời
+      });
+    }
 
     const acceptanceRecords = nghiemThuRows.map(fromNghiemThuRow);
     const materialRequisitions = yeuCauRows.map(fromYeuCauXuatKhoRow);

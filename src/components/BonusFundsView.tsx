@@ -11,6 +11,7 @@ import {
   getPersonalBonusForUser,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
+import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
 
 interface BonusFundsViewProps {
@@ -91,13 +92,13 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   //    Chỉ hiển thị phần thưởng dự kiến / thực nhận của RIÊNG cá nhân mình.
   // =========================================================================
   if (!isSuperAdmin && !isAccountant) {
-    const myProjects = projects.filter(
-      (p) =>
-        p.directorId === currentUser.id ||
-        p.leadPmId === currentUser.id ||
-        (p.teamMemberIds ?? []).includes(currentUser.id) ||
-        (p.customBonusShares ?? []).some((s) => s.userId === currentUser.id)
-    );
+    const myProjects = projects.filter((p) => {
+      const verifiedIds = getVerifiedProjectMemberIds(p, users);
+      const isDepartedMember = (p.memberHandovers ?? []).some(
+        (h) => h.outgoingUserId === currentUser.id
+      );
+      return verifiedIds.has(currentUser.id) || isDepartedMember;
+    });
 
     const personalRows = myProjects.map((project) => {
       const settled = isProjectBonusSettled(project);

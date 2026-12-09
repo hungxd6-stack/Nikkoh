@@ -38,8 +38,11 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
 }) => {
   const [showZeroReserve, setShowZeroReserve] = useState(false);
 
-  const userMap = new Map(users.map((u) => [u.id, u]));
-  const validation = validateBonusSharesTotal(shares, reservePercent);
+  const activeUserMap = new Map(
+    users.filter((u) => u.status === 'ACTIVE').map((u) => [u.id, u])
+  );
+  const validShares = shares.filter((item) => activeUserMap.has(item.userId));
+  const validation = validateBonusSharesTotal(validShares, reservePercent);
   const showReserveRow = reservePercent > 0 || showZeroReserve;
 
   const handleNumberInput = (raw: string, cb: (val: number) => void) => {
@@ -53,7 +56,7 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
     cb(clamped);
   };
 
-  if (shares.length === 0) {
+  if (validShares.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/80 p-4 text-xs text-slate-600 flex items-center gap-2.5">
         <Info className="w-4 h-4 text-slate-400 shrink-0" />
@@ -68,7 +71,7 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
         <div className="flex items-center gap-2 text-xs text-slate-600">
           <Award className="w-4 h-4 text-amber-600 shrink-0" />
           <span>
-            Áp dụng cho <strong className="text-slate-900">{shares.length} nhân sự</strong> thực tế
+            Áp dụng cho <strong className="text-slate-900">{validShares.length} nhân sự</strong> thực tế
             được chọn
             {estimatedBonusPool > 0 && (
               <>
@@ -131,8 +134,9 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {shares.map((item) => {
-                const user = userMap.get(item.userId);
+              {validShares.map((item) => {
+                const user = activeUserMap.get(item.userId);
+                if (!user) return null;
                 const estimatedAmount = Math.round(
                   (Math.max(0, estimatedBonusPool) * (Number(item.sharePercent) || 0)) / 100
                 );
@@ -144,7 +148,7 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
                   >
                     <td className="py-2.5 px-3.5">
                       <p className="font-semibold text-slate-900">
-                        {user?.name ?? item.userId}
+                        {user.name}
                       </p>
                       {item.note && (
                         <p className="text-[11px] text-slate-500 mt-0.5">{item.note}</p>
@@ -167,7 +171,7 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
                             step={0.1}
                             min={0}
                             max={100}
-                            aria-label={`Tỷ lệ thưởng của ${user?.name ?? item.userId}`}
+                            aria-label={`Tỷ lệ thưởng của ${user.name}`}
                             data-testid={`bonus-share-input-${item.userId}`}
                             value={item.sharePercent}
                             onChange={(e) =>
