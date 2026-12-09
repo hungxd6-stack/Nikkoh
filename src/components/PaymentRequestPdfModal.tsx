@@ -36,8 +36,10 @@ import { CurrencyInput } from './CurrencyInput';
 import { NikkohLogo } from './NikkohLogo';
 import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
 import {
-  canApproveAsDirector,
+  canAccountantConfirmDnttPaidNow,
+  canDirectorApproveDnttNow,
   canSubmitDocumentForApproval,
+  isDnttSubmittedForApproval,
   resolveDnttFooterSignatures,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
@@ -140,17 +142,19 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 }) => {
   const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
   const canAccountantApprove = canAccountantApproveContractPrint(currentUser, project);
-  const canApproveDirTier = Boolean(
-    !isUnsavedDraft && onApproveDnttTier && canApproveAsDirector(currentUser)
-  );
   const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
   const isPaid = paymentRequest.status === 'PAID';
   const isDirectorApproved = Boolean(paymentRequest.directorApproval);
-  const isPurchasingSubmitted = Boolean(
-    paymentRequest.requesterSignature ||
-      paymentRequest.status === 'COMPLETED' ||
-      paymentRequest.status === 'APPROVED_WAITING_PAYMENT' ||
-      isPaid
+  const isPurchasingSubmitted = isDnttSubmittedForApproval(paymentRequest);
+  const canDirectorApproveNow = Boolean(
+    onApproveDnttTier &&
+      canDirectorApproveDnttNow(paymentRequest, currentUser, isUnsavedDraft)
+  );
+  const canConfirmPaidNow = canAccountantConfirmDnttPaidNow(
+    paymentRequest,
+    currentUser,
+    project,
+    isUnsavedDraft
   );
   const canRequesterRoleSubmit = canSubmitDocumentForApproval(currentUser, project, users);
   const canSubmitDntt = Boolean(
@@ -1339,7 +1343,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           {/* Thông báo cho Kế toán khi ĐNTT chưa được Giám đốc APPROVED */}
-          {canConfirmPaid && !isPaid && !isDirectorApproved && (
+          {canConfirmPaid && !isPaid && !canConfirmPaidNow && (
             <div
               data-testid="dntt-waiting-director-notice"
               className="no-print rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-950 flex items-center gap-2"
@@ -1354,7 +1358,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           {/* Accountant Payment Confirmation & Partial Payment Split Panel (.no-print) */}
-          {canConfirmPaid && !isPaid && isDirectorApproved && (
+          {canConfirmPaidNow && (
             <div
               data-testid="dntt-accountant-payment-panel"
               className="no-print rounded-xl border border-emerald-300 bg-white p-4 space-y-3 text-xs shadow-sm"
@@ -1663,7 +1667,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     className={`px-2 py-0.5 rounded font-bold ${
                       showDirectorApprovedStamp
                         ? 'bg-red-50 text-red-700 border border-red-300'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : isPurchasingSubmitted
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
                     {showDirectorApprovedStamp
@@ -1702,7 +1708,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </button>
                   )}
 
-                  {canApproveDirTier && !isDirectorApproved && !isPaid && (
+                  {canDirectorApproveNow && (
                     <button
                       type="button"
                       data-testid="dntt-approve-director-btn"
@@ -1731,7 +1737,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </div>
               </div>
 
-              {!currentUser.signatureUrl && canApproveDirTier && !isDirectorApproved && !isPaid && (
+              {!currentUser.signatureUrl && canDirectorApproveNow && (
                 <p className="text-[10.5px] text-amber-800">
                   Mẹo: Tài khoản của bạn chưa có mẫu chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên &amp; tách nền tự động).
                 </p>

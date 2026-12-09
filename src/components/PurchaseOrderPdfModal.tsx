@@ -15,8 +15,9 @@ import {
   getWarrantyModeLabel,
 } from '../utils/purchaseOrders';
 import {
-  canApproveAsDirector,
+  canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
+  isPoSubmittedForApproval,
   resolveAutoPmApprovalStamp,
   resolveSignatureImageUrl,
 } from '../utils/documentApprovals';
@@ -43,6 +44,7 @@ interface PurchaseOrderPdfModalProps {
   onOpenContract?: () => void;
   onOpenDntt?: () => void;
   embedded?: boolean;
+  isUnsavedDraft?: boolean;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -65,6 +67,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   onOpenContract,
   onOpenDntt,
   embedded = false,
+  isUnsavedDraft = false,
 }) => {
   const fin = useMemo(() => computePoFinancials(po), [po]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
@@ -76,13 +79,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   } | null>(null);
 
   const isDirectorApproved = Boolean(po.directorApproval);
-  const isPurchasingSubmitted = Boolean(po.requesterSignature || po.status === 'COMPLETED');
+  const isPurchasingSubmitted = isPoSubmittedForApproval(po);
   const isPoFullyPaid = fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
-  const canDirectorApprove = Boolean(
-    currentUser && onApprovePoTier && canApproveAsDirector(currentUser)
+  const canDirectorApproveNow = Boolean(
+    onApprovePoTier && canDirectorApprovePoNow(po, currentUser, isUnsavedDraft)
   );
   const canRequesterSubmit = Boolean(
-    canSubmitDocumentForApproval(currentUser, project, users) &&
+    !isUnsavedDraft &&
+      canSubmitDocumentForApproval(currentUser, project, users) &&
       onCompletePo &&
       !isPurchasingSubmitted &&
       !isDirectorApproved &&
@@ -346,7 +350,9 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     className={`px-2 py-0.5 rounded font-bold ${
                       po.directorApproval
                         ? 'bg-red-50 text-red-700 border border-red-300'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : isPurchasingSubmitted
+                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
                     {po.directorApproval
@@ -396,7 +402,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </button>
                   )}
 
-                  {canDirectorApprove && !isDirectorApproved && !isPoFullyPaid && (
+                  {canDirectorApproveNow && (
                     <button
                       type="button"
                       data-testid="po-approve-director-btn"
@@ -430,7 +436,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               {currentUser &&
                 !currentUser.signatureUrl &&
                 ((canRequesterSubmit && !po.requesterSignature) ||
-                  (canDirectorApprove && !po.directorApproval)) && (
+                  canDirectorApproveNow) && (
                   <p className="text-[10.5px] text-amber-800">
                     Mẹo: Tài khoản của bạn chưa tải ảnh chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên; chữ ký sẽ tự động hiện vào khung ký tên ngay sau khi lưu).
                   </p>

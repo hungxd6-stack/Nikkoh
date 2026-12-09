@@ -41,7 +41,6 @@ import {
 import {
   ConfirmPaymentRequestPaidPayload,
   CreateAdHocPaymentRequestPayload,
-  isDnttReadyForAccountantPayment,
   UpsertPaymentRequestPayload,
 } from '../../utils/paymentRequests';
 import {
@@ -73,7 +72,12 @@ import {
   isPoSupplementedReadyForPo,
   MissingInfoFieldKey,
 } from '../../utils/poProposalWorkflow';
-import { canSubmitDocumentForApproval } from '../../utils/documentApprovals';
+import {
+  canAccountantConfirmDnttPaidNow,
+  canDirectorApproveDnttNow,
+  canDirectorApprovePoNow,
+  canSubmitDocumentForApproval,
+} from '../../utils/documentApprovals';
 import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
@@ -823,7 +827,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         if (
           row.pendingDntt &&
           canConfirmPaid &&
-          isDnttReadyForAccountantPayment(row.pendingDntt) &&
+          canAccountantConfirmDnttPaidNow(row.pendingDntt, currentUser, project) &&
           !(canStrictEditOrDeletePo && po.status === 'DRAFT')
         ) {
           return {
@@ -846,7 +850,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       }
 
       if (currentUser.role === 'SUPER_ADMIN') {
-        if (row.pendingDntt && !row.pendingDntt.directorApproval) {
+        if (row.pendingDntt && canDirectorApproveDnttNow(row.pendingDntt, currentUser)) {
           return {
             label: 'Duyệt ĐNTT (APPROVED)',
             tone: 'emerald',
@@ -854,7 +858,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
           };
         }
-        if (po.status === 'COMPLETED' && !po.directorApproval) {
+        if (canDirectorApprovePoNow(po, currentUser)) {
           return {
             label: 'Duyệt PO (APPROVED)',
             tone: 'emerald',

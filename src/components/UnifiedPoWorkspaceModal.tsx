@@ -59,6 +59,7 @@ import {
   canPmOrSupervisorSupplementPo,
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
+import { canAccountantConfirmDnttPaidNow } from '../utils/documentApprovals';
 import { CurrencyInput } from './CurrencyInput';
 import {
   computePartnerAddendumKt02Summary,
@@ -1063,6 +1064,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     ? (tier) => onApprovePoTier(editingPo.id, tier)
                     : undefined
                 }
+                isUnsavedDraft={isUnsavedDraft}
                 onClose={onClose}
               />
             </div>
@@ -1349,11 +1351,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     : undefined
                 }
                 onConfirmPaid={async (reqId, payload) => {
-                  if (!livePaymentRequest.directorApproval) {
+                  if (
+                    !canAccountantConfirmDnttPaidNow(
+                      livePaymentRequest,
+                      currentUser,
+                      project,
+                      isUnsavedDraft
+                    )
+                  ) {
                     return {
                       ok: false,
                       error:
-                        'Phiếu ĐNTT cần được Giám đốc phê duyệt (APPROVED) trước khi Kế toán xác nhận thanh toán.',
+                        'Phiếu ĐNTT phải được chốt gửi duyệt và được Giám đốc phê duyệt (APPROVED) trước khi Kế toán xác nhận thanh toán.',
                     };
                   }
                   if (!editingPo || !onConfirmPaymentRequestPaid) {
@@ -1998,9 +2007,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             {!isPaidLocked &&
               isAccountant &&
               canConfirmPaid &&
-              livePaymentRequest &&
-              livePaymentRequest.status !== 'PAID' &&
-              Boolean(livePaymentRequest.directorApproval) && (
+              canAccountantConfirmDnttPaidNow(
+                livePaymentRequest,
+                currentUser,
+                project,
+                isUnsavedDraft
+              ) && (
                 <button
                   type="button"
                   data-testid="unified-primary-action-btn"

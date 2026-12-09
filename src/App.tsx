@@ -324,12 +324,15 @@ import {
   applyDnttTierApproval,
   applyPoTierApproval,
   buildSignatureStamp,
+  canAccountantConfirmDnttPaidNow,
   canApproveAsDirector,
   canApproveDnttAsAccountant,
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
   canEditUserSignature,
   canSubmitDocumentForApproval,
+  isDnttSubmittedForApproval,
+  isPoSubmittedForApproval,
   resolveAutoPmApprovalStamp,
 } from './utils/documentApprovals';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
@@ -3825,6 +3828,13 @@ export default function App() {
 
     const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
     if (!existingPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+    if (tier === 'DIRECTOR' && !isPoSubmittedForApproval(existingPo)) {
+      return {
+        ok: false,
+        error:
+          'Đơn đặt hàng (PO) đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Giám đốc phê duyệt.',
+      };
+    }
     if (tier === 'DIRECTOR' && existingPo.directorApproval) {
       return { ok: false, error: 'Đơn đặt hàng (PO) này đã được Giám đốc phê duyệt (APPROVED).' };
     }
@@ -4329,16 +4339,18 @@ export default function App() {
         error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) hoặc đã thanh toán.',
       };
     }
-    if (tier === 'ACCOUNTANT') {
-      const isSubmitted = Boolean(
-        existingPr.requesterSignature || existingPr.status === 'COMPLETED'
-      );
-      if (!isSubmitted) {
-        return {
-          ok: false,
-          error: 'Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Kế toán duyệt ĐNTT.',
-        };
-      }
+    if (tier === 'DIRECTOR' && !isDnttSubmittedForApproval(existingPr)) {
+      return {
+        ok: false,
+        error:
+          'Phiếu ĐNTT đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Giám đốc phê duyệt.',
+      };
+    }
+    if (tier === 'ACCOUNTANT' && !isDnttSubmittedForApproval(existingPr)) {
+      return {
+        ok: false,
+        error: 'Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Kế toán duyệt ĐNTT.',
+      };
     }
 
     const nextPr = applyDnttTierApproval(existingPr, tier, currentUser);
@@ -4409,6 +4421,15 @@ export default function App() {
       latestProjectsByIdRef.current[projectId] ??
       state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const targetPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
+    if (targetPr && !canAccountantConfirmDnttPaidNow(targetPr, currentUser, project)) {
+      return {
+        ok: false,
+        error:
+          'Phiếu ĐNTT phải được chốt gửi duyệt và được Giám đốc phê duyệt (APPROVED) trước khi xác nhận đã thanh toán.',
+      };
+    }
 
     const res = confirmPaymentRequestPaid(project, currentUser, requestId, payload);
     if (!res.ok || !res.project || !res.paidRequest) {
