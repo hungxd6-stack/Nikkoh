@@ -188,11 +188,14 @@ import {
 } from './utils/defectList';
 import {
   ConfirmPaymentRequestPaidPayload,
+  CreateAdHocPaymentRequestPayload,
   UpsertPaymentRequestPayload,
   accountantApprovePaymentRequestForPrint,
   accountantReturnPaymentRequestToPurchasing,
   completePaymentRequest,
   confirmPaymentRequestPaid,
+  createAdHocPaymentRequest,
+  syncDnttListOntoPurchaseOrders,
   syncPaymentRequestsWithPurchaseOrders,
   upsertPaymentRequestDetails,
 } from './utils/paymentRequests';
@@ -4013,13 +4016,57 @@ export default function App() {
   };
 
   // Payment Request (ĐNTT) Handlers
+  const handleCreateAdHocPaymentRequest = async (
+    projectId: string,
+    poId: string,
+    payload: CreateAdHocPaymentRequestPayload
+  ): Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const canCreate =
+      currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      (currentUser.role === 'PURCHASING' &&
+        canManagePaymentRequests(currentUser, project));
+    if (!canCreate) {
+      return {
+        ok: false,
+        error:
+          'Chỉ Purchasing, Kế toán hoặc Giám đốc mới có quyền lập ĐNTT đợt tiếp theo / Đột xuất.',
+      };
+    }
+
+    const res = createAdHocPaymentRequest(project, currentUser, poId, payload);
+    if (!res.ok || !res.project || !res.paymentRequest) {
+      return { ok: false, error: res.error };
+    }
+
+    const reconciledProj = reconcileAndNotifyContractorMilestones(project, res.project);
+    const dbRes = await updateDuAnDirect(reconciledProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = reconciledProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? reconciledProj : p)),
+    }));
+
+    return { ok: true, paymentRequest: res.paymentRequest };
+  };
+
   const handleUpsertPaymentRequest = async (
     projectId: string,
     requestId: string,
     updates: UpsertPaymentRequestPayload
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     if (!canManagePaymentRequests(currentUser, project)) {
       return {
@@ -4118,15 +4165,20 @@ export default function App() {
       }
     }
 
+    const syncedPosWithDntt = syncDnttListOntoPurchaseOrders(
+      nextPurchaseOrders,
+      res.paymentRequests
+    );
     const updatedProj: Project = {
       ...project,
-      purchaseOrders: nextPurchaseOrders,
+      purchaseOrders: syncedPosWithDntt,
       paymentRequests: res.paymentRequests,
       kt02Entries: nextKt02Entries,
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -4161,7 +4213,9 @@ export default function App() {
     requestId: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
       return {
@@ -4211,7 +4265,10 @@ export default function App() {
 
     const baseUpdatedProj: Project = {
       ...project,
-      purchaseOrders: synced.purchaseOrders,
+      purchaseOrders: syncDnttListOntoPurchaseOrders(
+        synced.purchaseOrders,
+        stampedPrs
+      ),
       paymentRequests: stampedPrs,
       kt02Entries: nextKt02Entries,
     };
@@ -4288,7 +4345,14 @@ export default function App() {
     const nextPrs = (project.paymentRequests ?? []).map((r) =>
       r.id === requestId ? nextPr : r
     );
-    const updatedProj: Project = { ...project, paymentRequests: nextPrs };
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: syncDnttListOntoPurchaseOrders(
+        project.purchaseOrders ?? [],
+        nextPrs
+      ),
+      paymentRequests: nextPrs,
+    };
 
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
@@ -4341,7 +4405,9 @@ export default function App() {
     remainderPaymentRequest?: PaymentRequest;
   }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const res = confirmPaymentRequestPaid(project, currentUser, requestId, payload);
@@ -4353,6 +4419,7 @@ export default function App() {
     const dbRes = await updateDuAnDirect(reconciledProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = reconciledProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? reconciledProj : p)),
@@ -4448,11 +4515,16 @@ export default function App() {
     });
     const updatedProj: Project = {
       ...project,
+      purchaseOrders: syncDnttListOntoPurchaseOrders(
+        project.purchaseOrders ?? [],
+        stampedPrs
+      ),
       paymentRequests: stampedPrs,
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -4482,7 +4554,9 @@ export default function App() {
     reason: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     if (!canAccountantApproveContractPrint(currentUser, project)) {
       return {
@@ -4516,12 +4590,17 @@ export default function App() {
 
     const updatedProj: Project = {
       ...project,
+      purchaseOrders: syncDnttListOntoPurchaseOrders(
+        project.purchaseOrders ?? [],
+        res.paymentRequests
+      ),
       paymentRequests: res.paymentRequests,
       kt02Entries: nextKt02Entries,
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -8343,6 +8422,7 @@ export default function App() {
               }}
               notificationDeepLink={notificationDeepLink}
               onClearNotificationDeepLink={() => setNotificationDeepLink(null)}
+              onCreateAdHocPaymentRequest={handleCreateAdHocPaymentRequest}
               onUpsertPaymentRequest={handleUpsertPaymentRequest}
               onCompletePaymentRequest={handleCompletePaymentRequest}
               onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}

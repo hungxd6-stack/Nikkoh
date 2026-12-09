@@ -101,6 +101,7 @@ import { computeDefectStats, CreateDefectPayload } from '../utils/defectList';
 import { isUserOnProjectTeam } from '../utils/questBoard';
 import {
   ConfirmPaymentRequestPaidPayload,
+  CreateAdHocPaymentRequestPayload,
   UpsertPaymentRequestPayload,
 } from '../utils/paymentRequests';
 import {
@@ -475,6 +476,13 @@ interface ProjectDetailWorkspaceProps {
   onClearPoDeepLink?: () => void;
   notificationDeepLink?: NotificationDeepLinkRequest | null;
   onClearNotificationDeepLink?: () => void;
+  onCreateAdHocPaymentRequest?: (
+    projectId: string,
+    poId: string,
+    payload: CreateAdHocPaymentRequestPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }>
+    | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
   onUpsertPaymentRequest?: (
     projectId: string,
     requestId: string,
@@ -797,6 +805,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onClearPoDeepLink,
   notificationDeepLink,
   onClearNotificationDeepLink,
+  onCreateAdHocPaymentRequest,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
@@ -2629,6 +2638,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onCompleteLinkedContract={onCompleteLinkedContract}
           onAccountantApproveContractPrint={onAccountantApproveContractPrint}
           onAccountantReturnContract={onAccountantReturnContract}
+          onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
           onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
@@ -2714,6 +2724,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
+          onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
           onUpsertPaymentRequest={onUpsertPaymentRequest}
           onCompletePaymentRequest={onCompletePaymentRequest}
           onAccountantApprovePaymentRequestPrint={onAccountantApprovePaymentRequestPrint}
@@ -3152,6 +3163,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               onAccountantReturnContract
                 ? (poId, reason) =>
                     onAccountantReturnContract(project.id, poId, reason)
+                : undefined
+            }
+            onCreateAdHocPaymentRequest={
+              onCreateAdHocPaymentRequest
+                ? (poId, payload) =>
+                    onCreateAdHocPaymentRequest(project.id, poId, payload)
                 : undefined
             }
             onUpsertPaymentRequest={

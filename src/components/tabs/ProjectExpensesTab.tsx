@@ -80,6 +80,7 @@ import {
 } from '../../utils/expenseTransfer';
 import {
   ConfirmPaymentRequestPaidPayload,
+  CreateAdHocPaymentRequestPayload,
   UpsertPaymentRequestPayload,
 } from '../../utils/paymentRequests';
 import {
@@ -250,6 +251,13 @@ interface ProjectExpensesTabProps {
     initialTab?: 'PO' | 'CONTRACT' | 'DNTT';
     installmentId?: string | null;
   }) => void;
+  onCreateAdHocPaymentRequest?: (
+    projectId: string,
+    poId: string,
+    payload: CreateAdHocPaymentRequestPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }>
+    | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
   onUpsertPaymentRequest?: (
     projectId: string,
     requestId: string,
@@ -434,6 +442,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
   onFinalizeOtherExpense,
+  onCreateAdHocPaymentRequest,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
@@ -4438,6 +4447,16 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         <PaymentRequestPdfModal
           project={project}
           paymentRequest={activePoDntt}
+          siblingPaymentRequests={(project.paymentRequests ?? []).filter(
+            (r) => r.poId === activePoDntt.poId
+          )}
+          onSelectSiblingRequest={(reqId) => setActivePoDnttId(reqId)}
+          onCreateAdHocPaymentRequest={
+            onCreateAdHocPaymentRequest
+              ? (poId, payload) =>
+                  onCreateAdHocPaymentRequest(project.id, poId, payload)
+              : undefined
+          }
           currentUser={currentUser}
           users={users}
           companyLogoUrl={companyLogoUrl}

@@ -35,7 +35,9 @@ import {
 import { formatVND } from '../utils/formatters';
 import {
   buildPaymentRequestPdfFilename,
+  computePoDnttRemainingSummary,
   ConfirmPaymentRequestPaidPayload,
+  CreateAdHocPaymentRequestPayload,
   UpsertPaymentRequestPayload,
 } from '../utils/paymentRequests';
 import {
@@ -53,9 +55,11 @@ import {
   canDirectlyCreateAddendumPo,
   canEditOrDeletePoContract as checkCanEditOrDeletePoContract,
   canInitiatePoOrAddendumProposal,
+  canManagePaymentRequests,
   canPmOrSupervisorSupplementPo,
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
+import { CurrencyInput } from './CurrencyInput';
 import {
   computePartnerAddendumKt02Summary,
   isPoFullyPaid,
@@ -160,6 +164,12 @@ interface UnifiedPoWorkspaceModalProps {
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateAdHocPaymentRequest?: (
+    poId: string,
+    payload: CreateAdHocPaymentRequestPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }>
+    | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
   onUpsertPaymentRequest?: (
     requestId: string,
     updates: UpsertPaymentRequestPayload
@@ -243,6 +253,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onCompleteLinkedContract,
   onAccountantApproveContractPrint,
   onAccountantReturnContract,
+  onCreateAdHocPaymentRequest,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
@@ -271,6 +282,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+  const [showAdHocModal, setShowAdHocModal] = useState(false);
+  const [adHocLabel, setAdHocLabel] = useState('');
+  const [adHocAmount, setAdHocAmount] = useState(0);
+  const [adHocReason, setAdHocReason] = useState('');
+  const [adHocDate, setAdHocDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [adHocError, setAdHocError] = useState<string | null>(null);
+  const [adHocSubmitting, setAdHocSubmitting] = useState(false);
 
   const formActionRef = useRef<PurchaseOrderFormHandle | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -339,14 +359,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   useEffect(() => {
     document.body.classList.add('nikkoh-print-modal-open');
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (showAdHocModal) {
+          setShowAdHocModal(false);
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.classList.remove('nikkoh-print-modal-open');
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, showAdHocModal]);
 
   const installments = effectivePo?.installments ?? [];
   const activeInstallmentId = useMemo(() => {
@@ -400,6 +426,85 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     () => (effectivePo ? computePoFinancials(effectivePo) : null),
     [effectivePo]
   );
+
+  const dnttRemainingSummary = useMemo(
+    () =>
+      effectivePo
+        ? computePoDnttRemainingSummary(project, effectivePo, paymentRequests)
+        : null,
+    [project, effectivePo, paymentRequests]
+  );
+
+  const canCreateAdHocDntt = Boolean(
+    editingPo &&
+      !effectivePo?.isPaidFromAdvance &&
+      !isFullyPaidLocked &&
+      onCreateAdHocPaymentRequest &&
+      dnttRemainingSummary &&
+      dnttRemainingSummary.availableAmount > 0 &&
+      (currentUser.role === 'SUPER_ADMIN' ||
+        currentUser.role === 'ACCOUNTANT' ||
+        (currentUser.role === 'PURCHASING' &&
+          canManagePaymentRequests(currentUser, project)))
+  );
+
+  const openAdHocDnttModal = () => {
+    if (!dnttRemainingSummary) return;
+    const seq = dnttRemainingSummary.nextSequenceNumber;
+    setAdHocLabel(seq <= 1 ? 'Đợt 1 - Tạm ứng' : `Đợt ${seq} - Đột xuất`);
+    setAdHocAmount(dnttRemainingSummary.availableAmount);
+    setAdHocReason('');
+    setAdHocDate(new Date().toISOString().slice(0, 10));
+    setAdHocError(null);
+    setShowAdHocModal(true);
+  };
+
+  const handleSubmitAdHocDntt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPo || !onCreateAdHocPaymentRequest || !dnttRemainingSummary) return;
+    const cleanLabel = adHocLabel.trim();
+    if (!cleanLabel) {
+      setAdHocError('Vui lòng nhập tên đợt thanh toán.');
+      return;
+    }
+    const cleanAmount = Math.round(Number(adHocAmount) || 0);
+    if (cleanAmount <= 0) {
+      setAdHocError('Số tiền đề nghị thanh toán phải lớn hơn 0 VNĐ.');
+      return;
+    }
+    if (cleanAmount > dnttRemainingSummary.availableAmount) {
+      setAdHocError(
+        `Số tiền đề nghị không được vượt quá giá trị còn lại (${formatVND(
+          dnttRemainingSummary.availableAmount
+        )}).`
+      );
+      return;
+    }
+    setAdHocSubmitting(true);
+    setAdHocError(null);
+    const res = await onCreateAdHocPaymentRequest(editingPo.id, {
+      label: cleanLabel,
+      amount: cleanAmount,
+      reason: adHocReason.trim() || undefined,
+      requestDate: adHocDate,
+    });
+    setAdHocSubmitting(false);
+    if (!res.ok) {
+      setAdHocError(res.error || 'Không thể lập phiếu ĐNTT đợt tiếp theo.');
+      return;
+    }
+    if (res.paymentRequest?.installmentId) {
+      setSelectedInstallmentId(res.paymentRequest.installmentId);
+    }
+    setActiveTab('DNTT');
+    setShowAdHocModal(false);
+    setBanner({
+      type: 'ok',
+      text: `Đã lập ĐNTT độc lập "${cleanLabel}" (${formatVND(
+        cleanAmount
+      )}) — sẵn sàng bấm "✓ Chốt & Gửi duyệt".`,
+    });
+  };
 
   // Danh sách PO liên quan cùng đối tác (Tab Phát sinh & Phụ lục)
   const relatedPartnerPos = useMemo(() => {
@@ -1065,79 +1170,107 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 : 'hidden'
             }
           >
-            {!effectivePo.isPaidFromAdvance && installments.length > 0 && (
-              <div className="no-print px-4 sm:px-6 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-slate-500 font-semibold mr-1">
-                    Đợt thanh toán:
-                  </span>
-                  {installments.map((inst, idx) => {
-                    const active = inst.id === activeInstallmentId;
-                    const instIsPaid =
-                      inst.isPaid ||
-                      paymentRequests.some(
-                        (r) =>
-                          r.poId === effectivePo.id &&
-                          r.installmentId === inst.id &&
-                          r.status === 'PAID'
-                      );
-                    return (
-                      <button
-                        key={inst.id}
-                        type="button"
-                        onClick={() => setSelectedInstallmentId(inst.id)}
-                        className={`px-3 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border inline-flex items-center gap-1 ${
-                          active
-                            ? instIsPaid
-                              ? 'bg-rose-700 text-white border-rose-800'
-                              : 'bg-emerald-600 text-white border-emerald-700'
-                            : instIsPaid
-                            ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
-                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {instIsPaid && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                        <span>
-                          {inst.label || `Đợt ${idx + 1}`} ({inst.percent}%)
-                        </span>
-                        {instIsPaid && (
-                          <span className="text-[9px] uppercase font-bold tracking-tight opacity-95">
-                            · Đã chi
+            {!effectivePo.isPaidFromAdvance &&
+              (installments.length > 0 || canCreateAdHocDntt) && (
+                <div
+                  data-testid="dntt-installment-switcher-bar"
+                  className="no-print px-4 sm:px-6 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-slate-500 font-semibold mr-1">
+                      Lịch sử ĐNTT ({installments.length} đợt):
+                    </span>
+                    {installments.map((inst, idx) => {
+                      const active = inst.id === activeInstallmentId;
+                      const matchedPr =
+                        paymentRequests.find(
+                          (r) =>
+                            r.poId === effectivePo.id &&
+                            (r.installmentId === inst.id ||
+                              (inst.linkedPaymentRequestId &&
+                                r.id === inst.linkedPaymentRequestId))
+                        ) ??
+                        effectivePo.dnttList?.find((r) => r.installmentId === inst.id);
+                      const instIsPaid =
+                        inst.isPaid || matchedPr?.status === 'PAID';
+                      const instIsApproved =
+                        !instIsPaid &&
+                        (Boolean(matchedPr?.directorApproval) ||
+                          matchedPr?.status === 'APPROVED_WAITING_PAYMENT');
+                      const instIsPending =
+                        !instIsPaid &&
+                        !instIsApproved &&
+                        (matchedPr?.status === 'COMPLETED' ||
+                          Boolean(matchedPr?.requesterSignature));
+                      const instIsReturned =
+                        !instIsPaid &&
+                        !instIsApproved &&
+                        !instIsPending &&
+                        Boolean(matchedPr?.returnedReason);
+
+                      const statusChip = instIsPaid
+                        ? '✓ Đã TT'
+                        : instIsApproved
+                        ? '✓ APPROVED'
+                        : instIsPending
+                        ? '⏳ Chờ GĐ duyệt'
+                        : instIsReturned
+                        ? '↩ Trả lại'
+                        : 'Nháp';
+
+                      return (
+                        <button
+                          key={inst.id}
+                          type="button"
+                          data-testid={`dntt-installment-tab-${inst.id}`}
+                          onClick={() => setSelectedInstallmentId(inst.id)}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border inline-flex items-center gap-1.5 ${
+                            active
+                              ? instIsPaid
+                                ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                                : instIsApproved
+                                ? 'bg-red-600 text-white border-red-700 shadow-xs'
+                                : 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                              : instIsPaid
+                              ? 'bg-rose-50 text-rose-900 border-rose-200 hover:bg-rose-100'
+                              : instIsApproved
+                              ? 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100'
+                              : instIsPending
+                              ? 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+                              : instIsReturned
+                              ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {(instIsPaid || instIsApproved) && (
+                            <Lock className="w-2.5 h-2.5 shrink-0" />
+                          )}
+                          <span>{inst.label || `Đợt ${idx + 1}`}</span>
+                          <span
+                            className={`text-[10px] font-bold tracking-tight ${
+                              active ? 'opacity-95' : 'opacity-85'
+                            }`}
+                          >
+                            ({statusChip})
                           </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-                {!isPoEditActionLocked &&
-                  hasAnyPaidInstallment &&
-                  installments.every(
-                    (i) =>
-                      i.isPaid ||
-                      paymentRequests.some(
-                        (r) =>
-                          r.poId === effectivePo.id &&
-                          r.installmentId === i.id &&
-                          r.status === 'PAID'
-                      )
-                  ) &&
-                  canEditOrDeletePoContract && (
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {canCreateAdHocDntt && (
                     <button
                       type="button"
                       data-testid="unified-add-next-installment-btn"
-                      onClick={() => {
-                        setIsEditingMode(true);
-                        setActiveTab('PO');
-                        scrollContainerRef.current?.scrollTo({ top: 0 });
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer"
+                      onClick={openAdHocDnttModal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer shadow-xs whitespace-nowrap"
                     >
-                      <Plus className="w-3 h-3" />
-                      <span>Thêm đợt TT / Quyết toán tiếp theo</span>
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>+ Lập ĐNTT đợt tiếp theo / Đột xuất</span>
                     </button>
                   )}
-              </div>
-            )}
+                </div>
+              )}
 
             {livePaymentRequest ? (() => {
               const isActiveDnttPaid = livePaymentRequest.status === 'PAID';
@@ -1904,6 +2037,215 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           </div>
         </div>
       </footer>
+
+      {/* Modal Lập ĐNTT Đợt tiếp theo / Chia nhỏ Thanh toán Đột xuất */}
+      {showAdHocModal && dnttRemainingSummary && effectivePo && (
+        <div
+          data-testid="adhoc-dntt-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Lập ĐNTT đợt tiếp theo / Đột xuất"
+          onClick={() => setShowAdHocModal(false)}
+          className="no-print fixed inset-0 z-[95] bg-slate-900/60 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold truncate">
+                  Lập ĐNTT Đợt tiếp theo / Thanh toán Đột xuất
+                </h3>
+                <p className="text-[11px] text-slate-300 truncate">
+                  {effectivePo.poNumber} · {effectivePo.partnerName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdHocModal(false)}
+                aria-label="Đóng cửa sổ lập ĐNTT đợt tiếp theo"
+                className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitAdHocDntt} className="p-5 space-y-4">
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 grid grid-cols-2 sm:grid-cols-3 gap-2.5 font-mono-tabular">
+                <div>
+                  <div className="text-[10px] font-sans text-slate-500">
+                    {dnttRemainingSummary.isLabor
+                      ? 'Tổng HĐ (Thực trả Net)'
+                      : 'Tổng giá trị HĐ / PO'}
+                  </div>
+                  <div className="font-bold text-slate-900">
+                    {formatVND(dnttRemainingSummary.contractTargetDisplay)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-sans text-slate-500">
+                    Đã chi + Đang trình duyệt
+                  </div>
+                  <div className="font-bold text-slate-700">
+                    {formatVND(
+                      dnttRemainingSummary.paidDisplayTotal +
+                        dnttRemainingSummary.activeSubmittedDisplayTotal
+                    )}
+                  </div>
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <div className="text-[10px] font-sans text-emerald-700 font-semibold">
+                    Còn lại khả dụng
+                  </div>
+                  <div className="font-extrabold text-emerald-700">
+                    {formatVND(dnttRemainingSummary.availableAmount)}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  Tên đợt thanh toán *
+                </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {[
+                    `Đợt ${dnttRemainingSummary.nextSequenceNumber} - Đột xuất`,
+                    `Đợt ${dnttRemainingSummary.nextSequenceNumber}`,
+                    `Đợt ${dnttRemainingSummary.nextSequenceNumber} - Tạm ứng bổ sung`,
+                    'Đợt Quyết toán',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setAdHocLabel(preset)}
+                      className={`px-2 py-1 rounded border text-[11px] font-semibold cursor-pointer ${
+                        adHocLabel === preset
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  data-testid="adhoc-dntt-label-input"
+                  value={adHocLabel}
+                  onChange={(e) => setAdHocLabel(e.target.value)}
+                  placeholder="VD: Đợt 2 - Đột xuất / Đợt 3 - Vật tư phát sinh..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="font-semibold text-slate-700">
+                      {dnttRemainingSummary.isLabor
+                        ? 'Số tiền thực trả Net (VNĐ) *'
+                        : 'Số tiền đề nghị (VNĐ) *'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdHocAmount(dnttRemainingSummary.availableAmount)
+                      }
+                      className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Lấy tối đa
+                    </button>
+                  </div>
+                  <CurrencyInput
+                    data-testid="adhoc-dntt-amount-input"
+                    value={adHocAmount}
+                    maxValue={dnttRemainingSummary.availableAmount}
+                    onChangeValue={setAdHocAmount}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {dnttRemainingSummary.isLabor && adHocAmount > 0 && (
+                    <p className="text-[11px] text-slate-600 mt-1 font-mono-tabular">
+                      Tương đương Gross:{' '}
+                      <strong>
+                        {formatVND(
+                          Math.round(
+                            adHocAmount /
+                              Math.max(
+                                0.5,
+                                (100 - dnttRemainingSummary.tncnRate) / 100
+                              )
+                          )
+                        )}
+                      </strong>{' '}
+                      (Thuế TNCN {dnttRemainingSummary.tncnRate}%)
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Ngày lập ĐNTT *
+                  </label>
+                  <input
+                    type="date"
+                    data-testid="adhoc-dntt-date-input"
+                    value={adHocDate}
+                    onChange={(e) => setAdHocDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Lý do / Nội dung đề nghị thanh toán
+                </label>
+                <textarea
+                  rows={2}
+                  data-testid="adhoc-dntt-reason-input"
+                  value={adHocReason}
+                  onChange={(e) => setAdHocReason(e.target.value)}
+                  placeholder="VD: Chia nhỏ thanh toán tiến độ công trường / Tạm ứng bổ sung nhân công..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                Các đợt đã thanh toán và đã đóng dấu <strong>APPROVED</strong> trước đó được giữ nguyên tuyệt đối. Phiếu mới tạo sẽ đi đủ quy trình: Purchasing chốt → Giám đốc APPROVED → Kế toán xác nhận chi tiền.
+              </div>
+
+              {adHocError && (
+                <div className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800">
+                  {adHocError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={adHocSubmitting}
+                  onClick={() => setShowAdHocModal(false)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  data-testid="adhoc-dntt-submit-btn"
+                  disabled={adHocSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {adHocSubmitting ? 'Đang tạo ĐNTT...' : 'Tạo phiếu ĐNTT đợt này'}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 

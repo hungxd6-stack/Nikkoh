@@ -1173,6 +1173,8 @@ export interface PoPaymentInstallment {
   isRemainderSplit?: boolean;
   /** ID đợt thanh toán gốc đã sinh ra phần còn lại này */
   parentInstallmentId?: string;
+  /** Đánh dấu đợt thanh toán chia nhỏ / đột xuất */
+  isAdHocSplit?: boolean;
   /** ID phiếu Đề nghị thanh toán (ĐNTT) liên kết */
   linkedPaymentRequestId?: string;
 }
@@ -1221,6 +1223,10 @@ export interface PaymentRequest {
   installmentOrder: number;
   isRemainderSplit?: boolean;
   parentPaymentRequestId?: string;
+  /** Đánh dấu phiếu ĐNTT chia nhỏ / bổ sung đột xuất ngoài lịch mặc định ban đầu */
+  isAdHocSplit?: boolean;
+  /** Lý do / nội dung thanh toán đột xuất */
+  adHocReason?: string;
   /** Tiêu đề vàng trên đầu phiếu: [Phạm vi công việc] - [Tên dự án] */
   projectTitleHeader: string;
   /** Căn cứ theo Hợp đồng (nếu PO > 5tr) hoặc theo PO (nếu ≤ 5tr) */
@@ -1408,6 +1414,8 @@ export interface PurchaseOrder {
   clientQuotedAmount?: number;
   contractNumber: string;
   installments: PoPaymentInstallment[];
+  /** Danh sách ĐNTT độc lập theo từng đợt (đồng bộ 1-1 với project.paymentRequests) */
+  dnttList?: PaymentRequest[];
   finalSettlementAmount?: number;
   /** Ghi chú căn cứ nghiệm thu quyết toán khối lượng thực tế (Trường hợp A — không cần Phụ lục HĐ) */
   finalSettlementNote?: string;

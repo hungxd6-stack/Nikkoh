@@ -40,6 +40,7 @@ import {
 } from '../../utils/permissions';
 import {
   ConfirmPaymentRequestPaidPayload,
+  CreateAdHocPaymentRequestPayload,
   isDnttReadyForAccountantPayment,
   UpsertPaymentRequestPayload,
 } from '../../utils/paymentRequests';
@@ -150,6 +151,13 @@ interface ProjectPurchaseOrdersTabProps {
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCreateAdHocPaymentRequest?: (
+    projectId: string,
+    poId: string,
+    payload: CreateAdHocPaymentRequestPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; paymentRequest?: PaymentRequest }>
+    | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
   onUpsertPaymentRequest?: (
     projectId: string,
     requestId: string,
@@ -311,6 +319,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onCompleteLinkedContract,
   onAccountantApproveContractPrint,
   onAccountantReturnContract,
+  onCreateAdHocPaymentRequest,
   onUpsertPaymentRequest,
   onCompletePaymentRequest,
   onAccountantApprovePaymentRequestPrint,
@@ -1680,6 +1689,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             onAccountantReturnContract
               ? (poId, reason) =>
                   onAccountantReturnContract(project.id, poId, reason)
+              : undefined
+          }
+          onCreateAdHocPaymentRequest={
+            onCreateAdHocPaymentRequest
+              ? (poId, payload) =>
+                  onCreateAdHocPaymentRequest(project.id, poId, payload)
               : undefined
           }
           onUpsertPaymentRequest={
