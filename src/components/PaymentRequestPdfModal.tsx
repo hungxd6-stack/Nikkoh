@@ -35,6 +35,7 @@ import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
 import {
   canApproveAsDirector,
   canApproveDnttAsAccountant,
+  canSubmitDocumentForApproval,
   resolveAutoPmApprovalStamp,
   resolveSignatureImageUrl,
 } from '../utils/documentApprovals';
@@ -135,9 +136,19 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   );
   const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
   const isPaid = paymentRequest.status === 'PAID';
+  const isDirectorApproved = Boolean(paymentRequest.directorApproval);
   const isPurchasingSubmitted = Boolean(
     paymentRequest.requesterSignature || paymentRequest.status === 'COMPLETED' || isPaid
   );
+  const canRequesterRoleSubmit = canSubmitDocumentForApproval(currentUser, project, users);
+  const canSubmitDntt = Boolean(
+    !isUnsavedDraft &&
+      canRequesterRoleSubmit &&
+      !isPurchasingSubmitted &&
+      !isDirectorApproved &&
+      !isPaid
+  );
+  const canMutateDntt = Boolean(canEdit && !isPaid && !isDirectorApproved);
   const isApprovedForPrint =
     Boolean(paymentRequest.accountantApprovedForPrint) ||
     Boolean(paymentRequest.accountantApproval) ||
@@ -718,7 +729,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <span>Lịch sử ({paymentRequest.editHistory.length})</span>
                 </button>
               )}
-              {canEdit && !isPaid && !editMode && !isUnsavedDraft && (
+              {canMutateDntt && !editMode && !isUnsavedDraft && (
                 <button
                   type="button"
                   data-testid="dntt-edit-btn"
@@ -729,7 +740,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   <span>Sửa nội dung ĐNTT</span>
                 </button>
               )}
-              {canEdit && !isPaid && editMode && (
+              {canMutateDntt && editMode && (
                 <>
                   <button
                     type="button"
@@ -750,7 +761,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   </button>
                 </>
               )}
-              {canAccountantApprove && !isPaid && onAccountantReturn && !isUnsavedDraft && (
+              {canAccountantApprove && !isPaid && !isDirectorApproved && onAccountantReturn && !isUnsavedDraft && (
                 <button
                   type="button"
                   data-testid="dntt-accountant-return-toggle-btn"
@@ -861,7 +872,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </button>
               )}
 
-              {canEdit && !isPaid && (
+              {canMutateDntt && (
                 <>
                   {editMode ? (
                     <button
@@ -884,23 +895,23 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       <span>Chỉnh sửa</span>
                     </button>
                   )}
-
-                  {(isDraft || postEditedSet.size > 0 || editMode) && (
-                    <button
-                      type="button"
-                      data-testid="dntt-complete-btn"
-                      disabled={saving}
-                      onClick={() => void handleComplete()}
-                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Chốt &amp; Gửi duyệt</span>
-                    </button>
-                  )}
                 </>
               )}
 
-              {canAccountantApprove && !isPaid && onAccountantReturn && (
+              {canSubmitDntt && (
+                <button
+                  type="button"
+                  data-testid="dntt-complete-btn"
+                  disabled={saving}
+                  onClick={() => void handleComplete()}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>✓ Chốt &amp; Gửi duyệt</span>
+                </button>
+              )}
+
+              {canAccountantApprove && !isPaid && !isDirectorApproved && onAccountantReturn && (
                 <button
                   type="button"
                   data-testid="dntt-accountant-return-toggle-btn"
@@ -1548,23 +1559,24 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {canEdit &&
-                    !isPaid &&
-                    (paymentRequest.status === 'DRAFT' ||
-                      !paymentRequest.requesterSignature) && (
-                      <button
-                        type="button"
-                        data-testid="dntt-strip-submit-btn"
-                        disabled={saving}
-                        onClick={() => void handleComplete()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>✓ Chốt &amp; Gửi duyệt</span>
-                      </button>
-                    )}
+                  {canSubmitDntt && (
+                    <button
+                      type="button"
+                      data-testid="dntt-strip-submit-btn"
+                      disabled={saving}
+                      onClick={() => void handleComplete()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>✓ Chốt &amp; Gửi duyệt</span>
+                    </button>
+                  )}
 
-                  {canApproveAcctTier && !paymentRequest.accountantApproval && (
+                  {canApproveAcctTier &&
+                    isPurchasingSubmitted &&
+                    !paymentRequest.accountantApproval &&
+                    !isDirectorApproved &&
+                    !isPaid && (
                     <button
                       type="button"
                       data-testid="dntt-approve-accountant-btn"
@@ -1591,7 +1603,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </button>
                   )}
 
-                  {canApproveDirTier && !paymentRequest.directorApproval && (
+                  {canApproveDirTier && !isDirectorApproved && !isPaid && (
                     <button
                       type="button"
                       data-testid="dntt-approve-director-btn"

@@ -869,7 +869,13 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
                     icon: HardHat,
                   },
                 ]
-              ).map(({ type, label, sub, icon: Icon }) => {
+              )
+                .filter((opt) =>
+                  currentUser.role === 'SITE_SUPERVISOR'
+                    ? opt.type !== 'SUBCONTRACTOR'
+                    : true
+                )
+                .map(({ type, label, sub, icon: Icon }) => {
                 const active = partnerType === type;
                 return (
                   <button

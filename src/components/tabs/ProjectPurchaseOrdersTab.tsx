@@ -71,6 +71,7 @@ import {
   isPoSupplementedReadyForPo,
   MissingInfoFieldKey,
 } from '../../utils/poProposalWorkflow';
+import { canSubmitDocumentForApproval } from '../../utils/documentApprovals';
 import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
@@ -690,7 +691,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const resolveRowPrimaryAction = (row: UnifiedPoRow): PrimaryActionSpec | null => {
     if (row.kind === 'UNLINKED_CONTRACTOR' && row.contractor) {
-      if (!canManage) return null;
+      if (!canStrictEditOrDeletePo) return null;
       return {
         label: 'Lập PO ngay',
         tone: 'slate',
@@ -727,7 +728,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           },
         };
       }
-      if (row.proposal.status === 'PENDING_PURCHASING' && canManage) {
+      if (row.proposal.status === 'PENDING_PURCHASING' && canStrictEditOrDeletePo) {
         return {
           label: row.proposal.isPaidFromAdvance
             ? 'Lập PO lưu hồ sơ (Tạm ứng)'
@@ -827,9 +828,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         }
       }
 
-      // Management / Purchasing priorities: 1) Complete PO, 2) Complete Contract, 3) Send ĐNTT
-      if (canManage) {
-        if (po.status === 'DRAFT') {
+      // Purchasing (hoặc Kế toán được ủy quyền): 1) Chốt PO, 2) Hoàn tất Hợp đồng, 3) Lập & Gửi ĐNTT (khi chưa APPROVED)
+      if (canSubmitDocumentForApproval(currentUser, project, users)) {
+        if (po.status === 'DRAFT' && !po.directorApproval) {
           return {
             label: 'Hoàn tất PO / Hợp đồng',
             tone: 'amber',
@@ -850,7 +851,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             onClick: () => openEditPo(po, 'CONTRACT'),
           };
         }
-        if (!po.isPaidFromAdvance && row.draftDntt && canEditDntt) {
+        if (
+          !po.isPaidFromAdvance &&
+          row.draftDntt &&
+          !row.draftDntt.directorApproval &&
+          canEditDntt
+        ) {
           return {
             label: 'Lập & Gửi ĐNTT',
             tone: 'blue',
@@ -1017,26 +1023,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           {/* SUPERVISOR */}
           {roleGroup === 'SUPERVISOR' && (
             <>
-              {onUpsertPurchaseOrder && canInitiateProposal && (
-                <button
-                  type="button"
-                  data-testid="open-smart-po-proposal-btn"
-                  onClick={() => {
-                    setProposalBasePo(null);
-                    setSmartProposalOpen(true);
-                  }}
-                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold leading-tight cursor-pointer transition-colors"
-                >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>+ Đề xuất Phát sinh / Gửi PO mới</span>
-                </button>
-              )}
               {canProposeFieldPo && onCreateFieldPoProposal && (
                 <button
                   type="button"
                   data-testid="create-supervisor-po-btn"
                   onClick={() => setFieldProposalModalOpen(true)}
-                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold leading-tight cursor-pointer transition-colors"
+                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold leading-tight cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>Đề xuất Tổ thợ / Vật tư ngoài</span>
@@ -1555,6 +1547,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           isAccountant={isAccountant}
           canDelete={Boolean(
             workspacePo &&
+              !workspacePo.directorApproval &&
               canEditOrDeletePoContract(
                 currentUser,
                 workspacePo.installments.some((i) => i.isPaid) ||
@@ -1578,7 +1571,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               : undefined
           }
           onProposeAddendumPo={
-            canInitiateProposal && onUpsertPurchaseOrder
+            canInitiateProposal &&
+            currentUser.role !== 'SITE_SUPERVISOR' &&
+            onUpsertPurchaseOrder
               ? (basePo) => {
                   setProposalBasePo(basePo);
                   setSmartProposalOpen(true);
@@ -1765,9 +1760,17 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     note
                   );
                   if (res.ok) {
+                    const creatorUser = (users ?? []).find(
+                      (u) => u.id === viewingProposal.createdById
+                    );
+                    const creatorIsSup =
+                      creatorUser?.role === 'SITE_SUPERVISOR' ||
+                      (!creatorUser && viewingProposal.createdById !== project.leadPmId);
                     setFeedback({
                       type: 'ok',
-                      text: `Đã gửi yêu cầu BỔ SUNG thông tin cho "${viewingProposal.partnerName}" về Giám sát & PM.`,
+                      text: creatorIsSup
+                        ? `Đã gửi yêu cầu BỔ SUNG thông tin cho "${viewingProposal.partnerName}" về Giám sát & PM.`
+                        : `Đã gửi yêu cầu BỔ SUNG thông tin cho "${viewingProposal.partnerName}" về PM phụ trách.`,
                     });
                   }
                   return res;
@@ -1828,9 +1831,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               }
               const res = await onCreateFieldPoProposal(project.id, payload);
               if (res.ok) {
+                const isPmDirect =
+                  currentUser.role === 'PM' ||
+                  currentUser.role === 'PROJECT_DIRECTOR' ||
+                  currentUser.role === 'SUPER_ADMIN';
                 setFeedback({
                   type: 'ok',
-                  text: 'Đã gửi đề xuất Tổ thợ / Vật tư ngoài chờ PM phụ trách phê duyệt.',
+                  text: isPmDirect
+                    ? `Đã tự động duyệt kỹ thuật đề xuất "${payload.partnerName}" & chuyển thẳng sang ${
+                        accountantDelegationInfo.isDelegated
+                          ? 'Kế toán (Kiêm PO)'
+                          : 'Purchasing'
+                      }.`
+                    : 'Đã gửi đề xuất Tổ thợ / Vật tư ngoài chờ PM phụ trách phê duyệt.',
                 });
               }
               return res;

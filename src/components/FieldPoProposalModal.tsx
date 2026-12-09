@@ -664,6 +664,11 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     onClose();
   };
 
+  const isPmDirectSubmit =
+    currentUser.role === 'PM' ||
+    currentUser.role === 'PROJECT_DIRECTOR' ||
+    currentUser.role === 'SUPER_ADMIN';
+
   return (
     <div
       data-testid="field-po-proposal-modal"
@@ -672,6 +677,8 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       aria-label={
         isEditMode
           ? 'Chỉnh sửa & Gửi lại Đề xuất Tổ thợ / Vật tư ngoài'
+          : isPmDirectSubmit
+          ? 'Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Chuyển thẳng Purchasing)'
           : 'Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi PM duyệt)'
       }
       className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/60 p-4 overflow-y-auto"
@@ -682,11 +689,15 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
             <h3 className="text-sm font-bold">
               {isEditMode
                 ? 'Chỉnh sửa & Gửi lại Đề xuất Tổ thợ / Vật tư ngoài'
+                : isPmDirectSubmit
+                ? 'Đề xuất thanh toán Tổ thợ / Vật tư ngoài (PM duyệt kỹ thuật & Gửi Purchasing)'
                 : 'Đề xuất thanh toán Tổ thợ / Vật tư ngoài (Gửi PM phê duyệt)'}
             </h3>
             <p className="text-[11px] text-slate-300 mt-0.5">
               {isEditMode && editingProposal?.status === 'NEEDS_SUPPLEMENT'
                 ? 'Cập nhật đầy đủ thông tin theo yêu cầu BỔ SUNG để chuyển lại Purchasing / Kế toán lập PO.'
+                : isPmDirectSubmit
+                ? 'Do PM / Lãnh đạo trực tiếp lập, hệ thống tự động duyệt kỹ thuật (1 lần duy nhất) kèm chữ ký PM và chuyển thẳng sang Purchasing.'
                 : 'Phiếu sẽ gửi PM phụ trách dự án phê duyệt trước khi chuyển sang Purchasing / Kế toán lập PO & Hợp đồng.'}
             </p>
           </div>
@@ -1681,7 +1692,13 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                   : isEditMode
                   ? editingProposal?.status === 'NEEDS_SUPPLEMENT'
                     ? 'Cập nhật & Gửi lại Purchasing'
+                    : isPmDirectSubmit
+                    ? 'Cập nhật, Duyệt & Gửi Purchasing'
                     : 'Cập nhật & Gửi lại PM duyệt'
+                  : isPmDirectSubmit
+                  ? isPaidFromAdvance
+                    ? '✓ Duyệt & Gửi Purchasing (Trừ Tạm ứng)'
+                    : '✓ Duyệt kỹ thuật & Gửi Purchasing'
                   : isPaidFromAdvance
                   ? 'Gửi PM duyệt trừ tạm ứng'
                   : 'Gửi PM phê duyệt'}

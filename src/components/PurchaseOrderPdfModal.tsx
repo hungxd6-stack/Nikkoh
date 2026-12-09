@@ -16,6 +16,7 @@ import {
 } from '../utils/purchaseOrders';
 import {
   canApproveAsDirector,
+  canSubmitDocumentForApproval,
   resolveAutoPmApprovalStamp,
   resolveSignatureImageUrl,
 } from '../utils/documentApprovals';
@@ -74,18 +75,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     text: string;
   } | null>(null);
 
+  const isDirectorApproved = Boolean(po.directorApproval);
+  const isPurchasingSubmitted = Boolean(po.requesterSignature || po.status === 'COMPLETED');
+  const isPoFullyPaid = fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
   const canDirectorApprove = Boolean(
     currentUser && onApprovePoTier && canApproveAsDirector(currentUser)
   );
   const canRequesterSubmit = Boolean(
-    canManage &&
+    canSubmitDocumentForApproval(currentUser, project, users) &&
       onCompletePo &&
-      (po.status === 'DRAFT' ||
-        po.postCompletionEditedFields.length > 0 ||
-        !po.requesterSignature)
+      !isPurchasingSubmitted &&
+      !isDirectorApproved &&
+      !isPoFullyPaid
   );
-  const isPurchasingSubmitted = Boolean(po.requesterSignature || po.status === 'COMPLETED');
-  const isPoFullyPaid = fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
 
   const effectivePmStamp = useMemo(
     () =>
@@ -269,7 +271,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {canManage && onEdit && (
+              {canManage && onEdit && !isDirectorApproved && !isPoFullyPaid && (
                 <button
                   type="button"
                   onClick={onEdit}
@@ -279,18 +281,16 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   <span>Chỉnh sửa</span>
                 </button>
               )}
-              {canManage &&
-                onCompletePo &&
-                (po.status === 'DRAFT' || po.postCompletionEditedFields.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={() => void onCompletePo()}
-                    className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>✓ Chốt &amp; Gửi duyệt</span>
-                  </button>
-                )}
+              {canRequesterSubmit && (
+                <button
+                  type="button"
+                  onClick={() => void onCompletePo?.()}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>✓ Chốt &amp; Gửi duyệt</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="po-pdf-print-btn"
@@ -396,7 +396,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </button>
                   )}
 
-                  {canDirectorApprove && !po.directorApproval && (
+                  {canDirectorApprove && !isDirectorApproved && !isPoFullyPaid && (
                     <button
                       type="button"
                       data-testid="po-approve-director-btn"

@@ -62,6 +62,7 @@ import {
   isPoFullyPaid,
   resolveAddendumRouting,
 } from '../utils/poAddendumWorkflow';
+import { canSubmitDocumentForApproval } from '../utils/documentApprovals';
 import {
   getPoSupplementNote,
   MissingInfoFieldKey,
@@ -306,6 +307,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const isPaidLocked = isFullyPaidLocked;
 
+  // Khi Giám đốc đã bấm APPROVED -> khóa cứng sửa / xóa / gửi duyệt ở cấp PO
+  const isPoDirectorApproved = Boolean(
+    effectivePo && editingPo && effectivePo.directorApproval
+  );
+  const isPoEditActionLocked = isFullyPaidLocked || isPoDirectorApproved;
+
   const isDelegatedAccountantPo =
     isAccountant && isAccountantPoDelegated(project, users);
 
@@ -313,6 +320,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   const canEditOrDeletePoContract =
     checkCanEditOrDeletePoContract(currentUser, isFullyPaidLocked, project, users) &&
     canManage;
+
+  // CHỈ Purchasing hoặc Kế toán được ủy quyền lập PO mới có quyền Chốt & Gửi duyệt
+  const canSubmitPoOrDntt = canSubmitDocumentForApproval(currentUser, project, users);
 
   // Purchasing, Kế toán và Giám đốc luôn được cập nhật ĐNTT các đợt chưa chi (kể cả khi Đợt 1 đã chi)
   const canEditUnpaidDnttByRole =
@@ -333,15 +343,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     effectivePo && !canUserOpenPoInWorkspace(currentUser, effectivePo)
   );
 
-  // Nếu đã thanh toán hoặc không thuộc nhóm PURCHASING / SUPER_ADMIN -> ép thoát chế độ sửa ngay lập tức
+  // Nếu đã thanh toán, đã APPROVED hoặc không thuộc nhóm PURCHASING / Kế toán ủy quyền -> ép thoát chế độ sửa ngay lập tức
   useEffect(() => {
-    if (!canEditOrDeletePoContract && isEditingMode) {
+    if ((!canEditOrDeletePoContract || isPoEditActionLocked) && isEditingMode) {
       setIsEditingMode(false);
     }
-    if (!canEditOrDeletePoContract && confirmDelete) {
+    if ((!canEditOrDeletePoContract || isPoEditActionLocked) && confirmDelete) {
       setConfirmDelete(false);
     }
-  }, [canEditOrDeletePoContract, isEditingMode, confirmDelete]);
+  }, [canEditOrDeletePoContract, isPoEditActionLocked, isEditingMode, confirmDelete]);
 
   // Body print class + Escape to close
   useEffect(() => {
@@ -513,7 +523,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
 
   // Nút [ Lưu ] trên thanh đáy khi đang ở chế độ Sửa
   const handleSaveDraftClick = async () => {
-    if (isPaidLocked || !formActionRef.current) return;
+    if (isPoEditActionLocked || !formActionRef.current) return;
     setBanner(null);
     setBusyAction('SAVE');
     try {
@@ -539,9 +549,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     }
   };
 
-  // Primary Footer Action: Management / Purchasing -> Hoàn tất & Gửi Kế toán
+  // Primary Footer Action: Purchasing (hoặc Kế toán được ủy quyền) -> Hoàn tất & Gửi Kế toán
   const handleCompleteAndSendToAccountant = async () => {
-    if (isPaidLocked) return;
+    if (isPoEditActionLocked || !canSubmitPoOrDntt) return;
     setBanner(null);
     setBusyAction('SUBMIT');
     try {
@@ -885,7 +895,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   ? 'Đang lập mới'
                   : 'Bản nháp'}
               </span>
-              {!isPaidLocked && isEditingMode && !isUnsavedDraft && (
+              {!isPoEditActionLocked && isEditingMode && !isUnsavedDraft && (
                 <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 text-[10px] font-bold">
                   Đang chỉnh sửa
                 </span>
@@ -967,8 +977,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           )
         )}
 
-        {/* FORM NHẬP LIỆU PO: CHỈ mount & mở cho PURCHASING / SUPER_ADMIN khi chưa thanh toán */}
-        {canEditOrDeletePoContract && (
+        {/* FORM NHẬP LIỆU PO: CHỈ mount & mở cho PURCHASING / Kế toán ủy quyền khi chưa thanh toán & chưa APPROVED */}
+        {canEditOrDeletePoContract && !isPoEditActionLocked && (
           <div
             className={
               activeTab === 'PO' && isEditingMode
@@ -1006,7 +1016,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         {/* TAB 1 — BẢN VĂN BẢN HOÀN THIỆN PO (A4) — MẶC ĐỊNH KHI MỞ PO ĐÃ LƯU */}
         {effectivePo &&
           activeTab === 'PO' &&
-          (!isEditingMode || !canEditOrDeletePoContract) && (
+          (!isEditingMode || !canEditOrDeletePoContract || isPoEditActionLocked) && (
             <div className="no-print py-3 px-2 sm:px-4">
               <PurchaseOrderPdfModal
                 embedded
@@ -1015,7 +1025,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 currentUser={currentUser}
                 users={users}
                 companyLogoUrl={companyLogoUrl}
-                canManage={canEditOrDeletePoContract}
+                canManage={canEditOrDeletePoContract && !isPoEditActionLocked}
                 onCompletePo={
                   editingPo && onCompletePo ? () => onCompletePo(editingPo.id) : undefined
                 }
@@ -1175,7 +1185,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     );
                   })}
                 </div>
-                {!isFullyPaidLocked &&
+                {!isPoEditActionLocked &&
                   hasAnyPaidInstallment &&
                   installments.every(
                     (i) =>
@@ -1207,9 +1217,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
 
             {livePaymentRequest ? (() => {
               const isActiveDnttPaid = livePaymentRequest.status === 'PAID';
+              const isActiveDnttDirectorApproved = Boolean(livePaymentRequest.directorApproval);
               const canEditCurrentDntt =
                 !isActiveDnttPaid &&
                 !isFullyPaidLocked &&
+                !isActiveDnttDirectorApproved &&
                 (canEditUnpaidDnttByRole || (canEditOrDeletePoContract && canEditDntt));
               return (
               <PaymentRequestPdfModal
@@ -1223,11 +1235,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 canEdit={canEditCurrentDntt}
                 onClose={onClose}
                 onSaveDetails={async (reqId, updates) => {
-                  if (isActiveDnttPaid || isFullyPaidLocked) {
+                  if (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved) {
                     return {
                       ok: false,
                       error: isFullyPaidLocked
                         ? 'Hồ sơ đã thanh toán đủ 100% quyết toán và đã khóa chỉnh sửa.'
+                        : isActiveDnttDirectorApproved
+                        ? 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa chỉnh sửa.'
                         : 'Phiếu ĐNTT của đợt này đã thanh toán và đã khóa chỉnh sửa. Vui lòng chọn đợt tiếp theo hoặc Đợt Quyết toán.',
                     };
                   }
@@ -1240,11 +1254,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   return onUpsertPaymentRequest(reqId, updates);
                 }}
                 onCompleteRequest={async (reqId) => {
-                  if (isActiveDnttPaid || isFullyPaidLocked) {
+                  if (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved) {
                     return {
                       ok: false,
                       error: isFullyPaidLocked
                         ? 'Hồ sơ đã thanh toán đủ 100% quyết toán và đã khóa chỉnh sửa.'
+                        : isActiveDnttDirectorApproved
+                        ? 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED).'
                         : 'Phiếu ĐNTT của đợt này đã thanh toán.',
                     };
                   }
@@ -1757,7 +1773,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       {/* ================= TẦNG 4: THANH CÔNG CỤ ĐÁY 1 HÀNG DUY NHẤT ================= */}
       <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa — CHỈ hiện cho PURCHASING & SUPER_ADMIN khi chưa thanh toán */}
+          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa — CHỈ hiện khi chưa thanh toán & chưa Giám đốc APPROVED */}
           <div className="flex items-center gap-1.5 shrink-0">
             {isFullyPaidLocked ? (
               <span
@@ -1766,6 +1782,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
                 <span>Đã thanh toán 100% — Đã khóa chỉnh sửa</span>
+              </span>
+            ) : isPoDirectorApproved ? (
+              <span
+                data-testid="unified-director-approved-lock-badge"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Giám đốc đã APPROVED — Đã khóa sửa / xóa PO</span>
               </span>
             ) : canEditOrDeletePoContract ? (
               <>
@@ -1934,7 +1958,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               </button>
             )}
 
-            {canEditOrDeletePoContract &&
+            {canSubmitPoOrDntt &&
+              canEditOrDeletePoContract &&
+              !isPoEditActionLocked &&
               (!isDelegatedAccountantPo || isAccountantPoStep1Pending) && (
                 <button
                   type="button"

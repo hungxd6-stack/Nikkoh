@@ -155,6 +155,7 @@ import {
   canCreateFieldPoProposal,
   canCreateSupervisorLimitedPo,
   canDeleteProject,
+  canEditOrDeletePoContract,
   canEditProjectBonusShares,
   canEditProjectInfoAndBudget,
   canManagePaymentRequests,
@@ -325,6 +326,7 @@ import {
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
   canEditUserSignature,
+  canSubmitDocumentForApproval,
   resolveAutoPmApprovalStamp,
 } from './utils/documentApprovals';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
@@ -3265,6 +3267,15 @@ export default function App() {
           'Giám sát chỉ được tạo PO cho Tổ thợ (Nhân công) hoặc Vật tư ngoài (Nhà cung cấp), không được lập PO Nhà thầu phụ.',
       };
     }
+    if (payload.id) {
+      const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === payload.id);
+      if (existingPo?.directorApproval) {
+        return {
+          ok: false,
+          error: 'Đơn đặt hàng (PO) đã được Giám đốc phê duyệt (APPROVED) và đã khóa chỉnh sửa.',
+        };
+      }
+    }
 
     const res = upsertPurchaseOrder(project.purchaseOrders ?? [], currentUser, payload);
     if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
@@ -3698,8 +3709,18 @@ export default function App() {
       latestProjectsByIdRef.current[projectId] ??
       state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePurchaseOrders(currentUser, project)) {
-      return { ok: false, error: 'Bạn không có quyền xác nhận Hoàn thành PO.' };
+    if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
+      return {
+        ok: false,
+        error: 'Chỉ Purchasing (hoặc Kế toán được ủy quyền lập PO) mới có quyền Chốt & Gửi duyệt PO.',
+      };
+    }
+    const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (existingPo?.directorApproval) {
+      return {
+        ok: false,
+        error: 'Đơn đặt hàng (PO) đã được Giám đốc phê duyệt (APPROVED) và đã khóa.',
+      };
     }
 
     const res = completePurchaseOrder(project.purchaseOrders ?? [], currentUser, poId);
@@ -3801,6 +3822,9 @@ export default function App() {
 
     const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
     if (!existingPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
+    if (tier === 'DIRECTOR' && existingPo.directorApproval) {
+      return { ok: false, error: 'Đơn đặt hàng (PO) này đã được Giám đốc phê duyệt (APPROVED).' };
+    }
 
     const nextPo = applyPoTierApproval(existingPo, tier, currentUser);
     const nextPos = (project.purchaseOrders ?? []).map((p) => (p.id === poId ? nextPo : p));
@@ -3849,11 +3873,17 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePurchaseOrders(currentUser, project)) {
+    if (!canEditOrDeletePoContract(currentUser, false, project, state.users)) {
       return { ok: false, error: 'Bạn không có quyền xóa Đơn đặt hàng (PO).' };
     }
     const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
     if (!targetPo) return { ok: false, error: 'Không tìm thấy PO.' };
+    if (targetPo.directorApproval) {
+      return {
+        ok: false,
+        error: 'Đơn đặt hàng (PO) đã được Giám đốc phê duyệt (APPROVED) nên đã khóa xóa.',
+      };
+    }
     if (
       targetPo.installments.some((i) => i.isPaid) &&
       currentUser.role !== 'SUPER_ADMIN'
@@ -3999,6 +4029,13 @@ export default function App() {
     }
 
     const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
+    const existingReq = synced.paymentRequests.find((r) => r.id === requestId);
+    if (existingReq?.directorApproval) {
+      return {
+        ok: false,
+        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa chỉnh sửa.',
+      };
+    }
     const res = upsertPaymentRequestDetails(
       synced.paymentRequests,
       currentUser,
@@ -4126,11 +4163,21 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
     const project = state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePaymentRequests(currentUser, project)) {
-      return { ok: false, error: 'Bạn không có quyền hoàn thành ĐNTT.' };
+    if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
+      return {
+        ok: false,
+        error: 'Chỉ Purchasing (hoặc Kế toán được ủy quyền lập PO) mới có quyền Chốt & Gửi duyệt ĐNTT.',
+      };
     }
 
     const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
+    const existingPr = synced.paymentRequests.find((r) => r.id === requestId);
+    if (existingPr?.directorApproval) {
+      return {
+        ok: false,
+        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa.',
+      };
+    }
     const res = completePaymentRequest(
       synced.paymentRequests,
       currentUser,
@@ -4224,6 +4271,23 @@ export default function App() {
 
     const existingPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
     if (!existingPr) return { ok: false, error: 'Không tìm thấy Phiếu ĐNTT.' };
+    if (existingPr.directorApproval || existingPr.status === 'PAID') {
+      return {
+        ok: false,
+        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) hoặc đã thanh toán.',
+      };
+    }
+    if (tier === 'ACCOUNTANT') {
+      const isSubmitted = Boolean(
+        existingPr.requesterSignature || existingPr.status === 'COMPLETED'
+      );
+      if (!isSubmitted) {
+        return {
+          ok: false,
+          error: 'Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Kế toán duyệt ĐNTT.',
+        };
+      }
+    }
 
     const nextPr = applyDnttTierApproval(existingPr, tier, currentUser);
     const nextPrs = (project.paymentRequests ?? []).map((r) =>
@@ -4784,6 +4848,13 @@ export default function App() {
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
+    const creatorUser = state.users.find((u) => u.id === res.proposal!.createdById);
+    const creatorIsSupervisor =
+      creatorUser?.role === 'SITE_SUPERVISOR' ||
+      (!creatorUser && res.proposal.createdById !== project.leadPmId);
+    const suppTargetRoles: RoleId[] = creatorIsSupervisor
+      ? ['SITE_SUPERVISOR', 'PM']
+      : ['PM'];
     const missingSummary = (res.proposal.missingFields ?? []).join(', ');
     dispatchAppNotification({
       id: `n-field-po-supp-${proposalId}-${Date.now()}`,
@@ -4795,7 +4866,7 @@ export default function App() {
         .filter(Boolean)
         .join(' · ')}. Vui lòng mở phiếu cập nhật và gửi lại.`,
       type: 'danger',
-      targetRoles: ['SITE_SUPERVISOR', 'PM'],
+      targetRoles: suppTargetRoles,
       targetUserIds: Array.from(
         new Set([res.proposal.createdById, project.leadPmId ?? ''].filter(Boolean))
       ),

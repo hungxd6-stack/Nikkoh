@@ -215,10 +215,15 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
         linkedPo.installments.every((i) => i.isPaid)
     );
 
+    const createdByPmOrDir =
+      proposal.createdByRole === 'PM' ||
+      proposal.createdByRole === 'PROJECT_DIRECTOR' ||
+      proposal.createdByRole === 'SUPER_ADMIN';
+
     return [
       {
         step: 1,
-        title: 'Giám sát gửi',
+        title: createdByPmOrDir ? 'PM lập & duyệt KT' : 'Giám sát gửi',
         sub: proposal.createdByName,
         state: 'done' as const,
       },
