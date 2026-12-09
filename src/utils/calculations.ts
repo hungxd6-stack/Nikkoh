@@ -31,6 +31,12 @@ import {
   getOpenAdvanceExpenseIds,
   getOpenAdvanceKt02Ids,
 } from './siteSupervisorWorkflow';
+import {
+  getActiveUserMap,
+  getEligibleBonusMemberIds,
+  getVerifiedProjectMemberIds,
+  sanitizeBonusShareItems,
+} from './projectTeamSanitizer';
 
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
@@ -770,15 +776,23 @@ export function calculateBonusDistribution(
     }
   }
 
+  const activeUserMap = getActiveUserMap(users);
+  const verifiedTeamIds = getVerifiedProjectMemberIds(project, users);
+  const eligibleBonusIds = getEligibleBonusMemberIds(project, users);
+
   const findUserByRole = (
     role: UserAccount['role'],
     preferredId?: string | null
   ): UserAccount | undefined => {
     if (preferredId) {
-      const u = users.find((x) => x.id === preferredId);
+      const u = activeUserMap.get(preferredId);
       if (u) return u;
     }
-    return users.find((u) => project.teamMemberIds.includes(u.id) && u.role === role);
+    for (const memberId of verifiedTeamIds) {
+      const u = activeUserMap.get(memberId);
+      if (u && u.role === role) return u;
+    }
+    return undefined;
   };
 
   const isDirectPMMode = project.isDirectPM || !project.directorId;
@@ -811,12 +825,19 @@ export function calculateBonusDistribution(
   };
 
   let defs: RoleSplitDef[];
-  const hasCustomBonusShares = Boolean(
+  const sanitizedCustom =
     project.customBonusShares && project.customBonusShares.length > 0
-  );
+      ? sanitizeBonusShareItems(
+          project.customBonusShares,
+          project.customBonusReservePercent,
+          users,
+          eligibleBonusIds.size > 0 ? eligibleBonusIds : undefined
+        )
+      : null;
+  const hasCustomBonusShares = Boolean(sanitizedCustom && sanitizedCustom.shares.length > 0);
 
-  if (hasCustomBonusShares && project.customBonusShares) {
-    const customShares = project.customBonusShares;
+  if (hasCustomBonusShares && sanitizedCustom) {
+    const customShares = sanitizedCustom.shares;
     // Compute raw penalty weights per member role and normalize active responsible roles to 100%
     const roleCounts = new Map<RoleId, number>();
     customShares.forEach((s) => {
@@ -835,18 +856,21 @@ export function calculateBonusDistribution(
       return { sched: 0, budget: 0, settle: 0 };
     };
 
-    const rawEntries = customShares.map((item) => {
-      const u = users.find((x) => x.id === item.userId);
-      const count = roleCounts.get(item.role) ?? 1;
-      const basePen = getRawRolePenalty(item.role);
-      return {
-        item,
-        user: u,
-        rawSched: basePen.sched / count,
-        rawBudget: basePen.budget / count,
-        rawSettle: basePen.settle / count,
-      };
-    });
+    const rawEntries = customShares
+      .map((item) => {
+        const u = activeUserMap.get(item.userId);
+        if (!u) return null;
+        const count = roleCounts.get(item.role) ?? 1;
+        const basePen = getRawRolePenalty(item.role);
+        return {
+          item,
+          user: u,
+          rawSched: basePen.sched / count,
+          rawBudget: basePen.budget / count,
+          rawSettle: basePen.settle / count,
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
     const sumSched = rawEntries.reduce((s, e) => s + e.rawSched, 0);
     const sumBudget = rawEntries.reduce((s, e) => s + e.rawBudget, 0);
@@ -859,14 +883,14 @@ export function calculateBonusDistribution(
         ? `${ROLE_BONUS_LABEL[entry.item.role] ?? entry.item.role} · ${entry.item.note}`
         : ROLE_BONUS_LABEL[entry.item.role] ?? entry.item.role,
       user: entry.user,
-      userNameOverride: entry.user?.name ?? entry.item.userId,
+      userNameOverride: entry.user.name,
       pct: entry.item.sharePercent,
       schedPenPct: sumSched > 0 ? (entry.rawSched / sumSched) * 100 : 0,
       budgetPenPct: sumBudget > 0 ? (entry.rawBudget / sumBudget) * 100 : 0,
       settlePenPct: sumSettle > 0 ? (entry.rawSettle / sumSettle) * 100 : 0,
     }));
 
-    const customReserve = Number(project.customBonusReservePercent ?? 0);
+    const customReserve = Number(sanitizedCustom.reservePercent ?? 0);
     if (customReserve > 0) {
       defs.push({
         slotKey: 'RESERVE',
@@ -1190,13 +1214,10 @@ export function getPersonalBonusForUser(
   project: Project,
   user: UserAccount
 ): PersonalBonusCashflow {
-  const hasCustom = Boolean(project.customBonusShares && project.customBonusShares.length > 0);
-  const matched = hasCustom
-    ? summary.rows.find((r) => !r.isDeparted && r.userId === user.id) ??
-      summary.rows.find((r) => r.userId === user.id)
-    : summary.rows.find((r) => !r.isDeparted && r.userId === user.id) ??
-      summary.rows.find((r) => r.userId === user.id) ??
-      summary.rows.find((r) => !r.isDeparted && r.roleId === user.role);
+  // Chỉ đối chiếu chính xác theo user.id — tuyệt đối không rơi về cùng vai trò (tránh chia thưởng cho nhân sự ngoài dự án)
+  const matched =
+    summary.rows.find((r) => !r.isDeparted && r.userId === user.id) ??
+    summary.rows.find((r) => r.userId === user.id);
 
   if (matched) {
     return {

@@ -6,6 +6,11 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { calculateBonusDistribution } from './calculations';
+import {
+  getActiveUserMap,
+  getEligibleBonusMemberIds,
+  isRawGhostIdLabel,
+} from './projectTeamSanitizer';
 
 /**
  * Xác định dự án đã Hoàn thành & Bàn giao hoặc đã chốt quyết toán để mở khóa
@@ -148,11 +153,34 @@ export function resolveBonusSettlementForDisplay(
   users: UserAccount[]
 ): ProjectBonusSettlement {
   if (project.bonusSettlement) {
-    // Nếu chưa chi thưởng: tự cập nhật live bank account từ hồ sơ nhân sự nếu trống,
-    // và chuẩn hóa các dòng cũ chưa có tncnPercent về mặc định 0% để Kế toán tự nhập.
+    const activeMap = getActiveUserMap(users);
+    const allUserIds = new Set(users.map((u) => u.id));
+    const eligibleIds = getEligibleBonusMemberIds(project, users);
+
+    // Nếu chưa chi thưởng: kiểm tra có dòng ID rác / nhân sự đã xóa / không thuộc dự án không.
+    // Nếu phát hiện dòng rác -> tự động tính lại sạch hoàn toàn từ calculateBonusDistribution (vẫn giữ % TNCN & STK của người hợp lệ).
     if (project.bonusSettlement.status !== 'PAID') {
+      const hasInvalidRow =
+        users.length > 0 &&
+        project.bonusSettlement.rows.some((row) => {
+          if (row.isDeparted || row.slotKey === 'RESERVE') return false;
+          if (isRawGhostIdLabel(row.userName)) return true;
+          if (row.userId && !activeMap.has(row.userId)) return true;
+          if (row.userId && eligibleIds.size > 0 && !eligibleIds.has(row.userId)) return true;
+          return false;
+        });
+
+      if (hasInvalidRow) {
+        return buildProjectBonusSettlement(
+          project,
+          users,
+          { id: 'system', name: 'Hệ thống tự động' },
+          project.bonusSettlement.generatedAt || new Date().toISOString()
+        );
+      }
+
       const normalizedRows = project.bonusSettlement.rows.map((row) => {
-        const userRec = row.userId ? users.find((u) => u.id === row.userId) : undefined;
+        const userRec = row.userId ? activeMap.get(row.userId) : undefined;
         const hasExplicitPct =
           typeof row.tncnPercent === 'number' && Number.isFinite(row.tncnPercent);
         const tncnPercent = hasExplicitPct
@@ -177,6 +205,26 @@ export function resolveBonusSettlementForDisplay(
         totalNetPayable: Math.round(totalNetPayable),
       };
     }
+
+    // Ngay cả khi đã PAID, không bao giờ hiển thị chuỗi ID rác (u-...) đã bị xóa hoàn toàn
+    if (users.length > 0) {
+      const cleanedPaidRows = project.bonusSettlement.rows.filter((row) => {
+        if (row.isDeparted || row.slotKey === 'RESERVE') return true;
+        if (isRawGhostIdLabel(row.userName)) return false;
+        if (row.userId && !allUserIds.has(row.userId)) return false;
+        return true;
+      });
+      if (cleanedPaidRows.length !== project.bonusSettlement.rows.length) {
+        return {
+          ...project.bonusSettlement,
+          rows: cleanedPaidRows,
+          totalNetPayable: Math.round(
+            cleanedPaidRows.reduce((sum, r) => sum + (Number(r.netBonus) || 0), 0)
+          ),
+        };
+      }
+    }
+
     return project.bonusSettlement;
   }
   return buildProjectBonusSettlement(

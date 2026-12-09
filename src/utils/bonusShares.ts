@@ -6,6 +6,12 @@ import {
   RoleId,
   UserAccount,
 } from '../types/nikkoh';
+import {
+  getActiveUserMap,
+  getEligibleBonusMemberIds,
+  getVerifiedProjectMemberIds,
+  sanitizeBonusShareItems,
+} from './projectTeamSanitizer';
 
 export interface BonusMemberInput {
   userId: string;
@@ -360,37 +366,39 @@ export function validateBonusSharesTotal(
 }
 
 /**
- * Resolve effective bonus shares for any project (custom or derived from real team members).
+ * Resolve effective bonus shares for any project (custom or derived from real active team members).
+ * - Tuyệt đối lọc bỏ mọi userId không tồn tại trong danh sách nhân sự ACTIVE (ví dụ ID rác u-...).
+ * - Không bao giờ tự động thêm nhân sự cùng vai trò hoặc lời mời chưa bấm "Nhận việc".
  */
 export function resolveProjectBonusShares(
   project: Project,
   users: UserAccount[]
 ): { shares: ProjectBonusShareItem[]; reservePercent: number; isCustom: boolean } {
+  const activeMap = getActiveUserMap(users);
+  const eligibleIds = getEligibleBonusMemberIds(project, users);
+
   if (project.customBonusShares && project.customBonusShares.length > 0) {
-    return {
-      shares: project.customBonusShares.map((s) => ({ ...s })),
-      reservePercent: roundToTenth(project.customBonusReservePercent ?? 0),
-      isCustom: true,
-    };
+    const sanitized = sanitizeBonusShareItems(
+      project.customBonusShares,
+      project.customBonusReservePercent,
+      users,
+      eligibleIds.size > 0 ? eligibleIds : undefined
+    );
+    if (sanitized.shares.length > 0) {
+      return {
+        shares: sanitized.shares,
+        reservePercent: sanitized.reservePercent,
+        isCustom: true,
+      };
+    }
   }
 
-  const userMap = new Map(users.map((u) => [u.id, u]));
-  const memberIds = new Set<string>();
-  if (project.directorId && !project.isDirectPM) memberIds.add(project.directorId);
-  if (project.leadPmId) memberIds.add(project.leadPmId);
-  project.teamMemberIds.forEach((id) => memberIds.add(id));
-
-  // If project is still in quest board with invited users and almost no team members yet, include invited users
-  if (memberIds.size <= 1) {
-    project.questSlots.forEach((slot) => {
-      slot.claimedUserIds.forEach((id) => memberIds.add(id));
-      (slot.invitedUserIds ?? []).forEach((id) => memberIds.add(id));
-    });
-  }
+  // Chỉ lấy nhân sự ACTIVE thực tế thuộc đội ngũ dự án (chỉ định trực tiếp hoặc tự bấm Nhận việc)
+  const memberIds = getVerifiedProjectMemberIds(project, users);
 
   const members: BonusMemberInput[] = [];
   memberIds.forEach((id) => {
-    const u = userMap.get(id);
+    const u = activeMap.get(id);
     if (u) {
       members.push({ userId: u.id, role: u.role });
     }
@@ -461,7 +469,7 @@ export function rebalanceBonusSharesOnMemberAdd(
         userId: newMember.userId,
         role: newMember.role,
         sharePercent: newPct,
-        note: 'Tự động chia đều theo nhóm vai trò',
+        note: 'Bổ sung nhân sự thực tế cùng vị trí',
       });
 
       const orderMap = new Map(
@@ -475,7 +483,7 @@ export function rebalanceBonusSharesOnMemberAdd(
         shares: updated,
         reservePercent: roundToTenth(currentReserve),
         suggestedShareForNewMember: newPct,
-        summary: `Tự động đề xuất ${newPct}% cho ${options.newMemberName ?? newMember.userId} (chia đều nhóm vai trò, tổng giữ 100%).`,
+        summary: `Đề xuất ${newPct}% cho ${options.newMemberName ?? newMember.userId} (cân đối giữa nhân sự thực tế cùng vị trí, tổng giữ 100%).`,
       };
     }
   }

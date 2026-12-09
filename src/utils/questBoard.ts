@@ -15,6 +15,7 @@ import {
   getProjectTabStatus,
 } from './permissions';
 import { syncPaymentRequestsWithPurchaseOrders } from './paymentRequests';
+import { sanitizeProjectTeamAndBonus } from './projectTeamSanitizer';
 
 export const CORE_EXECUTION_QUEST_ROLES: RoleId[] = [
   'PM',
@@ -210,10 +211,16 @@ export function shouldShowProjectInActiveTab(
  *   để xuất hiện ngay trên Quest Board và cho phép Giám đốc gán trực tiếp ngay lập tức.
  */
 export function normalizeLegacyProject(
-  project: Project,
+  rawProject: Project,
   users: UserAccount[] = []
 ): Project {
-  const userById = new Map(users.map((u) => [u.id, u]));
+  // Lọc bỏ ngay mọi ID nhân sự rác / đã bị xóa / không còn ACTIVE (như u-1796209907379)
+  const project =
+    users.length > 0 ? sanitizeProjectTeamAndBonus(rawProject, users).project : rawProject;
+
+  const activeUserById = new Map(
+    users.filter((u) => u.status === 'ACTIVE').map((u) => [u.id, u])
+  );
   const teamMemberIds = Array.isArray(project.teamMemberIds)
     ? Array.from(new Set(project.teamMemberIds.filter(Boolean)))
     : [];
@@ -231,7 +238,7 @@ export function normalizeLegacyProject(
     registerRoleMember('PM', project.leadPmId);
   }
   for (const uid of teamMemberIds) {
-    const matchedUser = userById.get(uid);
+    const matchedUser = activeUserById.get(uid);
     if (matchedUser && TEAM_QUEST_ROLE_SET.has(matchedUser.role)) {
       registerRoleMember(matchedUser.role, uid);
     }
