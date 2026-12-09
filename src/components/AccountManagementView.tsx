@@ -27,6 +27,7 @@ import { hashPassword, validatePasswordStrength } from '../utils/authCrypto';
 import { getArchiveRetentionInfo, normalizePhone } from '../utils/accounts';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { SignatureEditorModal } from './SignatureEditorModal';
+import { InlineSignatureField } from './InlineSignatureField';
 
 interface AccountManagementViewProps {
   currentUser: UserAccount;
@@ -91,6 +92,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const [salary, setSalary] = useState(22_000_000);
   const [specialty, setSpecialty] = useState('Thi công nội thất & hoàn thiện');
   const [subRoleLabel, setSubRoleLabel] = useState('Thiết kế');
+  const [createSignatureUrl, setCreateSignatureUrl] = useState<string | undefined>(undefined);
   const allowedTargetRoles = ALL_ROLES.filter((r) => canCreateAccountForRole(currentUser, r.id));
   const [selectedRole, setSelectedRole] = useState<RoleId>(
     allowedTargetRoles[0]?.id ?? 'PM'
@@ -191,6 +193,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       completedCount: 0,
       specialty: specialty.trim() || 'Thi công & Nội thất Nikkoh',
       personalTaxRate: 10,
+      signatureUrl: createSignatureUrl,
     };
 
     onCreateUser(newAccount);
@@ -203,6 +206,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     setName('');
     setEmail('');
     setPhone('');
+    setCreateSignatureUrl(undefined);
     setShowCreateForm(false);
   };
 
@@ -596,6 +600,15 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 className="w-full min-h-[44px] px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
               />
             </div>
+
+            <InlineSignatureField
+              fileKey={`new-${email.trim() || name.trim() || 'staff'}`}
+              staffName={name.trim() || 'nhân sự mới'}
+              value={createSignatureUrl}
+              onChange={(url) => {
+                setCreateSignatureUrl(url ?? undefined);
+              }}
+            />
           </div>
 
           {formError && <p className="text-xs text-red-600 font-semibold">{formError}</p>}
@@ -603,7 +616,10 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setShowCreateForm(false)}
+              onClick={() => {
+                setCreateSignatureUrl(undefined);
+                setShowCreateForm(false);
+              }}
               className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Hủy
@@ -711,13 +727,20 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 <div key={u.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenStaffProfile(u)}
-                        className="text-sm font-bold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
-                      >
-                        {u.name}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenStaffProfile(u)}
+                          className="text-sm font-bold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
+                        >
+                          {u.name}
+                        </button>
+                        {u.signatureUrl && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700 whitespace-nowrap">
+                            ✍️ Đã có chữ ký
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs font-medium text-slate-700 mt-0.5">
                         {u.position || getRoleLabel(u.role)} · {getRoleLabel(u.role)}
                       </p>
@@ -832,13 +855,23 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                   {activeUsers.map((u) => (
                     <tr key={u.id} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => onOpenStaffProfile(u)}
-                          className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
-                        >
-                          {u.name}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onOpenStaffProfile(u)}
+                            className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
+                          >
+                            {u.name}
+                          </button>
+                          {u.signatureUrl && (
+                            <span
+                              title="Đã tải mẫu chữ ký điện tử (PNG trong suốt)"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-semibold text-emerald-700 whitespace-nowrap"
+                            >
+                              ✍️ Đã có chữ ký
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500">{u.specialty}</p>
                       </td>
                       <td className="py-3 px-4 text-xs">
@@ -889,12 +922,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                         {u.isFirstLogin && (
                           <p className="text-[11px] text-amber-700 mt-0.5">
                             Chờ đổi mật khẩu lần đầu
-                          </p>
-                        )}
-                        {u.signatureUrl && (
-                          <p className="text-[10.5px] text-emerald-700 mt-0.5 inline-flex items-center gap-1">
-                            <PenTool className="w-3 h-3" />
-                            <span>Đã có mẫu chữ ký</span>
                           </p>
                         )}
                         {!isSuperAdmin && u.id === currentUser.id && onUpdateUserSignature && (
@@ -1168,7 +1195,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
           <form
             onSubmit={handleSaveEdit}
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl"
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-xl max-h-[92vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -1303,47 +1330,18 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 />
               </div>
               {onUpdateUserSignature && (
-                <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    {users.find((x) => x.id === editingUser.id)?.signatureUrl ? (
-                      <div className="bg-white border border-slate-200 rounded px-2.5 py-1 shrink-0">
-                        <img
-                          src={users.find((x) => x.id === editingUser.id)?.signatureUrl}
-                          alt={`Chữ ký ${editingUser.name}`}
-                          className="h-9 max-w-[110px] object-contain"
-                        />
-                      </div>
-                    ) : (
-                      <div className="w-10 h-10 rounded-lg bg-slate-200/70 flex items-center justify-center shrink-0">
-                        <PenTool className="w-4 h-4 text-slate-500" />
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900">Mẫu chữ ký điện tử</p>
-                      <p className="text-[11px] text-slate-500">
-                        {users.find((x) => x.id === editingUser.id)?.signatureUrl
-                          ? 'Đã lưu PNG trong suốt — tự động chèn vào PO & ĐNTT'
-                          : 'Chưa có mẫu chữ ký (chỉ dùng cho PO & ĐNTT)'}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSignatureTarget(
-                        users.find((x) => x.id === editingUser.id) ?? editingUser
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <PenTool className="w-3.5 h-3.5" />
-                    <span>
-                      {users.find((x) => x.id === editingUser.id)?.signatureUrl
-                        ? 'Cập nhật chữ ký'
-                        : 'Tải lên & Xử lý chữ ký'}
-                    </span>
-                  </button>
-                </div>
+                <InlineSignatureField
+                  key={editingUser.id}
+                  fileKey={editingUser.id}
+                  staffName={editName || editingUser.name}
+                  value={users.find((x) => x.id === editingUser.id)?.signatureUrl}
+                  onChange={(nextUrl) => onUpdateUserSignature(editingUser.id, nextUrl)}
+                  onOpenAdvancedCrop={() =>
+                    setSignatureTarget(
+                      users.find((x) => x.id === editingUser.id) ?? editingUser
+                    )
+                  }
+                />
               )}
             </div>
 

@@ -42,7 +42,7 @@ const MIN_CROP = 0.08;
  * Xử lý tách nền trắng/xám giấy thành trong suốt (alpha = 0) & tăng sắc nét mực xanh/đen.
  * Bảo toàn màu mực tự nhiên (xanh bút bi / đen / xanh đậm).
  */
-function processSignatureCanvas(
+export function processSignatureCanvas(
   sourceImg: HTMLImageElement,
   rotationDeg: number,
   removeBg: boolean,
@@ -149,7 +149,7 @@ function processSignatureCanvas(
 }
 
 /** Tự động tìm khung chữ ký gọn nhất dựa trên các điểm ảnh mực (alpha > 40) */
-function computeAutoInkCrop(canvas: HTMLCanvasElement): CropRect {
+export function computeAutoInkCrop(canvas: HTMLCanvasElement): CropRect {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx || canvas.width === 0 || canvas.height === 0) {
     return { x: 0.04, y: 0.08, w: 0.92, h: 0.84 };

@@ -850,7 +850,11 @@ export default function App() {
 
   // Account Handlers (direct insert/update/delete on nhan_su)
   const handleCreateUser = (newUser: UserAccount) => {
-    void insertNhanSuDirect(newUser);
+    void insertNhanSuDirect(newUser).then(() => {
+      if (newUser.signatureUrl) {
+        void saveUserSignatureDirect(newUser.id, newUser.signatureUrl);
+      }
+    });
     updateState((prev) => {
       const nextNotifs = [...prev.notifications];
       if (newUser.status === 'PENDING_APPROVAL') {

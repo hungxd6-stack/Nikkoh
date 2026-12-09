@@ -258,6 +258,7 @@ interface NhanSuRow {
   so_tai_khoan?: string | null;
   ten_ngan_hang?: string | null;
   chu_ky_url?: string | null;
+  signature_url?: string | null;
 }
 
 const STAFF_BANK_CACHE_KEY = 'nikkoh_staff_bank_cache';
@@ -379,7 +380,9 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
     bankName:
       (r.ten_ngan_hang ?? '').trim() || readStaffBankCache()[r.id]?.bankName || undefined,
     signatureUrl:
-      (r.chu_ky_url ?? '').trim() || readStaffSignatureCache()[r.id] || undefined,
+      (r.signature_url ?? r.chu_ky_url ?? '').trim() ||
+      readStaffSignatureCache()[r.id] ||
+      undefined,
   };
 }
 
@@ -1182,14 +1185,23 @@ export async function saveUserSignatureDirect(
         updated_at: new Date().toISOString(),
       })
       .eq('id', userId);
-    if (error && /updated_at/i.test(error.message || '')) {
+    if (!error) return true;
+    const msg = error.message || '';
+    if (/updated_at/i.test(msg)) {
       const retry = await supabase
         .from(SUPABASE_TABLES.nhanSu)
         .update({ chu_ky_url: cleanUrl })
         .eq('id', userId);
-      return !retry.error;
+      if (!retry.error) return true;
     }
-    return !error;
+    if (/chu_ky_url/i.test(msg)) {
+      const alt = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({ signature_url: cleanUrl })
+        .eq('id', userId);
+      return !alt.error;
+    }
+    return false;
   } catch {
     return false;
   }
