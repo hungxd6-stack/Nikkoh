@@ -315,10 +315,21 @@ export interface DailyReportManpowerRow {
   tomorrowCount: number;
 }
 
+export interface DailyReportCameraCone {
+  id: string;
+  origin: { x: number; y: number };
+  target: { x: number; y: number };
+  fovDegrees?: number;
+}
+
 export interface DailyReportPhotoGroup {
   id: string;
   index: number;
   locationImageUrl?: string;
+  /** Ảnh mặt bằng gốc chưa đánh dấu để hỗ trợ Vẽ lại / Xóa hết đánh dấu */
+  locationBaseImageUrl?: string;
+  /** Danh sách nón hướng nhìn camera (tọa độ chuẩn hóa 0..1 trên ảnh mặt bằng) */
+  locationCones?: DailyReportCameraCone[];
   photoUrls: string[];
   caption?: string;
 }

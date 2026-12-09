@@ -633,7 +633,11 @@ export const DailyReportPrintableSheet: React.FC<DailyReportPrintableSheetProps>
                             <img
                               src={locImg}
                               alt={`Location ${group.index}`}
-                              crossOrigin="anonymous"
+                              crossOrigin={
+                                locImg.startsWith('data:') || locImg.startsWith('blob:')
+                                  ? undefined
+                                  : 'anonymous'
+                              }
                               referrerPolicy="no-referrer"
                               style={{
                                 width: '100%',

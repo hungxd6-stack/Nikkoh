@@ -44,6 +44,8 @@ import {
   triggerFileDownload,
 } from '../utils/dailyReportPdf';
 import { DailyReportPrintableSheet } from './DailyReportPrintableSheet';
+import { LocationViewConeCanvas } from './LocationViewConeCanvas';
+import { CameraViewCone, dataUrlToImageFile } from '../utils/cameraViewCone';
 
 interface DailyReportFormDraft {
   date: string;
@@ -124,6 +126,8 @@ function createInitialDraft(
         id: `pg-init-1`,
         index: 1,
         locationImageUrl: '',
+        locationBaseImageUrl: undefined,
+        locationCones: [],
         photoUrls: [],
         caption: '',
       },
@@ -182,7 +186,8 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
   const buildReportSnapshot = (
     reportId: string,
     pdfUrl?: string,
-    pdfFileName?: string
+    pdfFileName?: string,
+    overridePhotoGroups?: DailyReportPhotoGroup[]
   ): DailyProgressReport => {
     const todayWork = splitMultilineItems(form.todayWorkText);
     const tomorrowWork = splitMultilineItems(form.tomorrowWorkText);
@@ -192,12 +197,19 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
     const tomorrowIncidents = splitMultilineItems(form.tomorrowIncidentsText);
     const issues = splitMultilineItems(form.issuesText);
 
-    const cleanedGroups: DailyReportPhotoGroup[] = form.photoGroups
-      .filter((g) => g.photoUrls.length > 0 || Boolean(g.locationImageUrl))
+    const sourceGroups = overridePhotoGroups ?? form.photoGroups;
+    const cleanedGroups: DailyReportPhotoGroup[] = sourceGroups
+      .filter(
+        (g) =>
+          g.photoUrls.length > 0 ||
+          Boolean(g.locationImageUrl) ||
+          (g.locationCones?.length ?? 0) > 0
+      )
       .map((g, idx) => ({
         ...g,
         index: idx + 1,
-        locationImageUrl: g.locationImageUrl || form.layoutMapUrl || undefined,
+        locationImageUrl:
+          g.locationImageUrl || g.locationBaseImageUrl || form.layoutMapUrl || undefined,
       }));
 
     const allPhotoUrls = cleanedGroups.flatMap((g) => g.photoUrls);
@@ -274,7 +286,19 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
     try {
       const url = await handleUploadCompressedImage(file);
       if (url) {
-        setForm((prev) => ({ ...prev, layoutMapUrl: url }));
+        setForm((prev) => ({
+          ...prev,
+          layoutMapUrl: url,
+          photoGroups: prev.photoGroups.map((g) =>
+            g.locationBaseImageUrl
+              ? g
+              : {
+                  ...g,
+                  locationImageUrl: '',
+                  locationCones: [],
+                }
+          ),
+        }));
       }
     } finally {
       setUploadingKey(null);
@@ -296,7 +320,14 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
         setForm((prev) => ({
           ...prev,
           photoGroups: prev.photoGroups.map((g) =>
-            g.id === groupId ? { ...g, locationImageUrl: url } : g
+            g.id === groupId
+              ? {
+                  ...g,
+                  locationBaseImageUrl: url,
+                  locationImageUrl: url,
+                  locationCones: [],
+                }
+              : g
           ),
         }));
       }
@@ -304,6 +335,57 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
       setUploadingKey(null);
       e.target.value = '';
     }
+  };
+
+  const handleChangeGroupCones = (
+    groupId: string,
+    nextCones: CameraViewCone[],
+    bakedDataUrl: string | null
+  ) => {
+    setForm((prev) => ({
+      ...prev,
+      photoGroups: prev.photoGroups.map((g) => {
+        if (g.id !== groupId) return g;
+        const nextLocUrl =
+          nextCones.length > 0
+            ? bakedDataUrl || g.locationImageUrl || g.locationBaseImageUrl || ''
+            : g.locationBaseImageUrl || '';
+        return {
+          ...g,
+          locationCones: nextCones,
+          locationImageUrl: nextLocUrl,
+        };
+      }),
+    }));
+  };
+
+  const handleClearGroupLocationMarkings = (groupId: string) => {
+    setForm((prev) => ({
+      ...prev,
+      photoGroups: prev.photoGroups.map((g) => {
+        if (g.id !== groupId) return g;
+        if ((g.locationCones?.length ?? 0) > 0) {
+          return {
+            ...g,
+            locationCones: [],
+            locationImageUrl: g.locationBaseImageUrl || '',
+          };
+        }
+        if (prev.layoutMapUrl && (g.locationBaseImageUrl || g.locationImageUrl)) {
+          return {
+            ...g,
+            locationCones: [],
+            locationBaseImageUrl: undefined,
+            locationImageUrl: '',
+          };
+        }
+        return {
+          ...g,
+          locationCones: [],
+          locationImageUrl: g.locationBaseImageUrl || '',
+        };
+      }),
+    }));
   };
 
   const handleUploadGroupPhotos = async (
@@ -367,6 +449,8 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
           id: `pg-${Date.now()}-${prev.photoGroups.length + 1}`,
           index: prev.photoGroups.length + 1,
           locationImageUrl: '',
+          locationBaseImageUrl: undefined,
+          locationCones: [],
           photoUrls: [],
           caption: '',
         },
@@ -380,7 +464,17 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
       const safeList =
         remaining.length > 0
           ? remaining
-          : [{ id: `pg-${Date.now()}`, index: 1, locationImageUrl: '', photoUrls: [], caption: '' }];
+          : [
+              {
+                id: `pg-${Date.now()}`,
+                index: 1,
+                locationImageUrl: '',
+                locationBaseImageUrl: undefined,
+                locationCones: [],
+                photoUrls: [],
+                caption: '',
+              },
+            ];
       return {
         ...prev,
         photoGroups: safeList.map((g, idx) => ({ ...g, index: idx + 1 })),
@@ -447,8 +541,32 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
         }
       }
 
+      setSubmitStep('Đang đồng bộ ảnh mặt bằng đã đánh dấu hướng nhìn...');
+      const resolvedGroups: DailyReportPhotoGroup[] = [];
+      for (const g of form.photoGroups) {
+        if (g.locationImageUrl && g.locationImageUrl.startsWith('data:image/')) {
+          const annotatedFile = dataUrlToImageFile(
+            g.locationImageUrl,
+            `daily-location-${project.code || 'proj'}-${g.index}.jpg`
+          );
+          if (annotatedFile) {
+            const locRes = await uploadFileToNikkohStorage(annotatedFile, 'progress', project.id);
+            if (locRes.ok && locRes.publicUrl) {
+              resolvedGroups.push({ ...g, locationImageUrl: locRes.publicUrl });
+              continue;
+            }
+          }
+        }
+        resolvedGroups.push(g);
+      }
+
       setSubmitStep('Đang lưu Báo cáo ngày lên Supabase & gửi thông báo...');
-      const finalReport = buildReportSnapshot(reportId, uploadedPdfUrl, pdfFileName);
+      const finalReport = buildReportSnapshot(
+        reportId,
+        uploadedPdfUrl,
+        pdfFileName,
+        resolvedGroups
+      );
       const saveResult = await onSubmitReport(project.id, finalReport);
 
       if (saveResult && !saveResult.ok) {
@@ -494,6 +612,7 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
             </button>
             <button
               type="button"
+              data-testid="daily-report-live-preview-btn"
               onClick={() => setShowLivePreview((prev) => !prev)}
               disabled={isSubmitting}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-semibold cursor-pointer"
@@ -972,6 +1091,7 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
                       </span>
                       <input
                         type="file"
+                        data-testid="daily-report-layout-upload-input"
                         accept="image/*"
                         disabled={Boolean(uploadingKey)}
                         onChange={handleUploadLayoutMap}
@@ -981,7 +1101,17 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
                     {form.layoutMapUrl && (
                       <button
                         type="button"
-                        onClick={() => setForm((p) => ({ ...p, layoutMapUrl: '' }))}
+                        onClick={() =>
+                          setForm((p) => ({
+                            ...p,
+                            layoutMapUrl: '',
+                            photoGroups: p.photoGroups.map((g) =>
+                              g.locationBaseImageUrl
+                                ? g
+                                : { ...g, locationImageUrl: '', locationCones: [] }
+                            ),
+                          }))
+                        }
                         className="text-[11px] text-red-600 hover:underline cursor-pointer"
                       >
                         Gỡ mặt bằng
@@ -994,7 +1124,11 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
               {/* Numbered Photo Clusters 1, 2, 3... */}
               <div className="space-y-3">
                 {form.photoGroups.map((group) => {
-                  const effectiveLocImg = group.locationImageUrl || form.layoutMapUrl;
+                  const baseLocImg =
+                    group.locationBaseImageUrl || form.layoutMapUrl || group.locationImageUrl;
+                  const hasCustomLocationOverride =
+                    Boolean(group.locationBaseImageUrl) ||
+                    Boolean(group.locationImageUrl && group.locationImageUrl !== form.layoutMapUrl);
                   return (
                     <div
                       key={group.id}
@@ -1031,20 +1165,22 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
                       </div>
 
                       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
-                        {/* Left: LOCATION */}
-                        <div className="md:col-span-5 bg-white rounded-lg border border-slate-200 p-2.5 space-y-2">
-                          <div className="flex items-center justify-between">
+                        {/* Left: LOCATION with interactive Camera View Cone canvas */}
+                        <div className="md:col-span-6 bg-white rounded-lg border border-slate-200 p-2.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-slate-700 text-[11px] uppercase">
                               Cột LOCATION (Vị trí #{group.index})
                             </span>
-                            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer">
+                            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer shrink-0">
                               {uploadingKey === `loc-${group.id}` ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : (
                                 <Upload className="w-3 h-3" />
                               )}
                               <span>
-                                {group.locationImageUrl ? 'Đổi ảnh vị trí' : 'Tải ảnh khoanh đỏ riêng'}
+                                {group.locationBaseImageUrl
+                                  ? 'Đổi ảnh vị trí'
+                                  : 'Tải mặt bằng riêng'}
                               </span>
                               <input
                                 type="file"
@@ -1055,30 +1191,29 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
                               />
                             </label>
                           </div>
-                          <div className="h-32 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden">
-                            {effectiveLocImg ? (
-                              <img
-                                src={effectiveLocImg}
-                                alt={`Vị trí ${group.index}`}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-contain"
-                              />
-                            ) : (
-                              <span className="text-[11px] text-slate-400">
-                                Chưa chọn sơ đồ vị trí
-                              </span>
-                            )}
-                          </div>
+
+                          <LocationViewConeCanvas
+                            groupId={group.id}
+                            groupIndex={group.index}
+                            baseImageUrl={baseLocImg}
+                            cones={group.locationCones ?? []}
+                            hasCustomLocationOverride={hasCustomLocationOverride}
+                            onChangeCones={(nextCones, bakedDataUrl) =>
+                              handleChangeGroupCones(group.id, nextCones, bakedDataUrl)
+                            }
+                            onClearAllMarkings={() => handleClearGroupLocationMarkings(group.id)}
+                            disabled={isSubmitting || Boolean(uploadingKey)}
+                          />
                         </div>
 
                         {/* Right: PHOTOS (1 or 2 photos) */}
-                        <div className="md:col-span-7 bg-white rounded-lg border border-slate-200 p-2.5 space-y-2">
-                          <div className="flex items-center justify-between">
+                        <div className="md:col-span-6 bg-white rounded-lg border border-slate-200 p-2.5 space-y-2 flex flex-col">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="font-bold text-slate-700 text-[11px] uppercase">
                               Cột PHOTOS ({group.photoUrls.length}/2 ảnh hiện trường)
                             </span>
                             {group.photoUrls.length < 2 && (
-                              <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold text-[11px] cursor-pointer">
+                              <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold text-[11px] cursor-pointer shrink-0">
                                 {uploadingKey === `photos-${group.id}` ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
@@ -1102,7 +1237,7 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
                           </div>
 
                           {group.photoUrls.length === 0 ? (
-                            <label className="h-32 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:border-slate-500 flex flex-col items-center justify-center gap-1 text-slate-500 cursor-pointer">
+                            <label className="h-52 sm:h-60 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:border-slate-500 flex flex-col items-center justify-center gap-1.5 px-3 text-center text-slate-500 cursor-pointer">
                               <Camera className="w-5 h-5 text-slate-400" />
                               <span className="text-[11px] font-medium">
                                 Chạm để chụp hoặc chọn 1–2 ảnh hiện trường
@@ -1117,7 +1252,7 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
                               />
                             </label>
                           ) : (
-                            <div className="grid grid-cols-2 gap-2 h-32">
+                            <div className="grid grid-cols-2 gap-2 h-52 sm:h-60">
                               {group.photoUrls.map((url, pIdx) => (
                                 <div
                                   key={pIdx}
