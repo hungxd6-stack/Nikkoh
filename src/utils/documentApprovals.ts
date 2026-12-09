@@ -6,7 +6,10 @@ import type {
   UserAccount,
 } from '../types/nikkoh';
 import { getRoleLabel } from './formatters';
-import { isAccountantPoDelegated } from './permissions';
+import {
+  canConfirmPaymentRequestPaid,
+  isAccountantPoDelegated,
+} from './permissions';
 
 export type PoApprovalTier = 'REQUESTER' | 'PM' | 'DIRECTOR';
 export type DnttApprovalTier = 'REQUESTER' | 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR';
@@ -70,6 +73,104 @@ export function canApproveDnttAsTechnical(user: UserAccount, project: Project): 
 /** Chỉ duy nhất Giám đốc (`SUPER_ADMIN`) phê duyệt cuối cùng & đóng dấu đỏ APPROVED */
 export function canApproveAsDirector(user: UserAccount): boolean {
   return user.role === 'SUPER_ADMIN';
+}
+
+/**
+ * Kiểm tra PO đã được người lập (`PURCHASING` hoặc `ACCOUNTANT` kiêm nhiệm) bấm `✓ Chốt & Gửi duyệt` chưa.
+ * BẮT BUỘC trả về `false` nếu PO đang ở trạng thái Bản nháp (`status === 'DRAFT'`).
+ */
+export function isPoSubmittedForApproval(
+  po: Pick<PurchaseOrder, 'status' | 'requesterSignature'> | null | undefined
+): boolean {
+  if (!po) return false;
+  if (po.status === 'DRAFT') return false;
+  return po.status === 'COMPLETED' || Boolean(po.requesterSignature);
+}
+
+/**
+ * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Phê duyệt (APPROVED)` trên PO:
+ * - Khóa hoàn toàn khi PO chưa lưu (`isUnsavedDraft`) hoặc còn là Bản nháp (`status === 'DRAFT'` / chưa chốt gửi duyệt).
+ * - Chỉ mở cho Giám đốc (`SUPER_ADMIN`) sau khi người lập đã bấm `✓ Chốt & Gửi duyệt`, và PO chưa APPROVED / chưa thanh toán đủ.
+ */
+export function canDirectorApprovePoNow(
+  po:
+    | Pick<PurchaseOrder, 'status' | 'requesterSignature' | 'directorApproval' | 'installments'>
+    | null
+    | undefined,
+  user: UserAccount | null | undefined,
+  isUnsavedDraft = false
+): boolean {
+  if (isUnsavedDraft || !po || !user) return false;
+  if (!canApproveAsDirector(user)) return false;
+  if (!isPoSubmittedForApproval(po)) return false;
+  if (po.directorApproval) return false;
+  const isFullyPaid =
+    Array.isArray(po.installments) &&
+    po.installments.length > 0 &&
+    po.installments.every((inst) => inst.isPaid);
+  if (isFullyPaid) return false;
+  return true;
+}
+
+/**
+ * Kiểm tra Phiếu ĐNTT đã được người lập bấm `✓ Chốt & Gửi duyệt` chưa.
+ * BẮT BUỘC trả về `false` nếu ĐNTT đang ở trạng thái Bản nháp (`status === 'DRAFT'`).
+ */
+export function isDnttSubmittedForApproval(
+  req: Pick<PaymentRequest, 'status' | 'requesterSignature'> | null | undefined
+): boolean {
+  if (!req) return false;
+  if (req.status === 'DRAFT') return false;
+  return (
+    req.status === 'COMPLETED' ||
+    req.status === 'APPROVED_WAITING_PAYMENT' ||
+    req.status === 'PAID'
+  );
+}
+
+/**
+ * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Phê duyệt (APPROVED)` trên Phiếu ĐNTT:
+ * - Khóa hoàn toàn khi ĐNTT chưa lưu (`isUnsavedDraft`) hoặc còn là Bản nháp (`status === 'DRAFT'`).
+ * - Chỉ mở cho Giám đốc (`SUPER_ADMIN`) sau khi người lập đã bấm `✓ Chốt & Gửi duyệt` (`status === 'COMPLETED'`),
+ *   trước khi Giám đốc APPROVED và trước khi ĐÃ THANH TOÁN.
+ */
+export function canDirectorApproveDnttNow(
+  req:
+    | Pick<PaymentRequest, 'status' | 'requesterSignature' | 'directorApproval'>
+    | null
+    | undefined,
+  user: UserAccount | null | undefined,
+  isUnsavedDraft = false
+): boolean {
+  if (isUnsavedDraft || !req || !user) return false;
+  if (!canApproveAsDirector(user)) return false;
+  if (!isDnttSubmittedForApproval(req)) return false;
+  if (req.status === 'PAID' || req.status === 'APPROVED_WAITING_PAYMENT') return false;
+  if (req.directorApproval) return false;
+  return req.status === 'COMPLETED';
+}
+
+/**
+ * Điều kiện hiển thị & thực thi nút `✓ Xác nhận Đã Thanh Toán` trên Phiếu ĐNTT:
+ * - Khóa hoàn toàn khi ĐNTT chưa lưu (`isUnsavedDraft`), còn là Bản nháp (`status === 'DRAFT'`),
+ *   hoặc đang chờ Giám đốc duyệt (`status === 'COMPLETED'` chưa có `directorApproval`).
+ * - Chỉ mở sau khi Giám đốc đã phê duyệt (`status === 'APPROVED_WAITING_PAYMENT'` / đã có `directorApproval`)
+ *   và chưa thanh toán (`status !== 'PAID'`).
+ */
+export function canAccountantConfirmDnttPaidNow(
+  req:
+    | Pick<PaymentRequest, 'status' | 'requesterSignature' | 'directorApproval'>
+    | null
+    | undefined,
+  user: UserAccount | null | undefined,
+  project: Project | null | undefined,
+  isUnsavedDraft = false
+): boolean {
+  if (isUnsavedDraft || !req || !user || !project) return false;
+  if (!canConfirmPaymentRequestPaid(user, project)) return false;
+  if (!isDnttSubmittedForApproval(req)) return false;
+  if (req.status === 'PAID') return false;
+  return req.status === 'APPROVED_WAITING_PAYMENT' || Boolean(req.directorApproval);
 }
 
 /** Quyền tải / cập nhật mẫu chữ ký điện tử của 1 nhân sự */
@@ -291,12 +392,7 @@ export function resolveDnttFooterSignatures(
   users: UserAccount[] = []
 ): DnttFooterSignaturesResult {
   const isPaid = paymentRequest.status === 'PAID';
-  const isSubmitted = Boolean(
-    paymentRequest.requesterSignature ||
-      paymentRequest.status === 'COMPLETED' ||
-      paymentRequest.status === 'APPROVED_WAITING_PAYMENT' ||
-      isPaid
-  );
+  const isSubmitted = isDnttSubmittedForApproval(paymentRequest);
 
   // 1. NGƯỜI ĐỀ NGHỊ (Purchasing / Người lập ĐNTT)
   const matchedRequester =

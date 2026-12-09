@@ -277,10 +277,16 @@ test('Accountant partial payment (100M -> 30M) splits 70M remainder row on PO wi
   assert.equal(kt02Metrics.remainingTotal, 170_000_000);
   assert.equal(kt02Metrics.remainingPayableNow, 160_000_000); // after 5% retention (10M)
 
-  // Recursive partial split: Accountant pays 20M of the 70M remainder -> leaves 50M
+  // Recursive partial split: Purchasing submits the 70M remainder ĐNTT, then Accountant pays 20M -> leaves 50M
   const remReqId = payRes.remainderPaymentRequest!.id;
+  const remDone = completePaymentRequest(updated.paymentRequests!, pur, remReqId);
+  assert.equal(remDone.ok, true);
+  const updatedWithSubmittedRem: Project = {
+    ...updated,
+    paymentRequests: remDone.paymentRequests,
+  };
   const payRes2 = confirmPaymentRequestPaid(
-    updated,
+    updatedWithSubmittedRem,
     acct,
     remReqId,
     {

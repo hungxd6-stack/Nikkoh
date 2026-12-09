@@ -876,6 +876,7 @@ export function accountantReturnPaymentRequestToPurchasing(
   const updated: PaymentRequest = {
     ...existing,
     status: 'DRAFT',
+    requesterSignature: undefined,
     accountantApprovedForPrint: false,
     returnedReason: trimmedReason,
     returnedByName: actor.name,
@@ -921,6 +922,13 @@ export function confirmPaymentRequestPaid(
   }
   if (targetReq.status === 'PAID') {
     return { ok: false, error: 'Phiếu ĐNTT này đã được xác nhận thanh toán trước đó.' };
+  }
+  if (targetReq.status === 'DRAFT') {
+    return {
+      ok: false,
+      error:
+        'Phiếu ĐNTT đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" và Giám đốc cần phê duyệt (APPROVED) trước khi xác nhận thanh toán.',
+    };
   }
 
   const targetPo = synced.purchaseOrders.find((p) => p.id === targetReq.poId);

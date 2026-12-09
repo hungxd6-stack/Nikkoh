@@ -4,17 +4,26 @@ import type { FieldPoProposal, PaymentRequest, Project, PurchaseOrder, RoleId, U
 import {
   applyDnttTierApproval,
   applyPoTierApproval,
+  canAccountantConfirmDnttPaidNow,
   canApproveAsDirector,
   canApproveDnttAsAccountant,
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
+  canDirectorApproveDnttNow,
+  canDirectorApprovePoNow,
   canEditUserSignature,
   canSubmitDocumentForApproval,
+  isDnttSubmittedForApproval,
+  isPoSubmittedForApproval,
   resolveAutoPmApprovalStamp,
   resolveDnttFooterSignatures,
   resolveSignatureImageUrl,
 } from './documentApprovals';
-import { completePaymentRequest, confirmPaymentRequestPaid } from './paymentRequests';
+import {
+  accountantReturnPaymentRequestToPurchasing,
+  completePaymentRequest,
+  confirmPaymentRequestPaid,
+} from './paymentRequests';
 import { evaluateWorkspaceTabPendingCounts } from './projectAlerts';
 import {
   createFieldPoProposal,
@@ -396,5 +405,121 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(paidRes.paidRequest?.accountantApproval?.userId, accountant.id);
     assert.equal(paidRes.paidRequest?.accountantApproval?.signatureUrl, 'https://cdn/sig-acc.png');
   });
+
+  it('strictly locks Director APPROVED and Accountant Paid buttons while PO or ĐNTT is DRAFT and unlocks step-by-step', () => {
+    // 1. PO DRAFT: Director MUST NOT see Approve button (even if stale requesterSignature exists on DRAFT or unsaved draft)
+    const draftPo = {
+      id: 'po-draft-lock',
+      status: 'DRAFT',
+      installments: [{ id: 'i-1', label: 'Đợt 1', amount: 10_000_000, isPaid: false }],
+    } as unknown as PurchaseOrder;
+    const draftPoWithStaleSig = {
+      ...draftPo,
+      requesterSignature: {
+        userId: purchasing.id,
+        userName: purchasing.name,
+        roleLabel: 'Purchasing',
+        signedAt: '2026-06-01T08:00:00Z',
+      },
+    } as PurchaseOrder;
+
+    assert.equal(isPoSubmittedForApproval(draftPo), false);
+    assert.equal(isPoSubmittedForApproval(draftPoWithStaleSig), false);
+    assert.equal(canDirectorApprovePoNow(draftPo, director), false);
+    assert.equal(canDirectorApprovePoNow(draftPoWithStaleSig, director), false);
+    assert.equal(canDirectorApprovePoNow(draftPo, purchasing), false);
+
+    // 2. PO after Purchasing clicks "✓ Chốt & Gửi duyệt" (COMPLETED + requesterSignature): Director button unlocks
+    const submittedPo = applyPoTierApproval(
+      { ...draftPo, status: 'COMPLETED' } as PurchaseOrder,
+      'REQUESTER',
+      purchasing,
+      '2026-06-01T09:00:00Z'
+    );
+    assert.equal(isPoSubmittedForApproval(submittedPo), true);
+    assert.equal(canDirectorApprovePoNow(submittedPo, director), true);
+    assert.equal(canDirectorApprovePoNow(submittedPo, director, true), false); // unsaved draft still locked
+    assert.equal(canDirectorApprovePoNow(submittedPo, accountant), false);
+
+    // 3. PO after Director APPROVED: Director button hides again
+    const approvedPo = applyPoTierApproval(submittedPo, 'DIRECTOR', director, '2026-06-01T10:00:00Z');
+    assert.equal(canDirectorApprovePoNow(approvedPo, director), false);
+
+    // 4. ĐNTT DRAFT: BOTH Director Approve AND Accountant Paid MUST be locked
+    const draftDntt = {
+      id: 'pr-draft-lock',
+      poId: 'po-draft-lock',
+      installmentId: 'i-1',
+      status: 'DRAFT',
+      requestedAmount: 10_000_000,
+      actualPaymentAmount: 10_000_000,
+      editHistory: [],
+    } as unknown as PaymentRequest;
+
+    assert.equal(isDnttSubmittedForApproval(draftDntt), false);
+    assert.equal(canDirectorApproveDnttNow(draftDntt, director), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(draftDntt, accountant, project), false);
+
+    // Confirming payment on DRAFT ĐNTT must fail in pure business logic as well
+    const draftPayAttempt = confirmPaymentRequestPaid(
+      {
+        ...project,
+        purchaseOrders: [approvedPo],
+        paymentRequests: [draftDntt],
+      } as Project,
+      accountant,
+      draftDntt.id,
+      { paidAmount: 10_000_000, paidDate: '2026-06-02' }
+    );
+    assert.equal(draftPayAttempt.ok, false);
+
+    // 5. ĐNTT after Purchasing clicks "✓ Chốt & Gửi duyệt" (COMPLETED + requesterSignature):
+    //    Director Approve unlocks; Accountant Paid MUST STILL be locked until Director APPROVED!
+    const submittedDntt = applyDnttTierApproval(
+      { ...draftDntt, status: 'COMPLETED' } as PaymentRequest,
+      'REQUESTER',
+      purchasing,
+      '2026-06-02T08:00:00Z'
+    );
+    assert.equal(isDnttSubmittedForApproval(submittedDntt), true);
+    assert.equal(canDirectorApproveDnttNow(submittedDntt, director), true);
+    assert.equal(canDirectorApproveDnttNow(submittedDntt, director, true), false); // unsaved draft locked
+    assert.equal(canDirectorApproveDnttNow(submittedDntt, accountant), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(submittedDntt, accountant, project), false);
+
+    // 6. Returning ĐNTT to DRAFT clears requesterSignature and re-locks Director & Accountant buttons
+    const returnedRes = accountantReturnPaymentRequestToPurchasing(
+      [submittedDntt],
+      accountant,
+      submittedDntt.id,
+      'Bổ sung hóa đơn GTGT',
+      '2026-06-02T09:00:00Z'
+    );
+    assert.equal(returnedRes.ok, true);
+    assert.equal(returnedRes.paymentRequest?.status, 'DRAFT');
+    assert.equal(returnedRes.paymentRequest?.requesterSignature, undefined);
+    assert.equal(isDnttSubmittedForApproval(returnedRes.paymentRequest), false);
+    assert.equal(canDirectorApproveDnttNow(returnedRes.paymentRequest, director), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(returnedRes.paymentRequest, accountant, project), false);
+
+    // 7. ĐNTT after Director clicks "✓ Giám đốc Phê duyệt (APPROVED)" (APPROVED_WAITING_PAYMENT):
+    //    Director button hides; Accountant Paid button unlocks!
+    const approvedDntt = applyDnttTierApproval(
+      submittedDntt,
+      'DIRECTOR',
+      director,
+      '2026-06-02T10:00:00Z'
+    );
+    assert.equal(approvedDntt.status, 'APPROVED_WAITING_PAYMENT');
+    assert.equal(canDirectorApproveDnttNow(approvedDntt, director), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, accountant, project), true);
+    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, accountant, project, true), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, purchasing, project), false);
+
+    // 8. ĐNTT after PAID: Accountant Paid button hides again
+    const paidDntt = { ...approvedDntt, status: 'PAID' } as PaymentRequest;
+    assert.equal(canAccountantConfirmDnttPaidNow(paidDntt, accountant, project), false);
+  });
 });
+
 
