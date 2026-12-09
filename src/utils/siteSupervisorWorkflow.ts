@@ -890,7 +890,7 @@ export function requestFieldPoProposalSupplement(
  */
 export function resubmitFieldPoProposal(
   project: Project,
-  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'> & Partial<Pick<UserAccount, 'signatureUrl'>>,
   proposalId: string,
   payload: CreateFieldPoProposalPayload,
   nowIso = new Date().toISOString()
@@ -981,9 +981,14 @@ export function resubmitFieldPoProposal(
   }
 
   const wasSupplement = existing.status === 'NEEDS_SUPPLEMENT';
-  const nextStatus: FieldPoProposalStatus = wasSupplement
-    ? 'PENDING_PURCHASING'
-    : 'PENDING_PM_APPROVAL';
+  const isPmDirectResubmit =
+    actor.role === 'PM' ||
+    actor.role === 'PROJECT_DIRECTOR' ||
+    actor.role === 'SUPER_ADMIN';
+  const nextStatus: FieldPoProposalStatus =
+    wasSupplement || isPmDirectResubmit
+      ? 'PENDING_PURCHASING'
+      : 'PENDING_PM_APPROVAL';
   const prevHistory = existing.history ?? [];
 
   const updated: FieldPoProposal = {
@@ -1017,6 +1022,15 @@ export function resubmitFieldPoProposal(
     isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
     linkedAdvanceId,
     status: nextStatus,
+    ...(isPmDirectResubmit
+      ? {
+          pmApproved: true,
+          pmSignatureUrl: actor.signatureUrl || existing.pmSignatureUrl || undefined,
+          pmReviewedById: actor.id,
+          pmReviewedByName: actor.name,
+          pmReviewedAt: nowIso,
+        }
+      : {}),
     pmRevisionReason: wasSupplement ? existing.pmRevisionReason : undefined,
     rejectionReason: undefined,
     missingFields: wasSupplement ? [] : existing.missingFields,
@@ -1030,9 +1044,15 @@ export function resubmitFieldPoProposal(
         actorId: actor.id,
         actorName: actor.name,
         actorRole: actor.role,
-        action: wasSupplement ? 'SUPPLEMENTED_RESUBMITTED' : 'RESUBMITTED_TO_PM',
+        action: wasSupplement
+          ? 'SUPPLEMENTED_RESUBMITTED'
+          : isPmDirectResubmit
+          ? 'PM_DIRECT_SUBMITTED'
+          : 'RESUBMITTED_TO_PM',
         note: wasSupplement
           ? `${actor.name} đã bổ sung đủ thông tin và gửi lại Purchasing`
+          : isPmDirectResubmit
+          ? `${actor.name} đã chỉnh sửa, duyệt kỹ thuật & gửi thẳng Purchasing`
           : `${actor.name} đã chỉnh sửa đề xuất và gửi lại PM phê duyệt`,
       },
     ],

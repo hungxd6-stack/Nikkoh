@@ -9,11 +9,13 @@ import {
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
   canEditUserSignature,
+  canSubmitDocumentForApproval,
   resolveAutoPmApprovalStamp,
   resolveSignatureImageUrl,
 } from './documentApprovals';
 import {
   createFieldPoProposal,
+  resubmitFieldPoProposal,
   reviewFieldPoProposalByPm,
 } from './siteSupervisorWorkflow';
 
@@ -34,7 +36,7 @@ const project = {
   code: 'NK-2026-01',
   directorId: 'u-gdda',
   leadPmId: 'u-pm',
-  teamMemberIds: ['u-gdda', 'u-pm', 'u-sup'],
+  teamMemberIds: ['u-gdda', 'u-pm', 'u-sup', 'u-pur'],
 } as Project;
 
 describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
@@ -68,6 +70,20 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(canEditUserSignature(director, pm.id), true);
     assert.equal(canEditUserSignature(pm, pm.id), true);
     assert.equal(canEditUserSignature(pm, accountant.id), false);
+  });
+
+  it('restricts Chốt & Gửi duyệt exclusively to Purchasing or delegated Accountant', () => {
+    const activeUsersWithPurchasing = [director, accountant, pm, gdda, purchasing, supervisor];
+    const delegatedProject = { ...project, allowAccountantPoDelegation: true } as Project;
+
+    assert.equal(canSubmitDocumentForApproval(purchasing, project, activeUsersWithPurchasing), true);
+    assert.equal(canSubmitDocumentForApproval(accountant, project, activeUsersWithPurchasing), false);
+    assert.equal(canSubmitDocumentForApproval(accountant, delegatedProject, activeUsersWithPurchasing), true);
+    assert.equal(canSubmitDocumentForApproval(director, project, activeUsersWithPurchasing), false);
+    assert.equal(canSubmitDocumentForApproval(director, delegatedProject, activeUsersWithPurchasing), false);
+    assert.equal(canSubmitDocumentForApproval(pm, project, activeUsersWithPurchasing), false);
+    assert.equal(canSubmitDocumentForApproval(gdda, project, activeUsersWithPurchasing), false);
+    assert.equal(canSubmitDocumentForApproval(supervisor, project, activeUsersWithPurchasing), false);
   });
 
   it('applies PO multi-tier approvals (Requester -> PM/GĐDA -> Director) without touching contract fields', () => {
@@ -201,7 +217,7 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(dnttSubmitted.technicalApproval?.signatureUrl, 'https://cdn/sig-pm-captured.png');
   });
 
-  it('captures pmApproved & pmSignatureUrl on direct PM proposal and on PM review of supervisor proposal', () => {
+  it('captures pmApproved & pmSignatureUrl on direct PM proposal, PM review, and PM resubmit', () => {
     const basePayload = {
       targetType: 'LABOR' as const,
       partnerName: 'Tổ thợ điện An Phát',
@@ -242,5 +258,20 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(pmReviewed.proposal?.status, 'PENDING_PURCHASING');
     assert.equal(pmReviewed.proposal?.pmApproved, true);
     assert.equal(pmReviewed.proposal?.pmSignatureUrl, 'https://cdn/sig-pm.png');
+
+    const projAfterPm = {
+      ...project,
+      fieldPoProposals: pmDirect.proposals,
+    } as Project;
+    const pmResubmit = resubmitFieldPoProposal(
+      projAfterPm,
+      pm,
+      pmDirect.proposal!.id,
+      { ...basePayload, amount: 18_000_000 }
+    );
+    assert.equal(pmResubmit.ok, true);
+    assert.equal(pmResubmit.proposal?.status, 'PENDING_PURCHASING');
+    assert.equal(pmResubmit.proposal?.pmApproved, true);
+    assert.equal(pmResubmit.proposal?.pmSignatureUrl, 'https://cdn/sig-pm.png');
   });
 });

@@ -6,6 +6,7 @@ import type {
   UserAccount,
 } from '../types/nikkoh';
 import { getRoleLabel } from './formatters';
+import { isAccountantPoDelegated } from './permissions';
 
 export type PoApprovalTier = 'REQUESTER' | 'PM' | 'DIRECTOR';
 export type DnttApprovalTier = 'REQUESTER' | 'ACCOUNTANT' | 'TECHNICAL' | 'DIRECTOR';
@@ -31,6 +32,29 @@ function isAssignedPmOrDirector(user: UserAccount, project: Project): boolean {
 /** PM phụ trách dự án (`project.leadPmId`) hoặc GĐDA (`PROJECT_DIRECTOR`) duyệt PO */
 export function canApprovePoAsPm(user: UserAccount, project: Project): boolean {
   return isAssignedPmOrDirector(user, project);
+}
+
+/**
+ * Quyền bấm nút `✓ Chốt & Gửi duyệt` (trên PO và ĐNTT) hoặc `Hoàn tất & Gửi Kế toán`:
+ * CHỈ DÀNH CHO `PURCHASING` hoặc `ACCOUNTANT` khi được ủy quyền lập PO (`isAccountantPoDelegated`).
+ * BẮT BUỘC trả về `false` cho Giám đốc (`SUPER_ADMIN`), `PM`, `SITE_SUPERVISOR`, `PROJECT_DIRECTOR`,
+ * và Kế toán không được ủy quyền.
+ */
+export function canSubmitDocumentForApproval(
+  user: Pick<UserAccount, 'role'> | null | undefined,
+  project?: Project | null,
+  users?: UserAccount[]
+): boolean {
+  if (!user) return false;
+  if (user.role === 'PURCHASING') return true;
+  if (
+    user.role === 'ACCOUNTANT' &&
+    project &&
+    isAccountantPoDelegated(project, users)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Kế toán (`ACCOUNTANT`) duyệt cột PHÒNG KẾ TOÁN trên Phiếu ĐNTT */
