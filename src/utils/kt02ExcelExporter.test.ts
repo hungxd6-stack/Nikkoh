@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import XLSX from 'xlsx-js-style';
+import * as XLSX from 'xlsx';
 import type { Project } from '../types/nikkoh';
 import {
   buildKt02ExportFileName,
