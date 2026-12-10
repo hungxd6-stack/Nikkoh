@@ -22,6 +22,7 @@ import {
   ExpenseItem,
   HdgktgContractData,
   HdtcContractData,
+  MaterialApprovalDecision,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
@@ -79,6 +80,10 @@ import {
   sanitizeBonusShareItems,
   sanitizeProjectTeamAndBonus,
 } from './utils/projectTeamSanitizer';
+import {
+  applyMaterialApprovalDecision,
+  resolveSampleDecision,
+} from './utils/materialsApproval';
 import {
   applyConfirmBonusSettlementPaid,
   applyUpdateBonusMemberTncn,
@@ -6460,10 +6465,119 @@ export default function App() {
 
   // Materials & Samples Handlers
   const handleAddMaterial = (projectId: string, item: MaterialItem) => {
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (targetProject) {
+      const updatedProj: Project = {
+        ...targetProject,
+        materials: [...targetProject.materials, item],
+      };
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+      return;
+    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
         p.id === projectId ? { ...p, materials: [...p.materials, item] } : p
+      ),
+    }));
+  };
+
+  const handleUpdateMaterial = (projectId: string, updatedItem: MaterialItem) => {
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (targetProject) {
+      const updatedProj: Project = {
+        ...targetProject,
+        materials: targetProject.materials.map((m) =>
+          m.id === updatedItem.id ? updatedItem : m
+        ),
+      };
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+      return;
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              materials: p.materials.map((m) =>
+                m.id === updatedItem.id ? updatedItem : m
+              ),
+            }
+          : p
+      ),
+    }));
+  };
+
+  const handleUpdateMaterialApproval = (
+    projectId: string,
+    materialId: string,
+    decision: MaterialApprovalDecision | undefined
+  ) => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const actorName = currentUser?.name || 'Người duyệt';
+    const targetProject = state.projects.find((p) => p.id === projectId);
+
+    if (targetProject) {
+      const updatedProj: Project = {
+        ...targetProject,
+        materials: targetProject.materials.map((m) =>
+          m.id === materialId
+            ? applyMaterialApprovalDecision(m, decision, actorName, todayStr)
+            : m
+        ),
+      };
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+
+      if (currentUser && isExternalPartner(currentUser) && decision) {
+        const materialItem = targetProject.materials.find((m) => m.id === materialId);
+        dispatchAppNotification(
+          {
+            id: `n-mat-approval-${materialId}-${Date.now()}`,
+            title: `Phê duyệt vật liệu (${decision}) — ${targetProject.code}`,
+            message: `${currentUser.name} (${getRoleLabel(currentUser.role)}) đã chọn "${decision}" cho vật liệu "${materialItem?.nameAndSpec ?? materialId}".`,
+            type: decision === 'YES' ? 'success' : 'warning',
+            targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
+            targetUserIds: [
+              targetProject.leadPmId,
+              targetProject.directorId,
+              ...(targetProject.teamMemberIds ?? []),
+            ].filter((id): id is string => Boolean(id)),
+            projectId,
+            createdAt: new Date().toISOString(),
+            read: false,
+          },
+          state.users
+        );
+      }
+      return;
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId
+          ? {
+              ...p,
+              materials: p.materials.map((m) =>
+                m.id === materialId
+                  ? applyMaterialApprovalDecision(m, decision, actorName, todayStr)
+                  : m
+              ),
+            }
+          : p
       ),
     }));
   };
@@ -6473,6 +6587,21 @@ export default function App() {
     materialId: string,
     status: MaterialOrderStatus
   ) => {
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (targetProject) {
+      const updatedProj: Project = {
+        ...targetProject,
+        materials: targetProject.materials.map((m) =>
+          m.id === materialId ? { ...m, status } : m
+        ),
+      };
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+      return;
+    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -6489,6 +6618,19 @@ export default function App() {
   };
 
   const handleAddSample = (projectId: string, sample: SampleItem) => {
+    const targetProject = state.projects.find((p) => p.id === projectId);
+    if (targetProject) {
+      const updatedProj: Project = {
+        ...targetProject,
+        samples: [...targetProject.samples, sample],
+      };
+      void updateDuAnDirect(updatedProj);
+      updateState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+      }));
+      return;
+    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -6509,6 +6651,7 @@ export default function App() {
     const nextApprover =
       approver?.trim() ||
       (currentUser && isExternalPartner(currentUser) ? currentUser.name : undefined);
+    const nextDecision = resolveSampleDecision({ status });
 
     if (targetProject) {
       const updatedProj: Project = {
@@ -6518,13 +6661,15 @@ export default function App() {
             ? {
                 ...s,
                 status,
+                approvalDecision: nextDecision,
                 submittedDate:
                   status !== 'Chưa trình' && !s.submittedDate ? todayStr : s.submittedDate,
-                approvedDate: status === 'Đã duyệt - Approved' ? todayStr : s.approvedDate,
+                approvedDate:
+                  status === 'Đã duyệt - Approved' ? todayStr : '',
                 approverName:
                   nextApprover ||
                   (status === 'Đã duyệt - Approved' && !s.approverName
-                    ? 'Đại diện Chủ đầu tư'
+                    ? currentUser?.name || 'Đại diện Chủ đầu tư'
                     : s.approverName),
                 clientFeedback: feedback !== undefined ? feedback : s.clientFeedback,
               }
@@ -7970,6 +8115,7 @@ export default function App() {
               onUpdateTaxRates={() => {}}
               onAddVariation={() => {}}
               onAddMaterial={() => {}}
+              onUpdateMaterialApproval={handleUpdateMaterialApproval}
               onUpdateMaterialStatus={() => {}}
               onAddSample={() => {}}
               onUpdateSampleStatus={handleUpdateSampleStatus}
@@ -8406,6 +8552,8 @@ export default function App() {
               onUpdateTaxRates={handleUpdateTaxRates}
               onAddVariation={handleAddVariation}
               onAddMaterial={handleAddMaterial}
+              onUpdateMaterial={handleUpdateMaterial}
+              onUpdateMaterialApproval={handleUpdateMaterialApproval}
               onUpdateMaterialStatus={handleUpdateMaterialStatus}
               onAddSample={handleAddSample}
               onUpdateSampleStatus={handleUpdateSampleStatus}

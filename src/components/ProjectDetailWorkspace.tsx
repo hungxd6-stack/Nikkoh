@@ -28,6 +28,7 @@ import {
   ExpenseItem,
   HdgktgContractData,
   HdtcContractData,
+  MaterialApprovalDecision,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
@@ -285,6 +286,12 @@ interface ProjectDetailWorkspaceProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onRefreshProjectExpenses?: (projectId: string) => Promise<void> | void;
   onAddMaterial: (projectId: string, item: MaterialItem) => void;
+  onUpdateMaterial?: (projectId: string, item: MaterialItem) => void;
+  onUpdateMaterialApproval?: (
+    projectId: string,
+    materialId: string,
+    decision: MaterialApprovalDecision | undefined
+  ) => void;
   onUpdateMaterialStatus: (
     projectId: string,
     materialId: string,
@@ -751,6 +758,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateTaxRates,
   onAddVariation,
   onAddMaterial,
+  onUpdateMaterial,
+  onUpdateMaterialApproval,
   onUpdateMaterialStatus,
   onAddSample,
   onUpdateSampleStatus,
@@ -2769,7 +2778,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         (isExternalClient ? (
           <ClientMaterialsA3View
             project={project}
+            currentUser={currentUser}
             companyLogoUrl={companyLogoUrl}
+            onUpdateMaterialApproval={onUpdateMaterialApproval}
+            onUpdateSampleStatus={onUpdateSampleStatus}
           />
         ) : (
           <ProjectMaterialsTab
@@ -2792,6 +2804,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             }
             onConsumeDeepLink={onClearNotificationDeepLink}
             onAddMaterial={onAddMaterial}
+            onUpdateMaterial={onUpdateMaterial}
+            onUpdateMaterialApproval={onUpdateMaterialApproval}
             onUpdateMaterialStatus={onUpdateMaterialStatus}
             onAddSample={onAddSample}
             onUpdateSampleStatus={onUpdateSampleStatus}

@@ -79,12 +79,25 @@ export type ProjectWorkflowStage =
   | 'IN_EXECUTION'
   | 'COMPLETED';
 
-export type MaterialCategory =
+export type StandardMaterialCategory =
+  | 'Trần'
+  | 'Tường'
+  | 'Sàn'
+  | 'Đồ nội thất'
+  | 'M&E'
+  | 'Đèn'
+  | 'Khác';
+
+export type LegacyMaterialCategory =
   | 'Sơn'
   | 'Gỗ – Laminate – Melamine – Chỉ nẹp'
   | 'Gạch – Đá'
   | 'Bọc nệm'
   | 'Thiết bị/Phụ kiện';
+
+export type MaterialCategory = StandardMaterialCategory | LegacyMaterialCategory;
+
+export type MaterialApprovalDecision = 'YES' | 'NO' | 'RE-SUBMIT';
 
 export type MaterialOrderStatus =
   | 'Chưa đặt hàng'
@@ -107,12 +120,16 @@ export interface MaterialItem {
   orderDate: string;
   requiredOnSiteDate: string;
   status: MaterialOrderStatus;
+  approvalStatus?: MaterialApprovalDecision;
+  approvedByName?: string;
+  approvedDate?: string;
 }
 
 export type SampleApprovalStatus =
   | 'Chưa trình'
   | 'Đã trình - Chờ duyệt'
   | 'Đã duyệt - Approved'
+  | 'Không duyệt - Rejected'
   | 'Yêu cầu trình lại - Revise & Resubmit';
 
 export interface SampleHeaderInfo {
@@ -135,6 +152,7 @@ export interface SampleItem {
   submittedDate: string;
   responseDueDate: string;
   status: SampleApprovalStatus;
+  approvalDecision?: MaterialApprovalDecision;
   clientFeedback: string;
   approverName: string;
   approvedDate: string;
