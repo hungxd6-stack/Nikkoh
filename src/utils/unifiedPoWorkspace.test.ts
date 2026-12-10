@@ -77,8 +77,8 @@ test('buildLivePurchaseOrderFromPayload computes Net -> Gross + 10% TNCN live fo
   );
 
   assert.equal(livePo.laborTotalNet, 4000000);
-  assert.equal(livePo.laborTotalGross, 4444444);
-  assert.equal(livePo.laborTncnTax, 444444);
+  assert.equal(livePo.laborTotalGross, 4000000);
+  assert.equal(livePo.laborTncnTax, 0);
 
   const header = resolveUnifiedPoHeader(livePo);
   assert.equal(header.partnerTitle, 'NGUYỄN VĂN HÙNG');
@@ -86,7 +86,6 @@ test('buildLivePurchaseOrderFromPayload computes Net -> Gross + 10% TNCN live fo
   assert.equal(header.needsContract, true);
   assert.equal(header.contractLabel, 'HĐGKTG');
   assert.match(header.amountSummary, /4\.000\.000/);
-  assert.match(header.amountSummary, /4\.444\.444/);
 });
 
 test('buildLivePaymentRequestForPo updates unpaid request with live PO values and preserves PAID requests', () => {

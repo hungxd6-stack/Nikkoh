@@ -17,6 +17,7 @@ import {
   computePoFinancials,
   formatPoDisplayNumber,
   needsFormalContract,
+  resolveLaborTncnRateForPo,
   suggestContractNumber,
   syncPurchaseOrderToKt02,
 } from './purchaseOrders';
@@ -158,10 +159,7 @@ export function computeLaborInstallmentPaymentBreakdown(
         ? Math.round(po.laborTotalNet)
         : Math.round((po.laborTotalNet * gross) / finTotalGross);
   } else {
-    const tncnRate = Math.max(
-      0,
-      Math.min(50, Number(po.hdgktgData?.liquidationTncnRate ?? 10))
-    );
+    const tncnRate = resolveLaborTncnRateForPo(po);
     net = Math.round((gross * (100 - tncnRate)) / 100);
   }
   const tncn = Math.max(0, gross - net);
@@ -1026,18 +1024,24 @@ export function confirmPaymentRequestPaid(
     }
 
     const instOriginalGross = Math.max(0, Math.round(Number(inst.amount) || 0));
+    const poTncnRate = resolveLaborTncnRateForPo(targetPo);
+    const poNetToGrossRatio = Math.max(0.5, (100 - poTncnRate) / 100);
     const settledGrossForInst =
       targetPo.partnerType === 'LABOR'
         ? remainingAmount === 0
           ? instOriginalGross > 0
             ? instOriginalGross
-            : Math.round(paidAmount / 0.9)
+            : Math.round(paidAmount / poNetToGrossRatio)
           : maxAllowed > 0
           ? Math.min(
-              instOriginalGross || Math.round(paidAmount / 0.9),
-              Math.round(((instOriginalGross || Math.round(maxAllowed / 0.9)) * paidAmount) / maxAllowed)
+              instOriginalGross || Math.round(paidAmount / poNetToGrossRatio),
+              Math.round(
+                ((instOriginalGross || Math.round(maxAllowed / poNetToGrossRatio)) *
+                  paidAmount) /
+                  maxAllowed
+              )
             )
-          : Math.round(paidAmount / 0.9)
+          : Math.round(paidAmount / poNetToGrossRatio)
         : paidAmount;
     const remGrossForInst =
       targetPo.partnerType === 'LABOR'
@@ -1386,13 +1390,14 @@ export function computeFinalSettlementDnttBreakdown(
       );
       if (inst.isPaid || matchedPaidPr) {
         const isPkgLabor = pkgPo.partnerType === 'LABOR';
+        const pkgRatio = Math.max(0.5, (100 - resolveLaborTncnRateForPo(pkgPo)) / 100);
         const paidAmt = isPkgLabor
           ? Math.max(
               0,
               Math.round(
                 inst.computedAmount ||
                   matchedPaidPr?.laborGrossAmount ||
-                  Math.round((matchedPaidPr?.actualPaymentAmount || 0) / 0.9)
+                  Math.round((matchedPaidPr?.actualPaymentAmount || 0) / pkgRatio)
               )
             )
           : Math.max(
@@ -1458,7 +1463,10 @@ export function computeFinalSettlementDnttBreakdown(
           Math.round(
             paymentRequest.laborGrossAmount ||
               currentInstFin?.computedAmount ||
-              Math.round((paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0) / 0.9)
+              Math.round(
+                (paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0) /
+                  Math.max(0.5, (100 - resolveLaborTncnRateForPo(po)) / 100)
+              )
           )
         )
       : Math.max(
@@ -1535,10 +1543,8 @@ export function computePoDnttRemainingSummary(
   const allReqs = paymentRequestsOverride ?? project.paymentRequests ?? [];
   const fin = computePoFinancials(po);
   const isLabor = po.partnerType === 'LABOR';
-  const tncnRate = Math.max(
-    0,
-    Math.min(50, Number(po.hdgktgData?.liquidationTncnRate ?? 10))
-  );
+  const tncnRate = resolveLaborTncnRateForPo(po);
+  const netToGrossRatio = Math.max(0.5, (100 - tncnRate) / 100);
 
   const contractTargetGross =
     fin.hasFinalSettlement && typeof fin.finalSettlementAmount === 'number'
@@ -1570,7 +1576,7 @@ export function computePoDnttRemainingSummary(
               instGross > 0
                 ? instGross
                 : matchedReq?.laborGrossAmount ||
-                    Math.round((matchedReq?.actualPaymentAmount || 0) / 0.9)
+                    Math.round((matchedReq?.actualPaymentAmount || 0) / netToGrossRatio)
             )
           )
         : Math.max(
@@ -1608,7 +1614,8 @@ export function computePoDnttRemainingSummary(
               matchedReq.laborGrossAmount ||
                 instGross ||
                 Math.round(
-                  (matchedReq.actualPaymentAmount || matchedReq.requestedAmount || 0) / 0.9
+                  (matchedReq.actualPaymentAmount || matchedReq.requestedAmount || 0) /
+                    netToGrossRatio
                 )
             )
           )

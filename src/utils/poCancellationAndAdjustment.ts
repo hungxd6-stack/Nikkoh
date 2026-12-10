@@ -1,0 +1,879 @@
+import {
+  FieldPoProposal,
+  HdgktgContractData,
+  Kt02EditHistoryItem,
+  Kt02Entry,
+  PaymentRequest,
+  PoEditAuditLog,
+  PoPaymentInstallment,
+  PoRevisionRecord,
+  Project,
+  PurchaseOrder,
+  UserAccount,
+} from '../types/nikkoh';
+import { formatVND } from './formatters';
+import { computeKt02RowMetrics } from './kt02';
+import {
+  buildWorkScopeSummaryFromLaborItems,
+  calculateLaborNetToGross,
+  computePoFinancials,
+  formatPoDisplayNumber,
+  getLaborTncnRateForNet,
+  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
+  LaborWorkItemInput,
+  syncPurchaseOrderToKt02,
+} from './purchaseOrders';
+import {
+  computeLaborInstallmentPaymentBreakdown,
+  getPoBasisInfo,
+} from './paymentRequests';
+
+export const QUICK_TNCN_UNDER_5M_REASON =
+  'Cập nhật miễn thuế TNCN 10% cho HĐ nhân công dưới 5 triệu';
+
+/**
+ * Kiểm tra quyền Hủy bỏ Đề xuất / PO:
+ * - Chỉ PM phụ trách dự án (`project.leadPmId`), Purchasing (`PURCHASING`), và Giám đốc (`SUPER_ADMIN`).
+ * - Khóa & ẩn tuyệt đối nếu hồ sơ đã Giám đốc duyệt (`APPROVED`), đã có thanh toán (`paidAmount > 0`), hoặc đã hủy.
+ */
+export function canCancelProposalOrPo(
+  user: Pick<UserAccount, 'id' | 'role'> | null | undefined,
+  project: Pick<Project, 'leadPmId' | 'paymentRequests' | 'kt02Entries'> | null | undefined,
+  target: {
+    kind: 'PROPOSAL' | 'PO';
+    proposal?: FieldPoProposal | null;
+    po?: PurchaseOrder | null;
+    paidAmount?: number;
+  }
+): boolean {
+  if (!user || !project) return false;
+  const hasRole =
+    user.role === 'SUPER_ADMIN' ||
+    user.role === 'PURCHASING' ||
+    (user.role === 'PM' && Boolean(project.leadPmId) && project.leadPmId === user.id);
+  if (!hasRole) return false;
+
+  if (target.kind === 'PROPOSAL') {
+    const prop = target.proposal;
+    if (!prop) return false;
+    if (prop.status === 'CANCELLED' || prop.status === 'PO_CREATED') return false;
+    return true;
+  }
+
+  const po = target.po;
+  if (!po) return false;
+  if (po.status === 'CANCELLED') return false;
+  if (po.directorApproval) return false;
+
+  // Khóa nếu có bất kỳ đợt thanh toán nào đã trả
+  if (typeof target.paidAmount === 'number' && target.paidAmount > 0) return false;
+  if (po.installments.some((i) => i.isPaid)) return false;
+
+  const linkedReqs = (project.paymentRequests ?? []).filter((r) => r.poId === po.id);
+  if (linkedReqs.some((r) => r.status === 'PAID' || Boolean(r.directorApproval))) {
+    return false;
+  }
+
+  const linkedKt02 = (project.kt02Entries ?? []).find(
+    (e) =>
+      e.recordState !== 'DELETED' &&
+      e.recordState !== 'TRANSFERRED_OUT' &&
+      (e.purchaseOrderId === po.id ||
+        (po.linkedKt02EntryId && e.id === po.linkedKt02EntryId))
+  );
+  if (linkedKt02 && computeKt02RowMetrics(linkedKt02).paidTotal > 0) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Chỉ Giám đốc (`SUPER_ADMIN`) mới thấy nút "Xóa hẳn dòng đã hủy" trên các dòng có trạng thái `CANCELLED`.
+ */
+export function canHardDeleteCancelledRecord(
+  user: Pick<UserAccount, 'role'> | null | undefined,
+  status: string | undefined
+): boolean {
+  return Boolean(user && user.role === 'SUPER_ADMIN' && status === 'CANCELLED');
+}
+
+/**
+ * Quyền bấm "✏️ Điều chỉnh PO" (bao gồm cả PO đã APPROVED hoặc đã thanh toán để sửa thuế TNCN < 5tr, cập nhật khối lượng...).
+ */
+export function canAdjustExistingPo(
+  user: Pick<UserAccount, 'role'> | null | undefined,
+  po: Pick<PurchaseOrder, 'status'> | null | undefined
+): boolean {
+  if (!user || !po) return false;
+  if (po.status === 'CANCELLED') return false;
+  return (
+    user.role === 'PURCHASING' ||
+    user.role === 'ACCOUNTANT' ||
+    user.role === 'SUPER_ADMIN'
+  );
+}
+
+/**
+ * Kiểm tra nhanh xem một PO Nhân công hiện tại có đang bị tính thừa thuế TNCN 10% dù Net < 5.000.000 VNĐ hay không.
+ */
+export function isLaborPoEligibleForUnder5mTncnRelief(
+  po: PurchaseOrder | null | undefined
+): boolean {
+  if (!po || po.status === 'CANCELLED' || po.partnerType !== 'LABOR') return false;
+  const fin = computePoFinancials(po);
+  const net =
+    typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0
+      ? po.laborTotalNet
+      : Math.round(fin.totalAmount * 0.9);
+  const currentTncn =
+    typeof po.laborTncnTax === 'number'
+      ? po.laborTncnTax
+      : Math.max(0, fin.totalAmount - net);
+  return net > 0 && net < LABOR_TNCN_EXEMPT_THRESHOLD_VND && currentTncn > 0;
+}
+
+export interface CancelMutationResult {
+  ok: boolean;
+  error?: string;
+  project?: Project;
+  cancelledItemName?: string;
+  notificationMessage?: string;
+}
+
+export function applyCancelFieldProposal(
+  project: Project,
+  proposalId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  reason: string,
+  nowIso = new Date().toISOString()
+): CancelMutationResult {
+  const cleanReason = (reason || '').trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập Lý do hủy bỏ (tối thiểu 3 ký tự).',
+    };
+  }
+  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy đề xuất cần hủy bỏ.' };
+  }
+  if (!canCancelProposalOrPo(actor, project, { kind: 'PROPOSAL', proposal: existing })) {
+    return {
+      ok: false,
+      error: 'Bạn không có quyền hủy đề xuất này hoặc đề xuất đã được lập PO / đã hủy.',
+    };
+  }
+
+  const updatedProp: FieldPoProposal = {
+    ...existing,
+    status: 'CANCELLED',
+    cancelledById: actor.id,
+    cancelledByName: actor.name,
+    cancelledByRole: actor.role,
+    cancelledAt: nowIso,
+    cancelReason: cleanReason,
+    history: [
+      ...(existing.history ?? []),
+      {
+        at: nowIso,
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        action: 'CANCELLED',
+        note: `Hủy bỏ đề xuất — Lý do: ${cleanReason}`,
+      },
+    ],
+    updatedAt: nowIso,
+  };
+
+  const nextProject: Project = {
+    ...project,
+    fieldPoProposals: (project.fieldPoProposals ?? []).map((p) =>
+      p.id === proposalId ? updatedProp : p
+    ),
+  };
+
+  const itemName = `${existing.partnerName} (${existing.workScope || 'Đề xuất công trường'})`;
+  return {
+    ok: true,
+    project: nextProject,
+    cancelledItemName: itemName,
+    notificationMessage: `${actor.name} đã hủy bỏ đề xuất/PO ${itemName} tại dự án ${project.name} — Lý do: ${cleanReason}.`,
+  };
+}
+
+export function applyCancelPurchaseOrder(
+  project: Project,
+  poId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  reason: string,
+  nowIso = new Date().toISOString()
+): CancelMutationResult {
+  const cleanReason = (reason || '').trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập Lý do hủy bỏ (tối thiểu 3 ký tự).',
+    };
+  }
+  const existing = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO) cần hủy bỏ.' };
+  }
+  if (!canCancelProposalOrPo(actor, project, { kind: 'PO', po: existing })) {
+    return {
+      ok: false,
+      error:
+        'Không thể hủy PO này: chỉ PM phụ trách, Purchasing hoặc Giám đốc mới được hủy PO chưa duyệt và chưa có thanh toán.',
+    };
+  }
+
+  const cancelledPo: PurchaseOrder = {
+    ...existing,
+    status: 'CANCELLED',
+    cancelledById: actor.id,
+    cancelledByName: actor.name,
+    cancelledByRole: actor.role,
+    cancelledAt: nowIso,
+    cancelReason: cleanReason,
+    postCompletionEditedFields: [],
+    contractPostCompletionEditedFields: [],
+    updatedAt: nowIso,
+  };
+
+  const nextPos = (project.purchaseOrders ?? []).map((p) =>
+    p.id === poId ? cancelledPo : p
+  );
+
+  // Loại bỏ các phiếu ĐNTT nháp chưa thanh toán của PO đã hủy để xóa sạch số đếm cảnh báo
+  const nextPaymentRequests = (project.paymentRequests ?? []).filter(
+    (r) => !(r.poId === poId && r.status !== 'PAID')
+  );
+
+  // Gỡ dòng KT-02 chưa thanh toán để trừ khỏi ngân sách dự kiến
+  const kt02Sync = syncPurchaseOrderToKt02(
+    cancelledPo,
+    project.kt02Entries ?? [],
+    actor,
+    nowIso,
+    nextPaymentRequests,
+    nextPos
+  );
+
+  // Nếu PO được sinh từ 1 Đề xuất công trường, đồng bộ trạng thái CANCELLED cho đề xuất liên kết
+  const nextProposals = existing.linkedFieldProposalId
+    ? (project.fieldPoProposals ?? []).map((prop) =>
+        prop.id === existing.linkedFieldProposalId
+          ? {
+              ...prop,
+              status: 'CANCELLED' as const,
+              cancelledById: actor.id,
+              cancelledByName: actor.name,
+              cancelledByRole: actor.role,
+              cancelledAt: nowIso,
+              cancelReason: cleanReason,
+              updatedAt: nowIso,
+            }
+          : prop
+      )
+    : project.fieldPoProposals;
+
+  const nextProject: Project = {
+    ...project,
+    purchaseOrders: nextPos,
+    paymentRequests: nextPaymentRequests,
+    kt02Entries: kt02Sync.entries,
+    fieldPoProposals: nextProposals,
+  };
+
+  const poDisplay = formatPoDisplayNumber(existing.poNumber, existing.revision);
+  const itemName = `${poDisplay} - ${existing.partnerName} (${existing.workScope || 'PO'})`;
+
+  return {
+    ok: true,
+    project: nextProject,
+    cancelledItemName: itemName,
+    notificationMessage: `${actor.name} đã hủy bỏ đề xuất/PO ${itemName} tại dự án ${project.name} — Lý do: ${cleanReason}.`,
+  };
+}
+
+export function applyHardDeleteCancelledItem(
+  project: Project,
+  kind: 'PO' | 'PROPOSAL',
+  id: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>
+): { ok: boolean; error?: string; project?: Project } {
+  if (actor.role !== 'SUPER_ADMIN') {
+    return {
+      ok: false,
+      error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền xóa hẳn dòng đã hủy.',
+    };
+  }
+
+  if (kind === 'PROPOSAL') {
+    const target = (project.fieldPoProposals ?? []).find((p) => p.id === id);
+    if (!target) return { ok: false, error: 'Không tìm thấy đề xuất đã hủy.' };
+    if (target.status !== 'CANCELLED') {
+      return { ok: false, error: 'Chỉ được xóa hẳn các đề xuất đã ở trạng thái Hủy bỏ.' };
+    }
+    return {
+      ok: true,
+      project: {
+        ...project,
+        fieldPoProposals: (project.fieldPoProposals ?? []).filter((p) => p.id !== id),
+      },
+    };
+  }
+
+  const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === id);
+  if (!targetPo) return { ok: false, error: 'Không tìm thấy PO đã hủy.' };
+  if (targetPo.status !== 'CANCELLED') {
+    return { ok: false, error: 'Chỉ được xóa hẳn các PO đã ở trạng thái Hủy bỏ.' };
+  }
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      purchaseOrders: (project.purchaseOrders ?? []).filter((p) => p.id !== id),
+      paymentRequests: (project.paymentRequests ?? []).filter((r) => r.poId !== id),
+      kt02Entries: (project.kt02Entries ?? []).filter(
+        (e) =>
+          !(
+            e.purchaseOrderId === id &&
+            (e.recordState === 'DELETED' || computeKt02RowMetrics(e).paidTotal === 0)
+          )
+      ),
+    },
+  };
+}
+
+export interface PoAdjustmentPayload {
+  reason: string;
+  partnerName?: string;
+  workScope?: string;
+  /** Dành cho PO Nhân công: danh sách hạng mục công việc (nhập theo Net) */
+  laborWorkItems?: LaborWorkItemInput[];
+  /** Dành cho PO Nhân công (nhập nhanh tổng thực trả Net nếu không truyền từng hạng mục) */
+  laborNetAmount?: number;
+  /** Áp dụng nhanh miễn thuế TNCN 10% cho HĐ nhân công dưới 5 triệu */
+  applyUnder5mTncnExemption?: boolean;
+  /** Dành cho PO Nhà thầu phụ / Nhà cung cấp */
+  preTaxAmount?: number;
+  vatPercent?: number;
+}
+
+export interface PoAdjustmentResult {
+  ok: boolean;
+  error?: string;
+  project?: Project;
+  updatedPo?: PurchaseOrder;
+  revisionRecord?: PoRevisionRecord;
+  notificationMessage?: string;
+}
+
+function rescaleInstallmentsToTotal(
+  installments: PoPaymentInstallment[],
+  oldTotal: number,
+  newTotal: number
+): PoPaymentInstallment[] {
+  if (installments.length === 0) return [];
+  if (installments.length === 1) {
+    return [
+      {
+        ...installments[0],
+        amount: newTotal,
+        percent: 100,
+      },
+    ];
+  }
+
+  const rescaled = installments.map((inst) => {
+    const ratio =
+      oldTotal > 0 ? inst.amount / oldTotal : (Number(inst.percent) || 0) / 100;
+    const nextAmt = Math.max(0, Math.round(newTotal * ratio));
+    const nextPct =
+      newTotal > 0 ? Math.round((nextAmt / newTotal) * 1000) / 10 : inst.percent;
+    return {
+      ...inst,
+      amount: nextAmt,
+      percent: nextPct,
+    };
+  });
+
+  const sum = rescaled.reduce((s, i) => s + i.amount, 0);
+  const diff = newTotal - sum;
+  if (diff !== 0 && rescaled.length > 0) {
+    const lastIdx = rescaled.length - 1;
+    const adjusted = Math.max(0, rescaled[lastIdx].amount + diff);
+    rescaled[lastIdx] = {
+      ...rescaled[lastIdx],
+      amount: adjusted,
+      percent:
+        newTotal > 0
+          ? Math.round((adjusted / newTotal) * 1000) / 10
+          : rescaled[lastIdx].percent,
+    };
+  }
+
+  return rescaled;
+}
+
+/**
+ * Điều chỉnh PO (cho phép Purchasing, Kế toán, Giám đốc sửa cả PO đã APPROVED hoặc đã thanh toán)
+ * - Tự động áp dụng quy tắc mới miễn thuế TNCN 10% cho HĐ nhân công Net < 5.000.000 VNĐ
+ * - Tự động tăng phiên bản `Rev.01`, `Rev.02`..., lưu lịch sử `poRevisions` & tô vàng các ô thay đổi
+ * - Tự động đồng bộ PO -> HĐGKTG -> ĐNTT -> KT-02 (gỡ bỏ phần thuế TNCN thừa khỏi chi phí thực tế dự án)
+ */
+export function applyPoAdjustmentWithRevision(
+  project: Project,
+  poId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  payload: PoAdjustmentPayload,
+  nowIso = new Date().toISOString()
+): PoAdjustmentResult {
+  const cleanReason = (payload.reason || '').trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập Lý do điều chỉnh PO (tối thiểu 3 ký tự).',
+    };
+  }
+
+  const existing = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO) cần điều chỉnh.' };
+  }
+  if (!canAdjustExistingPo(actor, existing)) {
+    return {
+      ok: false,
+      error:
+        'Chỉ Purchasing, Kế toán hoặc Giám đốc mới có quyền điều chỉnh PO đang hiệu lực.',
+    };
+  }
+
+  const oldFin = computePoFinancials(existing);
+  const oldTotalAmount = oldFin.totalAmount;
+  const oldTncnTax = existing.partnerType === 'LABOR'
+    ? existing.laborTncnTax ??
+      (typeof existing.laborTotalNet === 'number'
+        ? Math.max(0, oldTotalAmount - existing.laborTotalNet)
+        : 0)
+    : 0;
+
+  const nextPartnerName =
+    typeof payload.partnerName === 'string' && payload.partnerName.trim()
+      ? payload.partnerName.trim()
+      : existing.partnerName;
+  let nextWorkScope =
+    typeof payload.workScope === 'string' && payload.workScope.trim()
+      ? payload.workScope.trim()
+      : existing.workScope;
+
+  let nextPreTax = existing.preTaxAmount;
+  let nextVatPercent = existing.vatPercent;
+  let nextLaborWorkItems = existing.laborWorkItems;
+  let nextLaborTotalNet = existing.laborTotalNet;
+  let nextLaborTncnTax = existing.laborTncnTax;
+  let nextLaborTotalGross = existing.laborTotalGross;
+  let nextHdgktgData: HdgktgContractData | undefined = existing.hdgktgData;
+
+  if (existing.partnerType === 'LABOR') {
+    let sourceLaborInputs: LaborWorkItemInput[] = [];
+    if (payload.laborWorkItems && payload.laborWorkItems.length > 0) {
+      sourceLaborInputs = payload.laborWorkItems;
+    } else if (
+      typeof payload.laborNetAmount === 'number' &&
+      Number.isFinite(payload.laborNetAmount) &&
+      payload.laborNetAmount > 0
+    ) {
+      const targetNet = Math.round(payload.laborNetAmount);
+      if (existing.laborWorkItems && existing.laborWorkItems.length === 1) {
+        sourceLaborInputs = [
+          {
+            ...existing.laborWorkItems[0],
+            name: nextWorkScope || existing.laborWorkItems[0].name,
+            netAmount: targetNet,
+          },
+        ];
+      } else {
+        sourceLaborInputs = [
+          {
+            id: existing.laborWorkItems?.[0]?.id || `labor-item-1`,
+            name: nextWorkScope || 'Nhân công thi công',
+            quantity: 1,
+            unit: 'Gói',
+            acceptanceCriteria:
+              existing.laborWorkItems?.[0]?.acceptanceCriteria || '',
+            netAmount: targetNet,
+          },
+        ];
+      }
+    } else if (existing.laborWorkItems && existing.laborWorkItems.length > 0) {
+      sourceLaborInputs = existing.laborWorkItems.map((it) => ({
+        id: it.id,
+        name: it.name,
+        quantity: it.quantity,
+        unit: it.unit,
+        acceptanceCriteria: it.acceptanceCriteria,
+        netAmount: it.netAmount,
+        deadline: it.deadline,
+      }));
+    } else {
+      const inferredNet =
+        typeof existing.laborTotalNet === 'number' && existing.laborTotalNet > 0
+          ? existing.laborTotalNet
+          : payload.applyUnder5mTncnExemption
+          ? Math.round(oldTotalAmount * 0.9)
+          : oldTotalAmount;
+      sourceLaborInputs = [
+        {
+          id: 'labor-item-1',
+          name: nextWorkScope || 'Nhân công thi công',
+          quantity: 1,
+          unit: 'Gói',
+          netAmount: inferredNet,
+        },
+      ];
+    }
+
+    const computedLabor = calculateLaborNetToGross(sourceLaborInputs);
+    if (computedLabor.totalNet <= 0) {
+      return {
+        ok: false,
+        error: 'Giá trị thực trả (Net) của PO Nhân công phải lớn hơn 0 VNĐ.',
+      };
+    }
+
+    nextLaborWorkItems = computedLabor.items;
+    nextLaborTotalNet = computedLabor.totalNet;
+    nextLaborTncnTax = computedLabor.tncnTax;
+    nextLaborTotalGross = computedLabor.totalGross;
+    nextPreTax = computedLabor.totalGross;
+    nextVatPercent = 0;
+
+    if (!payload.workScope?.trim() && payload.laborWorkItems && payload.laborWorkItems.length > 0) {
+      const derivedScope = buildWorkScopeSummaryFromLaborItems(computedLabor.items);
+      if (derivedScope) nextWorkScope = derivedScope;
+    }
+
+    const nextTncnRate = getLaborTncnRateForNet(computedLabor.totalNet);
+    const updatedBoq = computedLabor.items.map((item, idx) => ({
+      id: existing.hdgktgData?.boqItems?.[idx]?.id || item.id,
+      name: item.name,
+      quantity: item.quantity,
+      unit: item.unit,
+      unitPrice: item.unitPriceGross,
+      amount: item.grossAmount,
+      acceptanceCriteria: item.acceptanceCriteria,
+      deadline: item.deadline || existing.endDate,
+      inspectionResult: existing.hdgktgData?.boqItems?.[idx]?.inspectionResult,
+      conclusion: existing.hdgktgData?.boqItems?.[idx]?.conclusion,
+    }));
+
+    nextHdgktgData = {
+      ...(existing.hdgktgData ?? { progressMilestones: [], boqItems: updatedBoq }),
+      boqItems: updatedBoq,
+      liquidationTncnRate: nextTncnRate,
+      acceptanceProposedGross: computedLabor.totalGross,
+      acceptanceApprovedGross: computedLabor.totalGross,
+    };
+  } else {
+    if (typeof payload.preTaxAmount === 'number' && Number.isFinite(payload.preTaxAmount)) {
+      if (payload.preTaxAmount <= 0) {
+        return { ok: false, error: 'Giá trị trước thuế phải lớn hơn 0 VNĐ.' };
+      }
+      nextPreTax = Math.round(payload.preTaxAmount);
+    }
+    if (typeof payload.vatPercent === 'number' && Number.isFinite(payload.vatPercent)) {
+      nextVatPercent = Math.max(0, Math.min(30, payload.vatPercent));
+    }
+  }
+
+  const newTotalAmount =
+    existing.partnerType === 'LABOR'
+      ? nextPreTax
+      : Math.round(nextPreTax * (1 + nextVatPercent / 100));
+
+  const nextInstallments = rescaleInstallmentsToTotal(
+    existing.installments,
+    oldTotalAmount,
+    newTotalAmount
+  );
+
+  // Điều chỉnh giá trị quyết toán cuối cùng nếu trước đó đã chốt theo giá trị cũ
+  let nextFinalSettlementAmount = existing.finalSettlementAmount;
+  if (typeof existing.finalSettlementAmount === 'number' && existing.finalSettlementAmount > 0) {
+    if (
+      existing.finalSettlementAmount === oldTotalAmount ||
+      (existing.partnerType === 'LABOR' &&
+        oldTncnTax > 0 &&
+        (nextLaborTncnTax ?? 0) === 0)
+    ) {
+      nextFinalSettlementAmount = newTotalAmount;
+    }
+  }
+
+  const changedFields: string[] = [];
+  const summaryParts: string[] = [];
+
+  if (nextPartnerName !== existing.partnerName) {
+    changedFields.push('partnerName');
+    summaryParts.push(`Đối tác: ${existing.partnerName} → ${nextPartnerName}`);
+  }
+  if (nextWorkScope !== existing.workScope) {
+    changedFields.push('workScope');
+    summaryParts.push(`Phạm vi: ${existing.workScope} → ${nextWorkScope}`);
+  }
+  if (nextPreTax !== existing.preTaxAmount) {
+    changedFields.push('preTaxAmount');
+  }
+  if (nextVatPercent !== existing.vatPercent) {
+    changedFields.push('vatPercent');
+    summaryParts.push(`VAT: ${existing.vatPercent}% → ${nextVatPercent}%`);
+  }
+  if (existing.partnerType === 'LABOR' && (nextLaborTncnTax ?? 0) !== oldTncnTax) {
+    changedFields.push('laborTncnTax');
+    summaryParts.push(
+      `Thuế TNCN: ${formatVND(oldTncnTax)} → ${formatVND(nextLaborTncnTax ?? 0)}`
+    );
+  }
+  if (
+    existing.partnerType === 'LABOR' &&
+    (nextLaborTotalNet ?? 0) !== (existing.laborTotalNet ?? 0)
+  ) {
+    changedFields.push('laborTotalNet');
+    changedFields.push('laborWorkItems');
+    summaryParts.push(
+      `Thực trả Net: ${formatVND(existing.laborTotalNet ?? 0)} → ${formatVND(
+        nextLaborTotalNet ?? 0
+      )}`
+    );
+  }
+  if (newTotalAmount !== oldTotalAmount) {
+    changedFields.push('totalAmount');
+    changedFields.push('installments');
+    summaryParts.push(
+      `Tổng PO: ${formatVND(oldTotalAmount)} → ${formatVND(newTotalAmount)}`
+    );
+  }
+
+  if (changedFields.length === 0) {
+    return {
+      ok: false,
+      error: 'Không có thay đổi nào so với dữ liệu PO hiện tại.',
+    };
+  }
+
+  const nextRevision = (existing.revision || 0) + 1;
+  const deltaAmount = newTotalAmount - oldTotalAmount;
+  const changesSummary = summaryParts.join(' · ') || 'Điều chỉnh thông tin PO';
+
+  const revisionRecord: PoRevisionRecord = {
+    id: `po-rev-${Date.now()}-${nextRevision}`,
+    revisionNumber: nextRevision,
+    editedById: actor.id,
+    editedByName: actor.name,
+    editedByRole: actor.role,
+    editedAt: nowIso,
+    reason: cleanReason,
+    oldTotalAmount,
+    newTotalAmount,
+    deltaAmount,
+    oldTncnTax: existing.partnerType === 'LABOR' ? oldTncnTax : undefined,
+    newTncnTax: existing.partnerType === 'LABOR' ? (nextLaborTncnTax ?? 0) : undefined,
+    changedFields,
+    changesSummary,
+  };
+
+  const auditEntry: PoEditAuditLog = {
+    id: `po-adj-log-${Date.now()}`,
+    target: 'PO',
+    fieldKey: changedFields[0] || 'totalAmount',
+    fieldLabel: `Điều chỉnh PO (Rev.${String(nextRevision).padStart(2, '0')}) — ${cleanReason}`,
+    oldValue: formatVND(oldTotalAmount),
+    newValue: formatVND(newTotalAmount),
+    editedBy: actor.name,
+    editedAt: nowIso,
+    revisionNo: nextRevision,
+  };
+
+  const mergedHighlightFields = Array.from(
+    new Set([...(existing.postCompletionEditedFields ?? []), ...changedFields])
+  );
+
+  const updatedPo: PurchaseOrder = {
+    ...existing,
+    revision: nextRevision,
+    partnerName: nextPartnerName,
+    workScope: nextWorkScope,
+    preTaxAmount: nextPreTax,
+    vatPercent: nextVatPercent,
+    laborWorkItems: nextLaborWorkItems,
+    laborTotalNet: nextLaborTotalNet,
+    laborTncnTax: nextLaborTncnTax,
+    laborTotalGross: nextLaborTotalGross,
+    installments: nextInstallments,
+    finalSettlementAmount: nextFinalSettlementAmount,
+    hdgktgData: nextHdgktgData,
+    postCompletionEditedFields: mergedHighlightFields,
+    lastAdjustedFields: changedFields,
+    poRevisions: [revisionRecord, ...(existing.poRevisions ?? [])],
+    editHistory: [auditEntry, ...(existing.editHistory ?? [])],
+    updatedAt: nowIso,
+  };
+
+  const nextPos = (project.purchaseOrders ?? []).map((p) =>
+    p.id === poId ? updatedPo : p
+  );
+
+  // Đồng bộ tất cả Phiếu ĐNTT liên kết (kể cả phiếu đã PAID để khớp lại Gross & TNCN = 0đ)
+  const basis = getPoBasisInfo(updatedPo);
+  const updatedFin = computePoFinancials(updatedPo);
+  const nextPaymentRequests: PaymentRequest[] = (project.paymentRequests ?? []).map(
+    (req) => {
+      if (req.poId !== poId) return req;
+      const instIdx = updatedPo.installments.findIndex(
+        (i) => i.id === req.installmentId || i.linkedPaymentRequestId === req.id
+      );
+      const inst = instIdx >= 0 ? updatedPo.installments[instIdx] : undefined;
+      const instFin = instIdx >= 0 ? updatedFin.installments[instIdx] : undefined;
+      const instGross =
+        instFin?.computedAmount ??
+        inst?.amount ??
+        (oldTotalAmount > 0
+          ? Math.round(((req.laborGrossAmount || req.actualPaymentAmount) * newTotalAmount) / oldTotalAmount)
+          : newTotalAmount);
+
+      if (updatedPo.partnerType === 'LABOR') {
+        const laborBreakdown = computeLaborInstallmentPaymentBreakdown(
+          updatedPo,
+          instGross,
+          updatedFin.totalAmount
+        );
+        const nextNet = laborBreakdown ? laborBreakdown.laborNetAmount : instGross;
+        const nextTncn = laborBreakdown ? laborBreakdown.laborTncnTaxAmount : 0;
+        const nextGross = laborBreakdown ? laborBreakdown.laborGrossAmount : instGross;
+        return {
+          ...req,
+          poNumberDisplay: basis.poDisplay,
+          partnerName: updatedPo.partnerName,
+          projectTitleHeader: `${updatedPo.workScope} - ${project.name}`,
+          contractTotalAmount: updatedFin.totalAmount,
+          requestedAmount: nextNet,
+          actualPaymentAmount: nextNet,
+          isLaborTncnContract: true,
+          laborGrossAmount: nextGross,
+          laborTncnTaxAmount: nextTncn,
+          laborNetAmount: nextNet,
+          laborWorkItems: updatedPo.laborWorkItems,
+          updatedAt: nowIso,
+        };
+      }
+
+      return {
+        ...req,
+        poNumberDisplay: basis.poDisplay,
+        partnerName: updatedPo.partnerName,
+        projectTitleHeader: `${updatedPo.workScope} - ${project.name}`,
+        contractTotalAmount: updatedFin.totalAmount,
+        requestedAmount: instGross,
+        actualPaymentAmount:
+          req.status === 'PAID' && req.actualPaymentAmount === oldTotalAmount
+            ? instGross
+            : req.status === 'PAID'
+            ? Math.min(req.actualPaymentAmount, instGross)
+            : instGross,
+        updatedAt: nowIso,
+      };
+    }
+  );
+
+  // Đồng bộ sang Bảng Chi phí & Công nợ KT-02 — tự động trừ sạch thuế TNCN thừa khỏi tổng chi phí dự án
+  const kt02Sync = syncPurchaseOrderToKt02(
+    updatedPo,
+    project.kt02Entries ?? [],
+    actor,
+    nowIso,
+    nextPaymentRequests,
+    nextPos
+  );
+
+  const kt02EditLog: Kt02EditHistoryItem = {
+    id: `kt02-adj-${Date.now()}`,
+    fieldLabel: `Điều chỉnh PO ${basis.poDisplay} (${cleanReason})`,
+    oldValue: formatVND(oldTotalAmount),
+    newValue: formatVND(newTotalAmount),
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+
+  const nextKt02Entries: Kt02Entry[] = kt02Sync.entries.map((entry) => {
+    const isMatch =
+      entry.id === kt02Sync.entryId ||
+      entry.purchaseOrderId === poId ||
+      (updatedPo.linkedKt02EntryId && entry.id === updatedPo.linkedKt02EntryId);
+    if (!isMatch) return entry;
+
+    // Nếu KT-02 từng có tncnPercent > 0 cho PO nhân công, reset về 0 để không nhân đôi thuế
+    const nextEntryTncnPercent =
+      updatedPo.partnerType === 'LABOR' ? 0 : entry.tncnPercent;
+
+    // Điều chỉnh mọi đợt chi manual cũ đang ghi theo giá trị Gross cũ có thuế TNCN thừa
+    const cleanedInstallments = entry.installments.map((inst) => {
+      if (inst.id.startsWith('kt02-po-')) return inst;
+      if (inst.amount === oldTotalAmount || (oldTotalAmount > newTotalAmount && inst.amount > newTotalAmount)) {
+        return {
+          ...inst,
+          amount: newTotalAmount,
+          note: inst.note
+            ? `${inst.note} · Điều chỉnh theo ${basis.poDisplay}`
+            : `Điều chỉnh theo ${basis.poDisplay}`,
+        };
+      }
+      return inst;
+    });
+
+    const nextSettledAmount =
+      entry.isSettled &&
+      (entry.settledAmount === oldTotalAmount ||
+        (oldTotalAmount > newTotalAmount && entry.settledAmount > newTotalAmount))
+        ? newTotalAmount
+        : entry.settledAmount;
+
+    return {
+      ...entry,
+      preTaxAmount: updatedFin.preTaxAmount,
+      vatPercent: updatedFin.vatPercent,
+      tncnPercent: nextEntryTncnPercent,
+      installments: cleanedInstallments,
+      settledAmount: nextSettledAmount,
+      editHistory: [kt02EditLog, ...(entry.editHistory ?? [])],
+      updatedAt: nowIso,
+    };
+  });
+
+  const nextProject: Project = {
+    ...project,
+    purchaseOrders: nextPos,
+    paymentRequests: nextPaymentRequests,
+    kt02Entries: nextKt02Entries,
+  };
+
+  const deltaLabel =
+    deltaAmount === 0
+      ? 'không đổi tổng giá trị'
+      : deltaAmount < 0
+      ? `giảm ${formatVND(Math.abs(deltaAmount))}`
+      : `tăng ${formatVND(deltaAmount)}`;
+
+  return {
+    ok: true,
+    project: nextProject,
+    updatedPo,
+    revisionRecord,
+    notificationMessage: `${actor.name} đã điều chỉnh PO ${basis.poDisplay} (${updatedPo.partnerName}) tại dự án ${project.name}: ${formatVND(oldTotalAmount)} → ${formatVND(newTotalAmount)} (${deltaLabel}) — Lý do: ${cleanReason}.`,
+  };
+}

@@ -390,8 +390,13 @@ export function buildDraftPoPayloadFromSmartProposal(
       ? calculateLaborNetToGross(input.laborItems)
       : null;
 
+  const rawLaborNetFallback = Math.max(0, Math.round(Number(input.preTaxAmount) || 0));
+  const fallbackLaborGross =
+    rawLaborNetFallback < 5_000_000
+      ? rawLaborNetFallback
+      : Math.round(rawLaborNetFallback / 0.9);
   const effectivePreTax = isLabor
-    ? laborSummary?.totalGross ?? Math.round((Number(input.preTaxAmount) || 0) / 0.9)
+    ? laborSummary?.totalGross ?? fallbackLaborGross
     : Math.max(0, Math.round(Number(input.preTaxAmount) || 0));
   const effectiveVat = isLabor ? 0 : Math.max(0, Number(input.vatPercent) || 0);
   const effectiveTotal = isLabor

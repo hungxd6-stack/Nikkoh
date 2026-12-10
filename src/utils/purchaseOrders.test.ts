@@ -444,24 +444,32 @@ test('PO and Other Expense permissions respect role boundaries', () => {
   assert.equal(canCreateOtherExpense(actorAccountant, project), true);
 });
 
-test('calculateLaborNetToGross reconciles 4,000,000đ Net -> 444,444đ TNCN -> 4,444,444đ Gross across multi-items', () => {
-  const res = calculateLaborNetToGross([
+test('calculateLaborNetToGross exempts TNCN for Net < 5,000,000đ and applies 10% for Net >= 5,000,000đ', () => {
+  const under5m = calculateLaborNetToGross([
     { name: 'Phá dỡ, chuyển trạc', quantity: 20, unit: 'm2', netAmount: 1_000_000 },
     { name: 'Xây tường', quantity: 15, unit: 'm2', netAmount: 1_200_000 },
     { name: 'Trát tường', quantity: 15, unit: 'm2', netAmount: 800_000 },
     { name: 'Lát gạch', quantity: 20, unit: 'm2', netAmount: 1_000_000 },
   ]);
 
-  assert.equal(res.totalNet, 4_000_000);
-  assert.equal(res.tncnTax, 444_444);
-  assert.equal(res.totalGross, 4_444_444);
-  assert.equal(res.items.length, 4);
+  assert.equal(under5m.totalNet, 4_000_000);
+  assert.equal(under5m.tncnTax, 0);
+  assert.equal(under5m.totalGross, 4_000_000);
+  assert.equal(under5m.items.length, 4);
   assert.equal(
-    res.items.reduce((sum, it) => sum + it.grossAmount, 0),
-    4_444_444
+    under5m.items.reduce((sum, it) => sum + it.grossAmount, 0),
+    4_000_000
   );
   assert.match(suggestAcceptanceCriteria('Phá dỡ tường'), /Phá dỡ/);
-  assert.match(res.items[0].acceptanceCriteria, /Phá dỡ/);
+  assert.match(under5m.items[0].acceptanceCriteria, /Phá dỡ/);
+
+  const over5m = calculateLaborNetToGross([
+    { name: 'Xây tường', quantity: 20, unit: 'm2', netAmount: 3_000_000 },
+    { name: 'Lát gạch', quantity: 20, unit: 'm2', netAmount: 3_300_000 },
+  ]);
+  assert.equal(over5m.totalNet, 6_300_000);
+  assert.equal(over5m.tncnTax, 700_000);
+  assert.equal(over5m.totalGross, 7_000_000);
 });
 
 test('validateLaborPoFields enforces DOB, address, 12-digit CCCD, 2-sided photos, bank info, and work items', () => {
@@ -562,9 +570,9 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
   assert.equal(createdPo.bankAccountHolder, 'Nguyễn Văn Thợ');
   assert.equal(createdPo.contractNumber, '04122026/HĐGKTG/NIKKOH-THO');
   assert.equal(createdPo.laborTotalNet, 4_000_000);
-  assert.equal(createdPo.laborTncnTax, 444_444);
-  assert.equal(createdPo.laborTotalGross, 4_444_444);
-  assert.equal(createdPo.preTaxAmount, 4_444_444);
+  assert.equal(createdPo.laborTncnTax, 0);
+  assert.equal(createdPo.laborTotalGross, 4_000_000);
+  assert.equal(createdPo.preTaxAmount, 4_000_000);
 
   const compRes = completePurchaseOrder(poRes.purchaseOrders!, actorPm, createdPo.id);
   assert.equal(compRes.ok, true);
@@ -574,10 +582,10 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
   assert.equal(hdgktg.boqItems.length, 2);
   assert.equal(
     hdgktg.boqItems.reduce((s, b) => s + b.amount, 0),
-    4_444_444
+    4_000_000
   );
 
-  // Save hdgktgData onto PO then edit work items -> verify Single Source of Truth auto-sync
+  // Save hdgktgData onto PO then edit work items to 9,000,000đ Net (>= 5M -> 10% TNCN) -> verify Single Source of Truth auto-sync
   const withContract: PurchaseOrder = { ...compRes.purchaseOrder!, hdgktgData: hdgktg };
   const editedRes = upsertPurchaseOrder(
     [withContract],
@@ -596,9 +604,9 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
       partnerIdCardDate: '01/05/2021',
       partnerIdCardPlace: 'Cục Cảnh sát QLHC về TTXH',
       laborWorkItems: [
-        { name: 'Phá dỡ, chuyển trạc', quantity: 20, unit: 'm2', netAmount: 1_500_000 },
-        { name: 'Xây tường', quantity: 10, unit: 'm2', netAmount: 1_500_000 },
-        { name: 'Trát tường', quantity: 10, unit: 'm2', netAmount: 1_500_000 },
+        { name: 'Phá dỡ, chuyển trạc', quantity: 20, unit: 'm2', netAmount: 3_000_000 },
+        { name: 'Xây tường', quantity: 10, unit: 'm2', netAmount: 3_000_000 },
+        { name: 'Trát tường', quantity: 10, unit: 'm2', netAmount: 3_000_000 },
       ],
       preTaxAmount: 0,
       vatPercent: 0,
@@ -610,7 +618,7 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
           id: 'inst-tho-1',
           label: 'Đợt 1 - Thanh toán sau nghiệm thu',
           percent: 100,
-          amount: 5_000_000,
+          amount: 10_000_000,
           dueCondition: 'Nghiệm thu hoàn thành',
           paymentDays: 7,
           isPaid: false,
@@ -620,9 +628,9 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
   );
   assert.equal(editedRes.ok, true);
   const editedPo = editedRes.purchaseOrder!;
-  assert.equal(editedPo.laborTotalNet, 4_500_000);
-  assert.equal(editedPo.laborTncnTax, 500_000);
-  assert.equal(editedPo.laborTotalGross, 5_000_000);
+  assert.equal(editedPo.laborTotalNet, 9_000_000);
+  assert.equal(editedPo.laborTncnTax, 1_000_000);
+  assert.equal(editedPo.laborTotalGross, 10_000_000);
   assert.equal(editedPo.hdgktgData?.boqItems.length, 3);
 
   // Sync to ĐNTT and KT-02
@@ -674,29 +682,42 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
   const req = syncedDntt.paymentRequests[0];
   assert.equal(req.basisType, 'CONTRACT');
   assert.equal(req.isLaborTncnContract, true);
-  assert.equal(req.laborGrossAmount, 5_000_000);
-  assert.equal(req.laborTncnTaxAmount, 500_000);
-  assert.equal(req.laborNetAmount, 4_500_000);
-  assert.equal(req.requestedAmount, 4_500_000);
+  assert.equal(req.laborGrossAmount, 10_000_000);
+  assert.equal(req.laborTncnTaxAmount, 1_000_000);
+  assert.equal(req.laborNetAmount, 9_000_000);
+  assert.equal(req.requestedAmount, 9_000_000);
 
-  // Confirm Net payment of 4,500,000đ -> settles full 5,000,000đ Gross in KT-02 (no phantom 500k debt) & 0 remaining in BBTL
+  // Confirm Net payment of 9,000,000đ -> settles full 10,000,000đ Gross in KT-02 (no phantom 1M debt) & 0 remaining in BBTL
+  const approvedReqs = syncedDntt.paymentRequests.map((r) =>
+    r.id === req.id
+      ? {
+          ...r,
+          status: 'APPROVED_WAITING_PAYMENT' as const,
+          directorApproval: {
+            userId: 'u-sa',
+            userName: 'Giám đốc',
+            signedAt: '2026-12-09T09:00:00.000Z',
+          },
+        }
+      : r
+  );
   const paidRes = confirmPaymentRequestPaid(
-    { ...baseProj, purchaseOrders: syncedDntt.purchaseOrders, paymentRequests: syncedDntt.paymentRequests },
+    { ...baseProj, purchaseOrders: syncedDntt.purchaseOrders, paymentRequests: approvedReqs },
     actorAccountant,
     req.id,
-    { paidAmount: 4_500_000, paidDate: '2026-12-10', voucherNumber: 'UNC-THO-01' }
+    { paidAmount: 9_000_000, paidDate: '2026-12-10', voucherNumber: 'UNC-THO-01' }
   );
   assert.equal(paidRes.ok, true);
-  assert.equal(paidRes.paidRequest!.actualPaymentAmount, 4_500_000);
+  assert.equal(paidRes.paidRequest!.actualPaymentAmount, 9_000_000);
   const kt02Entry = paidRes.project!.kt02Entries!.find((e) => e.purchaseOrderId === editedPo.id)!;
   const kt02Metrics = computeKt02RowMetrics(kt02Entry);
-  assert.equal(kt02Metrics.paidTotal, 5_000_000);
+  assert.equal(kt02Metrics.paidTotal, 10_000_000);
   assert.equal(kt02Metrics.remainingTotal, 0);
 
   const finalLiq = computeHdgktgLiquidation(
     paidRes.project!.purchaseOrders![0],
     paidRes.project!.purchaseOrders![0].hdgktgData
   );
-  assert.equal(finalLiq.alreadyPaid, 4_500_000);
+  assert.equal(finalLiq.alreadyPaid, 9_000_000);
   assert.equal(finalLiq.remainingPayable, 0);
 });

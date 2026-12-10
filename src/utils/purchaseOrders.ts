@@ -87,6 +87,35 @@ export function suggestAcceptanceCriteria(taskName: string): string {
   return 'Hoàn thành đúng bản vẽ kỹ thuật, đảm bảo chất lượng mỹ thuật và vệ sinh công nghiệp';
 }
 
+export const LABOR_TNCN_EXEMPT_THRESHOLD_VND = 5_000_000;
+
+export function getLaborTncnRateForNet(totalNet: number): number {
+  const safeNet = Number.isFinite(totalNet) ? Math.max(0, Math.round(totalNet)) : 0;
+  return safeNet >= LABOR_TNCN_EXEMPT_THRESHOLD_VND ? 10 : 0;
+}
+
+export function resolveLaborTncnRateForPo(
+  po: Pick<
+    PurchaseOrder,
+    'partnerType' | 'laborTotalNet' | 'laborTncnTax' | 'preTaxAmount' | 'hdgktgData'
+  >
+): number {
+  if (po.partnerType !== 'LABOR') return 0;
+  if (
+    typeof po.hdgktgData?.liquidationTncnRate === 'number' &&
+    Number.isFinite(po.hdgktgData.liquidationTncnRate)
+  ) {
+    return Math.max(0, Math.min(50, po.hdgktgData.liquidationTncnRate));
+  }
+  if (typeof po.laborTncnTax === 'number' && po.laborTncnTax === 0) {
+    return 0;
+  }
+  if (typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0) {
+    return getLaborTncnRateForNet(po.laborTotalNet);
+  }
+  return getLaborTncnRateForNet(po.preTaxAmount);
+}
+
 export function calculateLaborNetToGross(
   rawItems: LaborWorkItemInput[]
 ): LaborNetToGrossResult {
@@ -119,6 +148,26 @@ export function calculateLaborNetToGross(
       totalNet: 0,
       tncnTax: 0,
       totalGross: 0,
+    };
+  }
+
+  // Quy tắc mới Nikkoh: Tổng tiền thực trả Net < 5.000.000 VNĐ -> MIỄN thuế TNCN (0%), Gross = Net
+  if (totalNet < LABOR_TNCN_EXEMPT_THRESHOLD_VND) {
+    const exemptItems: LaborWorkItem[] = sanitized.map((item) => {
+      const grossAmount = item.netAmount;
+      const unitPriceGross =
+        item.quantity > 0 ? Math.round(grossAmount / item.quantity) : grossAmount;
+      return {
+        ...item,
+        grossAmount,
+        unitPriceGross,
+      };
+    });
+    return {
+      items: exemptItems,
+      totalNet,
+      tncnTax: 0,
+      totalGross: totalNet,
     };
   }
 
@@ -565,10 +614,10 @@ export function computeHdgktgLiquidation(
     0,
     Math.round(contractData?.liquidationDeductionAmount ?? 0)
   );
-  const tncnRate = Math.max(
-    0,
-    Math.min(50, Number(contractData?.liquidationTncnRate ?? 10))
-  );
+  const tncnRate = resolveLaborTncnRateForPo({
+    ...po,
+    hdgktgData: contractData ?? po.hdgktgData,
+  });
   const taxableBase = Math.max(0, acceptanceApprovedGross - deductionAmount);
   const tncnWithheld = Math.round((taxableBase * tncnRate) / 100);
   const netPayable = Math.max(0, taxableBase - tncnWithheld);
@@ -1794,6 +1843,26 @@ export function syncPurchaseOrderToKt02(
   paymentRequests: PaymentRequest[] = [],
   allProjectPos?: PurchaseOrder[]
 ): { entries: Kt02Entry[]; entryId: string } {
+  // Trường hợp PO đã hủy bỏ: tự động loại dòng KT-02 chưa có thanh toán để trừ ngay khỏi ngân sách/chi phí dự kiến
+  if (po.status === 'CANCELLED') {
+    return {
+      entryId: '',
+      entries: existingEntries.map((e) => {
+        if (e.purchaseOrderId !== po.id) return e;
+        const paidSum = (e.installments ?? []).reduce((s, inst) => s + (inst.amount || 0), 0);
+        if (paidSum > 0) return e;
+        return {
+          ...e,
+          recordState: 'DELETED' as const,
+          deletedReason: po.cancelReason || 'PO đã hủy bỏ',
+          deletedByName: po.cancelledByName || actor.name,
+          deletedAt: po.cancelledAt || nowIso,
+          updatedAt: nowIso,
+        };
+      }),
+    };
+  }
+
   // Trường hợp A (Tạm ứng): PO đã thanh toán bằng nguồn Tạm ứng công trường -> KHÔNG tạo dòng công nợ KT-02 trùng lặp
   if (po.isPaidFromAdvance) {
     return {

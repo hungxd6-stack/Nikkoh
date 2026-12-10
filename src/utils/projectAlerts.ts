@@ -208,6 +208,7 @@ export function evaluatePurchaseOrdersTabAlerts(
   if (isSupervisor && viewer) {
     // Giám sát chỉ xem cảnh báo đề xuất Tổ thợ / Vật tư ngoài của chính mình (tuyệt đối ẩn Nhà thầu phụ)
     for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
       if (po.partnerType === 'SUBCONTRACTOR') continue;
       if (!canPmOrSupervisorSupplementPo(viewer, po, false, project)) continue;
       const missingFields = getPoMissingFields(po);
@@ -340,7 +341,12 @@ export function evaluatePurchaseOrdersTabAlerts(
     });
   }
 
-  const pos = project.purchaseOrders ?? [];
+  const pos = (project.purchaseOrders ?? []).filter((p) => p.status !== 'CANCELLED');
+  const cancelledPoIds = new Set(
+    (project.purchaseOrders ?? [])
+      .filter((p) => p.status === 'CANCELLED')
+      .map((p) => p.id)
+  );
 
   for (const po of pos) {
     const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
@@ -420,6 +426,7 @@ export function evaluatePurchaseOrdersTabAlerts(
   }
 
   for (const pr of project.paymentRequests ?? []) {
+    if (cancelledPoIds.has(pr.poId)) continue;
     if (pr.postCompletionEditedFields.length > 0 && pr.status !== 'PAID') {
       alerts.push({
         id: `dntt-edited-${pr.id}`,
