@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+import { exportKt02ExcelFile } from '../../utils/kt02ExcelExporter';
 import {
   AlertTriangle,
   ArrowRight,
@@ -1462,134 +1462,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   };
 
   const handleExportKt02Excel = () => {
-    const headerRows = [
-      ['CÔNG TY CỔ PHẦN XÂY DỰNG & THƯƠNG MẠI NIKKOH — FORM KT-02'],
-      [`BẢNG THEO DÕI CÔNG NỢ & CHI PHÍ DỰ ÁN: ${project.code} - ${project.name}`],
-      [
-        `Chủ đầu tư: ${project.client}`,
-        '',
-        `Giá trị HĐ CĐT (gồm PS): ${effectiveClientContract}`,
-        '',
-        `Tổng dự toán CP dự kiến: ${initialBudget}`,
-      ],
-      [],
-      [
-        'STT',
-        'Phân loại',
-        'Nhà thầu / Đối tượng',
-        'Nội dung công việc',
-        'Giá trị trước thuế (VNĐ)',
-        'Phát sinh (VNĐ)',
-        'VAT (%)',
-        'TNCN (%)',
-        'Tổng Giá trị HĐ/BG/PO (VNĐ)',
-        'Các đợt Tạm ứng / Thanh toán',
-        'Đã thanh toán (VNĐ)',
-        '% Đã TT',
-        'Giá trị Quyết toán (VNĐ)',
-        'Giữ bảo hành 5% (VNĐ)',
-        'Còn lại phải trả (VNĐ)',
-        'Trạng thái',
-        'Ghi chú',
-      ],
-    ];
-
-    const dataRows = kt02Entries.map((entry, index) => {
-      const m = computeKt02RowMetrics(entry);
-      const instText =
-        entry.installments.length > 0
-          ? entry.installments
-              .map((i) => `${i.label}: ${i.amount.toLocaleString('vi-VN')}đ (${i.date})`)
-              .join('; ')
-          : entry.hasAdvance
-          ? `Đề nghị tạm ứng ${entry.advancePercent}% (${entry.requestedAdvanceAmount.toLocaleString('vi-VN')}đ)`
-          : 'Chưa chi';
-
-      const pipeline = resolveKt02PipelineState(entry, project);
-      const auditStatus =
-        entry.recordState === 'DELETED'
-          ? `ĐÃ XÓA bởi ${entry.deletedByName || 'Quản lý'} lúc ${formatAuditDateTimeVN(entry.deletedAt)}`
-          : entry.recordState === 'TRANSFERRED_OUT'
-          ? `ĐÃ DI CHUYỂN SANG [${entry.transferredToProjectCode || ''} - ${entry.transferredToProjectName || ''}]`
-          : pipeline.label;
-      const auditNote =
-        entry.recordState === 'DELETED'
-          ? `Lý do xóa: ${entry.deleteReason || ''}${entry.note ? ` | ${entry.note}` : ''}`
-          : entry.recordState === 'TRANSFERRED_OUT'
-          ? `Lý do điều chuyển: ${entry.transferReason || ''}${entry.note ? ` | ${entry.note}` : ''}`
-          : entry.transferredFromProjectId
-          ? `Nhận điều chuyển từ [${entry.transferredFromProjectCode || ''} - ${entry.transferredFromProjectName || ''}] bởi ${entry.transferredFromByName || ''}${entry.note ? ` | ${entry.note}` : ''}`
-          : entry.note;
-
-      return [
-        index + 1,
-        entry.category,
-        entry.vendorName,
-        entry.workScope,
-        entry.preTaxAmount,
-        entry.variationAmount,
-        entry.vatPercent,
-        entry.tncnPercent,
-        m.contractValueAfterTax,
-        instText,
-        m.paidTotal,
-        `${m.paidPercent}%`,
-        entry.isSettled ? entry.settledAmount : 'Chưa quyết toán',
-        m.warrantyRetentionAmount,
-        m.remainingTotal,
-        auditStatus,
-        auditNote,
-      ];
+    const exported = exportKt02ExcelFile(project, {
+      kt02Entries,
+      currentUser,
     });
-
-    const summaryRows = [
-      [],
-      [
-        '',
-        'TỔNG CỘNG KT-02',
-        '',
-        `${totals.rowCount} hạng mục`,
-        '',
-        '',
-        '',
-        '',
-        totals.totalContractValue,
-        '',
-        totals.totalPaid,
-        totals.totalContractValue > 0
-          ? `${Math.round((totals.totalPaid / totals.totalContractValue) * 1000) / 10}%`
-          : '0%',
-        totals.totalSettled,
-        totals.totalWarrantyRetention,
-        totals.totalRemaining,
-        '',
-        `Đối chiếu HĐ CĐT: ${effectiveClientContract.toLocaleString('vi-VN')}đ`,
-      ],
-    ];
-
-    const ws = XLSX.utils.aoa_to_sheet([...headerRows, ...dataRows, ...summaryRows]);
-    ws['!cols'] = [
-      { wch: 6 },
-      { wch: 24 },
-      { wch: 26 },
-      { wch: 30 },
-      { wch: 18 },
-      { wch: 15 },
-      { wch: 9 },
-      { wch: 9 },
-      { wch: 20 },
-      { wch: 34 },
-      { wch: 18 },
-      { wch: 10 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 20 },
-      { wch: 24 },
-    ];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Form_KT02');
-    XLSX.writeFile(wb, `Form_KT02_${project.code}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    setFeedback({
+      type: 'ok',
+      text: `Đã xuất file chuẩn FORM KT-02: ${exported.fileName} (${exported.items.length} hạng mục).`,
+    });
   };
 
   const renderStatusText = (entry: Kt02Entry, pipeline: Kt02PipelineState) => {
