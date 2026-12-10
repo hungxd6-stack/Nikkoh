@@ -25,13 +25,16 @@ export interface Kt02ExportLineItem {
   vendorName: string;
   workScope: string;
   contractValue: number;
-  /** 5 đợt thực chi: [Lần 1, Lần 2, Lần 3, Lần 4, Lần 5] */
+  /** 5 đợt thực chi: [Lần 1 (J), Lần 2 (L), Lần 3 (N), Lần 4 (P), Lần 5 (R)] */
   installments: [number, number, number, number, number];
   paidTotal: number;
   remainingWithWarranty: number;
+  /** Giá trị quyết toán thực tế (mặc định bằng contractValue nếu chưa điều chỉnh quyết toán) */
   settlementValue: number;
-  remainingAfterWarranty: number;
+  hasWarrantyRetention: boolean;
+  warrantyPercent: number;
   warrantyAmount: number;
+  remainingAfterWarranty: number;
   note: string;
 }
 
@@ -42,8 +45,10 @@ export interface Kt02ExportClientRow {
   paidTotal: number;
   remainingWithWarranty: number;
   settlementValue: number;
-  remainingAfterWarranty: number;
+  hasWarrantyRetention: boolean;
+  warrantyPercent: number;
   warrantyAmount: number;
+  remainingAfterWarranty: number;
   note: string;
 }
 
@@ -103,6 +108,59 @@ type CellStyle = {
   numFmt?: string;
 };
 
+// ============================================================================
+// EXACT COLUMN MAP FOR OFFICIAL NIKKOH FORM KT - 02 (A..AF = 32 COLUMNS)
+// ============================================================================
+const COL = {
+  STT: 0,       // A  (-1)
+  SPACER_B: 1,  // B
+  NAME_START: 2,// C  (-2 start, C..H merged)
+  SCOPE_START: 3,// D (row r+1 work scope starts at D{r+1})
+  NAME_END: 7,  // H  (-2 end)
+  CONTRACT: 8,  // I  (-3)
+  L1_AMT: 9,    // J  (-4)
+  L1_PCT: 10,   // K  (-5)
+  L2_AMT: 11,   // L  (-6)
+  L2_PCT: 12,   // M  (-7)
+  L3_AMT: 13,   // N  (-8)
+  L3_PCT: 14,   // O  (-9)
+  L4_AMT: 15,   // P  (-10)
+  L4_PCT: 16,   // Q  (-11)
+  L5_AMT: 17,   // R  (-12)
+  L5_PCT: 18,   // S  (-13)
+  SPACER_T: 19, // T
+  PAID_AMT: 20, // U  (-14)
+  PAID_PCT: 21, // V  (-15)
+  REM_HD_AMT: 22,// W (-16)
+  REM_HD_PCT: 23,// X (-17)
+  SPACER_Y: 24, // Y
+  SETTLE: 25,   // Z  (-18)
+  REM_NET_AMT: 26,// AA (-19)
+  REM_NET_PCT: 27,// AB (-20)
+  SPACER_AC: 28,// AC
+  WARRANTY: 29, // AD (-21)
+  SPACER_AE: 30,// AE
+  NOTE: 31,     // AF (-22)
+} as const;
+
+const TOTAL_COLUMNS = 32; // A..AF
+
+const INSTALLMENT_COLS: Array<{ amtIdx: number; pctIdx: number; amtLetter: string }> = [
+  { amtIdx: COL.L1_AMT, pctIdx: COL.L1_PCT, amtLetter: 'J' },
+  { amtIdx: COL.L2_AMT, pctIdx: COL.L2_PCT, amtLetter: 'L' },
+  { amtIdx: COL.L3_AMT, pctIdx: COL.L3_PCT, amtLetter: 'N' },
+  { amtIdx: COL.L4_AMT, pctIdx: COL.L4_PCT, amtLetter: 'P' },
+  { amtIdx: COL.L5_AMT, pctIdx: COL.L5_PCT, amtLetter: 'R' },
+];
+
+const SPACER_COLS = new Set<number>([
+  COL.SPACER_B,
+  COL.SPACER_T,
+  COL.SPACER_Y,
+  COL.SPACER_AC,
+  COL.SPACER_AE,
+]);
+
 const THIN_BORDER_COLOR = '475569';
 const HEADER_BORDER_COLOR = '1E293B';
 
@@ -130,11 +188,13 @@ const TOTAL_GRID_BORDER: CellStyle['border'] = {
 const VND_FMT = '#,##0';
 const PCT_FMT = '0.0%';
 
-const TOTAL_COLUMNS = 24; // A..X
-
 function roundVnd(val: number | undefined | null): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return 0;
-  return Math.max(0, Math.round(val));
+  return Math.round(val);
+}
+
+function roundNonNegVnd(val: number | undefined | null): number {
+  return Math.max(0, roundVnd(val));
 }
 
 function safeFileCode(code?: string): string {
@@ -153,13 +213,13 @@ function packInstallmentsToFiveSlots(amounts: number[]): {
   slots: [number, number, number, number, number];
   nonZeroCount: number;
 } {
-  const cleaned = amounts.map((a) => roundVnd(a)).filter((a) => a > 0);
+  const cleaned = amounts.map((a) => roundNonNegVnd(a)).filter((a) => a > 0);
   const slots: [number, number, number, number, number] = [0, 0, 0, 0, 0];
   for (let i = 0; i < cleaned.length; i++) {
     if (i < 5) {
       slots[i] = cleaned[i];
     } else {
-      // Nếu có hơn 5 đợt thanh toán, gộp phần còn lại vào Lần 5 để tổng 5 cột luôn khớp tuyệt đối
+      // Nếu có hơn 5 đợt thanh toán, gộp phần còn lại vào Lần 5 để SUM(J,L,N,P,R) luôn khớp tổng đã chi
       slots[4] += cleaned[i];
     }
   }
@@ -178,7 +238,7 @@ function extractKt02PaidInstallments(
     (a.paidDate || a.createdAt || '').localeCompare(b.paidDate || b.createdAt || '')
   );
   const dnttAmounts = paidDnttsSorted
-    .map((pr) => roundVnd(pr.actualPaymentAmount || pr.requestedAmount))
+    .map((pr) => roundNonNegVnd(pr.actualPaymentAmount || pr.requestedAmount))
     .filter((amt) => amt > 0);
   const dnttSum = dnttAmounts.reduce((s, v) => s + v, 0);
 
@@ -186,11 +246,11 @@ function extractKt02PaidInstallments(
     (a.date || '').localeCompare(b.date || '')
   );
   const entryAmounts = entryInstallmentsSorted
-    .map((inst) => roundVnd(inst.amount))
+    .map((inst) => roundNonNegVnd(inst.amount))
     .filter((amt) => amt > 0);
   const entrySum = entryAmounts.reduce((s, v) => s + v, 0);
 
-  // Ưu tiên lịch sử phiếu ĐNTT đã thanh toán; fallback sang installments trực tiếp nếu dự án nhập tay KT-02
+  // Ưu tiên lịch sử các phiếu ĐNTT đã thanh toán; fallback sang installments trực tiếp nếu nhập tay KT-02
   const chosenAmounts =
     dnttAmounts.length > 0 && dnttSum >= entrySum ? dnttAmounts : entryAmounts;
 
@@ -202,11 +262,14 @@ function buildKt02AutoNote(
   entry: Kt02Entry,
   paidTotal: number,
   paidCount: number,
-  baseline: number,
+  settlementValue: number,
   remainingAfterWarranty: number
 ): string {
   let statusPrefix = 'CHƯA TT';
-  if ((baseline > 0 && paidTotal >= baseline) || (entry.isSettled && remainingAfterWarranty === 0 && paidTotal > 0)) {
+  if (
+    (settlementValue > 0 && paidTotal >= settlementValue) ||
+    (entry.isSettled && remainingAfterWarranty <= 0 && paidTotal > 0)
+  ) {
     statusPrefix = 'ĐÃ TT';
   } else if (paidTotal > 0) {
     statusPrefix = `ĐÃ TT LẦN ${Math.max(1, paidCount)}`;
@@ -226,7 +289,7 @@ function buildKt02AutoNote(
     taxSuffix = 'KHÔNG VAT';
   }
 
-  const baseNote = `${statusPrefix} - ${taxSuffix}`;
+  const baseNote = `${statusPrefix} · ${taxSuffix}`;
   const customNote = (entry.note ?? '').trim();
   if (!customNote) return baseNote;
 
@@ -247,13 +310,16 @@ function buildSiteAdvanceLineItem(
   project: Project
 ): Kt02ExportLineItem {
   const rec = computeAdvanceReconciliation(adv, project);
-  const disbursed = roundVnd(rec.disbursedAmount);
-  const requested = roundVnd(adv.requestedAmount);
+  const disbursed = roundNonNegVnd(rec.disbursedAmount);
+  const requested = roundNonNegVnd(adv.requestedAmount);
   const contractValue = disbursed > 0 ? disbursed : requested;
   const slots: [number, number, number, number, number] = [disbursed, 0, 0, 0, 0];
-  const settlementValue = adv.status === 'SETTLED' ? roundVnd(rec.totalActualSpent) : 0;
-  const baseline = settlementValue > 0 ? settlementValue : contractValue;
-  const remaining = Math.max(0, baseline - disbursed);
+  const settlementValue =
+    adv.status === 'SETTLED' && rec.totalActualSpent > 0
+      ? roundNonNegVnd(rec.totalActualSpent)
+      : contractValue;
+  const remainingWithWarranty = contractValue - disbursed;
+  const remainingAfterWarranty = settlementValue - disbursed;
 
   let note = 'CHƯA HOÀN ỨNG';
   if (adv.status === 'SETTLED') {
@@ -272,22 +338,24 @@ function buildSiteAdvanceLineItem(
     contractValue,
     installments: slots,
     paidTotal: disbursed,
-    remainingWithWarranty: remaining,
+    remainingWithWarranty,
     settlementValue,
-    remainingAfterWarranty: remaining,
+    hasWarrantyRetention: false,
+    warrantyPercent: 0,
     warrantyAmount: 0,
+    remainingAfterWarranty,
     note,
   };
 }
 
 function buildOtherExpenseLineItem(exp: ExpenseItem): Kt02ExportLineItem {
-  const gross = roundVnd(calculateExpenseAfterTax(exp));
+  const gross = roundNonNegVnd(calculateExpenseAfterTax(exp));
   const isPaid =
     isExpenseApproved(exp) ||
     exp.workflowStatus === 'COMPLETED' ||
     Boolean(exp.companyPrepaidDate);
   const paid = isPaid ? gross : 0;
-  const remaining = Math.max(0, gross - paid);
+  const remaining = gross - paid;
 
   const taxLabel =
     (exp.tncnPercent ?? 0) > 0
@@ -295,7 +363,7 @@ function buildOtherExpenseLineItem(exp: ExpenseItem): Kt02ExportLineItem {
       : (exp.vatPercent ?? 0) > 0
       ? 'BAO GỒM VAT'
       : 'CHI PHÍ NỘI BỘ';
-  const note = `${isPaid ? 'ĐÃ TT' : 'CHƯA TT'} - ${taxLabel}`;
+  const note = `${isPaid ? 'ĐÃ TT' : 'CHƯA TT'} · ${taxLabel}`;
 
   const vendorLabel =
     exp.recipientName?.trim() ||
@@ -310,9 +378,11 @@ function buildOtherExpenseLineItem(exp: ExpenseItem): Kt02ExportLineItem {
     installments: [paid, 0, 0, 0, 0],
     paidTotal: paid,
     remainingWithWarranty: remaining,
-    settlementValue: 0,
-    remainingAfterWarranty: remaining,
+    settlementValue: gross,
+    hasWarrantyRetention: false,
+    warrantyPercent: 0,
     warrantyAmount: 0,
+    remainingAfterWarranty: remaining,
     note,
   };
 }
@@ -331,20 +401,30 @@ export function collectKt02ExportLineItems(
 
   const items: Kt02ExportLineItem[] = [];
 
-  // 1. Nhà thầu phụ, Tổ thợ, Vật tư, Khoản chi KT-02 (bỏ qua dòng đã xóa/điều chuyển lưu vết)
+  // 1. Nhà thầu phụ, Tổ thợ, Vật tư, Khoản chi KT-02 (bỏ qua dòng đã xóa / đã điều chuyển)
   for (const entry of syncedEntries) {
     if (!isKt02EntryActive(entry)) continue;
 
     const m = computeKt02RowMetrics(entry);
     const { slots, paidCount } = extractKt02PaidInstallments(entry, project);
     const paidTotal = slots[0] + slots[1] + slots[2] + slots[3] + slots[4];
-    const contractValue = roundVnd(m.contractValueAfterTax);
+    const contractValue = roundNonNegVnd(m.contractValueAfterTax);
+    // Z{r}: Giá trị quyết toán thực tế (mặc định bằng I{r} nếu chưa điều chỉnh quyết toán)
     const settlementValue =
-      entry.isSettled && entry.settledAmount > 0 ? roundVnd(entry.settledAmount) : 0;
-    const baseline = settlementValue > 0 ? settlementValue : contractValue;
-    const warrantyAmount = roundVnd(m.warrantyRetentionAmount);
-    const remainingWithWarranty = Math.max(0, baseline - paidTotal);
-    const remainingAfterWarranty = Math.max(0, remainingWithWarranty - warrantyAmount);
+      entry.isSettled && entry.settledAmount > 0
+        ? roundNonNegVnd(entry.settledAmount)
+        : contractValue;
+    const hasWarrantyRetention = Boolean(entry.hasWarrantyRetention);
+    const warrantyPercent = hasWarrantyRetention
+      ? Number.isFinite(entry.warrantyPercent) && entry.warrantyPercent > 0
+        ? entry.warrantyPercent
+        : 5
+      : 0;
+    const warrantyAmount = hasWarrantyRetention
+      ? Math.round(settlementValue * (warrantyPercent / 100))
+      : 0;
+    const remainingWithWarranty = contractValue - paidTotal;
+    const remainingAfterWarranty = settlementValue - paidTotal - warrantyAmount;
 
     items.push({
       source: 'KT02',
@@ -356,13 +436,15 @@ export function collectKt02ExportLineItems(
       paidTotal,
       remainingWithWarranty,
       settlementValue,
-      remainingAfterWarranty,
+      hasWarrantyRetention,
+      warrantyPercent,
       warrantyAmount,
+      remainingAfterWarranty,
       note: buildKt02AutoNote(
         entry,
         paidTotal,
         paidCount,
-        baseline,
+        settlementValue,
         remainingAfterWarranty
       ),
     });
@@ -402,37 +484,45 @@ export function buildClientPaymentExportRow(project: Project): Kt02ExportClientR
   const stage2 = schedule.stages.find((s) => s.stage === 'PAYMENT_2');
   const stage3 = schedule.stages.find((s) => s.stage === 'SETTLEMENT');
 
-  const p1 = stage1?.received ? roundVnd(stage1.actualAmount) : 0;
-  const p2 = stage2?.received ? roundVnd(stage2.actualAmount) : 0;
-  const p3 = stage3?.received ? roundVnd(stage3.actualAmount) : 0;
+  const p1 = stage1?.received ? roundNonNegVnd(stage1.actualAmount) : 0;
+  const p2 = stage2?.received ? roundNonNegVnd(stage2.actualAmount) : 0;
+  const p3 = stage3?.received ? roundNonNegVnd(stage3.actualAmount) : 0;
   const p4 = schedule.warrantyRow?.recovered
-    ? roundVnd(schedule.warrantyRow.recoveredAmount)
+    ? roundNonNegVnd(schedule.warrantyRow.recoveredAmount)
     : 0;
   const p5 = 0;
 
   const installments: [number, number, number, number, number] = [p1, p2, p3, p4, p5];
   const paidTotal = p1 + p2 + p3 + p4 + p5;
-  const contractValue = roundVnd(schedule.originalContractValue);
-  const settlementValue = roundVnd(schedule.effectiveContractValue);
-  const baseline = settlementValue > 0 ? settlementValue : contractValue;
+  const contractValue = roundNonNegVnd(schedule.originalContractValue);
+  const settlementValue =
+    schedule.effectiveContractValue > 0
+      ? roundNonNegVnd(schedule.effectiveContractValue)
+      : contractValue;
 
-  const warrantyAmount =
-    schedule.isBankGuarantee || schedule.warrantyRow?.recovered
-      ? 0
-      : roundVnd(schedule.warrantyRow?.expectedRetentionAmount);
+  const hasWarrantyRetention =
+    !schedule.isBankGuarantee &&
+    !schedule.warrantyRow?.recovered &&
+    (schedule.warrantyRow?.expectedRetentionAmount ?? 0) > 0;
+  const warrantyPercent = hasWarrantyRetention
+    ? schedule.warrantyRow?.percent || schedule.warrantyRetentionPercent || 5
+    : 0;
+  const warrantyAmount = hasWarrantyRetention
+    ? Math.round(settlementValue * (warrantyPercent / 100))
+    : 0;
 
-  const remainingWithWarranty = Math.max(0, baseline - paidTotal);
-  const remainingAfterWarranty = Math.max(0, remainingWithWarranty - warrantyAmount);
+  const remainingWithWarranty = contractValue - paidTotal;
+  const remainingAfterWarranty = settlementValue - paidTotal - warrantyAmount;
 
   const receivedStageCount = [p1, p2, p3, p4].filter((v) => v > 0).length;
-  let note = 'CHƯA TT - BAO GỒM VAT';
-  if (baseline > 0 && remainingWithWarranty <= 0) {
-    note = 'ĐÃ TT - BAO GỒM VAT';
+  let note = 'CHƯA TT · BAO GỒM VAT';
+  if (settlementValue > 0 && settlementValue - paidTotal <= 0) {
+    note = 'ĐÃ TT · BAO GỒM VAT';
   } else if (paidTotal > 0) {
     note =
       remainingAfterWarranty <= 0 && warrantyAmount > 0
-        ? 'ĐÃ TT (CÒN GIỮ BẢO HÀNH) - BAO GỒM VAT'
-        : `ĐÃ TT LẦN ${receivedStageCount} - BAO GỒM VAT`;
+        ? 'ĐÃ TT (CÒN GIỮ BẢO HÀNH) · BAO GỒM VAT'
+        : `ĐÃ TT LẦN ${receivedStageCount} · BAO GỒM VAT`;
   }
 
   return {
@@ -444,8 +534,10 @@ export function buildClientPaymentExportRow(project: Project): Kt02ExportClientR
     paidTotal,
     remainingWithWarranty,
     settlementValue,
-    remainingAfterWarranty,
+    hasWarrantyRetention,
+    warrantyPercent,
     warrantyAmount,
+    remainingAfterWarranty,
     note,
   };
 }
@@ -466,10 +558,12 @@ function styleRange(
   startC: number,
   endR: number,
   endC: number,
-  style: CellStyle
+  style: CellStyle,
+  skipSpacers = false
 ): void {
   for (let r = startR; r <= endR; r++) {
     for (let c = startC; c <= endC; c++) {
+      if (skipSpacers && SPACER_COLS.has(c)) continue;
       const addr = XLSX.utils.encode_cell({ r, c });
       if (!ws[addr]) {
         ws[addr] = { t: 's', v: '', s: style };
@@ -491,7 +585,7 @@ function makeMoneyCell(
   style: CellStyle,
   formula?: string
 ): XLSX.CellObject & { s: CellStyle } {
-  const base: XLSX.CellObject & { s: CellStyle } = {
+  const cell: XLSX.CellObject & { s: CellStyle } = {
     t: 'n',
     v: roundVnd(value),
     z: VND_FMT,
@@ -506,9 +600,9 @@ function makeMoneyCell(
     },
   };
   if (formula) {
-    base.f = formula;
+    cell.f = formula;
   }
-  return base;
+  return cell;
 }
 
 function makePercentCell(
@@ -516,8 +610,8 @@ function makePercentCell(
   style: CellStyle,
   formula?: string
 ): XLSX.CellObject & { s: CellStyle } {
-  const safeRatio = Number.isFinite(ratio) ? Math.max(0, ratio) : 0;
-  const base: XLSX.CellObject & { s: CellStyle } = {
+  const safeRatio = Number.isFinite(ratio) ? ratio : 0;
+  const cell: XLSX.CellObject & { s: CellStyle } = {
     t: 'n',
     v: safeRatio,
     z: PCT_FMT,
@@ -532,9 +626,22 @@ function makePercentCell(
     },
   };
   if (formula) {
-    base.f = formula;
+    cell.f = formula;
   }
-  return base;
+  return cell;
+}
+
+function warrantyFormulaForRow(
+  excelRow: number,
+  hasWarranty: boolean,
+  warrantyPercent: number
+): string | undefined {
+  if (!hasWarranty || warrantyPercent <= 0) return undefined;
+  const rate =
+    warrantyPercent === 5
+      ? '0.05'
+      : String(Number((warrantyPercent / 100).toFixed(4)));
+  return `ROUND(Z${excelRow}*${rate},0)`;
 }
 
 export function buildKt02Workbook(
@@ -551,7 +658,8 @@ export function buildKt02Workbook(
   // ============================================================================
   // ROWS 1–3: TIÊU ĐỀ ĐẦU BẢNG (CHUẨN MẪU FORM KT - 02 NIKKOH)
   // ============================================================================
-  setCell(ws, 0, 0, {
+  // Row 1: NIKKOH CONSTRUCTION AND TRADING JSC (trái) | FORM KT - 02 (phải)
+  setCell(ws, 0, COL.STT, {
     t: 's',
     v: 'NIKKOH CONSTRUCTION AND TRADING JSC',
     s: {
@@ -559,29 +667,9 @@ export function buildKt02Workbook(
       alignment: { horizontal: 'left', vertical: 'center' },
     },
   });
-  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 19 } });
-  setCell(ws, 0, 20, {
-    t: 's',
-    v: 'MST: 0107745076',
-    s: {
-      font: { name: 'Arial', sz: 9, italic: true, color: { rgb: '475569' } },
-      alignment: { horizontal: 'right', vertical: 'center' },
-    },
-  });
-  merges.push({ s: { r: 0, c: 20 }, e: { r: 0, c: 23 } });
-  rowHeights[0] = { hpt: 22 };
+  merges.push({ s: { r: 0, c: COL.STT }, e: { r: 0, c: COL.SPACER_Y } });
 
-  setCell(ws, 1, 0, {
-    t: 's',
-    v: `CÔNG NỢ CÁC NHÀ THẦU - DỰ ÁN ${(project.name || '').toUpperCase()}`,
-    s: {
-      font: { name: 'Arial', sz: 13, bold: true, color: { rgb: '0F172A' } },
-      alignment: { horizontal: 'left', vertical: 'center' },
-    },
-  });
-  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: 19 } });
-
-  setCell(ws, 1, 20, {
+  setCell(ws, 0, COL.SETTLE, {
     t: 's',
     v: 'FORM KT - 02',
     s: {
@@ -589,10 +677,33 @@ export function buildKt02Workbook(
       alignment: { horizontal: 'right', vertical: 'center' },
     },
   });
-  merges.push({ s: { r: 1, c: 20 }, e: { r: 1, c: 23 } });
+  merges.push({ s: { r: 0, c: COL.SETTLE }, e: { r: 0, c: COL.NOTE } });
+  rowHeights[0] = { hpt: 24 };
+
+  // Row 2: CÔNG NỢ CÁC NHÀ THẦU - DỰ ÁN [TÊN DỰ ÁN IN HOA]
+  setCell(ws, 1, COL.STT, {
+    t: 's',
+    v: `CÔNG NỢ CÁC NHÀ THẦU - DỰ ÁN ${(project.name || '').toUpperCase()}`,
+    s: {
+      font: { name: 'Arial', sz: 13, bold: true, color: { rgb: '0F172A' } },
+      alignment: { horizontal: 'left', vertical: 'center' },
+    },
+  });
+  merges.push({ s: { r: 1, c: COL.STT }, e: { r: 1, c: COL.SPACER_Y } });
+
+  setCell(ws, 1, COL.SETTLE, {
+    t: 's',
+    v: `Mã dự án: ${project.code || ''}`,
+    s: {
+      font: { name: 'Arial', sz: 9.5, italic: true, color: { rgb: '475569' } },
+      alignment: { horizontal: 'right', vertical: 'center' },
+    },
+  });
+  merges.push({ s: { r: 1, c: COL.SETTLE }, e: { r: 1, c: COL.NOTE } });
   rowHeights[1] = { hpt: 26 };
 
-  setCell(ws, 2, 0, {
+  // Row 3: * Các giá trị trong bảng đã bao gồm thuế VAT
+  setCell(ws, 2, COL.STT, {
     t: 's',
     v: '* Các giá trị trong bảng đã bao gồm thuế VAT',
     s: {
@@ -600,21 +711,11 @@ export function buildKt02Workbook(
       alignment: { horizontal: 'left', vertical: 'center' },
     },
   });
-  merges.push({ s: { r: 2, c: 0 }, e: { r: 2, c: 19 } });
-
-  setCell(ws, 2, 20, {
-    t: 's',
-    v: `Mã dự án: ${project.code || ''}`,
-    s: {
-      font: { name: 'Arial', sz: 9, italic: true, color: { rgb: '475569' } },
-      alignment: { horizontal: 'right', vertical: 'center' },
-    },
-  });
-  merges.push({ s: { r: 2, c: 20 }, e: { r: 2, c: 23 } });
+  merges.push({ s: { r: 2, c: COL.STT }, e: { r: 2, c: COL.NOTE } });
   rowHeights[2] = { hpt: 20 };
 
   // ============================================================================
-  // ROWS 4–5: HEADER CHUẨN CÁC CỘT (24 CỘT A..X)
+  // ROWS 4 & 5: HEADER CỘT CHUẨN & HÀNG ĐÁNH SỐ (-1, -2, -3 ... -22)
   // ============================================================================
   const headerStyle: CellStyle = {
     font: { name: 'Arial', sz: 9, bold: true, color: { rgb: '0F172A' } },
@@ -623,60 +724,90 @@ export function buildKt02Workbook(
     border: HEADER_GRID_BORDER,
   };
 
-  const subHeaderStyle: CellStyle = {
-    font: { name: 'Arial', sz: 8.5, bold: true, color: { rgb: '334155' } },
+  const numHeaderStyle: CellStyle = {
+    font: { name: 'Arial', sz: 8.5, italic: true, bold: true, color: { rgb: '334155' } },
     fill: { patternType: 'solid', fgColor: { rgb: 'F1F5F9' } },
-    alignment: { horizontal: 'center', vertical: 'center', wrapText: true },
+    alignment: { horizontal: 'center', vertical: 'center' },
     border: HEADER_GRID_BORDER,
   };
 
-  // Pre-fill borders/fills for entire header rectangle (rows 3..4, cols 0..23)
-  styleRange(ws, 3, 0, 3, TOTAL_COLUMNS - 1, headerStyle);
-  styleRange(ws, 4, 0, 4, TOTAL_COLUMNS - 1, subHeaderStyle);
+  styleRange(ws, 3, 0, 3, TOTAL_COLUMNS - 1, headerStyle, true);
+  styleRange(ws, 4, 0, 4, TOTAL_COLUMNS - 1, numHeaderStyle, true);
 
-  // Single/vertical-merged headers (Row 4..5)
-  const verticalHeaders: Array<{ cStart: number; cEnd: number; label: string }> = [
-    { cStart: 0, cEnd: 0, label: 'SỐ TT' },
-    { cStart: 1, cEnd: 3, label: 'NHÀ THẦU / Nội dung công việc' },
-    { cStart: 4, cEnd: 4, label: 'GIÁ TRỊ THEO HĐ / BG / PO' },
-    { cStart: 19, cEnd: 19, label: 'GIÁ TRỊ QUYẾT TOÁN' },
-    { cStart: 22, cEnd: 22, label: 'GIÁ TRỊ BẢO HÀNH 5%' },
-    { cStart: 23, cEnd: 23, label: 'GHI CHÚ' },
+  const row4Headers: Array<{ c: number; label: string; mergeEndC?: number }> = [
+    { c: COL.STT, label: 'SỐ TT' },
+    { c: COL.NAME_START, label: 'NHÀ THẦU / Nội dung công việc', mergeEndC: COL.NAME_END },
+    { c: COL.CONTRACT, label: 'GIÁ TRỊ THEO HĐ / BG / PO' },
+    { c: COL.L1_AMT, label: 'TẠM ỨNG (LẦN 1)' },
+    { c: COL.L1_PCT, label: '%' },
+    { c: COL.L2_AMT, label: 'THANH TOÁN (LẦN 2)' },
+    { c: COL.L2_PCT, label: '%' },
+    { c: COL.L3_AMT, label: 'THANH TOÁN (LẦN 3)' },
+    { c: COL.L3_PCT, label: '%' },
+    { c: COL.L4_AMT, label: 'THANH TOÁN (LẦN 4)' },
+    { c: COL.L4_PCT, label: '%' },
+    { c: COL.L5_AMT, label: 'THANH TOÁN (LẦN 5)' },
+    { c: COL.L5_PCT, label: '%' },
+    { c: COL.PAID_AMT, label: 'ĐÃ THANH TOÁN' },
+    { c: COL.PAID_PCT, label: '%' },
+    { c: COL.REM_HD_AMT, label: 'GIÁ TRỊ HĐ CÒN LẠI (cả GT bảo hành)' },
+    { c: COL.REM_HD_PCT, label: '%' },
+    { c: COL.SETTLE, label: 'GIÁ TRỊ QUYẾT TOÁN' },
+    { c: COL.REM_NET_AMT, label: 'GIÁ TRỊ CÒN LẠI (đã trừ GT bảo hành)' },
+    { c: COL.REM_NET_PCT, label: '%' },
+    { c: COL.WARRANTY, label: 'GIÁ TRỊ BẢO HÀNH 5%' },
+    { c: COL.NOTE, label: 'GHI CHÚ' },
   ];
 
-  for (const h of verticalHeaders) {
-    setCell(ws, 3, h.cStart, { t: 's', v: h.label, s: headerStyle });
-    merges.push({ s: { r: 3, c: h.cStart }, e: { r: 4, c: h.cEnd } });
-    styleRange(ws, 3, h.cStart, 4, h.cEnd, headerStyle);
+  for (const h of row4Headers) {
+    setCell(ws, 3, h.c, { t: 's', v: h.label, s: headerStyle });
+    if (h.mergeEndC !== undefined) {
+      merges.push({ s: { r: 3, c: h.c }, e: { r: 3, c: h.mergeEndC } });
+      styleRange(ws, 3, h.c, 3, h.mergeEndC, headerStyle);
+    }
   }
 
-  // Paired Amount + % headers (Row 4 group title, Row 5 subheaders)
-  const pairedHeaders: Array<{ cAmt: number; label: string }> = [
-    { cAmt: 5, label: 'TẠM ỨNG (LẦN 1)' },
-    { cAmt: 7, label: 'THANH TOÁN (LẦN 2)' },
-    { cAmt: 9, label: 'THANH TOÁN (LẦN 3)' },
-    { cAmt: 11, label: 'THANH TOÁN (LẦN 4)' },
-    { cAmt: 13, label: 'THANH TOÁN (LẦN 5)' },
-    { cAmt: 15, label: 'ĐÃ THANH TOÁN' },
-    { cAmt: 17, label: 'GIÁ TRỊ HĐ CÒN LẠI (cả GT bảo hành)' },
-    { cAmt: 20, label: 'GIÁ TRỊ CÒN LẠI (đã trừ GT bảo hành)' },
+  const row5Numbers: Array<{ c: number; label: string; mergeEndC?: number }> = [
+    { c: COL.STT, label: '-1' },
+    { c: COL.NAME_START, label: '-2', mergeEndC: COL.NAME_END },
+    { c: COL.CONTRACT, label: '-3' },
+    { c: COL.L1_AMT, label: '-4' },
+    { c: COL.L1_PCT, label: '-5' },
+    { c: COL.L2_AMT, label: '-6' },
+    { c: COL.L2_PCT, label: '-7' },
+    { c: COL.L3_AMT, label: '-8' },
+    { c: COL.L3_PCT, label: '-9' },
+    { c: COL.L4_AMT, label: '-10' },
+    { c: COL.L4_PCT, label: '-11' },
+    { c: COL.L5_AMT, label: '-12' },
+    { c: COL.L5_PCT, label: '-13' },
+    { c: COL.PAID_AMT, label: '-14' },
+    { c: COL.PAID_PCT, label: '-15' },
+    { c: COL.REM_HD_AMT, label: '-16' },
+    { c: COL.REM_HD_PCT, label: '-17' },
+    { c: COL.SETTLE, label: '-18' },
+    { c: COL.REM_NET_AMT, label: '-19' },
+    { c: COL.REM_NET_PCT, label: '-20' },
+    { c: COL.WARRANTY, label: '-21' },
+    { c: COL.NOTE, label: '-22' },
   ];
 
-  for (const p of pairedHeaders) {
-    setCell(ws, 3, p.cAmt, { t: 's', v: p.label, s: headerStyle });
-    merges.push({ s: { r: 3, c: p.cAmt }, e: { r: 3, c: p.cAmt + 1 } });
-    setCell(ws, 4, p.cAmt, { t: 's', v: 'Số tiền (VNĐ)', s: subHeaderStyle });
-    setCell(ws, 4, p.cAmt + 1, { t: 's', v: '%', s: subHeaderStyle });
+  for (const n of row5Numbers) {
+    setCell(ws, 4, n.c, { t: 's', v: n.label, s: numHeaderStyle });
+    if (n.mergeEndC !== undefined) {
+      merges.push({ s: { r: 4, c: n.c }, e: { r: 4, c: n.mergeEndC } });
+      styleRange(ws, 4, n.c, 4, n.mergeEndC, numHeaderStyle);
+    }
   }
 
-  rowHeights[3] = { hpt: 32 };
-  rowHeights[4] = { hpt: 20 };
+  rowHeights[3] = { hpt: 36 };
+  rowHeights[4] = { hpt: 19 };
 
   // ============================================================================
-  // DATA ROWS (2 DÒNG / NHÀ THẦU: DÒNG TRÊN TÊN IN ĐẬM, DÒNG DƯỚI NỘI DUNG NGHIÊNG)
+  // KHỐI 2 DÒNG CHO TỪNG NHÀ THẦU & CÔNG THỨC EXCEL SỐNG (cell.f)
   // ============================================================================
-  const firstDataRow = 6; // Excel 1-indexed row 6 (0-indexed row 5)
-  let currentR = 5; // 0-indexed
+  const firstDataRow = 6; // 1-indexed Excel row 6 (0-indexed row 5)
+  let currentR = 5;
 
   const totals: Kt02ExportTotals = {
     contractValue: 0,
@@ -720,193 +851,207 @@ export function buildKt02Workbook(
     alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
   };
 
+  const scopeIndentStyle: CellStyle = {
+    border: {
+      bottom: { style: 'thin', color: { rgb: THIN_BORDER_COLOR } },
+      left: { style: 'thin', color: { rgb: THIN_BORDER_COLOR } },
+    },
+  };
+
   const noteCellStyle: CellStyle = {
     font: { name: 'Arial', sz: 9, color: { rgb: '1E293B' } },
     border: THIN_GRID_BORDER,
     alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
   };
 
-  const pairedAmtCols: Array<{ colIdx: number; colLetter: string }> = [
-    { colIdx: 5, colLetter: 'F' },
-    { colIdx: 7, colLetter: 'H' },
-    { colIdx: 9, colLetter: 'J' },
-    { colIdx: 11, colLetter: 'L' },
-    { colIdx: 13, colLetter: 'N' },
+  const dataVerticalMergeCols: number[] = [
+    COL.STT,
+    COL.CONTRACT,
+    COL.L1_AMT,
+    COL.L1_PCT,
+    COL.L2_AMT,
+    COL.L2_PCT,
+    COL.L3_AMT,
+    COL.L3_PCT,
+    COL.L4_AMT,
+    COL.L4_PCT,
+    COL.L5_AMT,
+    COL.L5_PCT,
+    COL.PAID_AMT,
+    COL.PAID_PCT,
+    COL.REM_HD_AMT,
+    COL.REM_HD_PCT,
+    COL.SETTLE,
+    COL.REM_NET_AMT,
+    COL.REM_NET_PCT,
+    COL.WARRANTY,
+    COL.NOTE,
   ];
 
   items.forEach((item, idx) => {
     const rTop = currentR;
     const rSub = currentR + 1;
-    const excelRow = rTop + 1; // 1-indexed Excel row number
-    const rowFill = idx % 2 === 1 ? { patternType: 'solid' as const, fgColor: { rgb: 'F8FAFC' } } : undefined;
-    const cellStyleWithFill: CellStyle = rowFill ? { ...dataCellBase, fill: rowFill } : dataCellBase;
+    const r = rTop + 1; // 1-based Excel row number
+    const rowFill =
+      idx % 2 === 1
+        ? { patternType: 'solid' as const, fgColor: { rgb: 'F8FAFC' } }
+        : undefined;
+    const cellStyle: CellStyle = rowFill ? { ...dataCellBase, fill: rowFill } : dataCellBase;
 
-    const baseline = item.settlementValue > 0 ? item.settlementValue : item.contractValue;
-    const baselineFormula = `IF(T${excelRow}>0,T${excelRow},E${excelRow})`;
+    // Apply borders across all non-spacer cells in both rows
+    styleRange(ws, rTop, 0, rSub, TOTAL_COLUMNS - 1, cellStyle, true);
 
-    // Pre-apply border & optional zebra fill across all cells in the 2-row block
-    styleRange(ws, rTop, 0, rSub, TOTAL_COLUMNS - 1, cellStyleWithFill);
-
-    // Col A: SỐ TT (merged vertically across 2 rows)
-    setCell(ws, rTop, 0, {
+    // A{r}: SỐ TT
+    setCell(ws, rTop, COL.STT, {
       t: 'n',
       v: idx + 1,
       s: rowFill ? { ...sttStyle, fill: rowFill } : sttStyle,
     });
-    merges.push({ s: { r: rTop, c: 0 }, e: { r: rSub, c: 0 } });
 
-    // Col B:D Top row: Tên Nhà thầu / Cá nhân / Khoản chi (IN ĐẬM)
-    setCell(ws, rTop, 1, {
+    // C{r} (merged C{r}:H{r}): Tên Nhà thầu / Cá nhân / Khoản chi (in đậm)
+    const vStyle = rowFill ? { ...vendorTitleStyle, fill: rowFill } : vendorTitleStyle;
+    setCell(ws, rTop, COL.NAME_START, {
       t: 's',
       v: item.vendorName,
-      s: rowFill ? { ...vendorTitleStyle, fill: rowFill } : vendorTitleStyle,
+      s: vStyle,
     });
-    merges.push({ s: { r: rTop, c: 1 }, e: { r: rTop, c: 3 } });
-    styleRange(
-      ws,
-      rTop,
-      1,
-      rTop,
-      3,
-      rowFill ? { ...vendorTitleStyle, fill: rowFill } : vendorTitleStyle
-    );
+    merges.push({ s: { r: rTop, c: COL.NAME_START }, e: { r: rTop, c: COL.NAME_END } });
+    styleRange(ws, rTop, COL.NAME_START, rTop, COL.NAME_END, vStyle);
 
-    // Col B:D Bottom row: Nội dung công việc / Hạng mục thi công (CHỮ NGHIÊNG)
-    setCell(ws, rSub, 1, {
+    // D{r+1} (merged D{r+1}:H{r+1}): Nội dung công việc / Hạng mục thi công (chữ nghiêng)
+    setCell(ws, rSub, COL.NAME_START, {
+      t: 's',
+      v: '',
+      s: rowFill ? { ...scopeIndentStyle, fill: rowFill } : scopeIndentStyle,
+    });
+    const sStyle = rowFill ? { ...workScopeStyle, fill: rowFill } : workScopeStyle;
+    setCell(ws, rSub, COL.SCOPE_START, {
       t: 's',
       v: item.workScope,
-      s: rowFill ? { ...workScopeStyle, fill: rowFill } : workScopeStyle,
+      s: sStyle,
     });
-    merges.push({ s: { r: rSub, c: 1 }, e: { r: rSub, c: 3 } });
-    styleRange(
-      ws,
-      rSub,
-      1,
-      rSub,
-      3,
-      rowFill ? { ...workScopeStyle, fill: rowFill } : workScopeStyle
-    );
+    merges.push({ s: { r: rSub, c: COL.SCOPE_START }, e: { r: rSub, c: COL.NAME_END } });
+    styleRange(ws, rSub, COL.SCOPE_START, rSub, COL.NAME_END, sStyle);
 
-    // Col E: GIÁ TRỊ THEO HĐ / BG / PO
-    setCell(ws, rTop, 4, makeMoneyCell(item.contractValue, cellStyleWithFill));
-    merges.push({ s: { r: rTop, c: 4 }, e: { r: rSub, c: 4 } });
+    // I{r}: GIÁ TRỊ THEO HĐ / BG / PO
+    setCell(ws, rTop, COL.CONTRACT, makeMoneyCell(item.contractValue, cellStyle));
 
-    // Cols F..O: Tạm ứng Lần 1 .. Thanh toán Lần 5 + %
-    pairedAmtCols.forEach(({ colIdx, colLetter }, slotIdx) => {
+    // J,K | L,M | N,O | P,Q | R,S: Lần 1..5 + công thức %
+    INSTALLMENT_COLS.forEach(({ amtIdx, pctIdx, amtLetter }, slotIdx) => {
       const amt = item.installments[slotIdx];
-      const ratio = baseline > 0 ? amt / baseline : 0;
-      setCell(ws, rTop, colIdx, makeMoneyCell(amt, cellStyleWithFill));
+      const ratio = item.contractValue > 0 ? amt / item.contractValue : 0;
+      setCell(ws, rTop, amtIdx, makeMoneyCell(amt, cellStyle));
       setCell(
         ws,
         rTop,
-        colIdx + 1,
-        makePercentCell(
-          ratio,
-          cellStyleWithFill,
-          `IF(${baselineFormula}>0,${colLetter}${excelRow}/${baselineFormula},0)`
-        )
+        pctIdx,
+        makePercentCell(ratio, cellStyle, `IF(I${r}>0,${amtLetter}${r}/I${r},0)`)
       );
-      merges.push({ s: { r: rTop, c: colIdx }, e: { r: rSub, c: colIdx } });
-      merges.push({ s: { r: rTop, c: colIdx + 1 }, e: { r: rSub, c: colIdx + 1 } });
     });
 
-    // Col P & Q: ĐÃ THANH TOÁN + %
-    const paidFormula = `F${excelRow}+H${excelRow}+J${excelRow}+L${excelRow}+N${excelRow}`;
+    // U{r}: ĐÃ THANH TOÁN = SUM(J{r},L{r},N{r},P{r},R{r})
     setCell(
       ws,
       rTop,
-      15,
+      COL.PAID_AMT,
       makeMoneyCell(
         item.paidTotal,
         {
-          ...cellStyleWithFill,
+          ...cellStyle,
           font: { name: 'Arial', sz: 9.5, bold: true, color: { rgb: '065F46' } },
         },
-        paidFormula
+        `SUM(J${r},L${r},N${r},P${r},R${r})`
       )
     );
+    // V{r}: % Đã TT = IF(I{r}>0,U{r}/I{r},0)
     setCell(
       ws,
       rTop,
-      16,
+      COL.PAID_PCT,
       makePercentCell(
-        baseline > 0 ? item.paidTotal / baseline : 0,
-        cellStyleWithFill,
-        `IF(${baselineFormula}>0,P${excelRow}/${baselineFormula},0)`
+        item.contractValue > 0 ? item.paidTotal / item.contractValue : 0,
+        cellStyle,
+        `IF(I${r}>0,U${r}/I${r},0)`
       )
     );
-    merges.push({ s: { r: rTop, c: 15 }, e: { r: rSub, c: 15 } });
-    merges.push({ s: { r: rTop, c: 16 }, e: { r: rSub, c: 16 } });
 
-    // Col R & S: GIÁ TRỊ HĐ CÒN LẠI (cả GT bảo hành) + %
-    const remWithWarFormula = `MAX(0,${baselineFormula}-P${excelRow})`;
+    // W{r}: GIÁ TRỊ HĐ CÒN LẠI (cả GT bảo hành) = I{r}-U{r}
     setCell(
       ws,
       rTop,
-      17,
-      makeMoneyCell(item.remainingWithWarranty, cellStyleWithFill, remWithWarFormula)
+      COL.REM_HD_AMT,
+      makeMoneyCell(item.remainingWithWarranty, cellStyle, `I${r}-U${r}`)
     );
+    // X{r}: % HĐ còn lại = IF(I{r}>0,W{r}/I{r},0)
     setCell(
       ws,
       rTop,
-      18,
+      COL.REM_HD_PCT,
       makePercentCell(
-        baseline > 0 ? item.remainingWithWarranty / baseline : 0,
-        cellStyleWithFill,
-        `IF(${baselineFormula}>0,R${excelRow}/${baselineFormula},0)`
+        item.contractValue > 0 ? item.remainingWithWarranty / item.contractValue : 0,
+        cellStyle,
+        `IF(I${r}>0,W${r}/I${r},0)`
       )
     );
-    merges.push({ s: { r: rTop, c: 17 }, e: { r: rSub, c: 17 } });
-    merges.push({ s: { r: rTop, c: 18 }, e: { r: rSub, c: 18 } });
 
-    // Col T: GIÁ TRỊ QUYẾT TOÁN
-    setCell(ws, rTop, 19, makeMoneyCell(item.settlementValue, cellStyleWithFill));
-    merges.push({ s: { r: rTop, c: 19 }, e: { r: rSub, c: 19 } });
+    // Z{r}: GIÁ TRỊ QUYẾT TOÁN (giá trị số thực tế, mặc định bằng I{r} nếu chưa điều chỉnh)
+    setCell(ws, rTop, COL.SETTLE, makeMoneyCell(item.settlementValue, cellStyle));
 
-    // Col U & V: GIÁ TRỊ CÒN LẠI (đã trừ GT bảo hành) + %
-    const remAfterWarFormula = `MAX(0,R${excelRow}-W${excelRow})`;
+    // AD{r}: GIÁ TRỊ BẢO HÀNH 5% = ROUND(Z{r}*0.05,0) hoặc 0
+    const warFormula = warrantyFormulaForRow(
+      r,
+      item.hasWarrantyRetention,
+      item.warrantyPercent
+    );
     setCell(
       ws,
       rTop,
-      20,
+      COL.WARRANTY,
+      makeMoneyCell(item.warrantyAmount, cellStyle, warFormula)
+    );
+
+    // AA{r}: GIÁ TRỊ CÒN LẠI (đã trừ GT bảo hành) = Z{r}-U{r}-AD{r}
+    setCell(
+      ws,
+      rTop,
+      COL.REM_NET_AMT,
       makeMoneyCell(
         item.remainingAfterWarranty,
         {
-          ...cellStyleWithFill,
+          ...cellStyle,
           font: { name: 'Arial', sz: 9.5, bold: true, color: { rgb: '991B1B' } },
         },
-        remAfterWarFormula
+        `Z${r}-U${r}-AD${r}`
       )
     );
+    // AB{r}: % Còn lại trừ BH = IF(Z{r}>0,AA{r}/Z{r},0)
     setCell(
       ws,
       rTop,
-      21,
+      COL.REM_NET_PCT,
       makePercentCell(
-        baseline > 0 ? item.remainingAfterWarranty / baseline : 0,
-        cellStyleWithFill,
-        `IF(${baselineFormula}>0,U${excelRow}/${baselineFormula},0)`
+        item.settlementValue > 0 ? item.remainingAfterWarranty / item.settlementValue : 0,
+        cellStyle,
+        `IF(Z${r}>0,AA${r}/Z${r},0)`
       )
     );
-    merges.push({ s: { r: rTop, c: 20 }, e: { r: rSub, c: 20 } });
-    merges.push({ s: { r: rTop, c: 21 }, e: { r: rSub, c: 21 } });
 
-    // Col W: GIÁ TRỊ BẢO HÀNH 5%
-    setCell(ws, rTop, 22, makeMoneyCell(item.warrantyAmount, cellStyleWithFill));
-    merges.push({ s: { r: rTop, c: 22 }, e: { r: rSub, c: 22 } });
-
-    // Col X: GHI CHÚ
-    setCell(ws, rTop, 23, {
+    // AF{r}: GHI CHÚ
+    setCell(ws, rTop, COL.NOTE, {
       t: 's',
       v: item.note,
       s: rowFill ? { ...noteCellStyle, fill: rowFill } : noteCellStyle,
     });
-    merges.push({ s: { r: rTop, c: 23 }, e: { r: rSub, c: 23 } });
+
+    // Vertically merge A and I..AF across the 2-row vendor block (values stay strictly in row r)
+    for (const cIdx of dataVerticalMergeCols) {
+      merges.push({ s: { r: rTop, c: cIdx }, e: { r: rSub, c: cIdx } });
+    }
 
     rowHeights[rTop] = { hpt: 21 };
     rowHeights[rSub] = { hpt: 19 };
 
-    // Accumulate exact numeric totals
+    // Accumulate exact cached totals
     totals.contractValue += item.contractValue;
     for (let k = 0; k < 5; k++) {
       totals.installments[k] += item.installments[k];
@@ -923,10 +1068,10 @@ export function buildKt02Workbook(
   const lastDataRow = items.length > 0 ? currentR : firstDataRow - 1;
 
   // ============================================================================
-  // DÒNG TỔNG KẾT 1: TỔNG CỘNG / TOTAL (DÙNG CÔNG THỨC EXCEL SUM)
+  // DÒNG TỔNG KẾT 1: TỔNG CỘNG / TOTAL (CÔNG THỨC =SUM(...) THẬT)
   // ============================================================================
   const totalR = currentR;
-  const totalRowNumber = totalR + 1; // 1-indexed
+  const totalRowNumber = totalR + 1;
 
   const totalStyle: CellStyle = {
     font: { name: 'Arial', sz: 10, bold: true, color: { rgb: '0F172A' } },
@@ -935,8 +1080,13 @@ export function buildKt02Workbook(
     alignment: { vertical: 'center' },
   };
 
-  styleRange(ws, totalR, 0, totalR, TOTAL_COLUMNS - 1, totalStyle);
-  setCell(ws, totalR, 0, {
+  styleRange(ws, totalR, 0, totalR, TOTAL_COLUMNS - 1, totalStyle, true);
+  setCell(ws, totalR, COL.STT, {
+    t: 's',
+    v: '',
+    s: totalStyle,
+  });
+  setCell(ws, totalR, COL.NAME_START, {
     t: 's',
     v: 'TỔNG CỘNG / TOTAL',
     s: {
@@ -944,84 +1094,85 @@ export function buildKt02Workbook(
       alignment: { horizontal: 'center', vertical: 'center' },
     },
   });
-  merges.push({ s: { r: totalR, c: 0 }, e: { r: totalR, c: 3 } });
+  merges.push({ s: { r: totalR, c: COL.NAME_START }, e: { r: totalR, c: COL.NAME_END } });
 
   const sumFormula = (colLetter: string): string | undefined =>
     items.length > 0 ? `SUM(${colLetter}${firstDataRow}:${colLetter}${lastDataRow})` : undefined;
 
-  const totalBaseline =
-    totals.settlementValue > 0 ? totals.settlementValue : totals.contractValue;
-  const totalRatioDenom = `E${totalRowNumber}`;
+  setCell(ws, totalR, COL.CONTRACT, makeMoneyCell(totals.contractValue, totalStyle, sumFormula('I')));
 
-  setCell(ws, totalR, 4, makeMoneyCell(totals.contractValue, totalStyle, sumFormula('E')));
-
-  pairedAmtCols.forEach(({ colIdx, colLetter }, slotIdx) => {
+  INSTALLMENT_COLS.forEach(({ amtIdx, pctIdx, amtLetter }, slotIdx) => {
     const val = totals.installments[slotIdx];
     const ratio = totals.contractValue > 0 ? val / totals.contractValue : 0;
-    setCell(ws, totalR, colIdx, makeMoneyCell(val, totalStyle, sumFormula(colLetter)));
+    setCell(ws, totalR, amtIdx, makeMoneyCell(val, totalStyle, sumFormula(amtLetter)));
     setCell(
       ws,
       totalR,
-      colIdx + 1,
+      pctIdx,
       makePercentCell(
         ratio,
         totalStyle,
-        `IF(${totalRatioDenom}>0,${colLetter}${totalRowNumber}/${totalRatioDenom},0)`
+        `IF(I${totalRowNumber}>0,${amtLetter}${totalRowNumber}/I${totalRowNumber},0)`
       )
     );
   });
 
-  setCell(ws, totalR, 15, makeMoneyCell(totals.paidTotal, totalStyle, sumFormula('P')));
+  setCell(ws, totalR, COL.PAID_AMT, makeMoneyCell(totals.paidTotal, totalStyle, sumFormula('U')));
   setCell(
     ws,
     totalR,
-    16,
+    COL.PAID_PCT,
     makePercentCell(
-      totalBaseline > 0 ? totals.paidTotal / totalBaseline : 0,
+      totals.contractValue > 0 ? totals.paidTotal / totals.contractValue : 0,
       totalStyle,
-      `IF(${totalRatioDenom}>0,P${totalRowNumber}/${totalRatioDenom},0)`
+      `IF(I${totalRowNumber}>0,U${totalRowNumber}/I${totalRowNumber},0)`
     )
   );
 
   setCell(
     ws,
     totalR,
-    17,
-    makeMoneyCell(totals.remainingWithWarranty, totalStyle, sumFormula('R'))
+    COL.REM_HD_AMT,
+    makeMoneyCell(totals.remainingWithWarranty, totalStyle, sumFormula('W'))
   );
   setCell(
     ws,
     totalR,
-    18,
+    COL.REM_HD_PCT,
     makePercentCell(
-      totalBaseline > 0 ? totals.remainingWithWarranty / totalBaseline : 0,
+      totals.contractValue > 0 ? totals.remainingWithWarranty / totals.contractValue : 0,
       totalStyle,
-      `IF(${totalRatioDenom}>0,R${totalRowNumber}/${totalRatioDenom},0)`
+      `IF(I${totalRowNumber}>0,W${totalRowNumber}/I${totalRowNumber},0)`
     )
   );
 
-  setCell(ws, totalR, 19, makeMoneyCell(totals.settlementValue, totalStyle, sumFormula('T')));
+  setCell(ws, totalR, COL.SETTLE, makeMoneyCell(totals.settlementValue, totalStyle, sumFormula('Z')));
 
   setCell(
     ws,
     totalR,
-    20,
-    makeMoneyCell(totals.remainingAfterWarranty, totalStyle, sumFormula('U'))
+    COL.REM_NET_AMT,
+    makeMoneyCell(totals.remainingAfterWarranty, totalStyle, sumFormula('AA'))
   );
   setCell(
     ws,
     totalR,
-    21,
+    COL.REM_NET_PCT,
     makePercentCell(
-      totalBaseline > 0 ? totals.remainingAfterWarranty / totalBaseline : 0,
+      totals.settlementValue > 0 ? totals.remainingAfterWarranty / totals.settlementValue : 0,
       totalStyle,
-      `IF(${totalRatioDenom}>0,U${totalRowNumber}/${totalRatioDenom},0)`
+      `IF(Z${totalRowNumber}>0,AA${totalRowNumber}/Z${totalRowNumber},0)`
     )
   );
 
-  setCell(ws, totalR, 22, makeMoneyCell(totals.warrantyAmount, totalStyle, sumFormula('W')));
+  setCell(
+    ws,
+    totalR,
+    COL.WARRANTY,
+    makeMoneyCell(totals.warrantyAmount, totalStyle, sumFormula('AD'))
+  );
 
-  setCell(ws, totalR, 23, {
+  setCell(ws, totalR, COL.NOTE, {
     t: 's',
     v: `${items.length} hạng mục`,
     s: {
@@ -1032,10 +1183,10 @@ export function buildKt02Workbook(
   rowHeights[totalR] = { hpt: 26 };
 
   // ============================================================================
-  // DÒNG TỔNG KẾT 2: HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN
+  // DÒNG TỔNG KẾT 2: HỢP ĐỒNG CHỦ ĐẦU TƯ THANH TOÁN (CÔNG THỨC SỐNG Y HỆT DÒNG TRÊN)
   // ============================================================================
   const clientR = totalR + 1;
-  const clientRowNumber = clientR + 1; // 1-indexed
+  const cr = clientR + 1; // 1-indexed client row number
 
   const clientStyle: CellStyle = {
     font: { name: 'Arial', sz: 10, bold: true, color: { rgb: '78350F' } },
@@ -1044,8 +1195,9 @@ export function buildKt02Workbook(
     alignment: { vertical: 'center' },
   };
 
-  styleRange(ws, clientR, 0, clientR, TOTAL_COLUMNS - 1, clientStyle);
-  setCell(ws, clientR, 0, {
+  styleRange(ws, clientR, 0, clientR, TOTAL_COLUMNS - 1, clientStyle, true);
+  setCell(ws, clientR, COL.STT, { t: 's', v: '', s: clientStyle });
+  setCell(ws, clientR, COL.NAME_START, {
     t: 's',
     v: clientRow.label,
     s: {
@@ -1053,98 +1205,98 @@ export function buildKt02Workbook(
       alignment: { horizontal: 'left', vertical: 'center', wrapText: true },
     },
   });
-  merges.push({ s: { r: clientR, c: 0 }, e: { r: clientR, c: 3 } });
+  merges.push({ s: { r: clientR, c: COL.NAME_START }, e: { r: clientR, c: COL.NAME_END } });
 
-  const clientBaseline =
-    clientRow.settlementValue > 0 ? clientRow.settlementValue : clientRow.contractValue;
-  const clientBaselineFormula = `IF(T${clientRowNumber}>0,T${clientRowNumber},E${clientRowNumber})`;
+  // I{cr}: Giá trị HĐ gốc CĐT
+  setCell(ws, clientR, COL.CONTRACT, makeMoneyCell(clientRow.contractValue, clientStyle));
 
-  setCell(ws, clientR, 4, makeMoneyCell(clientRow.contractValue, clientStyle));
-
-  pairedAmtCols.forEach(({ colIdx, colLetter }, slotIdx) => {
+  // J,K .. R,S: Các đợt CĐT đã thanh toán + công thức %
+  INSTALLMENT_COLS.forEach(({ amtIdx, pctIdx, amtLetter }, slotIdx) => {
     const val = clientRow.installments[slotIdx];
-    const ratio = clientBaseline > 0 ? val / clientBaseline : 0;
-    setCell(ws, clientR, colIdx, makeMoneyCell(val, clientStyle));
+    const ratio = clientRow.contractValue > 0 ? val / clientRow.contractValue : 0;
+    setCell(ws, clientR, amtIdx, makeMoneyCell(val, clientStyle));
     setCell(
       ws,
       clientR,
-      colIdx + 1,
-      makePercentCell(
-        ratio,
-        clientStyle,
-        `IF(${clientBaselineFormula}>0,${colLetter}${clientRowNumber}/${clientBaselineFormula},0)`
-      )
+      pctIdx,
+      makePercentCell(ratio, clientStyle, `IF(I${cr}>0,${amtLetter}${cr}/I${cr},0)`)
     );
   });
 
+  // U{cr}: ĐÃ THANH TOÁN = SUM(J{cr},L{cr},N{cr},P{cr},R{cr})
   setCell(
     ws,
     clientR,
-    15,
-    makeMoneyCell(
-      clientRow.paidTotal,
-      clientStyle,
-      `F${clientRowNumber}+H${clientRowNumber}+J${clientRowNumber}+L${clientRowNumber}+N${clientRowNumber}`
-    )
+    COL.PAID_AMT,
+    makeMoneyCell(clientRow.paidTotal, clientStyle, `SUM(J${cr},L${cr},N${cr},P${cr},R${cr})`)
   );
   setCell(
     ws,
     clientR,
-    16,
+    COL.PAID_PCT,
     makePercentCell(
-      clientBaseline > 0 ? clientRow.paidTotal / clientBaseline : 0,
+      clientRow.contractValue > 0 ? clientRow.paidTotal / clientRow.contractValue : 0,
       clientStyle,
-      `IF(${clientBaselineFormula}>0,P${clientRowNumber}/${clientBaselineFormula},0)`
+      `IF(I${cr}>0,U${cr}/I${cr},0)`
     )
   );
 
+  // W{cr}: GIÁ TRỊ HĐ CÒN LẠI = I{cr}-U{cr}
   setCell(
     ws,
     clientR,
-    17,
-    makeMoneyCell(
-      clientRow.remainingWithWarranty,
-      clientStyle,
-      `MAX(0,${clientBaselineFormula}-P${clientRowNumber})`
-    )
+    COL.REM_HD_AMT,
+    makeMoneyCell(clientRow.remainingWithWarranty, clientStyle, `I${cr}-U${cr}`)
   );
   setCell(
     ws,
     clientR,
-    18,
+    COL.REM_HD_PCT,
     makePercentCell(
-      clientBaseline > 0 ? clientRow.remainingWithWarranty / clientBaseline : 0,
+      clientRow.contractValue > 0 ? clientRow.remainingWithWarranty / clientRow.contractValue : 0,
       clientStyle,
-      `IF(${clientBaselineFormula}>0,R${clientRowNumber}/${clientBaselineFormula},0)`
+      `IF(I${cr}>0,W${cr}/I${cr},0)`
     )
   );
 
-  setCell(ws, clientR, 19, makeMoneyCell(clientRow.settlementValue, clientStyle));
+  // Z{cr}: GIÁ TRỊ QUYẾT TOÁN CĐT
+  setCell(ws, clientR, COL.SETTLE, makeMoneyCell(clientRow.settlementValue, clientStyle));
 
-  setCell(
-    ws,
-    clientR,
-    20,
-    makeMoneyCell(
-      clientRow.remainingAfterWarranty,
-      clientStyle,
-      `MAX(0,R${clientRowNumber}-W${clientRowNumber})`
-    )
+  // AD{cr}: GIÁ TRỊ BẢO HÀNH CĐT
+  const clientWarFormula = warrantyFormulaForRow(
+    cr,
+    clientRow.hasWarrantyRetention,
+    clientRow.warrantyPercent
   );
   setCell(
     ws,
     clientR,
-    21,
+    COL.WARRANTY,
+    makeMoneyCell(clientRow.warrantyAmount, clientStyle, clientWarFormula)
+  );
+
+  // AA{cr}: GIÁ TRỊ CÒN LẠI (đã trừ GT bảo hành) = Z{cr}-U{cr}-AD{cr}
+  setCell(
+    ws,
+    clientR,
+    COL.REM_NET_AMT,
+    makeMoneyCell(clientRow.remainingAfterWarranty, clientStyle, `Z${cr}-U${cr}-AD${cr}`)
+  );
+  setCell(
+    ws,
+    clientR,
+    COL.REM_NET_PCT,
     makePercentCell(
-      clientBaseline > 0 ? clientRow.remainingAfterWarranty / clientBaseline : 0,
+      clientRow.settlementValue > 0
+        ? clientRow.remainingAfterWarranty / clientRow.settlementValue
+        : 0,
       clientStyle,
-      `IF(${clientBaselineFormula}>0,U${clientRowNumber}/${clientBaselineFormula},0)`
+      `IF(Z${cr}>0,AA${cr}/Z${cr},0)`
     )
   );
 
-  setCell(ws, clientR, 22, makeMoneyCell(clientRow.warrantyAmount, clientStyle));
-
-  setCell(ws, clientR, 23, {
+  // AF{cr}: GHI CHÚ TRẠNG THÁI THU TIỀN CĐT
+  setCell(ws, clientR, COL.NOTE, {
     t: 's',
     v: clientRow.note,
     s: {
@@ -1164,30 +1316,38 @@ export function buildKt02Workbook(
   ws['!merges'] = merges;
   ws['!rows'] = rowHeights;
   ws['!cols'] = [
-    { wch: 7 },  // A: SỐ TT
-    { wch: 16 }, // B: NHÀ THẦU (col 1/3)
-    { wch: 16 }, // C: NHÀ THẦU (col 2/3)
-    { wch: 16 }, // D: NHÀ THẦU (col 3/3) -> tổng ~48 ký tự
-    { wch: 18 }, // E: GIÁ TRỊ THEO HĐ / BG / PO
-    { wch: 16 }, // F: TẠM ỨNG (LẦN 1)
-    { wch: 8 },  // G: %
-    { wch: 16 }, // H: THANH TOÁN (LẦN 2)
-    { wch: 8 },  // I: %
-    { wch: 16 }, // J: THANH TOÁN (LẦN 3)
-    { wch: 8 },  // K: %
-    { wch: 16 }, // L: THANH TOÁN (LẦN 4)
-    { wch: 8 },  // M: %
-    { wch: 16 }, // N: THANH TOÁN (LẦN 5)
-    { wch: 8 },  // O: %
-    { wch: 18 }, // P: ĐÃ THANH TOÁN
-    { wch: 8 },  // Q: %
-    { wch: 18 }, // R: GIÁ TRỊ HĐ CÒN LẠI (cả GT bảo hành)
-    { wch: 8 },  // S: %
-    { wch: 18 }, // T: GIÁ TRỊ QUYẾT TOÁN
-    { wch: 18 }, // U: GIÁ TRỊ CÒN LẠI (đã trừ GT bảo hành)
-    { wch: 8 },  // V: %
-    { wch: 16 }, // W: GIÁ TRỊ BẢO HÀNH 5%
-    { wch: 30 }, // X: GHI CHÚ
+    { wch: 7 },  // A: SỐ TT (-1)
+    { wch: 2 },  // B: spacer
+    { wch: 4 },  // C: indent start for vendor name (-2)
+    { wch: 11 }, // D: work scope start
+    { wch: 10 }, // E
+    { wch: 10 }, // F
+    { wch: 10 }, // G
+    { wch: 10 }, // H: C..H total ~55 chars
+    { wch: 18 }, // I: GIÁ TRỊ THEO HĐ / BG / PO (-3)
+    { wch: 16 }, // J: TẠM ỨNG (LẦN 1) (-4)
+    { wch: 8 },  // K: % (-5)
+    { wch: 16 }, // L: THANH TOÁN (LẦN 2) (-6)
+    { wch: 8 },  // M: % (-7)
+    { wch: 16 }, // N: THANH TOÁN (LẦN 3) (-8)
+    { wch: 8 },  // O: % (-9)
+    { wch: 16 }, // P: THANH TOÁN (LẦN 4) (-10)
+    { wch: 8 },  // Q: % (-11)
+    { wch: 16 }, // R: THANH TOÁN (LẦN 5) (-12)
+    { wch: 8 },  // S: % (-13)
+    { wch: 2 },  // T: spacer
+    { wch: 18 }, // U: ĐÃ THANH TOÁN (-14)
+    { wch: 8 },  // V: % (-15)
+    { wch: 18 }, // W: GIÁ TRỊ HĐ CÒN LẠI (-16)
+    { wch: 8 },  // X: % (-17)
+    { wch: 2 },  // Y: spacer
+    { wch: 18 }, // Z: GIÁ TRỊ QUYẾT TOÁN (-18)
+    { wch: 18 }, // AA: GIÁ TRỊ CÒN LẠI trừ BH (-19)
+    { wch: 8 },  // AB: % (-20)
+    { wch: 2 },  // AC: spacer
+    { wch: 16 }, // AD: GIÁ TRỊ BẢO HÀNH 5% (-21)
+    { wch: 2 },  // AE: spacer
+    { wch: 30 }, // AF: GHI CHÚ (-22)
   ];
 
   const sheetName = 'FORM KT-02';
@@ -1205,7 +1365,7 @@ export function buildKt02Workbook(
     firstDataRow,
     lastDataRow,
     totalRowNumber,
-    clientRowNumber,
+    clientRowNumber: cr,
   };
 }
 
