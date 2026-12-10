@@ -1908,6 +1908,95 @@ export interface Payment70MilestoneEvaluation {
   contractTimeProgressPercent: number;
   budgetUtilizationPercent: number;
   payment70ValueVnd: number;
+  hasIntermediatePayment2: boolean;
+  stage2Percent: number;
+  cumulativeStage2TargetVnd: number;
+  totalReceivedFromClient: number;
+  totalRemainingFromClient: number;
+}
+
+export interface TwoStageSettlementReminder {
+  shouldRemind: boolean;
+  isTwoStageContract: boolean;
+  scheduleProgressPercent: number;
+  remainingAmount: number;
+  reason: string;
+}
+
+function computeClientPaymentSnapshotForAlert(project: Project) {
+  const rawTerms = project.clientPaymentTerms;
+  const advance1Percent =
+    typeof rawTerms?.advance1Percent === 'number' && Number.isFinite(rawTerms.advance1Percent)
+      ? Math.round(Math.min(100, Math.max(0, rawTerms.advance1Percent)) * 10) / 10
+      : 30;
+  const payment2Percent =
+    typeof rawTerms?.payment2Percent === 'number' && Number.isFinite(rawTerms.payment2Percent)
+      ? Math.round(Math.min(100, Math.max(0, rawTerms.payment2Percent)) * 10) / 10
+      : 40;
+  const isBankGuarantee = rawTerms?.warrantyMode === 'BANK_GUARANTEE';
+
+  const breakdown = computeClientSettlementBreakdown(getOriginalContractValue(project), rawTerms);
+  const originalContractValue = breakdown.originalContractValue;
+  const effectiveContractValue = breakdown.finalSettlementValue;
+
+  const warrantyRetentionPercent =
+    typeof project.warrantyRetentionPercent === 'number' &&
+    Number.isFinite(project.warrantyRetentionPercent)
+      ? Math.round(Math.min(50, Math.max(0, project.warrantyRetentionPercent)) * 10) / 10
+      : 5;
+  const warrantyRetentionExpected = isBankGuarantee
+    ? 0
+    : Math.round((effectiveContractValue * warrantyRetentionPercent) / 100);
+
+  const stages = project.clientPaymentTracking?.stages;
+  const s1 = stages?.ADVANCE_1;
+  const s2 = stages?.PAYMENT_2;
+  const s3 = stages?.SETTLEMENT;
+
+  const isPayment2Received = Boolean(s2?.received);
+  const isSettlementReceived = Boolean(s3?.received);
+
+  const receivedFromStages =
+    (s1?.received ? Math.max(0, Math.round(Number(s1.actualAmount) || 0)) : 0) +
+    (s2?.received ? Math.max(0, Math.round(Number(s2.actualAmount) || 0)) : 0) +
+    (s3?.received ? Math.max(0, Math.round(Number(s3.actualAmount) || 0)) : 0);
+
+  const recovered = !isBankGuarantee && Boolean(project.warrantyRecovery?.recovered);
+  const recoveredAmount = recovered
+    ? Math.max(
+        0,
+        Math.round(project.warrantyRecovery?.recoveredAmount ?? warrantyRetentionExpected)
+      )
+    : 0;
+
+  const totalSettlementDeductions = (project.clientPaymentTracking?.settlementDeductions ?? []).reduce(
+    (sum, item) =>
+      sum + (item?.title?.trim() ? Math.max(0, Math.round(Number(item.amount) || 0)) : 0),
+    0
+  );
+
+  const totalReceivedFromClient = receivedFromStages + recoveredAmount;
+  const totalRemainingFromClient = Math.max(
+    0,
+    effectiveContractValue - totalReceivedFromClient - totalSettlementDeductions
+  );
+
+  const advance1Expected = Math.round((originalContractValue * Math.max(0, advance1Percent)) / 100);
+  const payment2Expected = Math.round((originalContractValue * Math.max(0, payment2Percent)) / 100);
+  const cumulativeStage2TargetVnd = advance1Expected + payment2Expected;
+
+  return {
+    advance1Percent,
+    payment2Percent,
+    hasIntermediatePayment2: payment2Percent > 0,
+    originalContractValue,
+    effectiveContractValue,
+    isPayment2Received,
+    isSettlementReceived,
+    totalReceivedFromClient,
+    totalRemainingFromClient,
+    cumulativeStage2TargetVnd,
+  };
 }
 
 export function evaluatePayment70Milestone(
@@ -1918,6 +2007,7 @@ export function evaluatePayment70Milestone(
   const payment70ValueVnd = Math.round(effectiveContract * 0.7);
   const sched = evaluateScheduleVariance(project.scheduleTasks, referenceDate);
   const budget = evaluateBudgetAlerts(project);
+  const clientSnap = computeClientPaymentSnapshotForAlert(project);
 
   let contractTimeProgressPercent = 0;
   if (project.startDate && project.endDate) {
@@ -1931,30 +2021,61 @@ export function evaluatePayment70Milestone(
     }
   }
 
-  const isStartedProject =
-    project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED' || project.handoverAccepted;
+  const workflow = project.payment70Workflow;
+  const status: Payment70Status = workflow?.status ?? 'ALERT_OPEN';
 
-  const triggerReasons: string[] = [];
-  if (isStartedProject) {
-    if (sched.totalTasks > 0 && sched.avgActualProgress >= 70) {
-      triggerReasons.push(`Tiến độ thi công đạt ${sched.avgActualProgress}% (≥ 70%)`);
-    }
-    if (contractTimeProgressPercent >= 70) {
-      triggerReasons.push(`Mốc thời gian hợp đồng đạt ${contractTimeProgressPercent}% (≥ 70%)`);
-    }
-    if (budget.utilizationPercent >= 70) {
-      triggerReasons.push(`Chi phí giải ngân đạt ${budget.utilizationPercent}% dự toán (≥ 70%)`);
-    }
-    if (project.stage === 'COMPLETED' || project.handoverAccepted) {
-      if (triggerReasons.length === 0) {
-        triggerReasons.push('Dự án đã nghiệm thu / hoàn thành thi công');
-      }
-    }
+  // Rule 1 & Rule 2 suppression gates (loại bỏ hoàn toàn cảnh báo ảo):
+  // - Dự án đã hoàn thành (COMPLETED / đã nghiệm thu bàn giao) hoặc chưa vào thi công
+  // - Số tiền CĐT còn lại phải thanh toán <= 0 (đã thu đủ 100% giá trị HĐ / quyết toán)
+  // - Đợt Thanh toán lần 2 hoặc Thanh toán Quyết toán đã được đánh dấu Đã nhận tiền
+  // - Dự án chỉ có 2 đợt (payment2Percent <= 0, không có đợt thanh toán trung gian lần 2)
+  // - Tổng tiền đã thu từ CĐT đã đạt hoặc vượt mốc lũy kế đợt 2
+  const isCompletedProject = project.stage === 'COMPLETED' || Boolean(project.handoverAccepted);
+  const isFullyPaidByClient =
+    clientSnap.effectiveContractValue <= 0 || clientSnap.totalRemainingFromClient <= 0;
+  const hasCollectedCumulativeStage2 =
+    clientSnap.cumulativeStage2TargetVnd > 0 &&
+    clientSnap.totalReceivedFromClient >= clientSnap.cumulativeStage2TargetVnd;
+
+  const isSuppressed =
+    project.stage !== 'IN_EXECUTION' ||
+    isCompletedProject ||
+    isFullyPaidByClient ||
+    clientSnap.isPayment2Received ||
+    clientSnap.isSettlementReceived ||
+    !clientSnap.hasIntermediatePayment2 ||
+    hasCollectedCumulativeStage2;
+
+  if (isSuppressed) {
+    return {
+      isMilestoneReached: false,
+      isUrgentOpen: false,
+      status: status === 'CLOSED' ? 'CLOSED' : 'ALERT_OPEN',
+      triggerReasons: [],
+      scheduleProgressPercent: sched.avgActualProgress,
+      contractTimeProgressPercent,
+      budgetUtilizationPercent: budget.utilizationPercent,
+      payment70ValueVnd,
+      hasIntermediatePayment2: clientSnap.hasIntermediatePayment2,
+      stage2Percent: clientSnap.payment2Percent,
+      cumulativeStage2TargetVnd: clientSnap.cumulativeStage2TargetVnd,
+      totalReceivedFromClient: clientSnap.totalReceivedFromClient,
+      totalRemainingFromClient: clientSnap.totalRemainingFromClient,
+    };
   }
 
-  const workflow = project.payment70Workflow;
+  const triggerReasons: string[] = [];
+  if (sched.totalTasks > 0 && sched.avgActualProgress >= 70) {
+    triggerReasons.push(`Tiến độ thi công đạt ${sched.avgActualProgress}% (≥ 70%)`);
+  }
+  if (contractTimeProgressPercent >= 70) {
+    triggerReasons.push(`Mốc thời gian hợp đồng đạt ${contractTimeProgressPercent}% (≥ 70%)`);
+  }
+  if (budget.utilizationPercent >= 70) {
+    triggerReasons.push(`Chi phí giải ngân đạt ${budget.utilizationPercent}% dự toán (≥ 70%)`);
+  }
+
   const isMilestoneReached = triggerReasons.length > 0 || Boolean(workflow);
-  const status: Payment70Status = workflow?.status ?? 'ALERT_OPEN';
   const isUrgentOpen = isMilestoneReached && status !== 'CLOSED';
 
   return {
@@ -1966,6 +2087,61 @@ export function evaluatePayment70Milestone(
     contractTimeProgressPercent,
     budgetUtilizationPercent: budget.utilizationPercent,
     payment70ValueVnd,
+    hasIntermediatePayment2: clientSnap.hasIntermediatePayment2,
+    stage2Percent: clientSnap.payment2Percent,
+    cumulativeStage2TargetVnd: clientSnap.cumulativeStage2TargetVnd,
+    totalReceivedFromClient: clientSnap.totalReceivedFromClient,
+    totalRemainingFromClient: clientSnap.totalRemainingFromClient,
+  };
+}
+
+/**
+ * Dành cho dự án hợp đồng 2 đợt (không có Thanh toán lần 2 trung gian, tức payment2Percent === 0):
+ * Tuyệt đối không cảnh báo thanh toán 70% khi đang thi công; chỉ nhắc lập hồ sơ Quyết toán
+ * khi tiến độ thi công đạt 100% hoặc đã nghiệm thu bàn giao (và CĐT chưa thanh toán quyết toán).
+ */
+export function evaluateTwoStageSettlementReminder(
+  project: Project,
+  referenceDate = new Date().toISOString().slice(0, 10)
+): TwoStageSettlementReminder {
+  const clientSnap = computeClientPaymentSnapshotForAlert(project);
+  const sched = evaluateScheduleVariance(project.scheduleTasks, referenceDate);
+  const isTwoStageContract = !clientSnap.hasIntermediatePayment2;
+
+  if (
+    !isTwoStageContract ||
+    (project.stage !== 'IN_EXECUTION' &&
+      project.stage !== 'COMPLETED' &&
+      !project.handoverAccepted) ||
+    clientSnap.isSettlementReceived ||
+    clientSnap.totalRemainingFromClient <= 0 ||
+    Boolean(project.settlementCompletedDate)
+  ) {
+    return {
+      shouldRemind: false,
+      isTwoStageContract,
+      scheduleProgressPercent: sched.avgActualProgress,
+      remainingAmount: clientSnap.totalRemainingFromClient,
+      reason: '',
+    };
+  }
+
+  const reachedFullProgress = sched.totalTasks > 0 && sched.avgActualProgress >= 100;
+  const isHandedOver = Boolean(project.handoverAccepted) || project.stage === 'COMPLETED';
+  const shouldRemind = reachedFullProgress || isHandedOver;
+
+  const reason = isHandedOver
+    ? 'Dự án đã nghiệm thu bàn giao — Cần lập hồ sơ Quyết toán với Chủ đầu tư.'
+    : reachedFullProgress
+    ? 'Tiến độ thi công đã đạt 100% — Cần lập hồ sơ Quyết toán với Chủ đầu tư.'
+    : '';
+
+  return {
+    shouldRemind,
+    isTwoStageContract,
+    scheduleProgressPercent: sched.avgActualProgress,
+    remainingAmount: clientSnap.totalRemainingFromClient,
+    reason,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   evaluatePayment70Milestone,
   evaluateSampleAlert,
   evaluateScheduleTaskProgress,
+  evaluateTwoStageSettlementReminder,
   getLocalDateStr,
 } from './calculations';
 import { formatVND } from './formatters';
@@ -151,7 +152,7 @@ export function evaluateOverviewTabAlerts(
     }
   }
 
-  // 2. Payment 70% alert
+  // 2. Payment 70% alert (chỉ bật khi dự án đang thi công, có Đợt 2 > 0%, chưa thu đợt 2/quyết toán & còn nợ CĐT)
   const payment70 = evaluatePayment70Milestone(project, todayStr);
   if (payment70.isUrgentOpen) {
     alerts.push({
@@ -166,6 +167,18 @@ export function evaluateOverviewTabAlerts(
         'Cần Kế toán xác nhận hoàn tất hồ sơ thanh toán đợt 70%.',
       targetDomId: 'alert-target-payment70',
     });
+  } else {
+    // Dự án hợp đồng 2 đợt (không có Thanh toán lần 2): chỉ nhắc lập hồ sơ Quyết toán khi tiến độ 100% hoặc đã nghiệm thu bàn giao
+    const settlementReminder = evaluateTwoStageSettlementReminder(project, todayStr);
+    if (settlementReminder.shouldRemind) {
+      alerts.push({
+        id: 'ov-settlement-ready',
+        severity: 'warning',
+        title: `Đủ điều kiện lập hồ sơ Quyết toán (${formatVND(settlementReminder.remainingAmount)} còn lại)`,
+        detail: settlementReminder.reason,
+        targetDomId: 'alert-target-client-payments',
+      });
+    }
   }
 
   // 3. Contractors waiting Purchasing PO or Accountant contract / advance
@@ -1033,12 +1046,15 @@ export function evaluateWorkspaceTabPendingCounts(
       (a) =>
         a.id.startsWith('ov-quest-') ||
         a.id.startsWith('ov-advance-') ||
-        a.id.startsWith('ov-payment70') ||
+        a.id === 'ov-payment-70' ||
+        a.id === 'ov-settlement-ready' ||
         a.id.startsWith('ov-pay-')
     ).length;
   } else if (role === 'ACCOUNTANT') {
     overviewCount = overviewAlerts.filter(
       (a) =>
+        a.id === 'ov-payment-70' ||
+        a.id === 'ov-settlement-ready' ||
         a.id.startsWith('ov-cp-') ||
         a.id.startsWith('ov-warranty') ||
         a.id.startsWith('ov-advance-')
