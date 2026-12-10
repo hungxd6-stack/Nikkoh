@@ -145,6 +145,13 @@ import {
   MissingInfoFieldKey,
   resolvePoSupplementRecipients,
 } from './utils/poProposalWorkflow';
+import {
+  applyCancelFieldProposal,
+  applyCancelPurchaseOrder,
+  applyHardDeleteCancelledItem,
+  applyPoAdjustmentWithRevision,
+  type PoAdjustmentPayload,
+} from './utils/poCancellationAndAdjustment';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
 import {
   softDeleteKt02Entry,
@@ -3948,6 +3955,179 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
+    return { ok: true };
+  };
+
+  const handleCancelFieldProposal = async (
+    projectId: string,
+    proposalId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyCancelFieldProposal(project, proposalId, currentUser, reason);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'PURCHASING' || u.role === 'SUPER_ADMIN')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+    dispatchAppNotification({
+      id: `n-cancel-prop-${proposalId}-${Date.now()}`,
+      title: `Hủy bỏ đề xuất — ${project.code}`,
+      message: res.notificationMessage || `${currentUser.name} đã hủy bỏ đề xuất tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: proposalId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleCancelPurchaseOrder = async (
+    projectId: string,
+    poId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyCancelPurchaseOrder(project, poId, currentUser, reason);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'PURCHASING' || u.role === 'SUPER_ADMIN')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+    dispatchAppNotification({
+      id: `n-cancel-po-${poId}-${Date.now()}`,
+      title: `Hủy bỏ PO — ${project.code}`,
+      message: res.notificationMessage || `${currentUser.name} đã hủy bỏ PO tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleHardDeleteCancelledItem = async (
+    projectId: string,
+    kind: 'PO' | 'PROPOSAL',
+    id: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyHardDeleteCancelledItem(project, kind, id, currentUser);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleAdjustPurchaseOrder = async (
+    projectId: string,
+    poId: string,
+    payload: PoAdjustmentPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyPoAdjustmentWithRevision(project, poId, currentUser, payload);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'SUPER_ADMIN')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+    dispatchAppNotification({
+      id: `n-adjust-po-${poId}-${Date.now()}`,
+      title: `Điều chỉnh PO ${res.updatedPo?.poNumber ?? ''} — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `${currentUser.name} đã điều chỉnh PO tại dự án ${project.name}.`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'PM'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
     return { ok: true };
   };
 
@@ -8600,6 +8780,10 @@ export default function App() {
               onCompletePurchaseOrder={handleCompletePurchaseOrder}
               onApprovePurchaseOrderTier={handleApprovePurchaseOrderTier}
               onDeletePurchaseOrder={handleDeletePurchaseOrder}
+              onCancelFieldProposal={handleCancelFieldProposal}
+              onCancelPurchaseOrder={handleCancelPurchaseOrder}
+              onHardDeleteCancelledItem={handleHardDeleteCancelledItem}
+              onAdjustPurchaseOrder={handleAdjustPurchaseOrder}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
               onCompleteLinkedContract={handleCompleteLinkedContract}

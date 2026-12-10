@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   Check,
   Circle,
+  Pencil,
   Plus,
   Receipt,
   Search,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -78,10 +81,19 @@ import {
   canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
 } from '../../utils/documentApprovals';
+import {
+  canAdjustExistingPo,
+  canCancelProposalOrPo,
+  canHardDeleteCancelledRecord,
+  isLaborPoEligibleForUnder5mTncnRelief,
+  type PoAdjustmentPayload,
+} from '../../utils/poCancellationAndAdjustment';
 import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
 import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray';
+import { PoAdjustModal } from '../PoAdjustModal';
+import { PoCancelModal } from '../PoCancelModal';
 import {
   PoSupplementPatch,
   RequestMissingInfoModal,
@@ -293,6 +305,26 @@ interface ProjectPurchaseOrdersTabProps {
     poId: string,
     patch: PoSupplementPatch
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelFieldProposal?: (
+    projectId: string,
+    proposalId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelPurchaseOrder?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onHardDeleteCancelledItem?: (
+    projectId: string,
+    kind: 'PO' | 'PROPOSAL',
+    id: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAdjustPurchaseOrder?: (
+    projectId: string,
+    poId: string,
+    payload: PoAdjustmentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 interface PrimaryActionSpec {
@@ -345,6 +377,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onFinalizeOtherExpense,
   onRequestPoMissingInfo,
   onSubmitPoSupplement,
+  onCancelFieldProposal,
+  onCancelPurchaseOrder,
+  onHardDeleteCancelledItem,
+  onAdjustPurchaseOrder,
 }) => {
   const roleGroup = resolvePoTabRoleGroup(currentUser);
   const isSupervisor = isSiteSupervisor(currentUser);
@@ -385,10 +421,32 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [proposalBasePo, setProposalBasePo] = useState<PurchaseOrder | null>(null);
   const [requestingMissingInfoPoId, setRequestingMissingInfoPoId] = useState<string | null>(null);
   const [supplementingPoId, setSupplementingPoId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<{
+    kind: 'PO' | 'PROPOSAL';
+    id: string;
+    title: string;
+    subtitle?: string;
+    amount?: number;
+  } | null>(null);
+  const [adjustingPoId, setAdjustingPoId] = useState<string | null>(null);
+  const [confirmHardDeleteKey, setConfirmHardDeleteKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+
+  const formatCancelDateShort = (iso?: string): string => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
 
   const pos = project.purchaseOrders ?? [];
   const paymentRequests = project.paymentRequests ?? [];
@@ -1279,6 +1337,44 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       primaryAction?.onClick();
                     };
 
+                    const isCancelledRow = Boolean(row.isCancelled);
+                    const canCancelThisRow = Boolean(
+                      !isCancelledRow &&
+                        ((po &&
+                          onCancelPurchaseOrder &&
+                          canCancelProposalOrPo(currentUser, project, {
+                            kind: 'PO',
+                            po,
+                            paidAmount: row.paidAmount,
+                          })) ||
+                          (prop &&
+                            onCancelFieldProposal &&
+                            canCancelProposalOrPo(currentUser, project, {
+                              kind: 'PROPOSAL',
+                              proposal: prop,
+                            })))
+                    );
+                    const canAdjustThisRow = Boolean(
+                      !isCancelledRow &&
+                        po &&
+                        onAdjustPurchaseOrder &&
+                        canAdjustExistingPo(currentUser, po)
+                    );
+                    const needsUnder5mTncnFix = Boolean(
+                      canAdjustThisRow && po && isLaborPoEligibleForUnder5mTncnRelief(po)
+                    );
+                    const canHardDeleteThisRow = Boolean(
+                      isCancelledRow &&
+                        onHardDeleteCancelledItem &&
+                        (po || prop) &&
+                        canHardDeleteCancelledRecord(currentUser, 'CANCELLED')
+                    );
+                    const hardDeleteKey = po
+                      ? `PO:${po.id}`
+                      : prop
+                      ? `PROPOSAL:${prop.id}`
+                      : '';
+
                     return (
                       <tr
                         key={row.id}
@@ -1286,7 +1382,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         data-testid={`po-unified-row-${row.id}`}
                         onClick={handleRowClick}
                         className={`group align-middle transition-colors cursor-pointer ${
-                          isNeedsInfo || isPropNeedsSupp
+                          isCancelledRow
+                            ? 'bg-slate-50/90 opacity-65 hover:opacity-90'
+                            : isNeedsInfo || isPropNeedsSupp
                             ? 'bg-orange-50/75 hover:bg-orange-100/75'
                             : isPropPmRevision
                             ? 'bg-rose-50/70 hover:bg-rose-100/70'
@@ -1304,34 +1402,46 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
                               data-testid={`po-row-partner-${row.id}`}
-                              className="font-bold text-slate-900 text-[13px] group-hover:text-blue-600 group-hover:underline"
+                              className={`font-bold text-[13px] ${
+                                isCancelledRow
+                                  ? 'text-slate-500 line-through'
+                                  : 'text-slate-900 group-hover:text-blue-600 group-hover:underline'
+                              }`}
                             >
                               {row.partnerName}
                             </span>
                             <span className="text-[11px] font-medium text-slate-500">
                               · {row.categoryLabel}
                             </span>
-                            {isPropWaitingPm && (
+                            {isCancelledRow && (
+                              <span
+                                data-testid={`row-cancelled-badge-${row.id}`}
+                                className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800"
+                              >
+                                ĐÃ HỦY BỎ
+                              </span>
+                            )}
+                            {!isCancelledRow && isPropWaitingPm && (
                               <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                                 Chờ PM phê duyệt
                               </span>
                             )}
-                            {isPropPmRevision && (
+                            {!isCancelledRow && isPropPmRevision && (
                               <span className="inline-flex items-center rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
                                 ↩ PM yêu cầu sửa lại
                               </span>
                             )}
-                            {isPropNeedsSupp && (
+                            {!isCancelledRow && isPropNeedsSupp && (
                               <span className="inline-flex items-center rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
                                 ⚠️ Yêu cầu bổ sung ({(prop?.missingFields ?? []).length || 1} mục)
                               </span>
                             )}
-                            {isPropApprovedWaitingPo && (
+                            {!isCancelledRow && isPropApprovedWaitingPo && (
                               <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
                                 PM đã duyệt — Chờ lập PO
                               </span>
                             )}
-                            {isNeedsInfo && (
+                            {!isCancelledRow && isNeedsInfo && (
                               <span
                                 data-testid={`po-needs-supplement-badge-${row.id}`}
                                 className="inline-flex items-center rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800"
@@ -1339,12 +1449,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
                               </span>
                             )}
-                            {!isNeedsInfo && isReadyForPo && (
+                            {!isCancelledRow && !isNeedsInfo && isReadyForPo && (
                               <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
                                 Đã bổ sung — Chờ Purchasing
                               </span>
                             )}
-                            {!isNeedsInfo && !isReadyForPo && isDraftProposal && (
+                            {!isCancelledRow && !isNeedsInfo && !isReadyForPo && isDraftProposal && (
                               <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                                 PO Đề xuất
                               </span>
@@ -1354,59 +1464,200 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 PO phát sinh
                               </span>
                             )}
+                            {!isCancelledRow && po && (po.revision ?? 0) > 0 && (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                Rev.{String(po.revision).padStart(2, '0')}
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
-                            <span className="font-mono-tabular">{row.codeLine}</span>
+                            <span className={`font-mono-tabular ${isCancelledRow ? 'line-through' : ''}`}>
+                              {row.codeLine}
+                            </span>
                             <span>·</span>
-                            <span className="font-mono-tabular font-semibold text-slate-700">
+                            <span
+                              className={`font-mono-tabular font-semibold ${
+                                isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-700'
+                              }`}
+                            >
                               {formatVND(row.totalAmount)}
                             </span>
                           </div>
-                          <div className="text-xs text-slate-600 mt-0.5 line-clamp-1">
+                          <div className={`text-xs mt-0.5 line-clamp-1 ${isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-600'}`}>
                             {row.scopeText}
                           </div>
+                          {isCancelledRow && row.cancelMeta && (
+                            <div
+                              data-testid={`row-cancel-trace-${row.id}`}
+                              className="mt-1.5 rounded-md border border-rose-200 bg-rose-50/80 px-2 py-1 text-[11px] text-rose-900"
+                            >
+                              <strong>Người hủy:</strong> {row.cancelMeta.byName}
+                              {' · '}
+                              <strong>Ngày hủy:</strong> {formatCancelDateShort(row.cancelMeta.at)}
+                              {' · '}
+                              <strong>Lý do:</strong> {row.cancelMeta.reason}
+                            </div>
+                          )}
                         </td>
 
-                        {/* Col 2: Tình trạng Đặt hàng ([PO] -> [HĐ] -> [ĐNTT]) */}
+                        {/* Col 2: Tình trạng Đặt hàng ([PO] -> [HĐ] -> [ĐNTT]) + Nút thao tác góc phải */}
                         <td className="py-3.5 px-4">
-                          {po ? (
-                            <ThreeStepPoProgress
-                              po={po}
-                              paymentRequests={paymentRequests}
-                              forceFullPaid={row.isPaid}
-                              stampTestId={`po-paid-stamp-${row.id}`}
-                            />
-                          ) : (
-                            <div className="space-y-1">
-                              {!row.isPaid && (
-                                <div className="text-xs font-semibold text-slate-800">
-                                  {row.purchasingStep.statusText}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              {isCancelledRow ? (
+                                <div className="text-xs font-semibold text-rose-800">
+                                  Đã hủy bỏ · Không tính vào ngân sách / cảnh báo
                                 </div>
-                              )}
-                              {renderChecklistSteps(row)}
-                              {row.isPaid ? (
-                                <PaymentStatusStamp
-                                  mode="PAID_FULL"
-                                  paidDate={
-                                    row.expense?.accountantCompletedAt ||
-                                    row.expense?.directorDnttApprovedAt ||
-                                    row.expense?.date
-                                  }
-                                  testId={`po-paid-stamp-${row.id}`}
-                                />
-                              ) : row.paidAmount > 0 && row.paidAmount < row.totalAmount ? (
-                                <PaymentStatusStamp
-                                  mode="PARTIAL"
-                                  paidDate={row.expense?.date}
-                                  testId={`po-partial-stamp-${row.id}`}
+                              ) : po ? (
+                                <ThreeStepPoProgress
+                                  po={po}
+                                  paymentRequests={paymentRequests}
+                                  forceFullPaid={row.isPaid}
+                                  stampTestId={`po-paid-stamp-${row.id}`}
                                 />
                               ) : (
-                                <div className="text-[11px] text-slate-500 mt-0.5">
-                                  {row.accountantStep.statusText}
+                                <div className="space-y-1">
+                                  {!row.isPaid && (
+                                    <div className="text-xs font-semibold text-slate-800">
+                                      {row.purchasingStep.statusText}
+                                    </div>
+                                  )}
+                                  {renderChecklistSteps(row)}
+                                  {row.isPaid ? (
+                                    <PaymentStatusStamp
+                                      mode="PAID_FULL"
+                                      paidDate={
+                                        row.expense?.accountantCompletedAt ||
+                                        row.expense?.directorDnttApprovedAt ||
+                                        row.expense?.date
+                                      }
+                                      testId={`po-paid-stamp-${row.id}`}
+                                    />
+                                  ) : row.paidAmount > 0 && row.paidAmount < row.totalAmount ? (
+                                    <PaymentStatusStamp
+                                      mode="PARTIAL"
+                                      paidDate={row.expense?.date}
+                                      testId={`po-partial-stamp-${row.id}`}
+                                    />
+                                  ) : (
+                                    <div className="text-[11px] text-slate-500 mt-0.5">
+                                      {row.accountantStep.statusText}
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             </div>
-                          )}
+
+                            {/* Hành động góc phải dòng */}
+                            {(canAdjustThisRow || canCancelThisRow || canHardDeleteThisRow) && (
+                              <div
+                                className="shrink-0 flex flex-col items-end gap-1.5"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {canAdjustThisRow && po && (
+                                  <button
+                                    type="button"
+                                    data-testid={`row-adjust-po-btn-${row.id}`}
+                                    onClick={() => setAdjustingPoId(po.id)}
+                                    title={
+                                      needsUnder5mTncnFix
+                                        ? 'PO nhân công dưới 5 triệu đang tính thừa thuế TNCN 10% — Bấm để điều chỉnh về 0%'
+                                        : 'Điều chỉnh PO & tự động đồng bộ HĐ / ĐNTT / KT-02'
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                                      needsUnder5mTncnFix
+                                        ? 'border-amber-400 bg-amber-100 hover:bg-amber-200 text-amber-950 shadow-xs'
+                                        : 'border-slate-300 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-700'
+                                    }`}
+                                  >
+                                    <Pencil className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh PO'}
+                                    </span>
+                                  </button>
+                                )}
+
+                                {canCancelThisRow && (
+                                  <button
+                                    type="button"
+                                    data-testid={`row-cancel-btn-${row.id}`}
+                                    onClick={() => {
+                                      if (po) {
+                                        setCancelTarget({
+                                          kind: 'PO',
+                                          id: po.id,
+                                          title: `${po.poNumber} — ${po.partnerName}`,
+                                          subtitle: po.workScope,
+                                          amount: row.totalAmount,
+                                        });
+                                      } else if (prop) {
+                                        setCancelTarget({
+                                          kind: 'PROPOSAL',
+                                          id: prop.id,
+                                          title: prop.partnerName,
+                                          subtitle: prop.workScope,
+                                          amount: row.totalAmount,
+                                        });
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
+                                  >
+                                    <Ban className="w-3 h-3 shrink-0" />
+                                    <span>✕ Hủy bỏ</span>
+                                  </button>
+                                )}
+
+                                {canHardDeleteThisRow && hardDeleteKey && (
+                                  confirmHardDeleteKey === hardDeleteKey ? (
+                                    <div className="inline-flex items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-2 py-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmHardDeleteKey(null)}
+                                        className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                                      >
+                                        Thôi
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid={`confirm-hard-delete-cancelled-${row.id}`}
+                                        onClick={async () => {
+                                          if (!onHardDeleteCancelledItem) return;
+                                          const kind = po ? 'PO' : 'PROPOSAL';
+                                          const id = po ? po.id : prop!.id;
+                                          const res = await onHardDeleteCancelledItem(project.id, kind, id);
+                                          setConfirmHardDeleteKey(null);
+                                          if (!res.ok) {
+                                            setFeedback({
+                                              type: 'err',
+                                              text: res.error || 'Không thể xóa hẳn dòng đã hủy.',
+                                            });
+                                          } else {
+                                            setFeedback({
+                                              type: 'ok',
+                                              text: `Đã xóa hẳn dòng đã hủy "${row.partnerName}" khỏi hệ thống.`,
+                                            });
+                                          }
+                                        }}
+                                        className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Xác nhận xóa hẳn
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      data-testid={`hard-delete-cancelled-${row.id}`}
+                                      onClick={() => setConfirmHardDeleteKey(hardDeleteKey)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Trash2 className="w-3 h-3 shrink-0" />
+                                      <span>Xóa hẳn dòng đã hủy</span>
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1453,13 +1704,53 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   primaryAction?.onClick();
                 };
 
+                const isCancelledRow = Boolean(row.isCancelled);
+                const canCancelThisRow = Boolean(
+                  !isCancelledRow &&
+                    ((po &&
+                      onCancelPurchaseOrder &&
+                      canCancelProposalOrPo(currentUser, project, {
+                        kind: 'PO',
+                        po,
+                        paidAmount: row.paidAmount,
+                      })) ||
+                      (prop &&
+                        onCancelFieldProposal &&
+                        canCancelProposalOrPo(currentUser, project, {
+                          kind: 'PROPOSAL',
+                          proposal: prop,
+                        })))
+                );
+                const canAdjustThisRow = Boolean(
+                  !isCancelledRow &&
+                    po &&
+                    onAdjustPurchaseOrder &&
+                    canAdjustExistingPo(currentUser, po)
+                );
+                const needsUnder5mTncnFix = Boolean(
+                  canAdjustThisRow && po && isLaborPoEligibleForUnder5mTncnRelief(po)
+                );
+                const canHardDeleteThisRow = Boolean(
+                  isCancelledRow &&
+                    onHardDeleteCancelledItem &&
+                    (po || prop) &&
+                    canHardDeleteCancelledRecord(currentUser, 'CANCELLED')
+                );
+                const hardDeleteKey = po
+                  ? `PO:${po.id}`
+                  : prop
+                  ? `PROPOSAL:${prop.id}`
+                  : '';
+
                 return (
                   <div
                     key={row.id}
                     id={`${row.domId}-mobile`}
                     onClick={handleCardClick}
                     className={`p-3.5 space-y-2 text-xs cursor-pointer transition-colors ${
-                      isNeedsInfo || isPropNeedsSupp
+                      isCancelledRow
+                        ? 'bg-slate-50 opacity-70'
+                        : isNeedsInfo || isPropNeedsSupp
                         ? 'bg-orange-50/70 active:bg-orange-100/70'
                         : isPropPmRevision
                         ? 'bg-rose-50/70 active:bg-rose-100/70'
@@ -1473,55 +1764,76 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-bold text-sm text-slate-900 hover:text-blue-600 hover:underline">
+                          <span
+                            className={`font-bold text-sm ${
+                              isCancelledRow
+                                ? 'text-slate-500 line-through'
+                                : 'text-slate-900 hover:text-blue-600 hover:underline'
+                            }`}
+                          >
                             {row.partnerName}
                           </span>
-                          {isPropWaitingPm && (
+                          {isCancelledRow && (
+                            <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800">
+                              ĐÃ HỦY BỎ
+                            </span>
+                          )}
+                          {!isCancelledRow && isPropWaitingPm && (
                             <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                               Chờ PM phê duyệt
                             </span>
                           )}
-                          {isPropPmRevision && (
+                          {!isCancelledRow && isPropPmRevision && (
                             <span className="rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-900">
                               ↩ PM yêu cầu sửa lại
                             </span>
                           )}
-                          {isPropNeedsSupp && (
+                          {!isCancelledRow && isPropNeedsSupp && (
                             <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
                               ⚠️ Yêu cầu bổ sung ({(prop?.missingFields ?? []).length || 1} mục)
                             </span>
                           )}
-                          {isPropApprovedWaitingPo && (
+                          {!isCancelledRow && isPropApprovedWaitingPo && (
                             <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
                               PM đã duyệt — Chờ lập PO
                             </span>
                           )}
-                          {isNeedsInfo && (
+                          {!isCancelledRow && isNeedsInfo && (
                             <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
                               ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
                             </span>
                           )}
-                          {!isNeedsInfo && isReadyForPo && (
+                          {!isCancelledRow && !isNeedsInfo && isReadyForPo && (
                             <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
                               Đã bổ sung — Chờ Purchasing
                             </span>
                           )}
-                          {!isNeedsInfo && !isReadyForPo && isDraftProposal && (
+                          {!isCancelledRow && !isNeedsInfo && !isReadyForPo && isDraftProposal && (
                             <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                               PO Đề xuất
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className={`text-[11px] text-slate-500 mt-0.5 ${isCancelledRow ? 'line-through' : ''}`}>
                           {row.categoryLabel} · {row.codeLine}
                         </div>
                       </div>
-                      <div className="text-right shrink-0 font-mono-tabular font-bold text-sm text-slate-900">
+                      <div
+                        className={`text-right shrink-0 font-mono-tabular font-bold text-sm ${
+                          isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-900'
+                        }`}
+                      >
                         {formatVND(row.totalAmount)}
                       </div>
                     </div>
 
-                    {po ? (
+                    {isCancelledRow && row.cancelMeta ? (
+                      <div className="rounded-md border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 text-[11px] text-rose-900">
+                        <strong>Người hủy:</strong> {row.cancelMeta.byName} ·{' '}
+                        <strong>Ngày:</strong> {formatCancelDateShort(row.cancelMeta.at)} ·{' '}
+                        <strong>Lý do:</strong> {row.cancelMeta.reason}
+                      </div>
+                    ) : po ? (
                       <ThreeStepPoProgress
                         po={po}
                         paymentRequests={paymentRequests}
@@ -1547,6 +1859,102 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     ) : (
                       <div className="text-xs font-semibold text-slate-700">
                         {row.purchasingStep.statusText}
+                      </div>
+                    )}
+
+                    {(canAdjustThisRow || canCancelThisRow || canHardDeleteThisRow) && (
+                      <div
+                        className="flex flex-wrap items-center justify-end gap-1.5 pt-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {canAdjustThisRow && po && (
+                          <button
+                            type="button"
+                            onClick={() => setAdjustingPoId(po.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              needsUnder5mTncnFix
+                                ? 'border-amber-400 bg-amber-100 text-amber-950'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh PO'}</span>
+                          </button>
+                        )}
+                        {canCancelThisRow && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (po) {
+                                setCancelTarget({
+                                  kind: 'PO',
+                                  id: po.id,
+                                  title: `${po.poNumber} — ${po.partnerName}`,
+                                  subtitle: po.workScope,
+                                  amount: row.totalAmount,
+                                });
+                              } else if (prop) {
+                                setCancelTarget({
+                                  kind: 'PROPOSAL',
+                                  id: prop.id,
+                                  title: prop.partnerName,
+                                  subtitle: prop.workScope,
+                                  amount: row.totalAmount,
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>✕ Hủy bỏ</span>
+                          </button>
+                        )}
+                        {canHardDeleteThisRow && hardDeleteKey && (
+                          confirmHardDeleteKey === hardDeleteKey ? (
+                            <div className="inline-flex items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-2 py-1">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmHardDeleteKey(null)}
+                                className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                              >
+                                Thôi
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!onHardDeleteCancelledItem) return;
+                                  const kind = po ? 'PO' : 'PROPOSAL';
+                                  const id = po ? po.id : prop!.id;
+                                  const res = await onHardDeleteCancelledItem(project.id, kind, id);
+                                  setConfirmHardDeleteKey(null);
+                                  if (!res.ok) {
+                                    setFeedback({
+                                      type: 'err',
+                                      text: res.error || 'Không thể xóa hẳn dòng đã hủy.',
+                                    });
+                                  } else {
+                                    setFeedback({
+                                      type: 'ok',
+                                      text: `Đã xóa hẳn dòng đã hủy "${row.partnerName}" khỏi hệ thống.`,
+                                    });
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Xác nhận xóa hẳn
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmHardDeleteKey(hardDeleteKey)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white text-rose-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Xóa hẳn dòng đã hủy</span>
+                            </button>
+                          )
+                        )}
                       </div>
                     )}
                   </div>
@@ -1656,6 +2064,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               : undefined
           }
           onDeletePo={onDeletePurchaseOrder ? (poId) => handleDeletePo(poId) : undefined}
+          onCancelPo={
+            onCancelPurchaseOrder
+              ? (po) =>
+                  setCancelTarget({
+                    kind: 'PO',
+                    id: po.id,
+                    title: `${po.poNumber} — ${po.partnerName}`,
+                    subtitle: po.workScope,
+                    amount: computePoFinancials(po).totalAmount,
+                  })
+              : undefined
+          }
+          onAdjustPo={
+            onAdjustPurchaseOrder
+              ? (po) => setAdjustingPoId(po.id)
+              : undefined
+          }
           onMarkInstallmentPaid={
             onMarkPoInstallmentPaid
               ? (poId, instId, paidDate, voucherNo) =>
@@ -1836,6 +2261,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               : undefined
           }
           onOpenLinkedPo={(linked) => openEditPo(linked, 'PO')}
+          onCancelProposal={
+            onCancelFieldProposal
+              ? (prop) =>
+                  setCancelTarget({
+                    kind: 'PROPOSAL',
+                    id: prop.id,
+                    title: prop.partnerName,
+                    subtitle: prop.workScope,
+                    amount: prop.amount,
+                  })
+              : undefined
+          }
         />
       )}
 
@@ -2085,6 +2522,74 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           }
         }}
       />
+
+      {/* MODAL: Hủy bỏ Đề xuất / PO (Lưu vết minh bạch) */}
+      {cancelTarget && (
+        <PoCancelModal
+          title={cancelTarget.title}
+          subtitle={cancelTarget.subtitle}
+          amount={cancelTarget.amount}
+          kindLabel={cancelTarget.kind === 'PO' ? 'Đơn đặt hàng (PO)' : 'Đề xuất đặt hàng'}
+          onClose={() => setCancelTarget(null)}
+          onConfirm={async (reason) => {
+            if (cancelTarget.kind === 'PO') {
+              if (!onCancelPurchaseOrder) {
+                return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ PO.' };
+              }
+              const res = await onCancelPurchaseOrder(project.id, cancelTarget.id, reason);
+              if (res.ok) {
+                setFeedback({
+                  type: 'ok',
+                  text: `Đã hủy bỏ ${cancelTarget.title} — Lý do: ${reason}`,
+                });
+                if (workspacePoId === cancelTarget.id) {
+                  closeUnifiedWorkspace();
+                }
+              }
+              return res;
+            }
+            if (!onCancelFieldProposal) {
+              return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ đề xuất.' };
+            }
+            const res = await onCancelFieldProposal(project.id, cancelTarget.id, reason);
+            if (res.ok) {
+              setFeedback({
+                type: 'ok',
+                text: `Đã hủy bỏ đề xuất "${cancelTarget.title}" — Lý do: ${reason}`,
+              });
+              if (viewingProposalId === cancelTarget.id) {
+                setViewingProposalId(null);
+              }
+            }
+            return res;
+          }}
+        />
+      )}
+
+      {/* MODAL: Điều chỉnh PO (Lưu lịch sử Rev.01/02 + Đồng bộ HĐ, ĐNTT, KT-02) */}
+      {adjustingPoId &&
+        (() => {
+          const targetPo = pos.find((p) => p.id === adjustingPoId);
+          if (!targetPo || !onAdjustPurchaseOrder) return null;
+          return (
+            <PoAdjustModal
+              po={targetPo}
+              onClose={() => setAdjustingPoId(null)}
+              onSaveAdjustment={async (payload) => {
+                const res = await onAdjustPurchaseOrder(project.id, targetPo.id, payload);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã điều chỉnh ${targetPo.poNumber} (${targetPo.partnerName}), lưu lịch sử Rev.${String(
+                      (targetPo.revision || 0) + 1
+                    ).padStart(2, '0')} và tự động đồng bộ Hợp đồng / ĐNTT / KT-02.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
     </div>
   );
 };

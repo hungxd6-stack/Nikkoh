@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Ban,
   Banknote,
   Building2,
   Calendar,
@@ -39,6 +40,7 @@ import {
   type PmFieldProposalReviewDecision,
   syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
+import { canCancelProposalOrPo } from '../utils/poCancellationAndAdjustment';
 
 const PROPOSAL_SUPPLEMENT_FIELD_OPTIONS = [
   'Ảnh CCCD 2 mặt rõ nét',
@@ -70,6 +72,7 @@ interface FieldPoProposalDetailModalProps {
   onCreatePoFromProposal?: (proposal: FieldPoProposal) => void;
   onEditAndResubmit?: (proposal: FieldPoProposal) => void;
   onOpenLinkedPo?: (po: PurchaseOrder) => void;
+  onCancelProposal?: (proposal: FieldPoProposal) => void;
 }
 
 function formatDateTimeVn(iso?: string): string {
@@ -126,6 +129,11 @@ function getProposalStatusMeta(proposal: FieldPoProposal, isAcctDelegated: boole
         label: 'Bị từ chối',
         badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
       };
+    case 'CANCELLED':
+      return {
+        label: 'ĐÃ HỦY BỎ',
+        badgeClass: 'bg-rose-50 text-rose-800 border-rose-300',
+      };
     default:
       return {
         label: 'Đang xử lý',
@@ -146,6 +154,7 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
   onCreatePoFromProposal,
   onEditAndResubmit,
   onOpenLinkedPo,
+  onCancelProposal,
 }) => {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -193,6 +202,14 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
       project.leadPmId === currentUser.id ||
       currentUser.role === 'SUPER_ADMIN' ||
       currentUser.role === 'PROJECT_DIRECTOR');
+
+  const canCancelThisProposal = Boolean(
+    onCancelProposal &&
+      canCancelProposalOrPo(currentUser, project, {
+        kind: 'PROPOSAL',
+        proposal,
+      })
+  );
 
   const linkedAdvance = useMemo(() => {
     if (!proposal.isPaidFromAdvance || !proposal.linkedAdvanceId) return null;
@@ -424,6 +441,24 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+          {proposal.status === 'CANCELLED' && (
+            <div
+              data-testid="proposal-cancelled-banner"
+              className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-rose-950 space-y-1"
+            >
+              <div className="flex items-center gap-2 font-bold text-rose-800">
+                <Ban className="w-4 h-4 shrink-0" />
+                <span>
+                  Đề xuất ĐÃ HỦY BỎ — Người hủy: {proposal.cancelledByName || 'Quản lý'}
+                  {proposal.cancelledAt ? ` · ${formatDateTimeVn(proposal.cancelledAt)}` : ''}
+                </span>
+              </div>
+              <p className="text-xs text-rose-900 pl-6">
+                Lý do hủy bỏ: <strong>{proposal.cancelReason || 'Không ghi rõ lý do'}</strong>
+              </p>
+            </div>
+          )}
+
           {/* Alert Banner if PM Revision / Purchasing Supplement / Rejected */}
           {proposal.status === 'PM_REVISION_REQUESTED' && (
             <div
@@ -1012,13 +1047,26 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
 
         {/* Footer Actions */}
         <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
-          >
-            Đóng
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              Đóng
+            </button>
+            {canCancelThisProposal && onCancelProposal && (
+              <button
+                type="button"
+                data-testid="proposal-detail-cancel-btn"
+                onClick={() => onCancelProposal(proposal)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>✕ Hủy bỏ</span>
+              </button>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {/* PM / Director Approval Buttons */}

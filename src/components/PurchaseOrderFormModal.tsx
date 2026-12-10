@@ -2627,18 +2627,24 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
                   <div>
                     <span className="block text-[11px] font-semibold text-slate-600">
-                      Thuế TNCN 10% khấu trừ tại nguồn
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Thuế TNCN (Miễn < 5 triệu — 0%)'
+                        : 'Thuế TNCN 10% khấu trừ tại nguồn'}
                     </span>
                     <span
                       data-testid="po-labor-tncn-tax"
-                      className="text-sm font-mono-tabular font-bold text-amber-900"
+                      className={`text-sm font-mono-tabular font-bold ${
+                        laborSummary.tncnTax === 0 ? 'text-emerald-700' : 'text-amber-900'
+                      }`}
                     >
                       {formatVND(laborSummary.tncnTax)}
                     </span>
                   </div>
                   <div>
                     <span className="block text-[11px] font-semibold text-slate-600">
-                      Tổng giá trị HĐGKTG (Gross — ghi nhận KT-02)
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Tổng giá trị HĐGKTG (Gross = Net)'
+                        : 'Tổng giá trị HĐGKTG (Gross — ghi nhận KT-02)'}
                     </span>
                     <span
                       data-testid="po-labor-total-gross"

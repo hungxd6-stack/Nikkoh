@@ -31,6 +31,7 @@ import {
   canAdjustPaymentRequestAmount,
   canConfirmPaymentRequestPaid,
 } from '../utils/permissions';
+import { resolveLaborTncnRateForPo } from '../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { CurrencyInput } from './CurrencyInput';
 import { NikkohLogo } from './NikkohLogo';
@@ -439,10 +440,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     ? settlementBreakdown.thisTimePayment
     : paymentRequest.actualPaymentAmount;
 
-  const laborTncnRate = Math.max(
-    0,
-    Math.min(50, Number(linkedPo?.hdgktgData?.liquidationTncnRate ?? 10))
-  );
+  const laborTncnRate = linkedPo ? resolveLaborTncnRateForPo(linkedPo) : 0;
 
   const displayedLaborGross = useMemo(() => {
     if (!isLaborContract) return contractTotalAmount;

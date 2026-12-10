@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Ban,
   Check,
   ExternalLink,
   FileCheck2,
@@ -60,6 +61,10 @@ import {
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
 import { canAccountantConfirmDnttPaidNow } from '../utils/documentApprovals';
+import {
+  canAdjustExistingPo,
+  canCancelProposalOrPo,
+} from '../utils/poCancellationAndAdjustment';
 import { CurrencyInput } from './CurrencyInput';
 import {
   computePartnerAddendumKt02Summary,
@@ -134,6 +139,8 @@ interface UnifiedPoWorkspaceModalProps {
     tier: 'PM' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDeletePo?: (poId: string) => Promise<void> | void;
+  onCancelPo?: (po: PurchaseOrder) => void;
+  onAdjustPo?: (po: PurchaseOrder) => void;
   onMarkInstallmentPaid?: (
     poId: string,
     installmentId: string,
@@ -249,6 +256,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onCompletePo,
   onApprovePoTier,
   onDeletePo,
+  onCancelPo,
+  onAdjustPo,
   onMarkInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
@@ -326,11 +335,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const isPaidLocked = isFullyPaidLocked;
 
-  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) -> khóa cứng sửa / xóa ở cấp PO
+  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) hoặc PO đã hủy -> khóa cứng sửa / xóa ở cấp PO
+  const isPoCancelled = effectivePo?.status === 'CANCELLED';
   const isPoDirectorApproved = Boolean(
     effectivePo && editingPo && effectivePo.directorApproval
   );
-  const isPoEditActionLocked = isFullyPaidLocked || isPoDirectorApproved;
+  const isPoEditActionLocked =
+    isFullyPaidLocked || isPoDirectorApproved || isPoCancelled;
 
   // PURCHASING, SUPER_ADMIN, hoặc Kế toán được ủy quyền/Auto-Fallback lập PO khi chưa thanh toán đủ 100%
   const canEditOrDeletePoContract =
@@ -406,12 +417,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         (r) => r.poId === effectivePo.id && Boolean(r.directorApproval)
       )
   );
-  // Khóa sạch các nút Sửa / Xóa PO ở thanh đáy khi chứng từ đã có dấu đỏ APPROVED hoặc Đã thanh toán
+  // Khóa sạch các nút Sửa / Xóa PO ở thanh đáy khi chứng từ đã có dấu đỏ APPROVED, Đã thanh toán, hoặc Đã hủy
   const isBottomEditDeleteLocked = Boolean(
     isFullyPaidLocked ||
       isPoDirectorApproved ||
       isActiveDnttDirectorApproved ||
-      isActiveDnttPaid
+      isActiveDnttPaid ||
+      isPoCancelled
   );
 
   useEffect(() => {
@@ -905,7 +917,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               <span
                 data-testid="unified-po-status-badge"
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
-                  isFullyPaidLocked
+                  isPoCancelled
+                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                    : isFullyPaidLocked
                     ? 'bg-emerald-600 text-white'
                     : hasAnyPaidInstallment
                     ? 'bg-amber-100 text-amber-900 border border-amber-400'
@@ -914,8 +928,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     : 'bg-amber-100 text-amber-900 border border-amber-300'
                 }`}
               >
-                {isFullyPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />}
-                {isFullyPaidLocked
+                {isPoCancelled ? (
+                  <Ban className="w-2.5 h-2.5 shrink-0" />
+                ) : (
+                  isFullyPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />
+                )}
+                {isPoCancelled
+                  ? 'ĐÃ HỦY BỎ'
+                  : isFullyPaidLocked
                   ? 'Đã thanh toán 100%'
                   : hasAnyPaidInstallment
                   ? 'Đã thanh toán một phần'
@@ -1063,6 +1083,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   editingPo && onApprovePoTier
                     ? (tier) => onApprovePoTier(editingPo.id, tier)
                     : undefined
+                }
+                canAdjustPo={Boolean(
+                  editingPo && onAdjustPo && canAdjustExistingPo(currentUser, editingPo)
+                )}
+                onOpenAdjustPo={
+                  editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
                 }
                 isUnsavedDraft={isUnsavedDraft}
                 onClose={onClose}
@@ -1839,9 +1865,17 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       {/* ================= TẦNG 4: THANH CÔNG CỤ ĐÁY 1 HÀNG DUY NHẤT ================= */}
       <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Xóa — CHỈ hiện khi chưa thanh toán & chưa Giám đốc APPROVED */}
+          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Điều chỉnh PO / Hủy bỏ / Xóa */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {isFullyPaidLocked || isActiveDnttPaid ? (
+            {isPoCancelled ? (
+              <span
+                data-testid="unified-cancelled-lock-badge"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold whitespace-nowrap"
+              >
+                <Ban className="w-3.5 h-3.5 shrink-0" />
+                <span>Hồ sơ ĐÃ HỦY BỎ</span>
+              </span>
+            ) : isFullyPaidLocked || isActiveDnttPaid ? (
               <span
                 data-testid="unified-paid-lock-badge"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap"
@@ -1964,6 +1998,40 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 </span>
               </span>
             )}
+
+            {/* Nút ✏️ Điều chỉnh PO (Mở cho Purchasing / Kế toán / Giám đốc, kể cả PO đã APPROVED / Đã thanh toán) */}
+            {editingPo &&
+              onAdjustPo &&
+              canAdjustExistingPo(currentUser, editingPo) && (
+                <button
+                  type="button"
+                  data-testid="unified-adjust-po-btn"
+                  onClick={() => onAdjustPo(editingPo)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                  <span>Điều chỉnh PO</span>
+                </button>
+              )}
+
+            {/* Nút ✕ Hủy bỏ (PM phụ trách / Purchasing / Giám đốc — Ẩn tuyệt đối khi đã APPROVED / có thanh toán / đã hủy) */}
+            {editingPo &&
+              onCancelPo &&
+              canCancelProposalOrPo(currentUser, project, {
+                kind: 'PO',
+                po: editingPo,
+                paidAmount: paidTotalAmount,
+              }) && (
+                <button
+                  type="button"
+                  data-testid="unified-cancel-po-btn"
+                  onClick={() => onCancelPo(editingPo)}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Ban className="w-3.5 h-3.5 shrink-0" />
+                  <span>✕ Hủy bỏ</span>
+                </button>
+              )}
           </div>
 
           {/* Nhóm giữa: 3 nút tải PDF độc lập (Luôn hiển thị) */}

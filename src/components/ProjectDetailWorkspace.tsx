@@ -67,6 +67,7 @@ import {
   AccountantUpsertKt02Payload,
   FieldPaymentRequestPayload,
 } from '../utils/kt02';
+import type { PoAdjustmentPayload } from '../utils/poCancellationAndAdjustment';
 import {
   canCloseProjectQuest,
   canDeleteProject,
@@ -447,6 +448,26 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelFieldProposal?: (
+    projectId: string,
+    proposalId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelPurchaseOrder?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onHardDeleteCancelledItem?: (
+    projectId: string,
+    kind: 'PO' | 'PROPOSAL',
+    id: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAdjustPurchaseOrder?: (
+    projectId: string,
+    poId: string,
+    payload: PoAdjustmentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onMarkPoInstallmentPaid?: (
     projectId: string,
     poId: string,
@@ -804,6 +825,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCompletePurchaseOrder,
   onApprovePurchaseOrderTier,
   onDeletePurchaseOrder,
+  onCancelFieldProposal,
+  onCancelPurchaseOrder,
+  onHardDeleteCancelledItem,
+  onAdjustPurchaseOrder,
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
@@ -2645,6 +2670,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onCompletePurchaseOrder={onCompletePurchaseOrder}
           onApprovePurchaseOrderTier={onApprovePurchaseOrderTier}
           onDeletePurchaseOrder={onDeletePurchaseOrder}
+          onCancelFieldProposal={onCancelFieldProposal}
+          onCancelPurchaseOrder={onCancelPurchaseOrder}
+          onHardDeleteCancelledItem={onHardDeleteCancelledItem}
+          onAdjustPurchaseOrder={onAdjustPurchaseOrder}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
           onUpdateLinkedContract={onUpdateLinkedContract}
           onCompleteLinkedContract={onCompleteLinkedContract}

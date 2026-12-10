@@ -1,18 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Ban,
   CheckCircle2,
+  History,
   Pencil,
   Printer,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
-import { formatDateVN } from '../utils/formatters';
+import { formatDateVN, formatVND, getRoleLabel } from '../utils/formatters';
 import {
   computePoFinancials,
   formatPoDisplayNumber,
   getWarrantyModeLabel,
+  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
 } from '../utils/purchaseOrders';
 import {
   canDirectorApprovePoNow,
@@ -43,6 +46,8 @@ interface PurchaseOrderPdfModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenContract?: () => void;
   onOpenDntt?: () => void;
+  onOpenAdjustPo?: () => void;
+  canAdjustPo?: boolean;
   embedded?: boolean;
   isUnsavedDraft?: boolean;
 }
@@ -66,6 +71,8 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   onApprovePoTier,
   onOpenContract,
   onOpenDntt,
+  onOpenAdjustPo,
+  canAdjustPo = false,
   embedded = false,
   isUnsavedDraft = false,
 }) => {
@@ -157,17 +164,21 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   };
 
   const isEdited = (fieldKey: string) =>
-    po.postCompletionEditedFields.includes(fieldKey);
+    po.postCompletionEditedFields.includes(fieldKey) ||
+    (po.lastAdjustedFields ?? []).includes(fieldKey);
 
   const highlightClass = (fieldKey: string, extraDraftKeys = false): string => {
     if (isEdited(fieldKey)) {
-      return 'bg-amber-200 px-1 rounded-xs border border-amber-400 print:bg-transparent print:border-0 print:px-0';
+      return 'bg-amber-50 px-1 rounded-xs border border-amber-300 print:bg-transparent print:border-0 print:px-0';
     }
     if (po.status === 'DRAFT' && extraDraftKeys) {
       return 'bg-amber-50 px-1 rounded-xs print:bg-transparent print:px-0';
     }
     return '';
   };
+
+  const poRevisions = po.poRevisions ?? [];
+  const isCancelledPo = po.status === 'CANCELLED';
 
   const modalContent = (
     <div
@@ -372,7 +383,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {canRequesterSubmit && (
+                  {canAdjustPo && onOpenAdjustPo && !isCancelledPo && !isUnsavedDraft && (
+                    <button
+                      type="button"
+                      data-testid="po-open-adjust-btn"
+                      onClick={onOpenAdjustPo}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Điều chỉnh PO</span>
+                    </button>
+                  )}
+
+                  {canRequesterSubmit && !isCancelledPo && (
                     <button
                       type="button"
                       data-testid="po-submit-approval-btn"
@@ -402,7 +425,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </button>
                   )}
 
-                  {canDirectorApproveNow && (
+                  {canDirectorApproveNow && !isCancelledPo && (
                     <button
                       type="button"
                       data-testid="po-approve-director-btn"
@@ -441,6 +464,102 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     Mẹo: Tài khoản của bạn chưa tải ảnh chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên; chữ ký sẽ tự động hiện vào khung ký tên ngay sau khi lưu).
                   </p>
                 )}
+            </div>
+          )}
+
+          {/* Banner ĐÃ HỦY BỎ */}
+          {isCancelledPo && (
+            <div
+              data-testid="po-cancelled-banner"
+              className="no-print max-w-[900px] mx-auto mb-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex items-start gap-2.5"
+            >
+              <Ban className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold uppercase text-rose-800">
+                  Hồ sơ PO này đã bị hủy bỏ
+                </div>
+                <div>
+                  Người hủy: <strong>{po.cancelledByName || 'Quản lý'}</strong>
+                  {po.cancelledAt ? ` · Ngày hủy: ${formatDateVN(po.cancelledAt.slice(0, 10))}` : ''}
+                  {po.cancelReason ? ` · Lý do: "${po.cancelReason}"` : ''}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Lịch sử điều chỉnh PO (Rev.01, Rev.02...) */}
+          {poRevisions.length > 0 && (
+            <div
+              data-testid="po-revision-history-panel"
+              className="no-print max-w-[900px] mx-auto mb-3 rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 text-xs space-y-2 shadow-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Lịch sử điều chỉnh PO ({poRevisions.length} lần)</span>
+                </div>
+                <span className="text-[10.5px] font-semibold text-amber-800">
+                  Các ô thay đổi đang được tô nền vàng nhạt trên bản PO bên dưới
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {poRevisions.map((rev) => {
+                  const revTag = `Rev.${String(rev.revisionNumber).padStart(2, '0')}`;
+                  const editedTime = rev.editedAt
+                    ? `${rev.editedAt.slice(11, 16)} ${formatDateVN(rev.editedAt.slice(0, 10))}`
+                    : '';
+                  return (
+                    <div
+                      key={rev.id}
+                      data-testid={`po-revision-entry-${rev.revisionNumber}`}
+                      className="rounded-lg border border-amber-200 bg-white px-3 py-2 flex flex-wrap items-start justify-between gap-2"
+                    >
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center rounded bg-amber-500 text-slate-950 px-1.5 py-0.5 text-[10px] font-extrabold font-mono-tabular">
+                            {revTag}
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            {rev.editedByName}
+                          </span>
+                          <span className="text-[10.5px] text-slate-500">
+                            ({getRoleLabel(rev.editedByRole)}) · {editedTime}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-800">
+                          Lý do: <strong>{rev.reason}</strong>
+                        </div>
+                        {rev.changesSummary && (
+                          <div className="text-[10.5px] text-slate-600">
+                            {rev.changesSummary}
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-right font-mono-tabular shrink-0">
+                        <div className="text-[11px] text-slate-500 line-through">
+                          {formatVND(rev.oldTotalAmount)}
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900">
+                          {formatVND(rev.newTotalAmount)}
+                        </div>
+                        <div
+                          className={`text-[10.5px] font-bold ${
+                            rev.deltaAmount < 0
+                              ? 'text-emerald-700'
+                              : rev.deltaAmount > 0
+                              ? 'text-rose-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {rev.deltaAmount > 0
+                            ? `+${formatVND(rev.deltaAmount)}`
+                            : formatVND(rev.deltaAmount)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -564,7 +683,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold">
                       PO NO.:
                     </td>
-                    <td className="border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold">
+                    <td
+                      className={`border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold ${
+                        (po.revision ?? 0) > 0
+                          ? 'bg-amber-50 text-amber-950 print:bg-transparent print:text-slate-900'
+                          : ''
+                      }`}
+                    >
                       {poDisplay}
                     </td>
                   </tr>
@@ -626,10 +751,24 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           <td className="border border-slate-400 px-2 py-1 font-medium">{item.name}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center font-mono-tabular">{item.quantity}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center">{item.unit}</td>
-                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular">
+                          <td
+                            className={`border border-slate-400 px-2 py-1 text-right font-mono-tabular ${
+                              isEdited('laborTotalNet') || isEdited('laborWorkItems')
+                                ? 'bg-amber-50 font-bold text-amber-950 print:bg-transparent print:text-slate-900'
+                                : ''
+                            }`}
+                          >
                             {item.netAmount.toLocaleString('en-US')}
                           </td>
-                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold">
+                          <td
+                            className={`border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold ${
+                              isEdited('totalAmount') ||
+                              isEdited('laborTncnTax') ||
+                              isEdited('laborWorkItems')
+                                ? 'bg-amber-50 font-bold text-amber-950 print:bg-transparent print:text-slate-900'
+                                : ''
+                            }`}
+                          >
                             {item.grossAmount.toLocaleString('en-US')}
                           </td>
                         </tr>
@@ -646,16 +785,24 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       TỔNG TIỀN THỰC TRẢ CHO THỢ (NET):
                     </span>
                     <span className="col-span-2 text-slate-600">VND</span>
-                    <span className="col-span-5 text-right font-mono-tabular font-bold">
+                    <span
+                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('laborTotalNet')}`}
+                    >
                       {po.laborTotalNet.toLocaleString('en-US')}
                     </span>
                   </div>
                   <div className="grid grid-cols-12 gap-2 items-baseline">
                     <span className="col-span-5 font-bold uppercase">
-                      THUẾ TNCN 10% KHẤU TRỪ TẠI NGUỒN:
+                      {(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet) === 0 &&
+                      po.laborTotalNet < LABOR_TNCN_EXEMPT_THRESHOLD_VND
+                        ? 'THUẾ TNCN (MIỄN < 5 TRIỆU — 0%):'
+                        : 'THUẾ TNCN 10% KHẤU TRỪ TẠI NGUỒN:'}
                     </span>
                     <span className="col-span-2 text-slate-600">VND</span>
-                    <span className="col-span-5 text-right font-mono-tabular font-bold">
+                    <span
+                      data-testid="po-pdf-labor-tncn"
+                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('laborTncnTax')}`}
+                    >
                       {(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet).toLocaleString('en-US')}
                     </span>
                   </div>
@@ -696,9 +843,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </span>
                 <span className="col-span-2 font-bold">VND</span>
                 <span
+                  data-testid="po-pdf-total-amount"
                   className={`col-span-5 text-right font-mono-tabular font-extrabold text-[13px] ${
-                    isEdited('preTaxAmount') || isEdited('vatPercent')
-                      ? 'bg-amber-200 px-1 rounded-xs border border-amber-400'
+                    isEdited('preTaxAmount') ||
+                    isEdited('vatPercent') ||
+                    isEdited('totalAmount') ||
+                    isEdited('laborTncnTax')
+                      ? 'bg-amber-50 px-1 rounded-xs border border-amber-300 print:bg-transparent print:border-0'
                       : ''
                   }`}
                 >

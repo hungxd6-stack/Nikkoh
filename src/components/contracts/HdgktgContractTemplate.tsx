@@ -953,7 +953,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
                       min={0}
                       max={50}
                       step={0.5}
-                      value={data.liquidationTncnRate ?? 10}
+                      value={data.liquidationTncnRate ?? liq.tncnRate}
                       onChange={(e) =>
                         onChangeData({
                           ...data,

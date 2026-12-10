@@ -1345,15 +1345,23 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                   </div>
                   <div>
                     <span className="block text-[11px] text-slate-500">
-                      Thuế TNCN 10% khấu trừ tại nguồn
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Thuế TNCN (Miễn < 5 triệu — 0%)'
+                        : 'Thuế TNCN 10% khấu trừ tại nguồn'}
                     </span>
-                    <span className="font-mono-tabular font-bold text-sm text-amber-700">
+                    <span
+                      className={`font-mono-tabular font-bold text-sm ${
+                        laborSummary.tncnTax === 0 ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
                       {formatVND(laborSummary.tncnTax)}
                     </span>
                   </div>
                   <div>
                     <span className="block text-[11px] text-slate-500">
-                      Tổng giá trị HĐGKTG (Gross)
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Tổng giá trị HĐGKTG (Gross = Net)'
+                        : 'Tổng giá trị HĐGKTG (Gross)'}
                     </span>
                     <span className="font-mono-tabular font-extrabold text-sm text-slate-900">
                       {formatVND(laborSummary.totalGross)}
@@ -1362,7 +1370,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                 </div>
 
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
-                  Mọi PO Nhân công / Tổ thợ (kể cả dưới 5.000.000 VNĐ) đều bắt buộc lập trọn bộ Hợp đồng Giao khoán Trọn gói (HĐGKTG) và ĐNTT khấu trừ TNCN 10%.
+                  Quy tắc thuế TNCN Nhân công: Tổng tiền thực trả Net <strong>&lt; 5.000.000 VNĐ</strong> được <strong>miễn thuế TNCN 0%</strong> (Gross = Net); từ <strong>5.000.000 VNĐ trở lên</strong> tự động khấu trừ <strong>10% TNCN</strong> (Gross = Net / 0,9).
                 </div>
               </div>
             </>

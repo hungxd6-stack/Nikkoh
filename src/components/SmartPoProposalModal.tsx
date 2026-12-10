@@ -1408,13 +1408,25 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
                     </div>
                   </div>
                   <div>
-                    <span className="text-slate-600">Thuế TNCN 10% (Gross×10%):</span>
-                    <div className="text-sm font-bold text-amber-800">
+                    <span className="text-slate-600">
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Thuế TNCN (Miễn < 5 triệu — 0%):'
+                        : 'Thuế TNCN 10% (Gross×10%):'}
+                    </span>
+                    <div
+                      className={`text-sm font-bold ${
+                        laborSummary.tncnTax === 0 ? 'text-emerald-700' : 'text-amber-800'
+                      }`}
+                    >
                       {fmtVnd(laborSummary.tncnTax)}
                     </div>
                   </div>
                   <div>
-                    <span className="text-slate-600">Tổng HĐGKTG (Gross = Net/0.9):</span>
+                    <span className="text-slate-600">
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Tổng HĐGKTG (Gross = Net):'
+                        : 'Tổng HĐGKTG (Gross = Net/0.9):'}
+                    </span>
                     <div className="text-sm font-bold text-emerald-800">
                       {fmtVnd(laborSummary.totalGross)}
                     </div>

@@ -1018,7 +1018,8 @@ export type FieldPoProposalStatus =
   | 'NEEDS_SUPPLEMENT'
   | 'PENDING_PURCHASING'
   | 'PO_CREATED'
-  | 'REJECTED';
+  | 'REJECTED'
+  | 'CANCELLED';
 
 export interface FieldPoProposalHistoryEntry {
   at: string;
@@ -1098,6 +1099,11 @@ export interface FieldPoProposal {
   rejectionReason?: string;
   rejectedByName?: string;
   rejectedAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledByRole?: RoleId;
+  cancelledAt?: string;
+  cancelReason?: string;
   createdById: string;
   createdByName: string;
   createdByRole: RoleId;
@@ -1181,7 +1187,7 @@ export type PoPartnerType = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';
 
 export type PoWarrantyMode = 'NONE' | 'BANK_GUARANTEE' | 'RETENTION';
 
-export type PoDocumentStatus = 'DRAFT' | 'COMPLETED';
+export type PoDocumentStatus = 'DRAFT' | 'COMPLETED' | 'CANCELLED';
 
 export type PoContractType = 'HDTC' | 'HDGKTG';
 
@@ -1329,6 +1335,23 @@ export interface PoEditAuditLog {
   editedBy: string;
   editedAt: string;
   revisionNo: number;
+}
+
+export interface PoRevisionRecord {
+  id: string;
+  revisionNumber: number;
+  editedById: string;
+  editedByName: string;
+  editedByRole: RoleId;
+  editedAt: string;
+  reason: string;
+  oldTotalAmount: number;
+  newTotalAmount: number;
+  deltaAmount: number;
+  oldTncnTax?: number;
+  newTncnTax?: number;
+  changedFields: string[];
+  changesSummary: string;
 }
 
 export interface ContractBoqItem {
@@ -1560,6 +1583,16 @@ export interface PurchaseOrder {
   /** Liên kết PO gốc khi lập PO phát sinh / Phụ lục hợp đồng */
   parentPoId?: string;
   isAddendum?: boolean;
+  /** Lưu vết hủy bỏ PO (chưa duyệt / chưa thanh toán) */
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledByRole?: RoleId;
+  cancelledAt?: string;
+  cancelReason?: string;
+  /** Lịch sử các lần điều chỉnh PO (Rev.01, Rev.02...) kèm lý do & chênh lệch tài chính */
+  poRevisions?: PoRevisionRecord[];
+  /** Danh sách field vừa điều chỉnh để tô vàng nhạt trên bản xem trước PO */
+  lastAdjustedFields?: string[];
   createdById: string;
   createdByName: string;
   createdByRole: RoleId;
