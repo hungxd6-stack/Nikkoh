@@ -24,6 +24,7 @@ import {
   evaluateMaterialTiming,
   evaluatePayment70Milestone,
   evaluateScheduleVariance,
+  evaluateTwoStageSettlementReminder,
   getEffectiveContractValue,
   getTotalExpensesAfterTax,
 } from '../utils/calculations';
@@ -105,8 +106,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     0
   );
   const openPayment70Projects = visibleProjects.filter(
-    (p) => evaluatePayment70Milestone(p).isUrgentOpen
+    (p) =>
+      p.stage === 'IN_EXECUTION' &&
+      !p.handoverAccepted &&
+      evaluatePayment70Milestone(p).isUrgentOpen
   );
+  const twoStageSettlementProjects = visibleProjects
+    .map((p) => ({ project: p, reminder: evaluateTwoStageSettlementReminder(p) }))
+    .filter((item) => item.reminder.shouldRemind);
   const expiringWarrantyProjects = visibleProjects.filter(
     (p) => evaluateProjectWarranty(p).shouldShowExpiryAlert
   );
@@ -367,6 +374,54 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   onAccountantConfirmPayment70={onAccountantConfirmPayment70}
                   onDirectorClosePayment70={onDirectorClosePayment70}
                 />
+              ))}
+            </div>
+          </div>
+        )}
+
+      {/* Settlement Reminders for 2-Stage Contracts (no intermediate stage 2) at 100% / Handover */}
+      {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        twoStageSettlementProjects.length > 0 && (
+          <div
+            data-testid="dashboard-two-stage-settlement-section"
+            className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Nhắc lập Hồ sơ Quyết toán (Hợp đồng 2 đợt) ({twoStageSettlementProjects.length})
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500">
+                Dự án không có đợt thanh toán trung gian lần 2 — nhắc quyết toán khi đạt 100% tiến độ hoặc đã nghiệm thu
+              </span>
+            </div>
+            <div className="space-y-2.5">
+              {twoStageSettlementProjects.map(({ project: p, reminder }) => (
+                <div
+                  key={p.id}
+                  className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-bold text-indigo-950">
+                      {p.code} · {p.name}
+                    </p>
+                    <p className="text-indigo-900">
+                      {reminder.reason} Còn lại cần thu CĐT:{' '}
+                      <strong className="font-mono-tabular">
+                        {formatVND(reminder.remainingAmount)}
+                      </strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenProject(p.id)}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Mở dự án &amp; Quyết toán
+                  </button>
+                </div>
               ))}
             </div>
           </div>
