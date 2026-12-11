@@ -5,6 +5,7 @@ import {
   Kt02Entry,
   PaymentRequest,
   Project,
+  ProjectContractor,
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
@@ -16,6 +17,7 @@ import {
   resolveLaborTncnRateForPo,
 } from './purchaseOrders';
 import {
+  applyCancelContractor,
   applyCancelFieldProposal,
   applyCancelPurchaseOrder,
   applyHardDeleteCancelledItem,
@@ -23,15 +25,22 @@ import {
   canAdjustExistingPo,
   canCancelProposalOrPo,
   canHardDeleteCancelledRecord,
+  canHardDeleteUnlinkedOrProposedItem,
   isLaborPoEligibleForUnder5mTncnRelief,
   QUICK_TNCN_UNDER_5M_REASON,
 } from './poCancellationAndAdjustment';
-import { evaluatePurchaseOrdersTabAlerts } from './projectAlerts';
+import {
+  evaluatePurchaseOrdersTabAlerts,
+  evaluateWorkspaceTabPendingCounts,
+} from './projectAlerts';
 import {
   buildUnifiedPoTableRows,
   computeUnifiedPoTabKpis,
 } from './poUnifiedTable';
-import { computeKt02RowMetrics } from './kt02';
+import {
+  computeKt02RowMetrics,
+  syncContractorsToKt02Entries,
+} from './kt02';
 
 function makeUser(
   id: string,
@@ -621,3 +630,110 @@ describe('Chức năng Điều chỉnh PO (Rev.01/02) & gỡ thừa thuế TNCN 
     assert.equal(updatedKt02.tncnPercent, 0);
   });
 });
+
+describe('Hủy bỏ & Xóa hẳn mục Nhà thầu dự kiến chưa lập PO (UNLINKED_CONTRACTOR) và Đề xuất chưa chi', () => {
+  function makeExpectedContractor(overrides?: Partial<ProjectContractor>): ProjectContractor {
+    return {
+      id: 'ctr-tho-ne',
+      name: 'Thợ nề',
+      trade: 'Xây trát hoàn thiện',
+      quotedAmount: 15_000_000,
+      note: '',
+      status: 'Dự kiến',
+      ...overrides,
+    };
+  }
+
+  it('Phân quyền Hủy bỏ & Xóa hẳn cho mục Chưa lập PO · Nhà thầu dự kiến', () => {
+    const ctr = makeExpectedContractor();
+    const proj = makeBaseProject({ contractors: [ctr] });
+
+    // Hủy bỏ: Lead PM, Purchasing, Director được phép; PM khác, Kế toán, Giám sát bị chặn
+    assert.equal(canCancelProposalOrPo(LEAD_PM, proj, { kind: 'CONTRACTOR', contractor: ctr }), true);
+    assert.equal(canCancelProposalOrPo(PURCHASING, proj, { kind: 'CONTRACTOR', contractor: ctr }), true);
+    assert.equal(canCancelProposalOrPo(DIRECTOR, proj, { kind: 'CONTRACTOR', contractor: ctr }), true);
+    assert.equal(canCancelProposalOrPo(OTHER_PM, proj, { kind: 'CONTRACTOR', contractor: ctr }), false);
+    assert.equal(canCancelProposalOrPo(ACCOUNTANT, proj, { kind: 'CONTRACTOR', contractor: ctr }), false);
+    assert.equal(canCancelProposalOrPo(SUPERVISOR, proj, { kind: 'CONTRACTOR', contractor: ctr }), false);
+
+    // Xóa hẳn: Giám đốc, PM, Purchasing được phép; Kế toán, Giám sát bị chặn
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(DIRECTOR, proj, { kind: 'CONTRACTOR', contractor: ctr }), true);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(LEAD_PM, proj, { kind: 'CONTRACTOR', contractor: ctr }), true);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(PURCHASING, proj, { kind: 'CONTRACTOR', contractor: ctr }), true);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(ACCOUNTANT, proj, { kind: 'CONTRACTOR', contractor: ctr }), false);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(SUPERVISOR, proj, { kind: 'CONTRACTOR', contractor: ctr }), false);
+
+    // Nếu đã gắn PO đang hoạt động thì khóa cả Hủy bỏ lẫn Xóa hẳn
+    const linkedPo = makeDraftPo({ linkedContractorId: ctr.id });
+    const projWithPo = makeBaseProject({ contractors: [ctr], purchaseOrders: [linkedPo] });
+    assert.equal(canCancelProposalOrPo(DIRECTOR, projWithPo, { kind: 'CONTRACTOR', contractor: ctr }), false);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(DIRECTOR, projWithPo, { kind: 'CONTRACTOR', contractor: ctr }), false);
+  });
+
+  it('Hủy bỏ mục dự kiến -> gạch ngang ĐÃ HỦY BỎ, tắt huy hiệu đỏ PO, trừ KPI & loại khỏi KT-02', () => {
+    const ctr1 = makeExpectedContractor({ id: 'ctr-1', name: 'Thợ nề', quotedAmount: 15_000_000 });
+    const ctr2 = makeExpectedContractor({ id: 'ctr-2', name: 'Thợ điện', quotedAmount: 10_000_000 });
+    const proj = makeBaseProject({ contractors: [ctr1, ctr2] });
+    proj.kt02Entries = syncContractorsToKt02Entries(proj.contractors, proj.kt02Entries, DIRECTOR);
+
+    // Trước khi hủy: 2 mục chưa lập PO -> huy hiệu đỏ tab PO của Purchasing = 2
+    const beforeCounts = evaluateWorkspaceTabPendingCounts(proj, PURCHASING);
+    assert.equal(beforeCounts.purchaseOrders, 2);
+
+    const cancelRes = applyCancelContractor(proj, ctr1.id, LEAD_PM, 'Không thuê đội nề ngoài, tự thi công');
+    assert.equal(cancelRes.ok, true);
+    assert.ok(cancelRes.project);
+
+    const updatedCtr1 = cancelRes.project.contractors?.find((c) => c.id === ctr1.id);
+    assert.equal(updatedCtr1?.status, 'Đã hủy bỏ');
+    assert.equal(updatedCtr1?.cancelledByName, LEAD_PM.name);
+    assert.equal(updatedCtr1?.cancelReason, 'Không thuê đội nề ngoài, tự thi công');
+
+    // Kiểm tra bảng Unified PO: dòng Thợ nề có isCancelled = true và bị trừ khỏi KPI
+    const rows = buildUnifiedPoTableRows(cancelRes.project, DIRECTOR);
+    const cancelledRow = rows.find((r) => r.contractor?.id === ctr1.id);
+    assert.ok(cancelledRow);
+    assert.equal(cancelledRow.isCancelled, true);
+    assert.equal(cancelledRow.cancelMeta?.reason, 'Không thuê đội nề ngoài, tự thi công');
+
+    const kpis = computeUnifiedPoTabKpis(rows, 'ACCOUNTANT');
+    assert.equal(kpis[0].valueText, '10.000.000 ₫');
+
+    // Kiểm tra KT-02: mục Thợ nề chuyển sang DELETED và syncContractorsToKt02Entries không tạo lại
+    const kt02After = syncContractorsToKt02Entries(
+      cancelRes.project.contractors,
+      cancelRes.project.kt02Entries,
+      DIRECTOR
+    );
+    const kt02Ctr1 = kt02After.find((e) => e.contractorId === ctr1.id);
+    assert.equal(kt02Ctr1?.recordState, 'DELETED');
+
+    // Huy hiệu đỏ giảm đi 1
+    const afterCancelCounts = evaluateWorkspaceTabPendingCounts(cancelRes.project, PURCHASING);
+    assert.equal(afterCancelCounts.purchaseOrders, 1);
+
+    // Xóa hẳn mục dự kiến Thợ điện (đang chưa lập PO) bởi Purchasing
+    const delRes = applyHardDeleteCancelledItem(cancelRes.project, 'CONTRACTOR', ctr2.id, PURCHASING);
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.project?.contractors?.some((c) => c.id === ctr2.id), false);
+
+    // Huy hiệu đỏ tab PO về 0!
+    const afterDeleteCounts = evaluateWorkspaceTabPendingCounts(delRes.project!, PURCHASING);
+    assert.equal(afterDeleteCounts.purchaseOrders, 0);
+  });
+
+  it('Cho phép PM / Purchasing / Giám đốc xóa hẳn Đề xuất công trường chưa lập PO', () => {
+    const prop = makeFieldProposal({ id: 'prop-empty', partnerName: 'Huy - bảng hiệu' });
+    const proj = makeBaseProject({ fieldPoProposals: [prop] });
+
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(LEAD_PM, proj, { kind: 'PROPOSAL', proposal: prop }), true);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(PURCHASING, proj, { kind: 'PROPOSAL', proposal: prop }), true);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(DIRECTOR, proj, { kind: 'PROPOSAL', proposal: prop }), true);
+    assert.equal(canHardDeleteUnlinkedOrProposedItem(SUPERVISOR, proj, { kind: 'PROPOSAL', proposal: prop }), false);
+
+    const res = applyHardDeleteCancelledItem(proj, 'PROPOSAL', prop.id, LEAD_PM);
+    assert.equal(res.ok, true);
+    assert.equal(res.project?.fieldPoProposals?.length, 0);
+  });
+});
+

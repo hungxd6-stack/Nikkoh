@@ -8,6 +8,7 @@ import {
   PoPaymentInstallment,
   PoRevisionRecord,
   Project,
+  ProjectContractor,
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
@@ -38,11 +39,15 @@ export const QUICK_TNCN_UNDER_5M_REASON =
  */
 export function canCancelProposalOrPo(
   user: Pick<UserAccount, 'id' | 'role'> | null | undefined,
-  project: Pick<Project, 'leadPmId' | 'paymentRequests' | 'kt02Entries'> | null | undefined,
+  project:
+    | Pick<Project, 'leadPmId' | 'paymentRequests' | 'kt02Entries' | 'purchaseOrders'>
+    | null
+    | undefined,
   target: {
-    kind: 'PROPOSAL' | 'PO';
+    kind: 'PROPOSAL' | 'PO' | 'CONTRACTOR';
     proposal?: FieldPoProposal | null;
     po?: PurchaseOrder | null;
+    contractor?: ProjectContractor | null;
     paidAmount?: number;
   }
 ): boolean {
@@ -52,6 +57,26 @@ export function canCancelProposalOrPo(
     user.role === 'PURCHASING' ||
     (user.role === 'PM' && Boolean(project.leadPmId) && project.leadPmId === user.id);
   if (!hasRole) return false;
+
+  if (target.kind === 'CONTRACTOR') {
+    const ctr = target.contractor;
+    if (!ctr) return false;
+    if (ctr.status === 'Đã hủy bỏ') return false;
+    const hasLinkedActivePo = (project.purchaseOrders ?? []).some(
+      (p) => p.linkedContractorId === ctr.id && p.status !== 'CANCELLED'
+    );
+    if (hasLinkedActivePo) return false;
+    const linkedKt02 = (project.kt02Entries ?? []).find(
+      (e) =>
+        e.contractorId === ctr.id &&
+        e.recordState !== 'DELETED' &&
+        e.recordState !== 'TRANSFERRED_OUT'
+    );
+    if (linkedKt02 && computeKt02RowMetrics(linkedKt02).paidTotal > 0) {
+      return false;
+    }
+    return true;
+  }
 
   if (target.kind === 'PROPOSAL') {
     const prop = target.proposal;
@@ -89,13 +114,70 @@ export function canCancelProposalOrPo(
 }
 
 /**
- * Chỉ Giám đốc (`SUPER_ADMIN`) mới thấy nút "Xóa hẳn dòng đã hủy" trên các dòng có trạng thái `CANCELLED`.
+ * Chỉ Giám đốc (`SUPER_ADMIN`) mới thấy nút "Xóa hẳn dòng đã hủy" trên các dòng PO đã hủy.
  */
 export function canHardDeleteCancelledRecord(
   user: Pick<UserAccount, 'role'> | null | undefined,
   status: string | undefined
 ): boolean {
-  return Boolean(user && user.role === 'SUPER_ADMIN' && status === 'CANCELLED');
+  return Boolean(
+    user &&
+      user.role === 'SUPER_ADMIN' &&
+      (status === 'CANCELLED' || status === 'Đã hủy bỏ')
+  );
+}
+
+/**
+ * Quyền bấm nút "🗑️ Xóa hẳn" trên các dòng Nhà thầu dự kiến chưa lập PO hoặc Đề xuất chưa lập PO / chưa thanh toán:
+ * - Dành cho Giám đốc (`SUPER_ADMIN`), PM (`PM`), và Purchasing (`PURCHASING`).
+ * - Chỉ cho phép khi chưa liên kết PO đang hiệu lực và chưa phát sinh thanh toán trên KT-02.
+ */
+export function canHardDeleteUnlinkedOrProposedItem(
+  user: Pick<UserAccount, 'id' | 'role'> | null | undefined,
+  project:
+    | Pick<Project, 'leadPmId' | 'purchaseOrders' | 'kt02Entries'>
+    | null
+    | undefined,
+  target: {
+    kind: 'CONTRACTOR' | 'PROPOSAL';
+    contractor?: ProjectContractor | null;
+    proposal?: FieldPoProposal | null;
+  }
+): boolean {
+  if (!user || !project) return false;
+  const hasRole =
+    user.role === 'SUPER_ADMIN' ||
+    user.role === 'PM' ||
+    user.role === 'PURCHASING';
+  if (!hasRole) return false;
+
+  if (target.kind === 'CONTRACTOR') {
+    const ctr = target.contractor;
+    if (!ctr) return false;
+    const hasLinkedActivePo = (project.purchaseOrders ?? []).some(
+      (p) => p.linkedContractorId === ctr.id && p.status !== 'CANCELLED'
+    );
+    if (hasLinkedActivePo) return false;
+    const linkedKt02 = (project.kt02Entries ?? []).find(
+      (e) =>
+        e.contractorId === ctr.id &&
+        e.recordState !== 'DELETED' &&
+        e.recordState !== 'TRANSFERRED_OUT'
+    );
+    if (linkedKt02 && computeKt02RowMetrics(linkedKt02).paidTotal > 0) {
+      return false;
+    }
+    return true;
+  }
+
+  const prop = target.proposal;
+  if (!prop) return false;
+  if (prop.status === 'PO_CREATED') return false;
+  const hasLinkedActivePo = (project.purchaseOrders ?? []).some(
+    (p) => p.linkedFieldProposalId === prop.id && p.status !== 'CANCELLED'
+  );
+  if (hasLinkedActivePo) return false;
+  return true;
 }
 
 /**
@@ -299,24 +381,153 @@ export function applyCancelPurchaseOrder(
   };
 }
 
+export function applyCancelContractor(
+  project: Project,
+  contractorId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  reason: string,
+  nowIso = new Date().toISOString()
+): CancelMutationResult {
+  const cleanReason = (reason || '').trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập Lý do hủy bỏ (tối thiểu 3 ký tự).',
+    };
+  }
+  const existing = (project.contractors ?? []).find((c) => c.id === contractorId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy hạng mục dự kiến cần hủy bỏ.' };
+  }
+  if (!canCancelProposalOrPo(actor, project, { kind: 'CONTRACTOR', contractor: existing })) {
+    return {
+      ok: false,
+      error:
+        'Bạn không có quyền hủy mục dự kiến này hoặc hạng mục đã lập PO / đã có thanh toán.',
+    };
+  }
+
+  const cancelledContractor: ProjectContractor = {
+    ...existing,
+    status: 'Đã hủy bỏ',
+    cancelledById: actor.id,
+    cancelledByName: actor.name,
+    cancelledByRole: actor.role,
+    cancelledAt: nowIso,
+    cancelReason: cleanReason,
+    editHistory: [
+      ...(existing.editHistory ?? []),
+      {
+        id: `ctr-cancel-${Date.now()}`,
+        contractorId: existing.id,
+        contractorName: existing.name,
+        action: 'DELETED',
+        changesSummary: `Hủy bỏ mục dự kiến chưa lập PO — Lý do: ${cleanReason}`,
+        editedById: actor.id,
+        editedBy: actor.name,
+        editedAt: nowIso,
+      },
+    ],
+  };
+
+  // Gỡ dòng KT-02 chưa thanh toán gắn với nhà thầu dự kiến này để trừ khỏi dự toán công nợ
+  const nextKt02Entries = (project.kt02Entries ?? []).map((entry) => {
+    if (entry.contractorId !== contractorId) return entry;
+    if (computeKt02RowMetrics(entry).paidTotal > 0) return entry;
+    return {
+      ...entry,
+      recordState: 'DELETED' as const,
+      deletedAt: nowIso,
+      deletedBy: actor.name,
+      deleteReason: `Hủy bỏ mục dự kiến ${existing.name} — Lý do: ${cleanReason}`,
+    };
+  });
+
+  const nextProject: Project = {
+    ...project,
+    contractors: (project.contractors ?? []).map((c) =>
+      c.id === contractorId ? cancelledContractor : c
+    ),
+    kt02Entries: nextKt02Entries,
+  };
+
+  const itemName = `${existing.name}${existing.trade ? ` (${existing.trade})` : ''}`;
+  return {
+    ok: true,
+    project: nextProject,
+    cancelledItemName: itemName,
+    notificationMessage: `${actor.name} đã hủy bỏ mục dự kiến ${itemName} tại dự án ${project.name} — Lý do: ${cleanReason}.`,
+  };
+}
+
 export function applyHardDeleteCancelledItem(
   project: Project,
-  kind: 'PO' | 'PROPOSAL',
+  kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
   id: string,
   actor: Pick<UserAccount, 'id' | 'name' | 'role'>
 ): { ok: boolean; error?: string; project?: Project } {
-  if (actor.role !== 'SUPER_ADMIN') {
+  if (kind === 'CONTRACTOR') {
+    const target = (project.contractors ?? []).find((c) => c.id === id);
+    if (!target) {
+      return { ok: false, error: 'Không tìm thấy mục nhà thầu dự kiến cần xóa.' };
+    }
+    if (
+      !canHardDeleteUnlinkedOrProposedItem(actor, project, {
+        kind: 'CONTRACTOR',
+        contractor: target,
+      })
+    ) {
+      return {
+        ok: false,
+        error:
+          'Chỉ Giám đốc, PM hoặc Purchasing mới được xóa hẳn mục dự kiến chưa lập PO và chưa có thanh toán.',
+      };
+    }
+    const nowIso = new Date().toISOString();
     return {
-      ok: false,
-      error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền xóa hẳn dòng đã hủy.',
+      ok: true,
+      project: {
+        ...project,
+        contractors: (project.contractors ?? []).filter((c) => c.id !== id),
+        kt02Entries: (project.kt02Entries ?? []).filter(
+          (e) =>
+            !(
+              e.contractorId === id &&
+              !e.purchaseOrderId &&
+              (e.recordState === 'DELETED' || computeKt02RowMetrics(e).paidTotal === 0)
+            )
+        ),
+        contractorArchiveHistory: [
+          ...(project.contractorArchiveHistory ?? []),
+          {
+            id: `ctr-hard-del-${Date.now()}`,
+            contractorId: target.id,
+            contractorName: target.name,
+            action: 'DELETED',
+            changesSummary: `Xóa hẳn mục dự kiến chưa lập PO "${target.name}" (${target.trade || 'Hạng mục dự kiến'})`,
+            editedById: actor.id,
+            editedBy: actor.name,
+            editedAt: nowIso,
+          },
+        ],
+      },
     };
   }
 
   if (kind === 'PROPOSAL') {
     const target = (project.fieldPoProposals ?? []).find((p) => p.id === id);
-    if (!target) return { ok: false, error: 'Không tìm thấy đề xuất đã hủy.' };
-    if (target.status !== 'CANCELLED') {
-      return { ok: false, error: 'Chỉ được xóa hẳn các đề xuất đã ở trạng thái Hủy bỏ.' };
+    if (!target) return { ok: false, error: 'Không tìm thấy đề xuất cần xóa.' };
+    if (
+      !canHardDeleteUnlinkedOrProposedItem(actor, project, {
+        kind: 'PROPOSAL',
+        proposal: target,
+      })
+    ) {
+      return {
+        ok: false,
+        error:
+          'Chỉ Giám đốc, PM hoặc Purchasing mới được xóa hẳn đề xuất chưa lập PO / chưa thanh toán.',
+      };
     }
     return {
       ok: true,
@@ -324,6 +535,13 @@ export function applyHardDeleteCancelledItem(
         ...project,
         fieldPoProposals: (project.fieldPoProposals ?? []).filter((p) => p.id !== id),
       },
+    };
+  }
+
+  if (actor.role !== 'SUPER_ADMIN') {
+    return {
+      ok: false,
+      error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền xóa hẳn dòng PO đã hủy.',
     };
   }
 

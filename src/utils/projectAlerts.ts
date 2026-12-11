@@ -1080,7 +1080,7 @@ export function evaluateWorkspaceTabPendingCounts(
     pos.map((p) => p.linkedContractorId).filter(Boolean) as string[]
   );
   const unlinkedContractorsCount = contractors.filter(
-    (c) => !linkedContractorIds.has(c.id)
+    (c) => !linkedContractorIds.has(c.id) && c.status !== 'Đã hủy bỏ'
   ).length;
   const pendingProposals = proposals.filter((p) => p.status === 'PENDING_PURCHASING');
   const pendingPmApprovalProposals = proposals.filter(

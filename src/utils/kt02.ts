@@ -455,6 +455,27 @@ export function syncContractorsToKt02Entries(
 
   for (const c of contractors) {
     if (!c.name.trim()) continue;
+    if (c.status === 'Đã hủy bỏ') {
+      const existingIdx = existingByContractorId.get(c.id);
+      if (existingIdx !== undefined) {
+        const target = current[existingIdx];
+        if (
+          isKt02EntryActive(target) &&
+          !target.purchaseOrderId &&
+          computeKt02RowMetrics(target).paidTotal === 0
+        ) {
+          current[existingIdx] = {
+            ...target,
+            recordState: 'DELETED',
+            deletedAt: c.cancelledAt || nowIso,
+            deletedById: c.cancelledById || creator.id,
+            deletedByName: c.cancelledByName || creator.name,
+            deleteReason: c.cancelReason || 'Đã hủy bỏ mục dự kiến',
+          };
+        }
+      }
+      continue;
+    }
     const hasAdv = c.paymentMethod === 'INSTALLMENT_ADVANCE';
     const advPct = hasAdv
       ? Math.round(Math.min(100, Math.max(0, Number(c.advancePercent) || 0)) * 10) / 10

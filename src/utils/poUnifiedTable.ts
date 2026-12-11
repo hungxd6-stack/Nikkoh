@@ -534,6 +534,7 @@ export function buildUnifiedPoTableRows(
       (c) => c.name.trim() && !linkedContractorIds.has(c.id)
     );
     for (const ctr of unlinked) {
+      const isCancelledCtr = ctr.status === 'Đã hủy bỏ';
       const sentInfo = formatShortDayMonthRelative(
         ctr.sentToPurchasingAt || ctr.sentToAccountantAt,
         nowRef
@@ -548,7 +549,10 @@ export function buildUnifiedPoTableRows(
           ? Math.round(ctr.initialQuotedAmount)
           : 0;
       const ctrQuoteDelta =
-        canSeeQuoteComparison && ctrClientQuote > 0 && (ctr.quotedAmount || 0) > 0
+        !isCancelledCtr &&
+        canSeeQuoteComparison &&
+        ctrClientQuote > 0 &&
+        (ctr.quotedAmount || 0) > 0
           ? {
               clientQuotedAmount: ctrClientQuote,
               diffAmount: ctrClientQuote - Math.round(ctr.quotedAmount || 0),
@@ -567,31 +571,52 @@ export function buildUnifiedPoTableRows(
         totalAmount: ctr.quotedAmount || 0,
         paidAmount: 0,
         pendingPayAmount: 0,
-        paymentConditionText: paymentReq || 'Chờ lập điều kiện thanh toán',
+        paymentConditionText: isCancelledCtr
+          ? `Đã hủy bỏ${ctr.cancelReason ? ` — ${ctr.cancelReason}` : ''}`
+          : paymentReq || 'Chờ lập điều kiện thanh toán',
         quoteDelta: ctrQuoteDelta,
-        purchasingStep: {
-          statusText: `Gửi Purchasing${
-            sentInfo ? `: ${sentInfo.shortDate} (${sentInfo.relativeText})` : ''
-          }`,
-          tone: 'amber',
-          steps: [
-            { label: 'PO', state: 'waiting' },
-            { label: 'Hợp đồng', state: 'waiting' },
-            { label: 'ĐNTT', state: 'waiting' },
-          ],
-        },
-        accountantStep: {
-          statusText: 'Chưa chuyển Kế toán',
-          subText: 'Chờ Purchasing lập PO & ĐNTT',
-          tone: 'slate',
-        },
+        purchasingStep: isCancelledCtr
+          ? {
+              statusText: 'ĐÃ HỦY BỎ',
+              tone: 'slate',
+            }
+          : {
+              statusText: `Gửi Purchasing${
+                sentInfo ? `: ${sentInfo.shortDate} (${sentInfo.relativeText})` : ''
+              }`,
+              tone: 'amber',
+              steps: [
+                { label: 'PO', state: 'waiting' },
+                { label: 'Hợp đồng', state: 'waiting' },
+                { label: 'ĐNTT', state: 'waiting' },
+              ],
+            },
+        accountantStep: isCancelledCtr
+          ? {
+              statusText: `Hủy bởi ${ctr.cancelledByName || 'Quản lý'}`,
+              subText: ctr.cancelReason,
+              tone: 'slate',
+            }
+          : {
+              statusText: 'Chưa chuyển Kế toán',
+              subText: 'Chờ Purchasing lập PO & ĐNTT',
+              tone: 'slate',
+            },
         filterCategory: 'SUBCONTRACTOR',
         isWaitingAccountantPay: false,
         isAccountantDocCheck: false,
         isPaid: false,
-        isWaitingPurchasing: true,
-        needsAttention: true,
+        isWaitingPurchasing: !isCancelledCtr,
+        needsAttention: !isCancelledCtr,
         hasWarningHighlight: false,
+        isCancelled: isCancelledCtr,
+        cancelMeta: isCancelledCtr
+          ? {
+              byName: ctr.cancelledByName || 'Quản lý',
+              at: ctr.cancelledAt,
+              reason: ctr.cancelReason || 'Không ghi lý do',
+            }
+          : undefined,
         sortTimestamp: safeTimestamp(ctr.sentToPurchasingAt || ctr.sentToAccountantAt) || 1,
         searchHaystack: normalizeSearchToken(
           [ctr.name, ctr.trade, ctr.contactPerson, ctr.contactPhone, 'nha thau phu']
