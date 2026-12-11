@@ -39,9 +39,7 @@ import {
 } from '../../types/nikkoh';
 import {
   calculateExpenseAfterTax,
-  evaluateBudgetAlerts,
   evaluatePayment70Milestone,
-  getEffectiveContractValue,
   getInitialBudgetTotal,
   isExpenseActiveRecord,
   isExpenseApproved,
@@ -105,6 +103,11 @@ import {
   RevokeClientPaymentStagePayload,
   UpdateClientPaymentTermsPayload,
 } from '../../utils/clientPayments';
+import {
+  computeBudgetUsageBarModel,
+  computeClientRevenueBarModel,
+  formatBarVnd,
+} from '../../utils/expenseSummaryBars';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
 import { CurrencyInput } from '../CurrencyInput';
@@ -779,23 +782,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     [kt02Entries, project]
   );
 
-  const budgetAlerts = useMemo(() => evaluateBudgetAlerts(project), [project]);
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
   const clientPaymentSummary = useMemo(
     () => calculateClientPaymentSchedule(project),
     [project]
   );
-  const clientReceivedPercent = useMemo(() => {
-    if (clientPaymentSummary.effectiveContractValue <= 0) return 0;
-    return Math.min(
-      100,
-      Math.round(
-        (clientPaymentSummary.totalReceivedFromClient /
-          clientPaymentSummary.effectiveContractValue) *
-          100
-      )
-    );
-  }, [clientPaymentSummary]);
   const approvedOtherExpensesTotal = useMemo(
     () =>
       project.expenses
@@ -832,7 +823,19 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     [activePoDnttId, project.paymentRequests]
   );
   const initialBudget = getInitialBudgetTotal(project);
-  const effectiveClientContract = getEffectiveContractValue(project);
+  const clientRevenueBar = useMemo(
+    () => computeClientRevenueBarModel(clientPaymentSummary),
+    [clientPaymentSummary]
+  );
+  const budgetUsageBar = useMemo(
+    () =>
+      computeBudgetUsageBarModel({
+        totalBudget: initialBudget,
+        totalActualPaid: totalActualPaidAfterTax,
+        totalPayableDebt: totals.totalRemaining,
+      }),
+    [initialBudget, totalActualPaidAfterTax, totals.totalRemaining]
+  );
   const approverLabel = getKt02ApproverRoleLabel(project);
   const transferableTargets = useMemo(
     () => getTransferableTargetProjects(allProjects ?? [], project.id),
@@ -1625,62 +1628,110 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </div>
         </div>
 
-        {/* 4 Summary KPI Cards */}
+        {/* 2 Khối Biểu Đồ Thanh Kép Tối Giản: Thực thu CĐT & Dự toán dự kiến chi */}
         <div
-          data-testid="expenses-4kpi-strip"
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs"
+          data-testid="expenses-dual-bar-summary"
+          className="grid grid-cols-1 lg:grid-cols-2 gap-4"
         >
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-            <span className="text-slate-500 block">Thực thu CĐT / Giá HĐ</span>
-            <div className="flex items-baseline justify-between gap-2 mt-1">
-              <span className="font-mono-tabular font-bold text-base text-emerald-700">
-                {formatVND(clientPaymentSummary.totalReceivedFromClient)}
+          {/* Khối 1: THỰC THU CHỦ ĐẦU TƯ (CĐT) */}
+          <div
+            data-testid="expenses-dual-bar-client-revenue"
+            className="border border-slate-300 rounded-md overflow-hidden bg-white"
+          >
+            <div className="bg-slate-50 border-b border-slate-300 px-3.5 py-2.5 grid grid-cols-[auto_1fr] sm:grid-cols-[116px_1fr_116px] items-center gap-2">
+              <span className="text-[11px] font-bold tracking-wider text-slate-500 whitespace-nowrap">
+                THỰC THU CĐT
               </span>
-              <span className="font-mono-tabular text-[11px] font-bold text-slate-700">
-                {clientReceivedPercent}%
+              <span
+                data-testid="client-revenue-total-value"
+                className="text-center font-mono-tabular text-base sm:text-[17px] font-extrabold text-slate-900 tracking-tight whitespace-nowrap"
+              >
+                {formatBarVnd(clientRevenueBar.totalContractValue)}
               </span>
+              <span className="hidden sm:block" aria-hidden="true" />
             </div>
-            <span className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 block">
-              Giá HĐ: {formatVND(effectiveClientContract)}
-            </span>
-          </div>
 
-          <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/50">
-            <span className="text-amber-900 block">Dự toán dự kiến chi</span>
-            <span className="font-mono-tabular font-bold text-base text-slate-900 mt-1 block">
-              {formatVND(initialBudget)}
-            </span>
-            <span
-              className={`font-mono-tabular text-[11px] font-semibold mt-0.5 block ${
-                budgetAlerts.isOverTotalBudget
-                  ? 'text-rose-700'
-                  : budgetAlerts.shouldTriggerAdvanceRequest
-                  ? 'text-amber-800'
-                  : 'text-emerald-700'
-              }`}
+            <div
+              className="h-[44px] w-full bg-slate-100 flex items-stretch overflow-hidden"
+              role="img"
+              aria-label={`Thực thu CĐT: ${formatBarVnd(clientRevenueBar.totalReceived)} trên tổng ${formatBarVnd(clientRevenueBar.totalContractValue)}`}
             >
-              Giải ngân: {budgetAlerts.utilizationPercent}% dự toán
-            </span>
+              {clientRevenueBar.segments.length === 0 ? (
+                <div
+                  className="w-full h-full flex items-center justify-center font-mono-tabular text-xs font-semibold text-slate-400"
+                  title="Chưa ghi nhận đợt thu tiền nào từ Chủ đầu tư"
+                >
+                  0 đ
+                </div>
+              ) : (
+                clientRevenueBar.segments.map((seg) => (
+                  <div
+                    key={seg.key}
+                    data-testid={`client-revenue-segment-${seg.key}`}
+                    style={{ width: `${seg.widthPercent}%` }}
+                    title={`${seg.label}: ${formatBarVnd(seg.amount)} (${seg.rawPercent}%)`}
+                    className={`h-full flex items-center justify-center px-1.5 overflow-hidden border-r border-white/60 last:border-r-0 ${seg.className}`}
+                  >
+                    <span className="font-mono-tabular text-xs sm:text-[13px] leading-none truncate">
+                      {formatBarVnd(seg.amount)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-            <span className="text-slate-500 block">Đã chi thực tế (Sau VAT)</span>
-            <span className="font-mono-tabular font-bold text-base text-emerald-700 mt-1 block">
-              {formatVND(totalActualPaidAfterTax)}
-            </span>
-            <span className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 block">
-              KT-02: {formatVND(totals.totalPaid)} · Nội bộ: {formatVND(approvedOtherExpensesTotal)}
-            </span>
-          </div>
+          {/* Khối 2: DỰ TOÁN DỰ KIẾN CHI */}
+          <div
+            data-testid="expenses-dual-bar-budget-usage"
+            className="border border-slate-300 rounded-md overflow-hidden bg-white"
+          >
+            <div className="bg-slate-50 border-b border-slate-300 px-3.5 py-2.5 grid grid-cols-[auto_1fr] sm:grid-cols-[116px_1fr_116px] items-center gap-2">
+              <span className="text-[11px] font-bold tracking-wider text-slate-500 whitespace-nowrap">
+                DỰ TOÁN CHI
+              </span>
+              <span
+                data-testid="budget-usage-total-value"
+                className="text-center font-mono-tabular text-base sm:text-[17px] font-extrabold text-slate-900 tracking-tight whitespace-nowrap"
+              >
+                {formatBarVnd(budgetUsageBar.totalBudget)}
+              </span>
+              <span className="hidden sm:block" aria-hidden="true" />
+            </div>
 
-          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
-            <span className="text-slate-500 block">Công nợ còn phải trả</span>
-            <span className="font-mono-tabular font-bold text-base text-slate-900 mt-1 block">
-              {formatVND(totals.totalRemaining)}
-            </span>
-            <span className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 block">
-              BH giữ lại: {formatVND(totals.totalWarrantyRetention)}
-            </span>
+            <div
+              className="h-[44px] w-full bg-slate-100 flex items-stretch overflow-hidden"
+              role="img"
+              aria-label={`Tổng chi thực tế và công nợ: ${budgetUsageBar.displayText} trên dự toán ${formatBarVnd(budgetUsageBar.totalBudget)}`}
+              title={`Đã thanh toán thực tế: ${formatBarVnd(budgetUsageBar.totalActualPaid)} + Công nợ phải trả: ${formatBarVnd(budgetUsageBar.totalPayableDebt)} = ${formatBarVnd(budgetUsageBar.totalCommittedSpend)} (${budgetUsageBar.utilizationPercent}% dự toán)`}
+            >
+              {budgetUsageBar.totalCommittedSpend <= 0 ? (
+                <div className="w-full h-full flex items-center justify-center font-mono-tabular text-xs font-semibold text-slate-400">
+                  0 đ
+                </div>
+              ) : (
+                <>
+                  <div
+                    data-testid="budget-usage-fill-bar"
+                    style={{ width: `${budgetUsageBar.fillWidthPercent}%` }}
+                    className={`h-full flex items-center justify-center px-2 overflow-hidden transition-[width] duration-200 ${budgetUsageBar.barClassName}`}
+                  >
+                    {!budgetUsageBar.placeLabelOutsideBar && (
+                      <span className="font-mono-tabular text-xs sm:text-[13px] leading-none truncate">
+                        {budgetUsageBar.displayText}
+                      </span>
+                    )}
+                  </div>
+                  {budgetUsageBar.placeLabelOutsideBar && (
+                    <div className="h-full flex items-center px-2.5 min-w-0">
+                      <span className="font-mono-tabular text-xs sm:text-[13px] font-bold text-slate-800 leading-none truncate">
+                        {budgetUsageBar.displayText}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
 
