@@ -15,7 +15,6 @@ import {
   PoPartnerType,
   PoPaymentInstallment,
   PoWarrantyMode,
-  Project,
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
