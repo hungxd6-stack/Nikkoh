@@ -411,13 +411,20 @@ export function buildUnifiedPoTableRows(
       !isCancelledPo &&
       fin.needsContract &&
       contractRevStatus === 'PENDING_ACCOUNTANT';
+    const effectivePoTotal =
+      fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
+        ? fin.finalSettlementAmount!
+        : fin.totalAmount;
     const isPaid =
       !isCancelledPo &&
-      (allInstallmentsPaid || (po.isPaidFromAdvance && po.status === 'COMPLETED'));
+      (allInstallmentsPaid ||
+        (po.isPaidFromAdvance && po.status === 'COMPLETED') ||
+        (effectivePoTotal > 0 && fin.paidTotal >= effectivePoTotal));
     const isWaitingPurchasing = !isCancelledPo && !purDone;
     const hasWarningHighlight =
       !isCancelledPo &&
-      (poNeedsSupplement ||
+      (Boolean(po.needsPurchasingAudit) ||
+        poNeedsSupplement ||
         po.postCompletionEditedFields.length > 0 ||
         po.contractPostCompletionEditedFields.length > 0 ||
         contractRevStatus === 'RETURNED_TO_PURCHASING');
@@ -444,8 +451,8 @@ export function buildUnifiedPoTableRows(
       canSeeQuoteComparison && effectiveClientQuote > 0 && !isCancelledPo
         ? {
             clientQuotedAmount: effectiveClientQuote,
-            diffAmount: effectiveClientQuote - fin.totalAmount,
-            isProfit: effectiveClientQuote >= fin.totalAmount,
+            diffAmount: effectiveClientQuote - effectivePoTotal,
+            isProfit: effectiveClientQuote >= effectivePoTotal,
           }
         : undefined;
 
@@ -458,7 +465,7 @@ export function buildUnifiedPoTableRows(
       contactLine,
       codeLine,
       scopeText: po.workScope || '—',
-      totalAmount: fin.totalAmount,
+      totalAmount: effectivePoTotal,
       paidAmount: isCancelledPo ? 0 : fin.paidTotal,
       pendingPayAmount: isCancelledPo ? 0 : pendingPayAmount,
       paymentConditionText: isCancelledPo

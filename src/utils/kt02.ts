@@ -37,13 +37,33 @@ export interface Kt02RowMetrics {
   paidTotal: number;
   pendingInstallmentsTotal: number;
   paidPercent: number;
+  hasFinalSettlement: boolean;
+  finalSettlementAmount: number;
   effectiveBaseline: number;
   warrantyRetentionAmount: number;
   remainingTotal: number;
   remainingPayableNow: number;
 }
 
-export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
+export function resolveLinkedPoForKt02Entry(
+  entry: Pick<Kt02Entry, 'id' | 'purchaseOrderId' | 'contractorId'>,
+  project?: Pick<Project, 'purchaseOrders'>
+): PurchaseOrder | undefined {
+  const pos = project?.purchaseOrders ?? [];
+  if (pos.length === 0) return undefined;
+  return pos.find(
+    (po) =>
+      po.status !== 'CANCELLED' &&
+      !po.isPaidFromAdvance &&
+      ((entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
+        (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id))
+  );
+}
+
+export function computeKt02RowMetrics(
+  entry: Kt02Entry,
+  linkedPo?: Pick<PurchaseOrder, 'finalSettlementAmount'> | null
+): Kt02RowMetrics {
   const preTax = normalizeVnd(entry.preTaxAmount);
   const variation = Number.isFinite(entry.variationAmount)
     ? Math.round(entry.variationAmount)
@@ -67,8 +87,33 @@ export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
     .filter((inst) => !inst.approved)
     .reduce((sum, inst) => sum + normalizeVnd(inst.amount), 0);
 
-  const effectiveBaseline = entry.isSettled
-    ? normalizeVnd(entry.settledAmount)
+  // Ưu tiên tuyệt đối Giá trị Quyết toán cuối cùng (finalSettlementAmount > 0 từ PO hoặc settledAmount > 0 trên KT-02)
+  const poFinalSettlement =
+    linkedPo &&
+    typeof linkedPo.finalSettlementAmount === 'number' &&
+    Number.isFinite(linkedPo.finalSettlementAmount) &&
+    linkedPo.finalSettlementAmount > 0
+      ? Math.round(linkedPo.finalSettlementAmount)
+      : 0;
+  const entryFinalSettlement =
+    Number.isFinite(entry.settledAmount) && entry.settledAmount > 0
+      ? normalizeVnd(entry.settledAmount)
+      : 0;
+
+  const finalSettlementAmount =
+    poFinalSettlement > 0
+      ? poFinalSettlement
+      : entryFinalSettlement > 0
+      ? entryFinalSettlement
+      : entry.isSettled
+      ? normalizeVnd(entry.settledAmount)
+      : 0;
+
+  const hasFinalSettlement =
+    poFinalSettlement > 0 || entryFinalSettlement > 0 || Boolean(entry.isSettled);
+
+  const effectiveBaseline = hasFinalSettlement
+    ? finalSettlementAmount
     : contractValueAfterTax;
 
   const paidPercent =
@@ -97,6 +142,8 @@ export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
     paidTotal,
     pendingInstallmentsTotal,
     paidPercent,
+    hasFinalSettlement,
+    finalSettlementAmount,
     effectiveBaseline,
     warrantyRetentionAmount,
     remainingTotal,
@@ -333,14 +380,16 @@ export function resolveKt02PipelineState(
   entry: Kt02Entry,
   project?: Pick<Project, 'purchaseOrders' | 'paymentRequests'>
 ): Kt02PipelineState {
-  const m = computeKt02RowMetrics(entry);
-  const pos = (project?.purchaseOrders ?? []).filter((po) => !po.isPaidFromAdvance);
+  const pos = (project?.purchaseOrders ?? []).filter(
+    (po) => !po.isPaidFromAdvance && po.status !== 'CANCELLED'
+  );
   const linkedPo = pos.find(
     (po) =>
       (entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
       (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id) ||
       (entry.contractorId && po.linkedContractorId === entry.contractorId)
   );
+  const m = computeKt02RowMetrics(entry, linkedPo);
 
   const linkedPaymentRequests = linkedPo
     ? (project?.paymentRequests ?? []).filter((pr) => pr.poId === linkedPo.id)
@@ -512,14 +561,18 @@ export interface Kt02ProjectSummary {
   projectedGrossMarginPercent: number;
 }
 
-export function getKt02EffectiveCostTotal(entries?: Kt02Entry[]): number {
+export function getKt02EffectiveCostTotal(
+  entries?: Kt02Entry[],
+  project?: Pick<Project, 'purchaseOrders'>
+): number {
   if (!entries || entries.length === 0) return 0;
   return entries.reduce((sum, entry) => {
     if (!isKt02EntryActive(entry)) return sum;
-    if (entry.isSettled) {
-      return sum + normalizeVnd(entry.settledAmount);
+    const linkedPo = resolveLinkedPoForKt02Entry(entry, project);
+    const m = computeKt02RowMetrics(entry, linkedPo);
+    if (m.hasFinalSettlement) {
+      return sum + m.effectiveBaseline;
     }
-    const m = computeKt02RowMetrics(entry);
     // Include paid amounts for approved/active entries so budget tracking reflects real cash outflow
     if (entry.status === 'Đã duyệt chi' || entry.status === 'Đã quyết toán') {
       return sum + m.paidTotal;
@@ -564,12 +617,13 @@ export function computeKt02ProjectTotals(
 
   for (const entry of activeEntries) {
     activeRowCount += 1;
-    const m = computeKt02RowMetrics(entry);
+    const linkedPo = resolveLinkedPoForKt02Entry(entry, project);
+    const m = computeKt02RowMetrics(entry, linkedPo);
     totalContractValue += m.contractValueAfterTax;
-    totalEffectiveBaseline += Math.max(m.effectiveBaseline, m.paidTotal);
+    totalEffectiveBaseline += m.effectiveBaseline;
     totalPaid += m.paidTotal;
-    if (entry.isSettled) {
-      totalSettled += normalizeVnd(entry.settledAmount);
+    if (m.hasFinalSettlement) {
+      totalSettled += m.effectiveBaseline;
       settledRowCount += 1;
     }
     totalWarrantyRetention += m.warrantyRetentionAmount;
@@ -584,7 +638,7 @@ export function computeKt02ProjectTotals(
     if (entry.hasEditWarning) editWarningCount += 1;
   }
 
-  const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(activeEntries);
+  const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(activeEntries, project);
   const clientVariationsTotal = project.contractVariations.reduce(
     (sum, v) => sum + v.amount,
     0

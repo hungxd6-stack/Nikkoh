@@ -1101,6 +1101,8 @@ export function evaluateWorkspaceTabPendingCounts(
 
   if (role === 'PURCHASING') {
     const draftPosOrReturnedContracts = pos.filter((po) => {
+      if (po.status === 'CANCELLED') return false;
+      if (po.needsPurchasingAudit) return true;
       const fin = computePoFinancials(po);
       const revStatus = getEffectiveContractReviewStatus(po);
       if (po.status === 'DRAFT') return true;
@@ -1109,7 +1111,7 @@ export function evaluateWorkspaceTabPendingCounts(
       return false;
     }).length;
     const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
-    // Purchasing chỉ đếm các đề xuất ĐÃ được PM phê duyệt (PENDING_PURCHASING)
+    // Purchasing chỉ đếm các đề xuất ĐÃ được PM phê duyệt (PENDING_PURCHASING) + PO cần kiểm tra bất thường
     poTabCount =
       unlinkedContractorsCount +
       pendingProposals.length +
@@ -1117,6 +1119,7 @@ export function evaluateWorkspaceTabPendingCounts(
       draftDntts;
   } else if (role === 'ACCOUNTANT') {
     const contractsWaitingAcct = pos.filter((po) => {
+      if (po.status === 'CANCELLED') return false;
       const fin = computePoFinancials(po);
       return (
         needsFormalContract(fin.totalAmount, po.partnerType) &&
@@ -1132,6 +1135,8 @@ export function evaluateWorkspaceTabPendingCounts(
     const acctDelegated = isAccountantPoDelegated(project, users);
     if (acctDelegated) {
       const draftPosOrReturnedContracts = pos.filter((po) => {
+        if (po.status === 'CANCELLED') return false;
+        if (po.needsPurchasingAudit) return true;
         const fin = computePoFinancials(po);
         const revStatus = getEffectiveContractReviewStatus(po);
         if (po.status === 'DRAFT') return true;
@@ -1142,7 +1147,7 @@ export function evaluateWorkspaceTabPendingCounts(
         return false;
       }).length;
       const draftDntts = dntts.filter((r) => r.status === 'DRAFT').length;
-      // Kế toán kiêm nhiệm chỉ đếm đề xuất ĐÃ được PM phê duyệt (PENDING_PURCHASING)
+      // Kế toán kiêm nhiệm chỉ đếm đề xuất ĐÃ được PM phê duyệt (PENDING_PURCHASING) + PO cần kiểm tra bất thường
       poTabCount =
         contractsWaitingAcct +
         dnttsWaitingAcct +
