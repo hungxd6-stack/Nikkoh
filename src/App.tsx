@@ -146,6 +146,7 @@ import {
   resolvePoSupplementRecipients,
 } from './utils/poProposalWorkflow';
 import {
+  applyCancelContractor,
   applyCancelFieldProposal,
   applyCancelPurchaseOrder,
   applyHardDeleteCancelledItem,
@@ -4056,9 +4057,60 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleCancelContractor = async (
+    projectId: string,
+    contractorId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyCancelContractor(project, contractorId, currentUser, reason);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'PURCHASING' || u.role === 'SUPER_ADMIN')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+    dispatchAppNotification({
+      id: `n-cancel-ctr-${contractorId}-${Date.now()}`,
+      title: `Hủy bỏ mục dự kiến — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `${currentUser.name} đã hủy bỏ mục nhà thầu dự kiến tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: contractorId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
   const handleHardDeleteCancelledItem = async (
     projectId: string,
-    kind: 'PO' | 'PROPOSAL',
+    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
     id: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
@@ -8782,6 +8834,7 @@ export default function App() {
               onDeletePurchaseOrder={handleDeletePurchaseOrder}
               onCancelFieldProposal={handleCancelFieldProposal}
               onCancelPurchaseOrder={handleCancelPurchaseOrder}
+              onCancelContractor={handleCancelContractor}
               onHardDeleteCancelledItem={handleHardDeleteCancelledItem}
               onAdjustPurchaseOrder={handleAdjustPurchaseOrder}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}

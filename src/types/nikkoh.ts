@@ -539,7 +539,8 @@ export type ContractorHandoverStatus =
   | 'Dự kiến'
   | 'Chờ Purchasing xử lý'
   | 'Đã chuyển Kế toán'
-  | 'Đã lập HĐ & Tạm ứng';
+  | 'Đã lập HĐ & Tạm ứng'
+  | 'Đã hủy bỏ';
 
 export type SubcontractorPaymentMethod = 'FULL_100' | 'INSTALLMENT_ADVANCE';
 
@@ -593,6 +594,12 @@ export interface ProjectContractor {
   contractPreparedBy?: string;
   milestones?: ContractorMilestonesState;
   editHistory?: ContractorEditLog[];
+  /** Lưu vết Hủy bỏ hạng mục dự kiến chưa lập PO */
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledByRole?: RoleId;
+  cancelledAt?: string;
+  cancelReason?: string;
 }
 
 export type ProjectBudgetMode = 'PROFIT_TARGET' | 'ITEMIZED';

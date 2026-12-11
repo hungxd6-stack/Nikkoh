@@ -85,6 +85,7 @@ import {
   canAdjustExistingPo,
   canCancelProposalOrPo,
   canHardDeleteCancelledRecord,
+  canHardDeleteUnlinkedOrProposedItem,
   isLaborPoEligibleForUnder5mTncnRelief,
   type PoAdjustmentPayload,
 } from '../../utils/poCancellationAndAdjustment';
@@ -315,9 +316,14 @@ interface ProjectPurchaseOrdersTabProps {
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelContractor?: (
+    projectId: string,
+    contractorId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onHardDeleteCancelledItem?: (
     projectId: string,
-    kind: 'PO' | 'PROPOSAL',
+    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
     id: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAdjustPurchaseOrder?: (
@@ -379,6 +385,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onSubmitPoSupplement,
   onCancelFieldProposal,
   onCancelPurchaseOrder,
+  onCancelContractor,
   onHardDeleteCancelledItem,
   onAdjustPurchaseOrder,
 }) => {
@@ -422,7 +429,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [requestingMissingInfoPoId, setRequestingMissingInfoPoId] = useState<string | null>(null);
   const [supplementingPoId, setSupplementingPoId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<{
-    kind: 'PO' | 'PROPOSAL';
+    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR';
     id: string;
     title: string;
     subtitle?: string;
@@ -1304,6 +1311,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   {filteredRows.map((row) => {
                     const po = row.kind === 'PO' ? row.po : undefined;
                     const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
+                    const ctr = row.kind === 'UNLINKED_CONTRACTOR' ? row.contractor : undefined;
                     const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
                     const isDraftProposal =
                       po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
@@ -1330,6 +1338,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         setViewingProposalId(prop.id);
                         return;
                       }
+                      if (ctr && ctr.status === 'Đã hủy bỏ') {
+                        return;
+                      }
                       if (row.kind === 'OTHER_EXPENSE' && row.expense) {
                         setActiveOtherExpenseId(row.expense.id);
                         return;
@@ -1352,6 +1363,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             canCancelProposalOrPo(currentUser, project, {
                               kind: 'PROPOSAL',
                               proposal: prop,
+                            })) ||
+                          (ctr &&
+                            onCancelContractor &&
+                            canCancelProposalOrPo(currentUser, project, {
+                              kind: 'CONTRACTOR',
+                              contractor: ctr,
                             })))
                     );
                     const canAdjustThisRow = Boolean(
@@ -1364,15 +1381,27 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       canAdjustThisRow && po && isLaborPoEligibleForUnder5mTncnRelief(po)
                     );
                     const canHardDeleteThisRow = Boolean(
-                      isCancelledRow &&
-                        onHardDeleteCancelledItem &&
-                        (po || prop) &&
-                        canHardDeleteCancelledRecord(currentUser, 'CANCELLED')
+                      onHardDeleteCancelledItem &&
+                        ((isCancelledRow &&
+                          po &&
+                          canHardDeleteCancelledRecord(currentUser, 'CANCELLED')) ||
+                          (ctr &&
+                            canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                              kind: 'CONTRACTOR',
+                              contractor: ctr,
+                            })) ||
+                          (prop &&
+                            canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                              kind: 'PROPOSAL',
+                              proposal: prop,
+                            })))
                     );
                     const hardDeleteKey = po
                       ? `PO:${po.id}`
                       : prop
                       ? `PROPOSAL:${prop.id}`
+                      : ctr
+                      ? `CONTRACTOR:${ctr.id}`
                       : '';
 
                     return (
@@ -1598,6 +1627,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                           subtitle: prop.workScope,
                                           amount: row.totalAmount,
                                         });
+                                      } else if (ctr) {
+                                        setCancelTarget({
+                                          kind: 'CONTRACTOR',
+                                          id: ctr.id,
+                                          title: ctr.name,
+                                          subtitle: ctr.trade || row.scopeText,
+                                          amount: row.totalAmount,
+                                        });
                                       }
                                     }}
                                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
@@ -1622,19 +1659,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                         data-testid={`confirm-hard-delete-cancelled-${row.id}`}
                                         onClick={async () => {
                                           if (!onHardDeleteCancelledItem) return;
-                                          const kind = po ? 'PO' : 'PROPOSAL';
-                                          const id = po ? po.id : prop!.id;
+                                          const kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR' = po
+                                            ? 'PO'
+                                            : prop
+                                            ? 'PROPOSAL'
+                                            : 'CONTRACTOR';
+                                          const id = po ? po.id : prop ? prop.id : ctr!.id;
                                           const res = await onHardDeleteCancelledItem(project.id, kind, id);
                                           setConfirmHardDeleteKey(null);
                                           if (!res.ok) {
                                             setFeedback({
                                               type: 'err',
-                                              text: res.error || 'Không thể xóa hẳn dòng đã hủy.',
+                                              text: res.error || 'Không thể xóa hẳn mục này.',
                                             });
                                           } else {
                                             setFeedback({
                                               type: 'ok',
-                                              text: `Đã xóa hẳn dòng đã hủy "${row.partnerName}" khỏi hệ thống.`,
+                                              text: `Đã xóa hẳn "${row.partnerName}" khỏi hệ thống.`,
                                             });
                                           }
                                         }}
@@ -1651,7 +1692,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                                     >
                                       <Trash2 className="w-3 h-3 shrink-0" />
-                                      <span>Xóa hẳn dòng đã hủy</span>
+                                      <span>{isCancelledRow ? 'Xóa hẳn dòng đã hủy' : 'Xóa hẳn'}</span>
                                     </button>
                                   )
                                 )}
@@ -1671,6 +1712,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               {filteredRows.map((row) => {
                 const po = row.kind === 'PO' ? row.po : undefined;
                 const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
+                const ctr = row.kind === 'UNLINKED_CONTRACTOR' ? row.contractor : undefined;
                 const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
                 const isDraftProposal =
                   po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
@@ -1697,6 +1739,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     setViewingProposalId(prop.id);
                     return;
                   }
+                  if (ctr && ctr.status === 'Đã hủy bỏ') {
+                    return;
+                  }
                   if (row.kind === 'OTHER_EXPENSE' && row.expense) {
                     setActiveOtherExpenseId(row.expense.id);
                     return;
@@ -1719,6 +1764,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         canCancelProposalOrPo(currentUser, project, {
                           kind: 'PROPOSAL',
                           proposal: prop,
+                        })) ||
+                      (ctr &&
+                        onCancelContractor &&
+                        canCancelProposalOrPo(currentUser, project, {
+                          kind: 'CONTRACTOR',
+                          contractor: ctr,
                         })))
                 );
                 const canAdjustThisRow = Boolean(
@@ -1731,15 +1782,27 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   canAdjustThisRow && po && isLaborPoEligibleForUnder5mTncnRelief(po)
                 );
                 const canHardDeleteThisRow = Boolean(
-                  isCancelledRow &&
-                    onHardDeleteCancelledItem &&
-                    (po || prop) &&
-                    canHardDeleteCancelledRecord(currentUser, 'CANCELLED')
+                  onHardDeleteCancelledItem &&
+                    ((isCancelledRow &&
+                      po &&
+                      canHardDeleteCancelledRecord(currentUser, 'CANCELLED')) ||
+                      (ctr &&
+                        canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                          kind: 'CONTRACTOR',
+                          contractor: ctr,
+                        })) ||
+                      (prop &&
+                        canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                          kind: 'PROPOSAL',
+                          proposal: prop,
+                        })))
                 );
                 const hardDeleteKey = po
                   ? `PO:${po.id}`
                   : prop
                   ? `PROPOSAL:${prop.id}`
+                  : ctr
+                  ? `CONTRACTOR:${ctr.id}`
                   : '';
 
                 return (
@@ -1901,6 +1964,14 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                   subtitle: prop.workScope,
                                   amount: row.totalAmount,
                                 });
+                              } else if (ctr) {
+                                setCancelTarget({
+                                  kind: 'CONTRACTOR',
+                                  id: ctr.id,
+                                  title: ctr.name,
+                                  subtitle: ctr.trade || row.scopeText,
+                                  amount: row.totalAmount,
+                                });
                               }
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-[11px] font-bold cursor-pointer"
@@ -1923,19 +1994,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 type="button"
                                 onClick={async () => {
                                   if (!onHardDeleteCancelledItem) return;
-                                  const kind = po ? 'PO' : 'PROPOSAL';
-                                  const id = po ? po.id : prop!.id;
+                                  const kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR' = po
+                                    ? 'PO'
+                                    : prop
+                                    ? 'PROPOSAL'
+                                    : 'CONTRACTOR';
+                                  const id = po ? po.id : prop ? prop.id : ctr!.id;
                                   const res = await onHardDeleteCancelledItem(project.id, kind, id);
                                   setConfirmHardDeleteKey(null);
                                   if (!res.ok) {
                                     setFeedback({
                                       type: 'err',
-                                      text: res.error || 'Không thể xóa hẳn dòng đã hủy.',
+                                      text: res.error || 'Không thể xóa hẳn mục này.',
                                     });
                                   } else {
                                     setFeedback({
                                       type: 'ok',
-                                      text: `Đã xóa hẳn dòng đã hủy "${row.partnerName}" khỏi hệ thống.`,
+                                      text: `Đã xóa hẳn "${row.partnerName}" khỏi hệ thống.`,
                                     });
                                   }
                                 }}
@@ -1951,7 +2026,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-white text-rose-700 text-[11px] font-bold cursor-pointer"
                             >
                               <Trash2 className="w-3 h-3" />
-                              <span>Xóa hẳn dòng đã hủy</span>
+                              <span>{isCancelledRow ? 'Xóa hẳn dòng đã hủy' : 'Xóa hẳn'}</span>
                             </button>
                           )
                         )}
@@ -2074,6 +2149,66 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     subtitle: po.workScope,
                     amount: computePoFinancials(po).totalAmount,
                   })
+              : undefined
+          }
+          onCancelContractor={
+            onCancelContractor
+              ? (ctr) =>
+                  setCancelTarget({
+                    kind: 'CONTRACTOR',
+                    id: ctr.id,
+                    title: ctr.name,
+                    subtitle: ctr.trade,
+                    amount: ctr.quotedAmount,
+                  })
+              : undefined
+          }
+          onHardDeleteContractor={
+            onHardDeleteCancelledItem
+              ? async (ctr) => {
+                  const res = await onHardDeleteCancelledItem(
+                    project.id,
+                    'CONTRACTOR',
+                    ctr.id
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã xóa hẳn mục dự kiến "${ctr.name}" khỏi hệ thống.`,
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCancelProposal={
+            onCancelFieldProposal
+              ? (prop) =>
+                  setCancelTarget({
+                    kind: 'PROPOSAL',
+                    id: prop.id,
+                    title: prop.partnerName,
+                    subtitle: prop.workScope,
+                    amount: prop.amount,
+                  })
+              : undefined
+          }
+          onHardDeleteProposal={
+            onHardDeleteCancelledItem
+              ? async (prop) => {
+                  const res = await onHardDeleteCancelledItem(
+                    project.id,
+                    'PROPOSAL',
+                    prop.id
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã xóa hẳn đề xuất "${prop.partnerName}" khỏi hệ thống.`,
+                    });
+                  }
+                  return res;
+                }
               : undefined
           }
           onAdjustPo={
@@ -2271,6 +2406,27 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     subtitle: prop.workScope,
                     amount: prop.amount,
                   })
+              : undefined
+          }
+          onHardDeleteProposal={
+            onHardDeleteCancelledItem
+              ? async (prop) => {
+                  const res = await onHardDeleteCancelledItem(
+                    project.id,
+                    'PROPOSAL',
+                    prop.id
+                  );
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: `Đã xóa hẳn đề xuất "${prop.partnerName}" khỏi hệ thống.`,
+                    });
+                    if (viewingProposalId === prop.id) {
+                      setViewingProposalId(null);
+                    }
+                  }
+                  return res;
+                }
               : undefined
           }
         />
@@ -2529,7 +2685,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           title={cancelTarget.title}
           subtitle={cancelTarget.subtitle}
           amount={cancelTarget.amount}
-          kindLabel={cancelTarget.kind === 'PO' ? 'Đơn đặt hàng (PO)' : 'Đề xuất đặt hàng'}
+          kindLabel={
+            cancelTarget.kind === 'PO'
+              ? 'Đơn đặt hàng (PO)'
+              : cancelTarget.kind === 'CONTRACTOR'
+              ? 'Mục dự kiến chưa lập PO'
+              : 'Đề xuất đặt hàng'
+          }
           onClose={() => setCancelTarget(null)}
           onConfirm={async (reason) => {
             if (cancelTarget.kind === 'PO') {
@@ -2548,6 +2710,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               }
               return res;
             }
+            if (cancelTarget.kind === 'CONTRACTOR') {
+              if (!onCancelContractor) {
+                return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ mục dự kiến.' };
+              }
+              const res = await onCancelContractor(project.id, cancelTarget.id, reason);
+              if (res.ok) {
+                setFeedback({
+                  type: 'ok',
+                  text: `Đã hủy bỏ mục dự kiến "${cancelTarget.title}" — Lý do: ${reason}`,
+                });
+                if (prefillContractor?.id === cancelTarget.id) {
+                  closeUnifiedWorkspace();
+                }
+              }
+              return res;
+            }
             if (!onCancelFieldProposal) {
               return { ok: false, error: 'Chưa kết nối thao tác hủy bỏ đề xuất.' };
             }
@@ -2559,6 +2737,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               });
               if (viewingProposalId === cancelTarget.id) {
                 setViewingProposalId(null);
+              }
+              if (prefillFieldProposal?.id === cancelTarget.id) {
+                closeUnifiedWorkspace();
               }
             }
             return res;

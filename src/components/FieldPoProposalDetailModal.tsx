@@ -17,6 +17,7 @@ import {
   Phone,
   RotateCcw,
   Send,
+  Trash2,
   User,
   Wallet,
   X,
@@ -40,7 +41,10 @@ import {
   type PmFieldProposalReviewDecision,
   syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
-import { canCancelProposalOrPo } from '../utils/poCancellationAndAdjustment';
+import {
+  canCancelProposalOrPo,
+  canHardDeleteUnlinkedOrProposedItem,
+} from '../utils/poCancellationAndAdjustment';
 
 const PROPOSAL_SUPPLEMENT_FIELD_OPTIONS = [
   'Ảnh CCCD 2 mặt rõ nét',
@@ -73,6 +77,9 @@ interface FieldPoProposalDetailModalProps {
   onEditAndResubmit?: (proposal: FieldPoProposal) => void;
   onOpenLinkedPo?: (po: PurchaseOrder) => void;
   onCancelProposal?: (proposal: FieldPoProposal) => void;
+  onHardDeleteProposal?: (
+    proposal: FieldPoProposal
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 function formatDateTimeVn(iso?: string): string {
@@ -155,9 +162,11 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
   onEditAndResubmit,
   onOpenLinkedPo,
   onCancelProposal,
+  onHardDeleteProposal,
 }) => {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmHardDelete, setConfirmHardDelete] = useState(false);
   const [showRevisionForm, setShowRevisionForm] = useState(false);
   const [revisionReason, setRevisionReason] = useState('');
   const [showSupplementForm, setShowSupplementForm] = useState(false);
@@ -206,6 +215,14 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
   const canCancelThisProposal = Boolean(
     onCancelProposal &&
       canCancelProposalOrPo(currentUser, project, {
+        kind: 'PROPOSAL',
+        proposal,
+      })
+  );
+
+  const canHardDeleteThisProposal = Boolean(
+    onHardDeleteProposal &&
+      canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
         kind: 'PROPOSAL',
         proposal,
       })
@@ -1065,6 +1082,53 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
                 <Ban className="w-3.5 h-3.5" />
                 <span>✕ Hủy bỏ</span>
               </button>
+            )}
+            {canHardDeleteThisProposal && onHardDeleteProposal && (
+              confirmHardDelete ? (
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400 bg-rose-50 px-2.5 py-1.5">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => setConfirmHardDelete(false)}
+                    className="px-2 py-0.5 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                  >
+                    Thôi
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    data-testid="proposal-detail-hard-delete-confirm-btn"
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      setSubmitting(true);
+                      try {
+                        const res = await onHardDeleteProposal(proposal);
+                        if (!res.ok) {
+                          setErrorMsg(res.error || 'Không thể xóa hẳn đề xuất.');
+                          setConfirmHardDelete(false);
+                        } else {
+                          onClose();
+                        }
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                    className="px-2.5 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    Xác nhận xóa hẳn
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="proposal-detail-hard-delete-btn"
+                  onClick={() => setConfirmHardDelete(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa hẳn</span>
+                </button>
+              )
             )}
           </div>
 

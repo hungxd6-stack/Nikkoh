@@ -64,6 +64,7 @@ import { canAccountantConfirmDnttPaidNow } from '../utils/documentApprovals';
 import {
   canAdjustExistingPo,
   canCancelProposalOrPo,
+  canHardDeleteUnlinkedOrProposedItem,
 } from '../utils/poCancellationAndAdjustment';
 import { CurrencyInput } from './CurrencyInput';
 import {
@@ -140,6 +141,14 @@ interface UnifiedPoWorkspaceModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDeletePo?: (poId: string) => Promise<void> | void;
   onCancelPo?: (po: PurchaseOrder) => void;
+  onCancelContractor?: (contractor: ProjectContractor) => void;
+  onHardDeleteContractor?: (
+    contractor: ProjectContractor
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelProposal?: (proposal: FieldPoProposal) => void;
+  onHardDeleteProposal?: (
+    proposal: FieldPoProposal
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAdjustPo?: (po: PurchaseOrder) => void;
   onMarkInstallmentPaid?: (
     poId: string,
@@ -257,6 +266,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onApprovePoTier,
   onDeletePo,
   onCancelPo,
+  onCancelContractor,
+  onHardDeleteContractor,
+  onCancelProposal,
+  onHardDeleteProposal,
   onAdjustPo,
   onMarkInstallmentPaid,
   onUpdateLinkedContract,
@@ -288,6 +301,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const [printTarget, setPrintTarget] = useState<UnifiedPoTabId | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmHardDeletePrefill, setConfirmHardDeletePrefill] = useState(false);
+  const [hardDeletePrefillBusy, setHardDeletePrefillBusy] = useState(false);
   const [banner, setBanner] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -2031,6 +2046,164 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   <Ban className="w-3.5 h-3.5 shrink-0" />
                   <span>✕ Hủy bỏ</span>
                 </button>
+              )}
+
+            {/* Nút ✕ Hủy bỏ & 🗑️ Xóa hẳn cho Mục dự kiến chưa lập PO (prefillContractor) */}
+            {!editingPo &&
+              prefillContractor &&
+              onCancelContractor &&
+              canCancelProposalOrPo(currentUser, project, {
+                kind: 'CONTRACTOR',
+                contractor: prefillContractor,
+              }) && (
+                <button
+                  type="button"
+                  data-testid="unified-cancel-contractor-btn"
+                  onClick={() => onCancelContractor(prefillContractor)}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Ban className="w-3.5 h-3.5 shrink-0" />
+                  <span>✕ Hủy bỏ</span>
+                </button>
+              )}
+
+            {!editingPo &&
+              prefillContractor &&
+              onHardDeleteContractor &&
+              canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                kind: 'CONTRACTOR',
+                contractor: prefillContractor,
+              }) && (
+                confirmHardDeletePrefill ? (
+                  <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
+                    <span className="text-rose-900 font-semibold text-[11px]">
+                      Xóa hẳn mục dự kiến?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={hardDeletePrefillBusy}
+                      onClick={() => setConfirmHardDeletePrefill(false)}
+                      className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Thôi
+                    </button>
+                    <button
+                      type="button"
+                      disabled={hardDeletePrefillBusy}
+                      data-testid="unified-hard-delete-contractor-confirm-btn"
+                      onClick={async () => {
+                        setHardDeletePrefillBusy(true);
+                        try {
+                          const res = await onHardDeleteContractor(prefillContractor);
+                          if (!res.ok) {
+                            setBanner({
+                              type: 'err',
+                              text: res.error || 'Không thể xóa hẳn mục dự kiến.',
+                            });
+                            setConfirmHardDeletePrefill(false);
+                          } else {
+                            onClose();
+                          }
+                        } finally {
+                          setHardDeletePrefillBusy(false);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Xác nhận xóa hẳn
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="unified-hard-delete-contractor-btn"
+                    onClick={() => setConfirmHardDeletePrefill(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Xóa hẳn</span>
+                  </button>
+                )
+              )}
+
+            {/* Nút ✕ Hủy bỏ & 🗑️ Xóa hẳn cho Đề xuất công trường chưa lập PO (prefillFieldProposal) */}
+            {!editingPo &&
+              !prefillContractor &&
+              prefillFieldProposal &&
+              onCancelProposal &&
+              canCancelProposalOrPo(currentUser, project, {
+                kind: 'PROPOSAL',
+                proposal: prefillFieldProposal,
+              }) && (
+                <button
+                  type="button"
+                  data-testid="unified-cancel-proposal-btn"
+                  onClick={() => onCancelProposal(prefillFieldProposal)}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Ban className="w-3.5 h-3.5 shrink-0" />
+                  <span>✕ Hủy bỏ</span>
+                </button>
+              )}
+
+            {!editingPo &&
+              !prefillContractor &&
+              prefillFieldProposal &&
+              onHardDeleteProposal &&
+              canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
+                kind: 'PROPOSAL',
+                proposal: prefillFieldProposal,
+              }) && (
+                confirmHardDeletePrefill ? (
+                  <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
+                    <span className="text-rose-900 font-semibold text-[11px]">
+                      Xóa hẳn đề xuất?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={hardDeletePrefillBusy}
+                      onClick={() => setConfirmHardDeletePrefill(false)}
+                      className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Thôi
+                    </button>
+                    <button
+                      type="button"
+                      disabled={hardDeletePrefillBusy}
+                      data-testid="unified-hard-delete-proposal-confirm-btn"
+                      onClick={async () => {
+                        setHardDeletePrefillBusy(true);
+                        try {
+                          const res = await onHardDeleteProposal(prefillFieldProposal);
+                          if (!res.ok) {
+                            setBanner({
+                              type: 'err',
+                              text: res.error || 'Không thể xóa hẳn đề xuất.',
+                            });
+                            setConfirmHardDeletePrefill(false);
+                          } else {
+                            onClose();
+                          }
+                        } finally {
+                          setHardDeletePrefillBusy(false);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      Xác nhận xóa hẳn
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="unified-hard-delete-proposal-btn"
+                    onClick={() => setConfirmHardDeletePrefill(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Xóa hẳn</span>
+                  </button>
+                )
               )}
           </div>
 

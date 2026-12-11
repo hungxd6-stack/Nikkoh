@@ -458,9 +458,14 @@ interface ProjectDetailWorkspaceProps {
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelContractor?: (
+    projectId: string,
+    contractorId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onHardDeleteCancelledItem?: (
     projectId: string,
-    kind: 'PO' | 'PROPOSAL',
+    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
     id: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAdjustPurchaseOrder?: (
@@ -827,6 +832,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onDeletePurchaseOrder,
   onCancelFieldProposal,
   onCancelPurchaseOrder,
+  onCancelContractor,
   onHardDeleteCancelledItem,
   onAdjustPurchaseOrder,
   onMarkPoInstallmentPaid,
@@ -2672,6 +2678,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDeletePurchaseOrder={onDeletePurchaseOrder}
           onCancelFieldProposal={onCancelFieldProposal}
           onCancelPurchaseOrder={onCancelPurchaseOrder}
+          onCancelContractor={onCancelContractor}
           onHardDeleteCancelledItem={onHardDeleteCancelledItem}
           onAdjustPurchaseOrder={onAdjustPurchaseOrder}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
