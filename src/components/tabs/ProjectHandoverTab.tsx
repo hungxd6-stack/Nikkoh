@@ -30,7 +30,6 @@ import {
 } from '../../utils/calculations';
 import { canViewSensitiveFinancials, isExternalPartner } from '../../utils/permissions';
 import { canManageProjectWarranty } from '../../utils/warranty';
-import { evaluateHandoverTabAlerts } from '../../utils/projectAlerts';
 import { CreateDefectPayload } from '../../utils/defectList';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import {

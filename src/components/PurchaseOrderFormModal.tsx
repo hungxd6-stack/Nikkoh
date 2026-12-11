@@ -29,7 +29,7 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
-import { formatDateVN, formatVND } from '../utils/formatters';
+import { formatVND } from '../utils/formatters';
 import {
   buildWorkScopeSummaryFromLaborItems,
   calculateLaborNetToGross,

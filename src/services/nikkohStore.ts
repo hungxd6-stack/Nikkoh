@@ -14,7 +14,6 @@ import {
   DirectoryPartnerFieldEdit,
   DirectoryPartnerGroup,
   ExpenseApprovalStatus,
-  ExpenseCategory,
   ExpenseItem,
   FieldPoProposal,
   Kt02Entry,

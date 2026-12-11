@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import {
   MaterialApprovalDecision,
-  MaterialCategory,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,

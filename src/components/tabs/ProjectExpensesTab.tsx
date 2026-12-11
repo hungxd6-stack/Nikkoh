@@ -19,8 +19,6 @@ import {
   Send,
   Trash2,
   Upload,
-  Wallet,
-  Wrench,
   X,
 } from 'lucide-react';
 import {
