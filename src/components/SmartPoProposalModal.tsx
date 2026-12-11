@@ -748,14 +748,16 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-2 sm:p-4 backdrop-blur-[2px]"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Đề xuất Phát sinh / Gửi PO mới"
     >
       <div
         className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Fixed Header */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 bg-slate-900 px-4 py-3.5 text-white sm:px-6">

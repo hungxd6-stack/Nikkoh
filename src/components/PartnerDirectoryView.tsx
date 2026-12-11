@@ -769,11 +769,14 @@ export const PartnerDirectoryView: React.FC<PartnerDirectoryViewProps> = ({
       {modalOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
-          onClick={(e) => {
+          onMouseDown={(e) => {
             if (e.target === e.currentTarget) setModalOpen(false);
           }}
         >
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden"
+          >
             {/* Sticky Modal Header */}
             <div className="px-4 sm:px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
               <div className="min-w-0 flex-1">

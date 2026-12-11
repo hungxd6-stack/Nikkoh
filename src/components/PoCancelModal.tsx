@@ -58,11 +58,13 @@ export const PoCancelModal: React.FC<PoCancelModalProps> = ({
       aria-modal="true"
       aria-label={`Hủy bỏ ${kindLabel}`}
       data-testid="po-cancel-modal"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-[110] bg-slate-900/65 flex items-center justify-center p-4"
     >
       <div
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
       >
         <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between gap-2">

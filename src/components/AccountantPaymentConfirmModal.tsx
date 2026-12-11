@@ -68,14 +68,14 @@ export const AccountantPaymentConfirmModal: React.FC<
       role="dialog"
       aria-modal="true"
       aria-label="Xác nhận chi tiền và đóng dấu thanh toán"
-      onClick={(e) => {
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}
       className="no-print fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 p-3 sm:p-4 backdrop-blur-[2px]"
     >
       <div
         className="w-full max-w-lg overflow-hidden rounded-2xl border-2 border-red-300 bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
         {/* Prominent Red/Orange Warning Header */}
         <div className="flex items-start justify-between gap-3 bg-gradient-to-r from-red-700 via-red-600 to-orange-600 px-4 py-3.5 text-white sm:px-5">

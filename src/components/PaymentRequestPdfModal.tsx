@@ -728,7 +728,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       role={embedded ? undefined : 'dialog'}
       aria-modal={embedded ? undefined : true}
       aria-label={embedded ? undefined : `Đề nghị thanh toán ${paymentRequest.requestNumber}`}
-      onClick={
+      onMouseDown={
         embedded
           ? undefined
           : (e) => {
@@ -744,6 +744,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       <style media="print">{`@page { size: A4 portrait; margin: 12mm 14mm; }`}</style>
 
       <div
+        onMouseDown={embedded ? undefined : (e) => e.stopPropagation()}
         className={
           embedded
             ? 'bg-white w-full flex flex-col print:block'

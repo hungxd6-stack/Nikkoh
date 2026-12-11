@@ -1251,11 +1251,13 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
       {zoomedImage && (
         <div
           className="fixed inset-0 z-[95] bg-slate-950/85 flex flex-col items-center justify-center p-4"
-          onClick={() => setZoomedImage(null)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setZoomedImage(null);
+          }}
         >
           <div
             className="max-w-3xl w-full space-y-3"
-            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between text-white">
               <span className="text-sm font-bold">{zoomedImage.title}</span>

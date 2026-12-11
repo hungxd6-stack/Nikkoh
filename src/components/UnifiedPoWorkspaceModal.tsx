@@ -2298,11 +2298,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           role="dialog"
           aria-modal="true"
           aria-label="Lập ĐNTT đợt tiếp theo / Đột xuất"
-          onClick={() => setShowAdHocModal(false)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowAdHocModal(false);
+          }}
           className="no-print fixed inset-0 z-[95] bg-slate-900/60 flex items-center justify-center p-4"
         >
           <div
-            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
             className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
           >
             <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between gap-2">

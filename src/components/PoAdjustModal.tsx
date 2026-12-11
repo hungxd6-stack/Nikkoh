@@ -179,11 +179,13 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
       aria-modal="true"
       aria-label={`Điều chỉnh PO ${currentDisplayCode}`}
       data-testid="po-adjust-modal"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-[110] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
     >
       <div
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
         className="w-full max-w-2xl max-h-[92vh] rounded-2xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden text-xs"
       >
         {/* Header */}

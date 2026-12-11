@@ -186,7 +186,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       role={embedded ? undefined : 'dialog'}
       aria-modal={embedded ? undefined : true}
       aria-label={embedded ? undefined : `Bản in Đơn đặt hàng ${poDisplay}`}
-      onClick={
+      onMouseDown={
         embedded
           ? undefined
           : (e) => {
@@ -202,6 +202,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       <style media="print">{`@page { size: A4 portrait; margin: 10mm 12mm; }`}</style>
 
       <div
+        onMouseDown={embedded ? undefined : (e) => e.stopPropagation()}
         className={
           embedded
             ? 'bg-white w-full flex flex-col print:block'

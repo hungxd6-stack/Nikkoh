@@ -597,11 +597,13 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             aria-modal="true"
             aria-label="Xác nhận Đã Chi Thưởng Dự Án"
             className="fixed inset-0 z-[95] bg-slate-900/65 flex items-center justify-center p-4"
-            onClick={() => !busy && setShowConfirmModal(false)}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !busy) setShowConfirmModal(false);
+            }}
           >
             <form
               onSubmit={(e) => void handleConfirmSubmit(e)}
-              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               className="bg-white rounded-xl border border-slate-200 max-w-md w-full shadow-2xl overflow-hidden text-xs"
             >
               <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-start gap-3">
@@ -696,11 +698,13 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             role="dialog"
             aria-modal="true"
             className="fixed inset-0 z-[96] bg-slate-900/70 flex items-center justify-center p-3 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
-            onClick={closePrintPreview}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) closePrintPreview();
+            }}
           >
             <style media="print">{`@page { size: A4 landscape; margin: 12mm; }`}</style>
             <div
-              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               className="bg-white rounded-xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print:max-w-none print:max-h-none print:shadow-none print:rounded-none print-only-sheet"
             >
               <div className="no-print px-5 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 text-xs">

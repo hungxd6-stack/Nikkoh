@@ -4393,11 +4393,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4"
             role="dialog"
             aria-modal="true"
-            onClick={() => setDetailModalEntryId(null)}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setDetailModalEntryId(null);
+            }}
           >
             <div
               className="w-full max-w-2xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
-              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-3 bg-slate-900 text-white px-5 py-3.5">
                 <div className="min-w-0">
