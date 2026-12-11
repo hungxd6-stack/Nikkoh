@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Ban,
   Check,
+  CheckCircle2,
   ExternalLink,
   FileCheck2,
   FileDown,
@@ -17,6 +19,7 @@ import {
   Plus,
   Receipt,
   Save,
+  SearchCheck,
   Send,
   Trash2,
   X,
@@ -44,6 +47,7 @@ import {
 import {
   buildContractPdfFilename,
   computePoFinancials,
+  formatPoDisplayNumber,
   UpsertPurchaseOrderPayload,
 } from '../utils/purchaseOrders';
 import {
@@ -66,6 +70,11 @@ import {
   canCancelProposalOrPo,
   canHardDeleteUnlinkedOrProposedItem,
 } from '../utils/poCancellationAndAdjustment';
+import {
+  canPurchasingResolveAudit,
+  canRequestPurchasingAudit,
+  getDuplicateVendorPoStats,
+} from '../utils/poDuplicateAudit';
 import { CurrencyInput } from './CurrencyInput';
 import {
   computePartnerAddendumKt02Summary,
@@ -150,6 +159,15 @@ interface UnifiedPoWorkspaceModalProps {
     proposal: FieldPoProposal
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAdjustPo?: (po: PurchaseOrder) => void;
+  onRequestPurchasingAudit?: (po: PurchaseOrder) => void;
+  onConfirmPoAuditValid?: (
+    poId: string,
+    resolutionNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelDuplicatePoAudit?: (
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onMarkInstallmentPaid?: (
     poId: string,
     installmentId: string,
@@ -271,6 +289,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onCancelProposal,
   onHardDeleteProposal,
   onAdjustPo,
+  onRequestPurchasingAudit,
+  onConfirmPoAuditValid,
+  onCancelDuplicatePoAudit,
   onMarkInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
@@ -316,6 +337,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const [adHocError, setAdHocError] = useState<string | null>(null);
   const [adHocSubmitting, setAdHocSubmitting] = useState(false);
+  const [auditResolutionNote, setAuditResolutionNote] = useState('');
+  const [auditResolutionError, setAuditResolutionError] = useState<string | null>(null);
+  const [auditResolutionBusy, setAuditResolutionBusy] = useState<
+    'VALID' | 'CANCEL' | null
+  >(null);
 
   const formActionRef = useRef<PurchaseOrderFormHandle | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -329,10 +355,31 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     }
   }, [editingPo]);
 
+  useEffect(() => {
+    setAuditResolutionNote('');
+    setAuditResolutionError(null);
+    setAuditResolutionBusy(null);
+  }, [editingPo?.id]);
+
   const effectivePo = liveDraftPo ?? editingPo;
   const isUnsavedDraft = !editingPo;
   const header = useMemo(() => resolveUnifiedPoHeader(effectivePo), [effectivePo]);
   const paymentRequests = project.paymentRequests ?? [];
+
+  const duplicatePoStats = useMemo(
+    () => getDuplicateVendorPoStats(project.purchaseOrders),
+    [project.purchaseOrders]
+  );
+  const siblingActivePos = useMemo(
+    () => (effectivePo ? duplicatePoStats.getSiblingActivePos(effectivePo) : []),
+    [duplicatePoStats, effectivePo]
+  );
+  const canPurchasingHandleAuditNow = Boolean(
+    editingPo &&
+      effectivePo &&
+      canPurchasingResolveAudit(currentUser, effectivePo, project, users) &&
+      (onConfirmPoAuditValid || onCancelDuplicatePoAudit)
+  );
 
   // Có ít nhất 1 đợt đã chi (dùng để bảo vệ xóa cứng & hiển thị trạng thái thanh toán một phần)
   const hasAnyPaidInstallment = Boolean(
@@ -997,6 +1044,249 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto bg-slate-200/70 print:overflow-visible print:bg-white"
       >
+        {/* Nhắc nhở nổi bật cho Purchasing khi Quản lý gắn cờ kiểm tra bất thường / trùng lặp PO */}
+        {effectivePo && !isPoCancelled && effectivePo.needsPurchasingAudit && (
+          <div
+            data-testid="unified-po-audit-resolution-panel"
+            className="no-print max-w-5xl mx-auto mt-3 mx-3 sm:mx-auto rounded-xl border-2 border-orange-400 bg-orange-50/95 shadow-sm overflow-hidden"
+          >
+            <div className="px-4 py-2.5 bg-orange-100/90 border-b border-orange-300 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <SearchCheck className="w-4 h-4 text-orange-800 shrink-0" />
+                <span className="text-xs font-extrabold uppercase tracking-wide text-orange-950">
+                  Yêu cầu Purchasing kiểm tra bất thường / Nghi ngờ trùng lặp PO
+                </span>
+              </div>
+              {effectivePo.auditRequestedBy && (
+                <span className="text-[11px] font-semibold text-orange-900">
+                  Người yêu cầu: <strong>{effectivePo.auditRequestedBy}</strong>
+                  {effectivePo.auditRequestedAt
+                    ? ` · ${formatDateShort(effectivePo.auditRequestedAt)}`
+                    : ''}
+                </span>
+              )}
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <div className="px-3 py-2 rounded-lg bg-white border border-orange-200 text-slate-900">
+                <span className="font-bold text-orange-900">Nội dung nhắc kiểm tra: </span>
+                <span data-testid="po-audit-requested-note" className="font-semibold">
+                  {effectivePo.auditNote || 'Kiểm tra nghi ngờ trùng lặp PO cùng nhà thầu'}
+                </span>
+              </div>
+
+              {siblingActivePos.length > 0 && (
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span>
+                      Có {siblingActivePos.length + 1} PO đang hoạt động cùng nhà thầu &ldquo;
+                      {effectivePo.partnerName}&rdquo; trong dự án này:
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {siblingActivePos.map((sib) => {
+                      const sibFin = computePoFinancials(sib);
+                      const sibEff =
+                        sibFin.hasFinalSettlement && (sibFin.finalSettlementAmount ?? 0) > 0
+                          ? sibFin.finalSettlementAmount!
+                          : sibFin.totalAmount;
+                      return (
+                        <button
+                          key={sib.id}
+                          type="button"
+                          onClick={() => onSelectPo?.(sib, 'PO')}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-semibold text-[11px] cursor-pointer"
+                        >
+                          <span>{formatPoDisplayNumber(sib.poNumber, sib.revision)}</span>
+                          <span className="text-amber-800">({formatVND(sibEff)})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {canPurchasingHandleAuditNow && editingPo ? (
+                <div className="space-y-2.5 pt-1">
+                  <div>
+                    <label
+                      htmlFor="po-audit-resolution-note"
+                      className="block text-[11px] font-bold text-slate-700 mb-1"
+                    >
+                      Ghi chú giải trình / Lý do xử lý của Purchasing{' '}
+                      <span className="text-rose-600">*</span>
+                    </label>
+                    <textarea
+                      id="po-audit-resolution-note"
+                      data-testid="po-audit-resolution-note-input"
+                      rows={2}
+                      value={auditResolutionNote}
+                      onChange={(e) => {
+                        setAuditResolutionNote(e.target.value);
+                        if (auditResolutionError) setAuditResolutionError(null);
+                      }}
+                      placeholder="Ví dụ: Đã kiểm tra, đây là đợt giao hàng bổ sung hợp lệ (không trùng) — hoặc — Xác nhận lập trùng với PO trước, tiến hành hủy bỏ..."
+                      className="w-full px-3 py-2 rounded-lg border border-orange-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-400"
+                    />
+                  </div>
+                  {auditResolutionError && (
+                    <div
+                      data-testid="po-audit-resolution-error"
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold"
+                    >
+                      {auditResolutionError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onConfirmPoAuditValid && (
+                      <button
+                        type="button"
+                        data-testid="po-audit-confirm-valid-btn"
+                        disabled={auditResolutionBusy !== null}
+                        onClick={async () => {
+                          const trimmed = auditResolutionNote.trim();
+                          if (trimmed.length < 3) {
+                            setAuditResolutionError(
+                              'Vui lòng nhập ghi chú giải trình xác nhận hợp lệ (tối thiểu 3 ký tự).'
+                            );
+                            return;
+                          }
+                          setAuditResolutionBusy('VALID');
+                          setAuditResolutionError(null);
+                          try {
+                            const res = await onConfirmPoAuditValid(editingPo.id, trimmed);
+                            if (!res.ok) {
+                              setAuditResolutionError(
+                                res.error || 'Không thể xác nhận PO hợp lệ.'
+                              );
+                            } else {
+                              setAuditResolutionNote('');
+                              setBanner({
+                                type: 'ok',
+                                text: 'Đã xác nhận PO hợp lệ (Không trùng), tắt cờ cảnh báo và gửi phản hồi cho Quản lý.',
+                              });
+                            }
+                          } finally {
+                            setAuditResolutionBusy(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <span>
+                          {auditResolutionBusy === 'VALID'
+                            ? 'Đang xác nhận...'
+                            : '✓ Xác nhận hợp lệ (Không trùng)'}
+                        </span>
+                      </button>
+                    )}
+                    {onCancelDuplicatePoAudit && (
+                      <button
+                        type="button"
+                        data-testid="po-audit-cancel-duplicate-btn"
+                        disabled={auditResolutionBusy !== null}
+                        onClick={async () => {
+                          const trimmed = auditResolutionNote.trim();
+                          if (trimmed.length < 3) {
+                            setAuditResolutionError(
+                              'Vui lòng nhập lý do hủy bỏ PO trùng lặp (tối thiểu 3 ký tự).'
+                            );
+                            return;
+                          }
+                          setAuditResolutionBusy('CANCEL');
+                          setAuditResolutionError(null);
+                          try {
+                            const res = await onCancelDuplicatePoAudit(editingPo.id, trimmed);
+                            if (!res.ok) {
+                              setAuditResolutionError(
+                                res.error || 'Không thể hủy bỏ PO trùng lặp.'
+                              );
+                            } else {
+                              setAuditResolutionNote('');
+                              setBanner({
+                                type: 'ok',
+                                text: 'Đã hủy bỏ PO trùng lặp, tự động trừ khỏi tổng chi phí KT-02 và gửi thông báo cho Quản lý.',
+                              });
+                            }
+                          } finally {
+                            setAuditResolutionBusy(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                      >
+                        <span>
+                          {auditResolutionBusy === 'CANCEL'
+                            ? 'Đang hủy bỏ...'
+                            : '✕ Hủy bỏ PO trùng lặp'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[11px] font-medium text-orange-900">
+                  Đang chờ <strong>Purchasing</strong> tiếp nhận, đối chiếu và phản hồi trực tiếp trên hồ sơ PO này.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Banner xác nhận đã được Purchasing kiểm tra hợp lệ */}
+        {effectivePo &&
+          !isPoCancelled &&
+          !effectivePo.needsPurchasingAudit &&
+          effectivePo.auditStatus === 'VERIFIED_VALID' && (
+            <div
+              data-testid="unified-po-audit-verified-banner"
+              className="no-print max-w-5xl mx-auto mt-3 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span className="font-bold">
+                  ✓ Purchasing ({effectivePo.auditResolvedBy || 'Purchasing'}) đã kiểm tra &amp; xác nhận hợp lệ (Không trùng):
+                </span>
+                <span className="truncate font-medium text-emerald-900">
+                  {effectivePo.auditResolvedNote}
+                </span>
+              </div>
+            </div>
+          )}
+
+        {/* Cảnh báo mềm khi có >= 2 PO cùng nhà thầu (chưa bị gắn cờ) */}
+        {effectivePo &&
+          !isPoCancelled &&
+          !effectivePo.needsPurchasingAudit &&
+          siblingActivePos.length > 0 && (
+            <div
+              data-testid="unified-po-duplicate-warning-banner"
+              className="no-print max-w-5xl mx-auto mt-3 px-4 py-2 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>
+                  ⚠️ Có {siblingActivePos.length + 1} PO cùng nhà thầu &ldquo;{effectivePo.partnerName}&rdquo; trong dự án này (
+                  {siblingActivePos
+                    .map((sib) => formatPoDisplayNumber(sib.poNumber, sib.revision))
+                    .join(', ')}
+                  ).
+                </span>
+              </div>
+              {editingPo &&
+                onRequestPurchasingAudit &&
+                canRequestPurchasingAudit(currentUser, editingPo) && (
+                  <button
+                    type="button"
+                    data-testid="unified-banner-request-audit-btn"
+                    onClick={() => onRequestPurchasingAudit(editingPo)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    <SearchCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>🔍 Yêu cầu Purchasing kiểm tra</span>
+                  </button>
+                )}
+            </div>
+          )}
+
         {/* Khung mở khóa trực tiếp đúng các trường thiếu cho PM / Giám sát khi trạng thái NEEDS_SUPPLEMENT */}
         {canSupplementOnly && effectivePo && onSubmitSupplement ? (
           <InlinePoSupplementPanel
@@ -2013,6 +2303,29 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 </span>
               </span>
             )}
+
+            {/* Nút 🔍 Yêu cầu Purchasing kiểm tra (Giám đốc / PM / Kế toán trên PO chưa hủy) */}
+            {editingPo &&
+              onRequestPurchasingAudit &&
+              canRequestPurchasingAudit(currentUser, editingPo) && (
+                <button
+                  type="button"
+                  data-testid="unified-request-po-audit-btn"
+                  onClick={() => onRequestPurchasingAudit(editingPo)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                    effectivePo?.needsPurchasingAudit || siblingActivePos.length > 0
+                      ? 'border-orange-400 bg-orange-50 hover:bg-orange-100 text-orange-950'
+                      : 'border-slate-300 bg-white hover:bg-orange-50 text-slate-800'
+                  }`}
+                >
+                  <SearchCheck className="w-3.5 h-3.5 shrink-0 text-orange-700" />
+                  <span>
+                    {effectivePo?.needsPurchasingAudit
+                      ? '🔍 Cập nhật yêu cầu kiểm tra'
+                      : '🔍 Yêu cầu Purchasing kiểm tra'}
+                  </span>
+                </button>
+              )}
 
             {/* Nút ✏️ Điều chỉnh PO (Mở cho Purchasing / Kế toán / Giám đốc, kể cả PO đã APPROVED / Đã thanh toán) */}
             {editingPo &&

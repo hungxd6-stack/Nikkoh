@@ -68,6 +68,7 @@ import {
   FieldPaymentRequestPayload,
 } from '../utils/kt02';
 import type { PoAdjustmentPayload } from '../utils/poCancellationAndAdjustment';
+import { getDuplicateVendorPoStats } from '../utils/poDuplicateAudit';
 import {
   canCloseProjectQuest,
   canDeleteProject,
@@ -158,6 +159,7 @@ import { DefectListSection } from './DefectListSection';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
+import { PoAuditRequestModal } from './PoAuditRequestModal';
 import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
 import type { UnifiedPoTabId } from '../utils/unifiedPoWorkspace';
 import { ClientDailyReportA4View } from './client/ClientDailyReportA4View';
@@ -472,6 +474,26 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     poId: string,
     payload: PoAdjustmentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestPurchasingAudit?: (
+    projectId: string,
+    poId: string,
+    auditNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPoAuditValid?: (
+    projectId: string,
+    poId: string,
+    resolutionNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelDuplicatePoAudit?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSuperAdminDeleteDuplicatePo?: (
+    projectId: string,
+    poId: string,
+    reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onMarkPoInstallmentPaid?: (
     projectId: string,
@@ -835,6 +857,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCancelContractor,
   onHardDeleteCancelledItem,
   onAdjustPurchaseOrder,
+  onRequestPurchasingAudit,
+  onConfirmPoAuditValid,
+  onCancelDuplicatePoAudit,
+  onSuperAdminDeleteDuplicatePo,
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
@@ -936,6 +962,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [focusPoId, setFocusPoId] = useState<string | null>(initialFocusPoId ?? null);
   const [focusPaymentRequestId, setFocusPaymentRequestId] = useState<string | null>(
     initialFocusPaymentRequestId ?? null
+  );
+  const [workspaceAuditRequestPoId, setWorkspaceAuditRequestPoId] = useState<string | null>(
+    null
   );
   const [expenseWorkspaceTarget, setExpenseWorkspaceTarget] = useState<{
     sessionId: number;
@@ -2681,6 +2710,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onCancelContractor={onCancelContractor}
           onHardDeleteCancelledItem={onHardDeleteCancelledItem}
           onAdjustPurchaseOrder={onAdjustPurchaseOrder}
+          onRequestPurchasingAudit={onRequestPurchasingAudit}
+          onConfirmPoAuditValid={onConfirmPoAuditValid}
+          onCancelDuplicatePoAudit={onCancelDuplicatePoAudit}
+          onSuperAdminDeleteDuplicatePo={onSuperAdminDeleteDuplicatePo}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
           onUpdateLinkedContract={onUpdateLinkedContract}
           onCompleteLinkedContract={onCompleteLinkedContract}
@@ -2780,6 +2813,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onImportKt02Excel={onImportKt02Excel}
+          onRequestPurchasingAudit={onRequestPurchasingAudit}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onOpenPoWorkspace={(opts) => {
             setExpenseWorkspaceTarget({
@@ -3180,6 +3214,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   }
                 : undefined
             }
+            onRequestPurchasingAudit={
+              onRequestPurchasingAudit
+                ? (po) => setWorkspaceAuditRequestPoId(po.id)
+                : undefined
+            }
+            onConfirmPoAuditValid={
+              onConfirmPoAuditValid
+                ? (poId, note) => onConfirmPoAuditValid(project.id, poId, note)
+                : undefined
+            }
+            onCancelDuplicatePoAudit={
+              onCancelDuplicatePoAudit
+                ? (poId, reason) => onCancelDuplicatePoAudit(project.id, poId, reason)
+                : undefined
+            }
             onMarkInstallmentPaid={
               onMarkPoInstallmentPaid
                 ? (poId, instId, paidDate, voucherNo) =>
@@ -3256,6 +3305,29 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     onConfirmPaymentRequestPaid(project.id, reqId, payload)
                 : undefined
             }
+          />
+        );
+      })()}
+      {workspaceAuditRequestPoId && onRequestPurchasingAudit && (() => {
+        const targetPo = (project.purchaseOrders ?? []).find(
+          (p) => p.id === workspaceAuditRequestPoId
+        );
+        if (!targetPo) return null;
+        const siblingPos = getDuplicateVendorPoStats(project.purchaseOrders).getSiblingActivePos(
+          targetPo
+        );
+        return (
+          <PoAuditRequestModal
+            po={targetPo}
+            siblingPos={siblingPos}
+            onClose={() => setWorkspaceAuditRequestPoId(null)}
+            onSubmit={async (poId, auditNote) => {
+              const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
+              if (res.ok) {
+                setWorkspaceAuditRequestPoId(null);
+              }
+              return res;
+            }}
           />
         );
       })()}

@@ -57,8 +57,14 @@ import {
   KT02_CATEGORIES,
   Kt02PipelineState,
   resolveKt02PipelineState,
+  resolveLinkedPoForKt02Entry,
   syncContractorsToKt02Entries,
 } from '../../utils/kt02';
+import {
+  canRequestPurchasingAudit,
+  getDuplicateVendorPoStats,
+} from '../../utils/poDuplicateAudit';
+import { PoAuditRequestModal } from '../PoAuditRequestModal';
 import {
   canManageOrTransferExpense,
   canManagePaymentRequests,
@@ -256,6 +262,11 @@ interface ProjectExpensesTabProps {
     initialTab?: 'PO' | 'CONTRACT' | 'DNTT';
     installmentId?: string | null;
   }) => void;
+  onRequestPurchasingAudit?: (
+    projectId: string,
+    poId: string,
+    auditNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateAdHocPaymentRequest?: (
     projectId: string,
     poId: string,
@@ -455,6 +466,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
+  onRequestPurchasingAudit,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const canManageAllExpenses = isSuperAdmin || currentUser.role === 'ACCOUNTANT';
@@ -790,6 +802,12 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     setDetailModalEntryId(entry.id);
   };
 
+  const [auditRequestPoId, setAuditRequestPoId] = useState<string | null>(null);
+  const duplicatePoStats = useMemo(
+    () => getDuplicateVendorPoStats(project.purchaseOrders),
+    [project.purchaseOrders]
+  );
+
   const totals = useMemo(
     () => computeKt02ProjectTotals(kt02Entries, project),
     [kt02Entries, project]
@@ -868,9 +886,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
     for (const entry of kt02Entries) {
       if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
-        const m = computeKt02RowMetrics(entry);
-        const amount = entry.isSettled && entry.settledAmount > 0
-          ? entry.settledAmount
+        const linked = resolveLinkedPoForKt02Entry(entry, project);
+        const m = computeKt02RowMetrics(entry, linked);
+        const amount = m.hasFinalSettlement
+          ? m.effectiveBaseline
           : m.contractValueAfterTax || m.paidTotal;
         items.push({
           id: `kt02-${entry.id}`,
@@ -1969,16 +1988,28 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredEntries.map((entry, idx) => {
-                    const m = computeKt02RowMetrics(entry);
                     const pipeline = resolveKt02PipelineState(entry, project);
+                    const linkedPo =
+                      pipeline.linkedPo ??
+                      resolveLinkedPoForKt02Entry(entry, project) ??
+                      null;
+                    const m = computeKt02RowMetrics(entry, linkedPo);
                     const isDeleted = entry.recordState === 'DELETED';
                     const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                     const isInactive = !isKt02EntryActive(entry);
-                    const linkedPo = pipeline.linkedPo ?? null;
-                    const entryDisplayValue =
-                      entry.isSettled && entry.settledAmount > 0
-                        ? entry.settledAmount
-                        : m.contractValueAfterTax || m.paidTotal;
+                    const entryDisplayValue = m.hasFinalSettlement
+                      ? m.effectiveBaseline
+                      : m.contractValueAfterTax || m.paidTotal;
+                    const dupVendorPoCount =
+                      !isInactive && linkedPo
+                        ? duplicatePoStats.getDuplicateCountForPo(linkedPo)
+                        : 0;
+                    const canRequestAuditThisRow = Boolean(
+                      !isInactive &&
+                        linkedPo &&
+                        onRequestPurchasingAudit &&
+                        canRequestPurchasingAudit(currentUser, linkedPo)
+                    );
                     const isFullyPaid =
                       !isInactive &&
                       entryDisplayValue > 0 &&
@@ -2054,14 +2085,44 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               {entry.vendorName}
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              data-testid={`kt02-partner-btn-${entry.id}`}
-                              onClick={() => handleOpenPartnerRecord(entry, pipeline)}
-                              className="mt-0.5 text-left font-bold text-[13px] leading-snug text-slate-900 hover:text-blue-600 hover:underline transition-colors cursor-pointer"
-                            >
-                              {entry.vendorName}
-                            </button>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`kt02-partner-btn-${entry.id}`}
+                                onClick={() => handleOpenPartnerRecord(entry, pipeline)}
+                                className="text-left font-bold text-[13px] leading-snug text-slate-900 hover:text-blue-600 hover:underline transition-colors cursor-pointer"
+                              >
+                                {entry.vendorName}
+                              </button>
+                              {dupVendorPoCount >= 2 && (
+                                <span
+                                  data-testid={`kt02-duplicate-vendor-badge-${entry.id}`}
+                                  title={`Phát hiện ${dupVendorPoCount} PO đang hoạt động cùng nhà thầu "${entry.vendorName}"`}
+                                  className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950"
+                                >
+                                  ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                                </span>
+                              )}
+                              {linkedPo?.needsPurchasingAudit && (
+                                <span
+                                  data-testid={`kt02-needs-audit-badge-${entry.id}`}
+                                  title={`Yêu cầu từ ${linkedPo.auditRequestedBy || 'Quản lý'}: ${linkedPo.auditNote || ''}`}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                                >
+                                  🔍 Cần Pur kiểm tra
+                                </span>
+                              )}
+                              {linkedPo &&
+                                !linkedPo.needsPurchasingAudit &&
+                                linkedPo.auditStatus === 'VERIFIED_VALID' && (
+                                  <span
+                                    title={`Purchasing ${linkedPo.auditResolvedBy || ''} xác nhận hợp lệ: ${linkedPo.auditResolvedNote || ''}`}
+                                    className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                                  >
+                                    ✓ Đã kiểm tra hợp lệ
+                                  </span>
+                                )}
+                            </div>
                           )}
 
                           <div
@@ -2201,6 +2262,21 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             </span>
                           </div>
 
+                          {!isInactive &&
+                            m.hasFinalSettlement &&
+                            m.effectiveBaseline !== m.contractValueAfterTax && (
+                              <div
+                                data-testid={`kt02-final-settlement-note-${entry.id}`}
+                                className="mt-0.5 text-[10px] font-semibold text-emerald-800"
+                              >
+                                QT cuối (HĐ gốc:{' '}
+                                <span className="line-through text-slate-400">
+                                  {formatVND(m.contractValueAfterTax)}
+                                </span>
+                                )
+                              </div>
+                            )}
+
                           {!isInactive && entry.variationAmount > 0 && (
                             <div
                               data-testid={`kt02-variation-badge-${entry.id}`}
@@ -2240,85 +2316,111 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           </div>
                         </td>
 
-                        {/* Col 4: Quản trị (⇄ Chuyển DA & 🗑️ Xóa | 🔒 Đã khóa khi ĐÃ THANH TOÁN) */}
+                        {/* Col 4: Quản trị (🔍 Yêu cầu Pur kiểm tra | ⇄ Chuyển DA & 🗑️ Xóa | 🔒 Đã khóa khi ĐÃ THANH TOÁN) */}
                         <td className="py-3 px-4 text-right">
                           {isInactive ? (
                             <span className="text-[11px] text-slate-400">Lưu vết</span>
-                          ) : isPaidLocked ? (
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {canManageOrTransfer && onTransferKt02Entry && (
-                                <button
-                                  type="button"
-                                  data-testid={`kt02-transfer-btn-${entry.id}`}
-                                  onClick={() =>
-                                    openTransferModal({
-                                      kind: 'KT02',
-                                      id: entry.id,
-                                      title: `${entry.vendorName} — ${entry.workScope}`,
-                                      subtitle: entry.category,
-                                      amount: entryDisplayValue,
-                                    })
-                                  }
-                                  title="Điều chuyển chi phí sang dự án khác"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-slate-600 hover:text-sky-800 text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <ArrowRightLeft className="w-3 h-3" />
-                                </button>
-                              )}
-                              <span
-                                data-testid={`kt02-locked-badge-${entry.id}`}
-                                title="Đã thanh toán đủ 100% giá trị quyết toán — Khóa Sửa/Xóa vĩnh viễn"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold whitespace-nowrap"
-                              >
-                                <Lock className="w-3 h-3 text-slate-500" />
-                                <span>Đã khóa</span>
-                              </span>
-                            </div>
-                          ) : canManageOrTransfer ? (
-                            <div className="inline-flex items-center justify-end gap-1.5">
-                              {onTransferKt02Entry && (
-                                <button
-                                  type="button"
-                                  data-testid={`kt02-transfer-btn-${entry.id}`}
-                                  onClick={() =>
-                                    openTransferModal({
-                                      kind: 'KT02',
-                                      id: entry.id,
-                                      title: `${entry.vendorName} — ${entry.workScope}`,
-                                      subtitle: entry.category,
-                                      amount: entryDisplayValue,
-                                    })
-                                  }
-                                  title="Chuyển sang dự án khác"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <ArrowRightLeft className="w-3 h-3" />
-                                  <span>Chuyển DA</span>
-                                </button>
-                              )}
-                              {onSoftDeleteKt02Entry && (
-                                <button
-                                  type="button"
-                                  data-testid={`kt02-delete-btn-${entry.id}`}
-                                  onClick={() =>
-                                    openDeleteModal({
-                                      kind: 'KT02',
-                                      id: entry.id,
-                                      title: `${entry.vendorName} — ${entry.workScope}`,
-                                      subtitle: entry.category,
-                                      amount: entryDisplayValue,
-                                    })
-                                  }
-                                  title="Xóa lưu vết"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Xóa</span>
-                                </button>
-                              )}
-                            </div>
                           ) : (
-                            <span className="text-[11px] text-slate-300">—</span>
+                            <div className="flex flex-col items-end gap-1.5">
+                              {canRequestAuditThisRow && linkedPo && (
+                                <button
+                                  type="button"
+                                  data-testid={`kt02-request-audit-btn-${entry.id}`}
+                                  onClick={() => setAuditRequestPoId(linkedPo.id)}
+                                  title="Yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng lặp PO"
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                                    linkedPo.needsPurchasingAudit
+                                      ? 'border-rose-400 bg-rose-100 hover:bg-rose-200 text-rose-900'
+                                      : dupVendorPoCount >= 2
+                                      ? 'border-orange-400 bg-orange-100 hover:bg-orange-200 text-orange-950'
+                                      : 'border-slate-200 bg-white hover:bg-orange-50 hover:border-orange-300 text-slate-700'
+                                  }`}
+                                >
+                                  <span>
+                                    {linkedPo.needsPurchasingAudit
+                                      ? '🔍 Đang chờ Pur'
+                                      : '🔍 Yêu cầu Pur kiểm tra'}
+                                  </span>
+                                </button>
+                              )}
+
+                              {isPaidLocked ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {canManageOrTransfer && onTransferKt02Entry && (
+                                    <button
+                                      type="button"
+                                      data-testid={`kt02-transfer-btn-${entry.id}`}
+                                      onClick={() =>
+                                        openTransferModal({
+                                          kind: 'KT02',
+                                          id: entry.id,
+                                          title: `${entry.vendorName} — ${entry.workScope}`,
+                                          subtitle: entry.category,
+                                          amount: entryDisplayValue,
+                                        })
+                                      }
+                                      title="Điều chuyển chi phí sang dự án khác"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-slate-600 hover:text-sky-800 text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  <span
+                                    data-testid={`kt02-locked-badge-${entry.id}`}
+                                    title="Đã thanh toán đủ 100% giá trị quyết toán — Khóa Sửa/Xóa vĩnh viễn"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold whitespace-nowrap"
+                                  >
+                                    <Lock className="w-3 h-3 text-slate-500" />
+                                    <span>Đã khóa</span>
+                                  </span>
+                                </div>
+                              ) : canManageOrTransfer ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {onTransferKt02Entry && (
+                                    <button
+                                      type="button"
+                                      data-testid={`kt02-transfer-btn-${entry.id}`}
+                                      onClick={() =>
+                                        openTransferModal({
+                                          kind: 'KT02',
+                                          id: entry.id,
+                                          title: `${entry.vendorName} — ${entry.workScope}`,
+                                          subtitle: entry.category,
+                                          amount: entryDisplayValue,
+                                        })
+                                      }
+                                      title="Chuyển sang dự án khác"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3" />
+                                      <span>Chuyển DA</span>
+                                    </button>
+                                  )}
+                                  {onSoftDeleteKt02Entry && (
+                                    <button
+                                      type="button"
+                                      data-testid={`kt02-delete-btn-${entry.id}`}
+                                      onClick={() =>
+                                        openDeleteModal({
+                                          kind: 'KT02',
+                                          id: entry.id,
+                                          title: `${entry.vendorName} — ${entry.workScope}`,
+                                          subtitle: entry.category,
+                                          amount: entryDisplayValue,
+                                        })
+                                      }
+                                      title="Xóa lưu vết"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>Xóa</span>
+                                    </button>
+                                  )}
+                                </div>
+                              ) : !canRequestAuditThisRow ? (
+                                <span className="text-[11px] text-slate-300">—</span>
+                              ) : null}
+                            </div>
                           )}
                         </td>
                       </tr>
@@ -2389,16 +2491,28 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             {/* MOBILE CARD VIEW (< md) — Flat & Clean, Direct Partner Click */}
             <div className="md:hidden divide-y divide-slate-200">
               {filteredEntries.map((entry, idx) => {
-                const m = computeKt02RowMetrics(entry);
                 const pipeline = resolveKt02PipelineState(entry, project);
+                const linkedPo =
+                  pipeline.linkedPo ??
+                  resolveLinkedPoForKt02Entry(entry, project) ??
+                  null;
+                const m = computeKt02RowMetrics(entry, linkedPo);
                 const isDeleted = entry.recordState === 'DELETED';
                 const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                 const isInactive = !isKt02EntryActive(entry);
-                const linkedPo = pipeline.linkedPo ?? null;
-                const entryDisplayValue =
-                  entry.isSettled && entry.settledAmount > 0
-                    ? entry.settledAmount
-                    : m.contractValueAfterTax || m.paidTotal;
+                const entryDisplayValue = m.hasFinalSettlement
+                  ? m.effectiveBaseline
+                  : m.contractValueAfterTax || m.paidTotal;
+                const dupVendorPoCount =
+                  !isInactive && linkedPo
+                    ? duplicatePoStats.getDuplicateCountForPo(linkedPo)
+                    : 0;
+                const canRequestAuditThisRow = Boolean(
+                  !isInactive &&
+                    linkedPo &&
+                    onRequestPurchasingAudit &&
+                    canRequestPurchasingAudit(currentUser, linkedPo)
+                );
                 const isFullyPaid =
                   !isInactive &&
                   entryDisplayValue > 0 &&
@@ -2462,13 +2576,25 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             {entry.vendorName}
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleOpenPartnerRecord(entry, pipeline)}
-                            className="text-left text-sm font-bold mt-0.5 text-slate-900 hover:text-blue-600 hover:underline cursor-pointer"
-                          >
-                            {entry.vendorName}
-                          </button>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPartnerRecord(entry, pipeline)}
+                              className="text-left text-sm font-bold text-slate-900 hover:text-blue-600 hover:underline cursor-pointer"
+                            >
+                              {entry.vendorName}
+                            </button>
+                            {dupVendorPoCount >= 2 && (
+                              <span className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
+                                ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                              </span>
+                            )}
+                            {linkedPo?.needsPurchasingAudit && (
+                              <span className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
+                                🔍 Cần Pur kiểm tra
+                              </span>
+                            )}
+                          </div>
                         )}
                         <p
                           className={`mt-0.5 text-[11px] line-clamp-1 ${
@@ -2567,8 +2693,27 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </div>
                     </div>
 
-                    {!isInactive && (isPaidLocked || canManageOrTransfer) && (
-                      <div className="flex items-center justify-end gap-2 pt-0.5">
+                    {!isInactive && (isPaidLocked || canManageOrTransfer || canRequestAuditThisRow) && (
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                        {canRequestAuditThisRow && linkedPo && (
+                          <button
+                            type="button"
+                            onClick={() => setAuditRequestPoId(linkedPo.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              linkedPo.needsPurchasingAudit
+                                ? 'border-rose-400 bg-rose-100 text-rose-900'
+                                : dupVendorPoCount >= 2
+                                ? 'border-orange-400 bg-orange-100 text-orange-950'
+                                : 'border-slate-200 bg-white text-slate-700'
+                            }`}
+                          >
+                            <span>
+                              {linkedPo.needsPurchasingAudit
+                                ? '🔍 Đang chờ Pur'
+                                : '🔍 Yêu cầu Pur kiểm tra'}
+                            </span>
+                          </button>
+                        )}
                         {canManageOrTransfer && onTransferKt02Entry && (
                           <button
                             type="button"
@@ -4550,12 +4695,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       )}
       {/* MODAL 9: Direct Payment History Modal for legacy KT-02 rows without a linked PO */}
       {detailModalEntry && (() => {
-        const dm = computeKt02RowMetrics(detailModalEntry);
         const dp = resolveKt02PipelineState(detailModalEntry, project);
-        const dmDisplayTotal =
-          detailModalEntry.isSettled && detailModalEntry.settledAmount > 0
-            ? detailModalEntry.settledAmount
-            : dm.contractValueAfterTax || dm.paidTotal;
+        const detailLinkedPo =
+          dp.linkedPo ?? resolveLinkedPoForKt02Entry(detailModalEntry, project) ?? null;
+        const dm = computeKt02RowMetrics(detailModalEntry, detailLinkedPo);
+        const dmDisplayTotal = dm.hasFinalSettlement
+          ? dm.effectiveBaseline
+          : dm.contractValueAfterTax || dm.paidTotal;
         const dmPaidLocked = dmDisplayTotal > 0 && dm.remainingTotal <= 0;
         return (
           <div
@@ -4733,6 +4879,31 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           }}
         />
       )}
+      {auditRequestPoId &&
+        (() => {
+          const targetPo = (project.purchaseOrders ?? []).find(
+            (p) => p.id === auditRequestPoId
+          );
+          if (!targetPo || !onRequestPurchasingAudit) return null;
+          const siblingPos = duplicatePoStats.getSiblingActivePos(targetPo);
+          return (
+            <PoAuditRequestModal
+              po={targetPo}
+              siblingPos={siblingPos}
+              onClose={() => setAuditRequestPoId(null)}
+              onSubmit={async (poId, auditNote) => {
+                const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã gửi yêu cầu Purchasing kiểm tra ${targetPo.poNumber} (${targetPo.partnerName}) và đồng bộ Supabase.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
     </div>
   );
 };

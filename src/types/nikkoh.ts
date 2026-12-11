@@ -1600,6 +1600,27 @@ export interface PurchaseOrder {
   poRevisions?: PoRevisionRecord[];
   /** Danh sách field vừa điều chỉnh để tô vàng nhạt trên bản xem trước PO */
   lastAdjustedFields?: string[];
+  /** Cờ & lịch sử yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng lặp PO */
+  needsPurchasingAudit?: boolean;
+  auditNote?: string;
+  auditRequestedBy?: string;
+  auditRequestedById?: string;
+  auditRequestedByRole?: RoleId;
+  auditRequestedAt?: string;
+  auditStatus?: 'PENDING' | 'VERIFIED_VALID' | 'CANCELLED_DUPLICATE';
+  auditResolvedNote?: string;
+  auditResolvedBy?: string;
+  auditResolvedById?: string;
+  auditResolvedAt?: string;
+  auditHistory?: Array<{
+    id: string;
+    action: 'REQUESTED' | 'CONFIRMED_VALID' | 'CANCELLED_DUPLICATE';
+    actorId: string;
+    actorName: string;
+    actorRole: RoleId;
+    note: string;
+    at: string;
+  }>;
   createdById: string;
   createdByName: string;
   createdByRole: RoleId;

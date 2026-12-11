@@ -153,6 +153,12 @@ import {
   applyPoAdjustmentWithRevision,
   type PoAdjustmentPayload,
 } from './utils/poCancellationAndAdjustment';
+import {
+  applyCancelDuplicatePoAudit,
+  applyConfirmPoAuditValid,
+  applyRequestPurchasingAudit,
+  applySuperAdminDeleteDuplicatePo,
+} from './utils/poDuplicateAudit';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
 import {
   softDeleteKt02Entry,
@@ -4129,6 +4135,231 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
     }));
+    return { ok: true };
+  };
+
+  const handleRequestPurchasingAudit = async (
+    projectId: string,
+    poId: string,
+    auditNote: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyRequestPurchasingAudit(project, poId, currentUser, auditNote);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const purchasingUserIds = state.users
+      .filter((u) => u.role === 'PURCHASING')
+      .map((u) => u.id);
+    const fallbackAccountantIds =
+      purchasingUserIds.length === 0
+        ? state.users.filter((u) => u.role === 'ACCOUNTANT').map((u) => u.id)
+        : [];
+    const targetIds = Array.from(
+      new Set([...purchasingUserIds, ...fallbackAccountantIds].filter(Boolean))
+    );
+
+    dispatchAppNotification({
+      id: `n-po-audit-req-${poId}-${Date.now()}`,
+      title: res.notificationTitle || `Yêu cầu kiểm tra PO — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `${currentUser.name} yêu cầu Purchasing kiểm tra bất thường PO tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: purchasingUserIds.length > 0 ? ['PURCHASING'] : ['PURCHASING', 'ACCOUNTANT'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
+  const handleConfirmPoAuditValid = async (
+    projectId: string,
+    poId: string,
+    resolutionNote: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyConfirmPoAuditValid(
+      project,
+      poId,
+      currentUser,
+      resolutionNote,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          res.requesterUserId,
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'ACCOUNTANT')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    dispatchAppNotification({
+      id: `n-po-audit-valid-${poId}-${Date.now()}`,
+      title: res.notificationTitle || `Purchasing xác nhận PO hợp lệ — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `Purchasing ${currentUser.name} đã xác nhận PO hợp lệ tại dự án ${project.name}.`,
+      type: 'success',
+      targetRoles: ['SUPER_ADMIN', 'PM', 'ACCOUNTANT'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: poId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
+  const handleCancelDuplicatePoAudit = async (
+    projectId: string,
+    poId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyCancelDuplicatePoAudit(
+      project,
+      poId,
+      currentUser,
+      reason,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          res.requesterUserId,
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'ACCOUNTANT')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    dispatchAppNotification({
+      id: `n-po-audit-cancel-${poId}-${Date.now()}`,
+      title: res.notificationTitle || `Đã hủy bỏ PO trùng lặp — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `Purchasing ${currentUser.name} đã hủy bỏ PO trùng lặp tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN', 'PM', 'ACCOUNTANT'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'expenses',
+      targetEntityId: poId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
+  const handleSuperAdminDeleteDuplicatePo = async (
+    projectId: string,
+    poId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applySuperAdminDeleteDuplicatePo(project, poId, currentUser, reason);
+    if (!res.ok || !res.project) {
+      return { ok: false, error: res.error };
+    }
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'PURCHASING' || u.role === 'ACCOUNTANT')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    dispatchAppNotification({
+      id: `n-po-del-dup-${poId}-${Date.now()}`,
+      title: res.notificationTitle || `Xóa dòng PO trùng — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `Giám đốc ${currentUser.name} đã xóa dòng PO trùng lặp tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: ['PURCHASING', 'ACCOUNTANT', 'PM'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
     return { ok: true };
   };
 
@@ -8837,6 +9068,10 @@ export default function App() {
               onCancelContractor={handleCancelContractor}
               onHardDeleteCancelledItem={handleHardDeleteCancelledItem}
               onAdjustPurchaseOrder={handleAdjustPurchaseOrder}
+              onRequestPurchasingAudit={handleRequestPurchasingAudit}
+              onConfirmPoAuditValid={handleConfirmPoAuditValid}
+              onCancelDuplicatePoAudit={handleCancelDuplicatePoAudit}
+              onSuperAdminDeleteDuplicatePo={handleSuperAdminDeleteDuplicatePo}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
               onCompleteLinkedContract={handleCompleteLinkedContract}

@@ -89,11 +89,17 @@ import {
   isLaborPoEligibleForUnder5mTncnRelief,
   type PoAdjustmentPayload,
 } from '../../utils/poCancellationAndAdjustment';
+import {
+  canRequestPurchasingAudit,
+  canSuperAdminDeleteDuplicatePaidPo,
+  getDuplicateVendorPoStats,
+} from '../../utils/poDuplicateAudit';
 import { FieldPoProposalDetailModal } from '../FieldPoProposalDetailModal';
 import { FieldPoProposalModal } from '../FieldPoProposalModal';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
 import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray';
 import { PoAdjustModal } from '../PoAdjustModal';
+import { PoAuditRequestModal } from '../PoAuditRequestModal';
 import { PoCancelModal } from '../PoCancelModal';
 import {
   PoSupplementPatch,
@@ -331,6 +337,26 @@ interface ProjectPurchaseOrdersTabProps {
     poId: string,
     payload: PoAdjustmentPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onRequestPurchasingAudit?: (
+    projectId: string,
+    poId: string,
+    auditNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConfirmPoAuditValid?: (
+    projectId: string,
+    poId: string,
+    resolutionNote: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelDuplicatePoAudit?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSuperAdminDeleteDuplicatePo?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 interface PrimaryActionSpec {
@@ -388,6 +414,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onCancelContractor,
   onHardDeleteCancelledItem,
   onAdjustPurchaseOrder,
+  onRequestPurchasingAudit,
+  onConfirmPoAuditValid,
+  onCancelDuplicatePoAudit,
+  onSuperAdminDeleteDuplicatePo,
 }) => {
   const roleGroup = resolvePoTabRoleGroup(currentUser);
   const isSupervisor = isSiteSupervisor(currentUser);
@@ -436,6 +466,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     amount?: number;
   } | null>(null);
   const [adjustingPoId, setAdjustingPoId] = useState<string | null>(null);
+  const [auditRequestPoId, setAuditRequestPoId] = useState<string | null>(null);
+  const [confirmDeleteDupPoId, setConfirmDeleteDupPoId] = useState<string | null>(null);
   const [confirmHardDeleteKey, setConfirmHardDeleteKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
@@ -457,6 +489,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
   const pos = project.purchaseOrders ?? [];
   const paymentRequests = project.paymentRequests ?? [];
+  const duplicatePoStats = useMemo(() => getDuplicateVendorPoStats(pos), [pos]);
+  const pendingAuditPos = useMemo(
+    () => pos.filter((p) => p.status !== 'CANCELLED' && p.needsPurchasingAudit),
+    [pos]
+  );
 
   const openUnifiedWorkspace = (opts: {
     poId?: string | null;
@@ -1168,6 +1205,36 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         </div>
       )}
 
+      {pendingAuditPos.length > 0 && (
+        <div
+          data-testid="po-pending-audit-banner"
+          className="rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-xs text-orange-950 flex flex-wrap items-center justify-between gap-2.5"
+        >
+          <div className="space-y-0.5">
+            <div className="font-extrabold text-orange-950 flex items-center gap-1.5">
+              <span>🔍 Có {pendingAuditPos.length} PO đang chờ Purchasing kiểm tra bất thường / nghi ngờ trùng lặp</span>
+            </div>
+            <p className="text-[11px] text-orange-900">
+              Bấm trực tiếp vào từng PO bên dưới để mở khung đối chiếu và xác nhận hợp lệ hoặc hủy bỏ PO trùng lặp.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {pendingAuditPos.map((auditPo) => (
+              <button
+                key={auditPo.id}
+                type="button"
+                data-testid={`po-pending-audit-chip-${auditPo.id}`}
+                onClick={() => openEditPo(auditPo, 'PO')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold cursor-pointer"
+              >
+                <span>{auditPo.poNumber}</span>
+                <span className="opacity-85">· {auditPo.partnerName}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 4 Clean Horizontal Stat KPI Cards */}
       <div
         data-testid="po-4kpi-strip"
@@ -1403,6 +1470,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       : ctr
                       ? `CONTRACTOR:${ctr.id}`
                       : '';
+                    const dupVendorPoCount =
+                      !isCancelledRow && po
+                        ? duplicatePoStats.getDuplicateCountForPo(po)
+                        : 0;
+                    const canRequestAuditThisRow = Boolean(
+                      !isCancelledRow &&
+                        po &&
+                        onRequestPurchasingAudit &&
+                        canRequestPurchasingAudit(currentUser, po)
+                    );
+                    const canSuperAdminDeleteDupThisRow = Boolean(
+                      !isCancelledRow &&
+                        po &&
+                        onSuperAdminDeleteDuplicatePo &&
+                        canSuperAdminDeleteDuplicatePaidPo(currentUser, po, row.isPaid)
+                    );
 
                     return (
                       <tr
@@ -1450,6 +1533,36 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 ĐÃ HỦY BỎ
                               </span>
                             )}
+                            {!isCancelledRow && dupVendorPoCount >= 2 && (
+                              <span
+                                data-testid={`po-duplicate-vendor-badge-${row.id}`}
+                                title={`Phát hiện ${dupVendorPoCount} PO đang hoạt động cùng nhà thầu "${row.partnerName}"`}
+                                className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950"
+                              >
+                                ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                              </span>
+                            )}
+                            {!isCancelledRow && po?.needsPurchasingAudit && (
+                              <span
+                                data-testid={`po-needs-audit-badge-${row.id}`}
+                                title={`Yêu cầu từ ${po.auditRequestedBy || 'Quản lý'}: ${po.auditNote || ''}`}
+                                className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                              >
+                                🔍 Cần Purchasing kiểm tra
+                              </span>
+                            )}
+                            {!isCancelledRow &&
+                              po &&
+                              !po.needsPurchasingAudit &&
+                              po.auditStatus === 'VERIFIED_VALID' && (
+                                <span
+                                  data-testid={`po-audit-valid-badge-${row.id}`}
+                                  title={`Purchasing ${po.auditResolvedBy || ''} xác nhận hợp lệ: ${po.auditResolvedNote || ''}`}
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                                >
+                                  ✓ Đã kiểm tra hợp lệ
+                                </span>
+                              )}
                             {!isCancelledRow && isPropWaitingPm && (
                               <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                                 Chờ PM phê duyệt
@@ -1578,30 +1691,112 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             </div>
 
                             {/* Hành động góc phải dòng */}
-                            {(canAdjustThisRow || canCancelThisRow || canHardDeleteThisRow) && (
+                            {(canAdjustThisRow ||
+                              canRequestAuditThisRow ||
+                              canSuperAdminDeleteDupThisRow ||
+                              canCancelThisRow ||
+                              canHardDeleteThisRow) && (
                               <div
                                 className="shrink-0 flex flex-col items-end gap-1.5"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                {canAdjustThisRow && po && (
+                                {(canAdjustThisRow || canSuperAdminDeleteDupThisRow) && po && (
+                                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                    {canAdjustThisRow && (
+                                      <button
+                                        type="button"
+                                        data-testid={`row-adjust-po-btn-${row.id}`}
+                                        onClick={() => setAdjustingPoId(po.id)}
+                                        title={
+                                          needsUnder5mTncnFix
+                                            ? 'PO nhân công dưới 5 triệu đang tính thừa thuế TNCN 10% — Bấm để điều chỉnh về 0%'
+                                            : 'Điều chỉnh PO & tự động đồng bộ HĐ / ĐNTT / KT-02'
+                                        }
+                                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
+                                          needsUnder5mTncnFix
+                                            ? 'border-amber-400 bg-amber-100 hover:bg-amber-200 text-amber-950 shadow-xs'
+                                            : 'border-slate-300 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-700'
+                                        }`}
+                                      >
+                                        <Pencil className="w-3 h-3 shrink-0" />
+                                        <span>
+                                          {needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh PO'}
+                                        </span>
+                                      </button>
+                                    )}
+
+                                    {canSuperAdminDeleteDupThisRow &&
+                                      (confirmDeleteDupPoId === po.id ? (
+                                        <div className="inline-flex items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-2 py-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmDeleteDupPoId(null)}
+                                            className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                                          >
+                                            Thôi
+                                          </button>
+                                          <button
+                                            type="button"
+                                            data-testid={`confirm-delete-dup-po-btn-${row.id}`}
+                                            onClick={async () => {
+                                              if (!onSuperAdminDeleteDuplicatePo) return;
+                                              const res = await onSuperAdminDeleteDuplicatePo(
+                                                project.id,
+                                                po.id,
+                                                'Giám đốc xóa dòng PO trùng lặp'
+                                              );
+                                              setConfirmDeleteDupPoId(null);
+                                              if (!res.ok) {
+                                                setFeedback({
+                                                  type: 'err',
+                                                  text:
+                                                    res.error || 'Không thể xóa dòng trùng này.',
+                                                });
+                                              } else {
+                                                setFeedback({
+                                                  type: 'ok',
+                                                  text: `Đã xóa dòng trùng ${po.poNumber} (${po.partnerName}) và cập nhật tổng chi phí KT-02.`,
+                                                });
+                                              }
+                                            }}
+                                            className="px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                                          >
+                                            Xác nhận xóa
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          data-testid={`row-delete-dup-po-btn-${row.id}`}
+                                          onClick={() => setConfirmDeleteDupPoId(po.id)}
+                                          title="Dành riêng cho Giám đốc: Xóa dòng PO bị import trùng lặp"
+                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors"
+                                        >
+                                          <Trash2 className="w-3 h-3 shrink-0" />
+                                          <span>🗑️ Xóa dòng trùng</span>
+                                        </button>
+                                      ))}
+                                  </div>
+                                )}
+
+                                {canRequestAuditThisRow && po && (
                                   <button
                                     type="button"
-                                    data-testid={`row-adjust-po-btn-${row.id}`}
-                                    onClick={() => setAdjustingPoId(po.id)}
-                                    title={
-                                      needsUnder5mTncnFix
-                                        ? 'PO nhân công dưới 5 triệu đang tính thừa thuế TNCN 10% — Bấm để điều chỉnh về 0%'
-                                        : 'Điều chỉnh PO & tự động đồng bộ HĐ / ĐNTT / KT-02'
-                                    }
+                                    data-testid={`row-request-audit-btn-${row.id}`}
+                                    onClick={() => setAuditRequestPoId(po.id)}
+                                    title="Gửi yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng lặp PO"
                                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap transition-colors ${
-                                      needsUnder5mTncnFix
-                                        ? 'border-amber-400 bg-amber-100 hover:bg-amber-200 text-amber-950 shadow-xs'
-                                        : 'border-slate-300 bg-white hover:bg-amber-50 hover:border-amber-300 text-slate-700'
+                                      po.needsPurchasingAudit
+                                        ? 'border-rose-400 bg-rose-100 hover:bg-rose-200 text-rose-900'
+                                        : dupVendorPoCount >= 2
+                                        ? 'border-orange-400 bg-orange-100 hover:bg-orange-200 text-orange-950 shadow-xs'
+                                        : 'border-slate-300 bg-white hover:bg-orange-50 hover:border-orange-300 text-slate-700'
                                     }`}
                                   >
-                                    <Pencil className="w-3 h-3 shrink-0" />
                                     <span>
-                                      {needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh PO'}
+                                      {po.needsPurchasingAudit
+                                        ? '🔍 Đang chờ Pur kiểm tra'
+                                        : '🔍 Yêu cầu Purchasing kiểm tra'}
                                     </span>
                                   </button>
                                 )}
@@ -1804,6 +1999,22 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   : ctr
                   ? `CONTRACTOR:${ctr.id}`
                   : '';
+                const dupVendorPoCount =
+                  po && !isCancelledRow
+                    ? duplicatePoStats.getDuplicateCountForPo(po)
+                    : 0;
+                const canRequestAuditThisRow = Boolean(
+                  !isCancelledRow &&
+                    po &&
+                    onRequestPurchasingAudit &&
+                    canRequestPurchasingAudit(currentUser, po)
+                );
+                const canSuperAdminDeleteDupThisRow = Boolean(
+                  !isCancelledRow &&
+                    po &&
+                    onSuperAdminDeleteDuplicatePo &&
+                    canSuperAdminDeleteDuplicatePaidPo(currentUser, po, row.isPaid)
+                );
 
                 return (
                   <div
@@ -1876,6 +2087,24 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               PO Đề xuất
                             </span>
                           )}
+                          {!isCancelledRow && dupVendorPoCount >= 2 && (
+                            <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
+                              ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                            </span>
+                          )}
+                          {!isCancelledRow && po?.needsPurchasingAudit && (
+                            <span className="rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
+                              🔍 Cần Purchasing kiểm tra
+                            </span>
+                          )}
+                          {!isCancelledRow &&
+                            po &&
+                            !po.needsPurchasingAudit &&
+                            po.auditStatus === 'VERIFIED_VALID' && (
+                              <span className="rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                ✓ Đã kiểm tra hợp lệ
+                              </span>
+                            )}
                         </div>
                         <div className={`text-[11px] text-slate-500 mt-0.5 ${isCancelledRow ? 'line-through' : ''}`}>
                           {row.categoryLabel} · {row.codeLine}
@@ -1925,7 +2154,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       </div>
                     )}
 
-                    {(canAdjustThisRow || canCancelThisRow || canHardDeleteThisRow) && (
+                    {(canAdjustThisRow ||
+                      canRequestAuditThisRow ||
+                      canSuperAdminDeleteDupThisRow ||
+                      canCancelThisRow ||
+                      canHardDeleteThisRow) && (
                       <div
                         className="flex flex-wrap items-center justify-end gap-1.5 pt-1"
                         onClick={(e) => e.stopPropagation()}
@@ -1942,6 +2175,53 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           >
                             <Pencil className="w-3 h-3" />
                             <span>{needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh PO'}</span>
+                          </button>
+                        )}
+                        {canSuperAdminDeleteDupThisRow && po && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!onSuperAdminDeleteDuplicatePo) return;
+                              const res = await onSuperAdminDeleteDuplicatePo(
+                                project.id,
+                                po.id,
+                                'Giám đốc xóa dòng PO trùng lặp'
+                              );
+                              if (!res.ok) {
+                                setFeedback({
+                                  type: 'err',
+                                  text: res.error || 'Không thể xóa dòng trùng này.',
+                                });
+                              } else {
+                                setFeedback({
+                                  type: 'ok',
+                                  text: `Đã xóa dòng trùng ${po.poNumber} (${po.partnerName}).`,
+                                });
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 text-rose-800 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>🗑️ Xóa dòng trùng</span>
+                          </button>
+                        )}
+                        {canRequestAuditThisRow && po && (
+                          <button
+                            type="button"
+                            onClick={() => setAuditRequestPoId(po.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                              po.needsPurchasingAudit
+                                ? 'border-rose-400 bg-rose-100 text-rose-900'
+                                : dupVendorPoCount >= 2
+                                ? 'border-orange-400 bg-orange-100 text-orange-950'
+                                : 'border-slate-300 bg-white text-slate-700'
+                            }`}
+                          >
+                            <span>
+                              {po.needsPurchasingAudit
+                                ? '🔍 Đang chờ Pur kiểm tra'
+                                : '🔍 Yêu cầu Purchasing kiểm tra'}
+                            </span>
                           </button>
                         )}
                         {canCancelThisRow && (
@@ -2139,6 +2419,40 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               : undefined
           }
           onDeletePo={onDeletePurchaseOrder ? (poId) => handleDeletePo(poId) : undefined}
+          onRequestPurchasingAudit={
+            onRequestPurchasingAudit
+              ? (po) => setAuditRequestPoId(po.id)
+              : undefined
+          }
+          onConfirmPoAuditValid={
+            onConfirmPoAuditValid
+              ? async (poId, note) => {
+                  const res = await onConfirmPoAuditValid(project.id, poId, note);
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: 'Đã xác nhận PO hợp lệ (không trùng) và gửi thông báo phản hồi cho Quản lý.',
+                    });
+                  }
+                  return res;
+                }
+              : undefined
+          }
+          onCancelDuplicatePoAudit={
+            onCancelDuplicatePoAudit
+              ? async (poId, reason) => {
+                  const res = await onCancelDuplicatePoAudit(project.id, poId, reason);
+                  if (res.ok) {
+                    setFeedback({
+                      type: 'ok',
+                      text: 'Đã hủy bỏ PO trùng lặp, tự động trừ khỏi tổng chi phí KT-02 và thông báo cho Quản lý.',
+                    });
+                    closeUnifiedWorkspace();
+                  }
+                  return res;
+                }
+              : undefined
+          }
           onCancelPo={
             onCancelPurchaseOrder
               ? (po) =>
@@ -2764,6 +3078,31 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     text: `Đã điều chỉnh ${targetPo.poNumber} (${targetPo.partnerName}), lưu lịch sử Rev.${String(
                       (targetPo.revision || 0) + 1
                     ).padStart(2, '0')} và tự động đồng bộ Hợp đồng / ĐNTT / KT-02.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
+
+      {/* MODAL: Quản lý yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng PO */}
+      {auditRequestPoId &&
+        (() => {
+          const targetPo = pos.find((p) => p.id === auditRequestPoId);
+          if (!targetPo || !onRequestPurchasingAudit) return null;
+          const siblingPos = duplicatePoStats.getSiblingActivePos(targetPo);
+          return (
+            <PoAuditRequestModal
+              po={targetPo}
+              siblingPos={siblingPos}
+              onClose={() => setAuditRequestPoId(null)}
+              onSubmit={async (poId, auditNote) => {
+                const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã gửi yêu cầu Purchasing kiểm tra ${targetPo.poNumber} (${targetPo.partnerName}) và đồng bộ Supabase.`,
                   });
                 }
                 return res;
