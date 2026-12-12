@@ -104,7 +104,9 @@ import {
   applyRevokeClientPaymentStage,
   applyUpdateClientPaymentTerms,
   calculateClientPaymentSchedule,
+  canEditClientPaymentTerms,
   ConfirmClientPaymentStagePayload,
+  evaluateClientSettlementHandoverReminder,
   getClientPaymentStageLabel,
   normalizeClientPaymentTracking,
   RevokeClientPaymentStagePayload,
@@ -420,6 +422,7 @@ export default function App() {
   const lastProjectsRefreshMsRef = useRef(0);
   const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
   const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
+  const autoSettlementReminderIdsRef = useRef<Set<string>>(new Set());
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
   const currentUserRef = useRef<UserAccount | null>(null);
@@ -825,6 +828,58 @@ export default function App() {
           type: 'danger',
           targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
           projectId: p.id,
+          createdAt: nowIso,
+          read: false,
+        },
+        state.users
+      );
+    });
+  }, [isHydrating, currentUser?.id, state.projects]);
+
+  // Automatic 100% handover / acceptance -> unpaid Client Settlement reminder to ACCOUNTANT & Project PM
+  useEffect(() => {
+    if (isHydrating || !currentUser) return;
+    const dueProjects = state.projects.filter((p) => {
+      const evalRes = evaluateClientSettlementHandoverReminder(p);
+      if (!evalRes.shouldDispatchNotification) return false;
+      return !autoSettlementReminderIdsRef.current.has(p.id);
+    });
+    if (dueProjects.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const accountantIds = state.users
+      .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+      .map((u) => u.id);
+
+    dueProjects.forEach((p) => {
+      const evalRes = evaluateClientSettlementHandoverReminder(p);
+      autoSettlementReminderIdsRef.current.add(p.id);
+      const tracking = normalizeClientPaymentTracking(p);
+      const updatedProj: Project = {
+        ...p,
+        clientPaymentTracking: {
+          ...tracking,
+          settlementReminderSentAt: nowIso,
+        },
+      };
+      void updateDuAnDirect(updatedProj);
+      setState((prev) => ({
+        ...prev,
+        projects: prev.projects.map((item) => (item.id === p.id ? updatedProj : item)),
+      }));
+      const targetUserIds = Array.from(
+        new Set([...accountantIds, ...(p.leadPmId ? [p.leadPmId] : [])])
+      );
+      dispatchAppNotification(
+        {
+          id: `n-settle-remind-${p.id}`,
+          title: `Nhắc chốt Quyết toán CĐT — ${p.code}`,
+          message: evalRes.message,
+          type: 'warning',
+          targetRoles: ['ACCOUNTANT', 'PM'],
+          targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+          projectId: p.id,
+          targetTab: 'expenses',
           createdAt: nowIso,
           read: false,
         },
@@ -8071,6 +8126,91 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleUpdateProjectTaxConfig = async (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const updatingCit = patch.corporateTaxRate !== undefined;
+    const updatingVat = patch.clientVatRatePercent !== undefined;
+
+    if (
+      updatingCit &&
+      currentUser.role !== 'ACCOUNTANT' &&
+      currentUser.role !== 'SUPER_ADMIN'
+    ) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền điều chỉnh tỷ lệ Thuế TNDN.',
+      };
+    }
+
+    if (updatingVat && !canEditClientPaymentTerms(currentUser, target)) {
+      return {
+        ok: false,
+        error: 'Bạn không có quyền điều chỉnh thuế suất VAT hợp đồng của dự án này.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextClientVat = updatingVat
+      ? Math.round(Math.min(50, Math.max(0, Number(patch.clientVatRatePercent) || 0)) * 10) / 10
+      : target.clientVatRatePercent ?? target.clientPaymentTerms?.clientVatRatePercent;
+
+    const nextCorporateTaxRate = updatingCit
+      ? Math.round(Math.min(100, Math.max(0, Number(patch.corporateTaxRate) || 0)) * 100) / 100
+      : target.corporateTaxRate;
+
+    const nextPaymentTerms = updatingVat
+      ? {
+          advance1Percent: target.clientPaymentTerms?.advance1Percent ?? 30,
+          payment2Percent: target.clientPaymentTerms?.payment2Percent ?? 40,
+          warrantyMode: target.clientPaymentTerms?.warrantyMode ?? 'CASH_RETENTION',
+          ...target.clientPaymentTerms,
+          clientVatRatePercent: nextClientVat,
+        }
+      : target.clientPaymentTerms;
+
+    const draftProj: Project = {
+      ...target,
+      clientVatRatePercent: nextClientVat,
+      clientPaymentTerms: nextPaymentTerms,
+      corporateTaxRate: nextCorporateTaxRate,
+      corporateTaxUpdatedByName: updatingCit ? currentUser.name : target.corporateTaxUpdatedByName,
+      corporateTaxUpdatedAt: updatingCit ? nowIso : target.corporateTaxUpdatedAt,
+    };
+
+    const nextSettlement =
+      draftProj.bonusSettlement && draftProj.bonusSettlement.status !== 'PAID'
+        ? buildProjectBonusSettlement(
+            draftProj,
+            state.users,
+            { id: currentUser.id, name: currentUser.name },
+            nowIso
+          )
+        : draftProj.bonusSettlement;
+
+    const updatedProj: Project = {
+      ...draftProj,
+      ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
+    };
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình thuế lên Supabase.' };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    return { ok: true };
+  };
+
   const handleConfirmClientPaymentStage = async (
     projectId: string,
     payload: ConfirmClientPaymentStagePayload
@@ -9181,6 +9321,7 @@ export default function App() {
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
               onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
+              onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
               partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
@@ -9243,6 +9384,7 @@ export default function App() {
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
               onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
+              onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView

@@ -203,6 +203,10 @@ interface ProjectHandoverTabProps {
     projectId: string,
     config: ProjectRevenueBonusConfig
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectTaxConfig?: (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   deepLinkEntityId?: string | null;
   deepLinkActionKind?: NotificationDeepLinkActionKind;
   deepLinkNonce?: number;
@@ -240,6 +244,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
   onUpdateRevenueBonusConfig,
+  onUpdateProjectTaxConfig,
   deepLinkEntityId,
   deepLinkActionKind,
   deepLinkNonce,
@@ -1301,6 +1306,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             onUpdateMemberBank={onUpdateBonusMemberBank}
             onUpdateMemberTncn={onUpdateBonusMemberTncn}
             onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+            onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
           />
         ) : !canSeeFullTeamBonus ? (
           <div className="space-y-4">
@@ -1387,7 +1393,9 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 </p>
               </div>
               <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-xs text-slate-500">Lợi nhuận ròng thực tế</p>
+                <p className="text-xs text-slate-500">
+                  Lợi nhuận Ròng Sau Thuế (TNDN {bonusSummary.corporateTaxRate}%)
+                </p>
                 <p
                   className={`text-base font-bold font-mono-tabular mt-1 ${
                     bonusSummary.rawNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
@@ -1395,9 +1403,12 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 >
                   {formatVND(bonusSummary.rawNetProfit)} ({bonusSummary.netProfitMargin}%)
                 </p>
+                <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
+                  DT thuần: {formatVND(bonusSummary.netRevenue)} · EBT: {formatVND(bonusSummary.profitBeforeTax)}
+                </p>
                 {bonusSummary.isExceedingStandard && (
                   <p className="text-[11px] text-emerald-700 mt-0.5">
-                    Vượt chuẩn 25% (+{bonusSummary.excessProfitPercent}% · 30% vào quỹ team)
+                    Vượt chuẩn 25% DT thuần (+{bonusSummary.excessProfitPercent}% · 30% vào quỹ team)
                   </p>
                 )}
               </div>

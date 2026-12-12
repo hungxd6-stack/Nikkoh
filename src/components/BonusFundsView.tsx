@@ -8,11 +8,13 @@ import {
 } from '../utils/bonusSettlement';
 import {
   calculateBonusDistribution,
+  calculateProjectFinancials,
   getPersonalBonusForUser,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
 import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
+import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
 import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 
 interface BonusFundsViewProps {
@@ -44,6 +46,10 @@ interface BonusFundsViewProps {
     projectId: string,
     config: ProjectRevenueBonusConfig
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectTaxConfig?: (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 type AdminFilterTab = 'PENDING_PAYOUT' | 'PAID' | 'IN_PROGRESS';
@@ -59,6 +65,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
   onUpdateRevenueBonusConfig,
+  onUpdateProjectTaxConfig,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isAccountant = currentUser.role === 'ACCOUNTANT';
@@ -381,6 +388,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 onUpdateMemberBank={onUpdateBonusMemberBank}
                 onUpdateMemberTncn={onUpdateBonusMemberTncn}
                 onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
               />
             ))
           )}
@@ -417,6 +425,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
           ) : (
             runningProjects.map((project) => {
               const summary = calculateBonusDistribution(project, users);
+              const financials = calculateProjectFinancials(project);
               return (
                 <div
                   key={project.id}
@@ -438,18 +447,18 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
                       <div>
                         <span className="font-sans text-[10px] text-slate-500 block">
-                          Tổng chi (4 nhóm)
+                          Chi phí thuần (chưa VAT)
                         </span>
                         <span
                           data-testid={`bonus-inprogress-cost-${project.id}`}
                           className="font-bold text-slate-800"
                         >
-                          {formatVND(summary.projectedTotalCost)}
+                          {formatVND(summary.netEffectiveTotalCost)}
                         </span>
                       </div>
                       <div>
                         <span className="font-sans text-[10px] text-slate-500 block">
-                          LN ròng thực tế
+                          LN Ròng Sau Thuế ({summary.corporateTaxRate}% TNDN)
                         </span>
                         <span
                           data-testid={`bonus-inprogress-profit-${project.id}`}
@@ -475,8 +484,16 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                       </div>
                     </div>
                   </div>
-                  {onUpdateRevenueBonusConfig && (
-                    <div className="px-4 py-3 border-b border-slate-100 bg-white">
+                  <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/40 space-y-3">
+                    <ProjectProfitBreakdownCard
+                      project={project}
+                      financials={financials}
+                      currentUser={currentUser}
+                      compact
+                      testIdPrefix={`bonus-inprogress-breakdown-${project.id}`}
+                      onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                    />
+                    {onUpdateRevenueBonusConfig && (
                       <RevenueBonusOverridePanel
                         project={project}
                         currentUser={currentUser}
@@ -485,8 +502,8 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                         compact
                         onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
                       />
-                    </div>
-                  )}
+                    )}
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>

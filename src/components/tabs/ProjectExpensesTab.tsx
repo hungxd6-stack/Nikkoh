@@ -2034,7 +2034,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   <div className="font-sans">
                     <div className="font-bold">TỔNG CỘNG KT-02 &amp; CHI PHÍ DỰ ÁN</div>
                     <div className="text-[10px] text-slate-300 mt-0.5">
-                      LN ròng thực tế:{' '}
+                      LN ròng sau thuế (chưa VAT · TNDN {verifiedSpend.financials.corporateTaxRate}%):{' '}
                       <span
                         data-testid="kt02-footer-net-profit"
                         className={
@@ -2544,7 +2544,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     <td className="py-3 px-4 font-sans">
                       <div className="font-bold">TỔNG CỘNG KT-02 &amp; CHI PHÍ DỰ ÁN</div>
                       <div className="text-[10px] text-slate-300 mt-0.5">
-                        LN ròng thực tế:{' '}
+                        LN ròng sau thuế (chưa VAT · TNDN {verifiedSpend.financials.corporateTaxRate}%):{' '}
                         <span
                           data-testid="kt02-footer-net-profit"
                           className={

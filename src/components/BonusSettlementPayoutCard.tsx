@@ -23,9 +23,11 @@ import {
   exportBonusSettlementToExcel,
 } from '../utils/bonusSettlement';
 import { formatDateVN, formatVND } from '../utils/formatters';
+import { calculateProjectFinancials } from '../utils/projectFinancials';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
+import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
 import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 
 interface BonusSettlementPayoutCardProps {
@@ -57,6 +59,10 @@ interface BonusSettlementPayoutCardProps {
     projectId: string,
     config: ProjectRevenueBonusConfig
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectTaxConfig?: (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenProject?: (projectId: string) => void;
 }
 
@@ -71,9 +77,11 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   onUpdateMemberBank,
   onUpdateMemberTncn,
   onUpdateRevenueBonusConfig,
+  onUpdateProjectTaxConfig,
   onOpenProject,
 }) => {
   const isPaid = settlement.status === 'PAID';
+  const liveFinancials = calculateProjectFinancials(project);
   const canConfirm = canConfirmBonusSettlementPayout(currentUser);
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -344,7 +352,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                 settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-800'
               }`}
             >
-              Lợi nhuận thực tế
+              Lợi nhuận Ròng Sau Thuế
             </p>
             <p
               className={`font-bold text-sm mt-0.5 ${
@@ -358,7 +366,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                 settlement.actualNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
               }`}
             >
-              Tỷ suất LN: {settlement.actualNetProfitMargin}%
+              Tỷ suất LN / DT thuần: {settlement.actualNetProfitMargin}% · TNDN {settlement.corporateTaxRate ?? liveFinancials.corporateTaxRate}%
             </p>
           </div>
           <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/60">
@@ -391,6 +399,17 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             </p>
           </div>
         </div>
+
+        {/* Chiết tính 5 dòng Lợi nhuận Ròng (Chưa VAT & Sau Thuế TNDN — Kế toán & Giám đốc chỉnh được % TNDN) */}
+        <ProjectProfitBreakdownCard
+          project={project}
+          financials={liveFinancials}
+          currentUser={currentUser}
+          compact
+          readOnly={isPaid}
+          testIdPrefix={`bonus-settlement-breakdown-${project.id}`}
+          onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+        />
 
         {/* Khung tùy chọn Cơ chế Thưởng theo % Doanh thu — CHỈ hiển thị với Giám đốc (SUPER_ADMIN) */}
         {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (

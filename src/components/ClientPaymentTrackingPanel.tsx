@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BellRing,
   Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   FileSpreadsheet,
   History,
+  Lock,
   Pencil,
   Plus,
   RotateCcw,
@@ -19,6 +21,7 @@ import {
 import {
   ClientPaymentStageKey,
   ClientPaymentTerms,
+  ClientSettlementAddendum,
   ClientSettlementDeduction,
   Project,
   UserAccount,
@@ -29,8 +32,10 @@ import {
   canEditClientPaymentTerms,
   canRevokeClientPayment,
   ConfirmClientPaymentStagePayload,
+  evaluateClientSettlementHandoverReminder,
   formatIsoDateVn,
   getClientPaymentStageLabel,
+  isClientSettlementLocked,
   RevokeClientPaymentStagePayload,
   UpdateClientPaymentTermsPayload,
   validateClientPaymentTerms,
@@ -74,21 +79,28 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   defaultCollapsed = false,
 }) => {
   const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
+  const handoverReminder = useMemo(
+    () => evaluateClientSettlementHandoverReminder(project),
+    [project]
+  );
   const canConfirm = canConfirmClientPayment(currentUser);
   const canRevoke = canRevokeClientPayment(currentUser);
+  const isSettlementLocked = isClientSettlementLocked(project);
   const canEditTerms = canEditClientPaymentTerms(currentUser, project);
   const isAccountant = currentUser.role === 'ACCOUNTANT';
+  const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
 
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showRevocationHistory, setShowRevocationHistory] = useState(false);
 
-  // Confirm / Edit Payment Modal (Anti-Misclick & Direct Actual Edit for ACCOUNTANT / SUPER_ADMIN)
+  // Confirm / Edit Payment Modal (Anti-Misclick & Backup SUPER_ADMIN Confirmation Guard)
   const [confirmStage, setConfirmStage] = useState<ClientPaymentStageKey | null>(null);
   const [isEditingConfirmedStage, setIsEditingConfirmedStage] = useState<boolean>(false);
   const [confirmAmount, setConfirmAmount] = useState<number>(0);
   const [confirmDate, setConfirmDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [confirmVoucher, setConfirmVoucher] = useState<string>('');
+  const [superAdminBackupChecked, setSuperAdminBackupChecked] = useState<boolean>(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [isSavingConfirm, setIsSavingConfirm] = useState<boolean>(false);
 
@@ -113,16 +125,18 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   const [draftWarrantyRetentionPct, setDraftWarrantyRetentionPct] = useState<number>(
     schedule.warrantyRetentionPercent
   );
-  const [draftDeductions, setDraftDeductions] = useState<ClientSettlementDeduction[]>(
-    schedule.settlementDeductions
-  );
+  const [draftDeductions, setDraftDeductions] = useState<ClientSettlementDeduction[]>([]);
   const [termsError, setTermsError] = useState<string | null>(null);
 
-  // Quick Inline Deduction Composer (collapsed by default behind optional button)
-  const [showQuickDeductionForm, setShowQuickDeductionForm] = useState(false);
-  const [quickDeductionTitle, setQuickDeductionTitle] = useState('');
-  const [quickDeductionAmount, setQuickDeductionAmount] = useState<number>(0);
-  const [quickDeductionError, setQuickDeductionError] = useState<string | null>(null);
+  // Inline Contract Addendum Composer (Tăng / Giảm — replaces legacy Khấu trừ/Bù trừ form)
+  const [showAddendumForm, setShowAddendumForm] = useState(false);
+  const [editingAddendumId, setEditingAddendumId] = useState<string | null>(null);
+  const [addendumNumberDraft, setAddendumNumberDraft] = useState('');
+  const [addendumDescDraft, setAddendumDescDraft] = useState('');
+  const [addendumTypeDraft, setAddendumTypeDraft] = useState<'INCREASE' | 'DECREASE'>('INCREASE');
+  const [addendumAmountText, setAddendumAmountText] = useState('');
+  const [addendumError, setAddendumError] = useState<string | null>(null);
+  const [isSavingAddendum, setIsSavingAddendum] = useState(false);
 
   const openConfirmModal = (stage: ClientPaymentStageKey, expectedAmount: number) => {
     setConfirmStage(stage);
@@ -130,6 +144,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
     setConfirmAmount(Math.max(0, Math.round(expectedAmount)));
     setConfirmDate(new Date().toISOString().slice(0, 10));
     setConfirmVoucher('');
+    setSuperAdminBackupChecked(false);
     setConfirmError(null);
   };
 
@@ -144,12 +159,19 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
     setConfirmAmount(Math.max(0, Math.round(row.actualAmount)));
     setConfirmDate(row.receivedDate?.slice(0, 10) || new Date().toISOString().slice(0, 10));
     setConfirmVoucher(row.voucherNumber || '');
+    setSuperAdminBackupChecked(false);
     setConfirmError(null);
   };
 
   const handleConfirmSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!confirmStage || !onConfirmClientPaymentStage || isSavingConfirm) return;
+    if (isSuperAdmin && !superAdminBackupChecked) {
+      setConfirmError(
+        `Vui lòng tích ô xác nhận dự phòng mang tên Giám đốc ${currentUser.name} trước khi lưu để tránh bấm nhầm.`
+      );
+      return;
+    }
     const parsedAmount = Math.round(Number(confirmAmount));
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setConfirmError('Vui lòng nhập số tiền thực nhận hợp lệ (> 0 VNĐ).');
@@ -248,10 +270,13 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   };
 
   const openTermsModal = () => {
-    setDraftTerms({ ...schedule.terms });
+    setDraftTerms({
+      ...schedule.terms,
+      settlementAddenda: schedule.settlementAddenda.map((a) => ({ ...a })),
+    });
     setDraftWarrantyMonths(schedule.warrantyDurationMonths);
     setDraftWarrantyRetentionPct(schedule.warrantyRetentionPercent);
-    setDraftDeductions(schedule.settlementDeductions.map((d) => ({ ...d })));
+    setDraftDeductions([]);
     setTermsError(null);
     setShowTermsModal(true);
   };
@@ -268,7 +293,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
       terms: draftTerms,
       warrantyDurationMonths: draftWarrantyMonths,
       warrantyRetentionPercent: draftWarrantyRetentionPct,
-      settlementDeductions: draftDeductions,
+      settlementDeductions: [],
     });
     if (res && !res.ok) {
       setTermsError(res.error || 'Không thể lưu điều khoản thanh toán.');
@@ -276,72 +301,166 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
     }
     setFeedback({
       type: 'ok',
-      text: 'Đã cập nhật giá trị Quyết toán CĐT, khoản khấu trừ và điều khoản thanh toán thành công.',
+      text: 'Đã cập nhật giá trị Quyết toán CĐT, Phụ lục Hợp đồng và điều khoản thanh toán thành công.',
     });
     setShowTermsModal(false);
   };
 
-  const handleQuickAddDeduction = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onUpdateClientPaymentTerms) return;
-    const title = quickDeductionTitle.trim();
-    const amount = Math.max(0, Math.round(Number(quickDeductionAmount) || 0));
-    if (!title) {
-      setQuickDeductionError('Vui lòng nhập nội dung / số hợp đồng bù trừ.');
-      return;
-    }
-    if (amount <= 0) {
-      setQuickDeductionError('Số tiền khấu trừ phải lớn hơn 0 VNĐ.');
-      return;
-    }
-    const nextDeductions: ClientSettlementDeduction[] = [
-      ...schedule.settlementDeductions,
-      {
-        id: `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title,
-        amount,
-        createdById: currentUser.id,
-        createdByName: currentUser.name,
-        createdAt: new Date().toISOString(),
-      },
-    ];
-    const res = await onUpdateClientPaymentTerms(project.id, {
-      terms: schedule.terms,
-      warrantyDurationMonths: schedule.warrantyDurationMonths,
-      warrantyRetentionPercent: schedule.warrantyRetentionPercent,
-      settlementDeductions: nextDeductions,
-    });
-    if (res && !res.ok) {
-      setQuickDeductionError(res.error || 'Không thể lưu khoản khấu trừ.');
-      return;
-    }
-    setQuickDeductionTitle('');
-    setQuickDeductionAmount(0);
-    setQuickDeductionError(null);
-    setShowQuickDeductionForm(false);
-    setFeedback({
-      type: 'ok',
-      text: `Đã thêm khoản khấu trừ / bù trừ "${title}" (-${formatVND(amount)}) vào đợt Thanh toán Quyết toán.`,
-    });
+  const resetAddendumComposer = () => {
+    setEditingAddendumId(null);
+    setAddendumNumberDraft('');
+    setAddendumDescDraft('');
+    setAddendumTypeDraft('INCREASE');
+    setAddendumAmountText('');
+    setAddendumError(null);
+    setShowAddendumForm(false);
   };
 
-  const handleRemoveQuickDeduction = async (deductionId: string) => {
-    if (!onUpdateClientPaymentTerms) return;
-    const nextDeductions = schedule.settlementDeductions.filter((d) => d.id !== deductionId);
-    const res = await onUpdateClientPaymentTerms(project.id, {
-      terms: schedule.terms,
-      warrantyDurationMonths: schedule.warrantyDurationMonths,
-      warrantyRetentionPercent: schedule.warrantyRetentionPercent,
-      settlementDeductions: nextDeductions,
-    });
-    if (res && !res.ok) {
-      setFeedback({ type: 'err', text: res.error || 'Không thể xóa khoản khấu trừ.' });
+  const openNewAddendumForm = () => {
+    setEditingAddendumId(null);
+    setAddendumNumberDraft(`PLHĐ số ${String(schedule.settlementAddenda.length + 1).padStart(2, '0')}`);
+    setAddendumDescDraft('');
+    setAddendumTypeDraft('INCREASE');
+    setAddendumAmountText('');
+    setAddendumError(null);
+    setShowAddendumForm(true);
+  };
+
+  const openEditAddendumForm = (item: ClientSettlementAddendum) => {
+    setEditingAddendumId(item.id);
+    setAddendumNumberDraft(item.addendumNumber || '');
+    setAddendumDescDraft(item.description || item.note || '');
+    setAddendumTypeDraft(item.amount < 0 || item.adjustmentType === 'DECREASE' ? 'DECREASE' : 'INCREASE');
+    const abs = Math.abs(Math.round(item.amount || 0));
+    setAddendumAmountText(abs > 0 ? new Intl.NumberFormat('vi-VN').format(abs) : '');
+    setAddendumError(null);
+    setShowAddendumForm(true);
+  };
+
+  const handleAddendumAmountInputChange = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('-')) {
+      setAddendumTypeDraft('DECREASE');
+    } else if (trimmed.startsWith('+')) {
+      setAddendumTypeDraft('INCREASE');
+    }
+    const digitsOnly = trimmed.replace(/[^\d]/g, '');
+    if (!digitsOnly) {
+      setAddendumAmountText('');
       return;
     }
-    setFeedback({
-      type: 'ok',
-      text: 'Đã xóa khoản khấu trừ / bù trừ và cập nhật lại số tiền Thanh toán Quyết toán.',
-    });
+    const num = Number(digitsOnly);
+    if (!Number.isFinite(num)) return;
+    setAddendumAmountText(new Intl.NumberFormat('vi-VN').format(Math.round(num)));
+  };
+
+  const handleSaveInlineAddendum = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateClientPaymentTerms || isSavingAddendum) return;
+
+    const addendumNumber = addendumNumberDraft.trim();
+    const description = addendumDescDraft.trim();
+    const digitsOnly = addendumAmountText.replace(/[^\d]/g, '');
+    const amountAbs = digitsOnly ? Math.round(Number(digitsOnly)) : 0;
+
+    if (!addendumNumber && !description) {
+      setAddendumError('Vui lòng nhập Số Phụ lục Hợp đồng hoặc Nội dung Phụ lục.');
+      return;
+    }
+    if (!Number.isFinite(amountAbs) || amountAbs <= 0) {
+      setAddendumError('Vui lòng nhập giá trị Phụ lục hợp lệ (> 0 VNĐ).');
+      return;
+    }
+
+    const signedAmount = addendumTypeDraft === 'DECREASE' ? -amountAbs : amountAbs;
+    const nowIso = new Date().toISOString();
+
+    const nextAddenda: ClientSettlementAddendum[] = editingAddendumId
+      ? schedule.settlementAddenda.map((item) =>
+          item.id === editingAddendumId
+            ? {
+                ...item,
+                addendumNumber: addendumNumber || 'Phụ lục HĐ',
+                description: description || undefined,
+                adjustmentType: addendumTypeDraft,
+                amount: signedAmount,
+              }
+            : item
+        )
+      : [
+          ...schedule.settlementAddenda,
+          {
+            id: `csa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            addendumNumber: addendumNumber || `PLHĐ số ${String(schedule.settlementAddenda.length + 1).padStart(2, '0')}`,
+            description: description || undefined,
+            adjustmentType: addendumTypeDraft,
+            amount: signedAmount,
+            date: nowIso.slice(0, 10),
+            createdById: currentUser.id,
+            createdByName: currentUser.name,
+            createdAt: nowIso,
+          },
+        ];
+
+    setIsSavingAddendum(true);
+    setAddendumError(null);
+    try {
+      const res = await onUpdateClientPaymentTerms(project.id, {
+        terms: {
+          ...schedule.terms,
+          settlementAddenda: nextAddenda,
+        },
+        warrantyDurationMonths: schedule.warrantyDurationMonths,
+        warrantyRetentionPercent: schedule.warrantyRetentionPercent,
+        settlementDeductions: [],
+      });
+      if (res && !res.ok) {
+        setAddendumError(res.error || 'Không thể lưu Phụ lục Hợp đồng.');
+        return;
+      }
+      const label = addendumNumber || description;
+      const signText = signedAmount > 0 ? `+${formatVND(amountAbs)}` : `-${formatVND(amountAbs)}`;
+      setFeedback({
+        type: 'ok',
+        text: editingAddendumId
+          ? `Đã cập nhật Phụ lục "${label}" (${signText}) và đồng bộ lại Tổng giá trị HĐ hiệu lực & Thanh toán Quyết toán.`
+          : `Đã thêm Phụ lục Hợp đồng "${label}" (${signText}) vào giá trị HĐ hiệu lực & đợt Thanh toán Quyết toán.`,
+      });
+      resetAddendumComposer();
+    } finally {
+      setIsSavingAddendum(false);
+    }
+  };
+
+  const handleRemoveInlineAddendum = async (addendumId: string) => {
+    if (!onUpdateClientPaymentTerms || isSavingAddendum) return;
+    const target = schedule.settlementAddenda.find((a) => a.id === addendumId);
+    const nextAddenda = schedule.settlementAddenda.filter((a) => a.id !== addendumId);
+    setIsSavingAddendum(true);
+    try {
+      const res = await onUpdateClientPaymentTerms(project.id, {
+        terms: {
+          ...schedule.terms,
+          settlementAddenda: nextAddenda,
+        },
+        warrantyDurationMonths: schedule.warrantyDurationMonths,
+        warrantyRetentionPercent: schedule.warrantyRetentionPercent,
+        settlementDeductions: [],
+      });
+      if (res && !res.ok) {
+        setFeedback({ type: 'err', text: res.error || 'Không thể xóa Phụ lục Hợp đồng.' });
+        return;
+      }
+      if (editingAddendumId === addendumId) {
+        resetAddendumComposer();
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Đã xóa Phụ lục "${target?.addendumNumber || target?.description || 'Phụ lục HĐ'}" và tính lại Tổng giá trị HĐ hiệu lực & Thanh toán Quyết toán.`,
+      });
+    } finally {
+      setIsSavingAddendum(false);
+    }
   };
 
   const confirmingRow = confirmStage
@@ -409,6 +528,17 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             </button>
           )}
 
+          {!isCollapsed && isSettlementLocked && !isSuperAdmin && (
+            <span
+              data-testid="client-settlement-locked-badge"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold"
+              title="Dự án đã tất toán quyết toán CĐT — khóa chỉnh sửa Phụ lục & Quyết toán"
+            >
+              <Lock className="w-3 h-3 text-slate-500" />
+              <span>Đã khóa quyết toán</span>
+            </span>
+          )}
+
           {!isCollapsed && canEditTerms && onUpdateClientPaymentTerms && (
             <button
               type="button"
@@ -417,7 +547,11 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-slate-600" />
-              <span>Điều chỉnh điều khoản</span>
+              <span>
+                {isSettlementLocked && isSuperAdmin
+                  ? 'Điều chỉnh (Quyền Giám đốc)'
+                  : 'Điều chỉnh điều khoản'}
+              </span>
             </button>
           )}
 
@@ -464,6 +598,35 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* 100% Handover / Acceptance -> Unpaid Client Settlement Auto-Reminder Banner */}
+      {handoverReminder.shouldShowReminder && (
+        <div
+          data-testid="client-settlement-handover-reminder-banner"
+          className="rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <BellRing className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-bold text-amber-950">
+                Nhắc chốt Quyết toán CĐT — Dự án đã đạt 100% bàn giao / nghiệm thu
+              </p>
+              <p className="mt-0.5 leading-relaxed text-amber-900">
+                {handoverReminder.message}
+              </p>
+            </div>
+          </div>
+          {canEditTerms && onUpdateClientPaymentTerms && (
+            <button
+              type="button"
+              onClick={openTermsModal}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              Rà soát Quyết toán &amp; Phụ lục
+            </button>
+          )}
         </div>
       )}
 
@@ -1074,151 +1237,296 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         </div>
       </div>
 
-      {/* Khoản Khấu trừ / Bù trừ Hợp đồng khi Quyết toán (Tùy chọn, ẩn mặc định nếu chưa có) */}
-      {(schedule.settlementDeductions.length > 0 || (canEditTerms && onUpdateClientPaymentTerms)) && (
+      {/* Danh sách Phụ lục Hợp đồng (Tăng / Giảm) — thay thế hoàn toàn mục Khấu trừ / Bù trừ cũ */}
+      {(schedule.settlementAddenda.length > 0 ||
+        (canEditTerms && onUpdateClientPaymentTerms) ||
+        isSettlementLocked) && (
         <div
-          data-testid="client-settlement-deductions-section"
+          data-testid="client-settlement-addenda-section"
           className="space-y-2.5"
         >
-          {schedule.settlementDeductions.length > 0 && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50/45 p-3 space-y-2 text-xs">
+          {schedule.settlementAddenda.length > 0 && (
+            <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-bold text-slate-900">
-                  Các khoản khấu trừ / bù trừ hợp đồng khi quyết toán ({schedule.settlementDeductions.length})
-                </p>
-                <span className="font-mono-tabular font-bold text-rose-700">
-                  Tổng trừ vào Đợt Quyết toán: -{formatVND(schedule.totalSettlementDeductions)}
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-bold text-slate-900">
+                    Danh sách Phụ lục Hợp đồng (Tăng / Giảm) ({schedule.settlementAddenda.length})
+                  </p>
+                  {isSettlementLocked && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-semibold">
+                      <Lock className="w-2.5 h-2.5" />
+                      <span>
+                        {isSuperAdmin
+                          ? 'Đã tất toán · Quyền Giám đốc mở khóa'
+                          : 'Đã khóa sau tất toán CĐT'}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <span
+                  data-testid="client-addenda-total-badge"
+                  className={`font-mono-tabular font-bold ${
+                    schedule.totalAddendaAmount >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  Tổng điều chỉnh Phụ lục:{' '}
+                  {schedule.totalAddendaAmount > 0 ? '+' : ''}
+                  {formatVND(schedule.totalAddendaAmount)}
                 </span>
               </div>
-              <div className="divide-y divide-amber-200/70 bg-white rounded-lg border border-amber-200/70">
-                {schedule.settlementDeductions.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-3 py-2 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-900">{item.title}</p>
-                      {item.note && <p className="text-[11px] text-slate-500">{item.note}</p>}
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono-tabular font-bold text-rose-700 whitespace-nowrap">
-                        -{formatVND(item.amount)}
-                      </span>
-                      {canEditTerms && onUpdateClientPaymentTerms && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveQuickDeduction(item.id)}
-                          className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                          title="Xóa khoản khấu trừ"
-                          aria-label="Xóa khoản khấu trừ"
+
+              <div className="divide-y divide-indigo-100 bg-white rounded-lg border border-indigo-200/70">
+                {schedule.settlementAddenda.map((item) => {
+                  const isDecrease = item.amount < 0 || item.adjustmentType === 'DECREASE';
+                  const absVal = Math.abs(Math.round(item.amount || 0));
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`client-addendum-row-${item.id}`}
+                      className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-slate-900">
+                            {item.addendumNumber || 'Phụ lục HĐ'}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              isDecrease
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {isDecrease ? 'Phát sinh Giảm (-)' : 'Phát sinh Tăng (+)'}
+                          </span>
+                        </div>
+                        {(item.description || item.note) && (
+                          <p className="text-[11px] text-slate-600">
+                            {item.description || item.note}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`font-mono-tabular font-bold whitespace-nowrap ${
+                            isDecrease ? 'text-rose-700' : 'text-emerald-700'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                          {isDecrease ? '-' : '+'}
+                          {formatVND(absVal)}
+                        </span>
+                        {canEditTerms && onUpdateClientPaymentTerms && (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`edit-addendum-btn-${item.id}`}
+                              onClick={() => openEditAddendumForm(item)}
+                              className="p-1.5 rounded text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                              title="Sửa Phụ lục Hợp đồng"
+                              aria-label={`Sửa Phụ lục ${item.addendumNumber || item.description || ''}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`delete-addendum-btn-${item.id}`}
+                              disabled={isSavingAddendum}
+                              onClick={() => void handleRemoveInlineAddendum(item.id)}
+                              className="p-1.5 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                              title="Xóa Phụ lục Hợp đồng"
+                              aria-label={`Xóa Phụ lục ${item.addendumNumber || item.description || ''}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {canEditTerms && onUpdateClientPaymentTerms && (
-            !showQuickDeductionForm ? (
-              <div className="flex items-center justify-between gap-2">
+          {canEditTerms && onUpdateClientPaymentTerms ? (
+            !showAddendumForm ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  data-testid="toggle-quick-deduction-form-btn"
-                  onClick={() => {
-                    setShowQuickDeductionForm(true);
-                    setQuickDeductionError(null);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-slate-400 text-slate-700 text-xs font-semibold cursor-pointer"
+                  data-testid="toggle-addendum-form-btn"
+                  onClick={openNewAddendumForm}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50 hover:border-indigo-400 text-indigo-900 text-xs font-semibold cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Thêm khoản khấu trừ / bù trừ hợp đồng (Nếu có)</span>
+                  <Plus className="w-3.5 h-3.5 text-indigo-700" />
+                  <span>Thêm Phụ lục Hợp đồng (Tăng / Giảm)</span>
                 </button>
+                <span className="text-[11px] text-slate-500">
+                  Quyền cập nhật: Kế toán, PM, GĐDA &amp; Giám đốc (tự động khóa khi tất toán CĐT)
+                </span>
               </div>
             ) : (
               <form
-                onSubmit={handleQuickAddDeduction}
-                data-testid="quick-deduction-inline-form"
-                className="rounded-lg border border-slate-300 bg-slate-50 p-3 space-y-2.5 text-xs"
+                onSubmit={(e) => void handleSaveInlineAddendum(e)}
+                data-testid="inline-addendum-form"
+                className="rounded-lg border border-indigo-300 bg-slate-50 p-3.5 space-y-3 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <p className="font-bold text-slate-900">
-                    Thêm khoản khấu trừ / bù trừ hợp đồng (Tự động trừ vào Thanh toán Quyết toán)
+                    {editingAddendumId
+                      ? 'Chỉnh sửa Phụ lục Hợp đồng (Tự động cập nhật Tổng HĐ hiệu lực & Quyết toán)'
+                      : 'Thêm Phụ lục Hợp đồng Tăng / Giảm (Tự động cập nhật Tổng HĐ hiệu lực & Quyết toán)'}
                   </p>
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowQuickDeductionForm(false);
-                      setQuickDeductionError(null);
-                    }}
+                    onClick={resetAddendumComposer}
                     className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                    aria-label="Đóng biểu mẫu khấu trừ"
+                    aria-label="Đóng biểu mẫu Phụ lục Hợp đồng"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
+
+                {/* Toggle + Phát sinh Tăng / - Phát sinh Giảm */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    Loại điều chỉnh:
+                  </span>
+                  <div
+                    className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5"
+                    role="group"
+                    aria-label="Loại điều chỉnh Phụ lục Hợp đồng"
+                  >
+                    <button
+                      type="button"
+                      data-testid="addendum-type-increase-btn"
+                      onClick={() => setAddendumTypeDraft('INCREASE')}
+                      className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        addendumTypeDraft === 'INCREASE'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      + Phát sinh Tăng
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="addendum-type-decrease-btn"
+                      onClick={() => setAddendumTypeDraft('DECREASE')}
+                      className={`px-3 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        addendumTypeDraft === 'DECREASE'
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      - Phát sinh Giảm
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                  <div className="sm:col-span-7">
+                  <div className="sm:col-span-3">
                     <label
-                      htmlFor="quick-deduction-title"
+                      htmlFor="inline-addendum-number"
                       className="block text-[11px] font-semibold text-slate-700 mb-1"
                     >
-                      Nội dung / Số hợp đồng bù trừ *
+                      Số Phụ lục HĐ *
                     </label>
                     <input
-                      id="quick-deduction-title"
+                      id="inline-addendum-number"
+                      data-testid="inline-addendum-number-input"
                       type="text"
-                      value={quickDeductionTitle}
-                      onChange={(e) => setQuickDeductionTitle(e.target.value)}
-                      placeholder="VD: HĐ thu mua thanh lý máy điều hòa & FCU số 02/2026"
+                      value={addendumNumberDraft}
+                      onChange={(e) => setAddendumNumberDraft(e.target.value)}
+                      placeholder="VD: PLHĐ số 01/2026"
                       className="w-full px-3 py-1.5 text-xs border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                   </div>
                   <div className="sm:col-span-5">
                     <label
-                      htmlFor="quick-deduction-amount"
+                      htmlFor="inline-addendum-desc"
                       className="block text-[11px] font-semibold text-slate-700 mb-1"
                     >
-                      Số tiền khấu trừ (VNĐ) *
+                      Nội dung Phụ lục *
                     </label>
-                    <CurrencyInput
-                      id="quick-deduction-amount"
-                      value={quickDeductionAmount}
-                      onChangeValue={setQuickDeductionAmount}
-                      placeholder="VD: 117.700.000"
-                      className="w-full px-3 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold text-rose-700 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    <input
+                      id="inline-addendum-desc"
+                      data-testid="inline-addendum-desc-input"
+                      type="text"
+                      value={addendumDescDraft}
+                      onChange={(e) => setAddendumDescDraft(e.target.value)}
+                      placeholder="VD: Phát sinh tăng hạng mục... hoặc Giảm trừ khối lượng / Bù trừ thiết bị..."
+                      className="w-full px-3 py-1.5 text-xs border border-slate-300 bg-white rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                   </div>
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="inline-addendum-amount"
+                      className="block text-[11px] font-semibold text-slate-700 mb-1"
+                    >
+                      Giá trị Phụ lục (VNĐ — đã gồm VAT) *
+                    </label>
+                    <div className="relative">
+                      <span
+                        className={`pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono-tabular font-black text-xs ${
+                          addendumTypeDraft === 'DECREASE' ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {addendumTypeDraft === 'DECREASE' ? '-' : '+'}
+                      </span>
+                      <input
+                        id="inline-addendum-amount"
+                        data-testid="inline-addendum-amount-input"
+                        type="text"
+                        inputMode="numeric"
+                        value={addendumAmountText}
+                        onChange={(e) => handleAddendumAmountInputChange(e.target.value)}
+                        placeholder="VD: 150.000.000"
+                        className={`w-full pl-6 pr-3 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+                          addendumTypeDraft === 'DECREASE' ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      />
+                    </div>
+                  </div>
                 </div>
-                {quickDeductionError && (
-                  <p className="text-rose-700 font-medium">{quickDeductionError}</p>
+
+                {addendumError && (
+                  <p className="text-rose-700 font-medium">{addendumError}</p>
                 )}
+
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowQuickDeductionForm(false);
-                      setQuickDeductionError(null);
-                    }}
+                    onClick={resetAddendumComposer}
                     className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
                   >
                     Hủy
                   </button>
                   <button
                     type="submit"
-                    data-testid="submit-quick-deduction-btn"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                    disabled={isSavingAddendum}
+                    data-testid="submit-inline-addendum-btn"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-60"
                   >
                     <Save className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Lưu khoản khấu trừ</span>
+                    <span>
+                      {isSavingAddendum
+                        ? 'Đang lưu...'
+                        : editingAddendumId
+                        ? 'Cập nhật Phụ lục'
+                        : 'Lưu Phụ lục Hợp đồng'}
+                    </span>
                   </button>
                 </div>
               </form>
             )
-          )}
+          ) : isSettlementLocked ? (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>
+                Dự án đã hoàn tất tất toán quyết toán với Chủ đầu tư — hệ thống tự động khóa thêm/sửa/xóa Phụ lục Hợp đồng (chỉ Giám đốc mới có quyền điều chỉnh ngoại lệ).
+              </span>
+            </div>
+          ) : null}
         </div>
       )}
 
@@ -1444,6 +1752,44 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 </div>
               </div>
 
+              {isSuperAdmin && (
+                <div
+                  data-testid="super-admin-backup-confirm-box"
+                  className="rounded-lg border-2 border-indigo-300 bg-indigo-50/70 p-3 space-y-2 text-indigo-950"
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-indigo-900">
+                    <ShieldCheck className="w-4 h-4 text-indigo-700 shrink-0" />
+                    <span>Xác nhận dự phòng quyền Giám đốc (Chống bấm nhầm)</span>
+                  </div>
+                  <label className="flex items-start gap-2 cursor-pointer select-none leading-relaxed">
+                    <input
+                      type="checkbox"
+                      data-testid="super-admin-confirm-guard-checkbox"
+                      checked={superAdminBackupChecked}
+                      onChange={(e) => {
+                        setSuperAdminBackupChecked(e.target.checked);
+                        if (e.target.checked) setConfirmError(null);
+                      }}
+                      className="mt-0.5 rounded border-indigo-400 text-indigo-700 focus:ring-indigo-600"
+                    />
+                    <span>
+                      Tôi là <strong>{currentUser.name}</strong> (Giám đốc) — xác nhận đã kiểm tra chứng từ/sao kê ngân hàng thực tế cho{' '}
+                      <strong>{confirmingRow.label}</strong> số tiền{' '}
+                      <strong className="font-mono-tabular">
+                        {formatVND(Math.max(0, Math.round(confirmAmount || 0)))}
+                      </strong>{' '}
+                      (hệ thống sẽ lưu vết rõ tên người xác nhận).
+                    </span>
+                  </label>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500">
+                Người xác nhận lưu vết kiểm toán:{' '}
+                <strong className="text-slate-800">{currentUser.name}</strong> (
+                {isAccountant ? 'Kế toán — Quyền chính' : 'Giám đốc — Quyền dự phòng'})
+              </p>
+
               {confirmError && (
                 <p className="text-rose-700 font-medium">{confirmError}</p>
               )}
@@ -1462,9 +1808,9 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingConfirm}
+                  disabled={isSavingConfirm || (isSuperAdmin && !superAdminBackupChecked)}
                   data-testid="confirm-client-payment-submit-btn"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {isEditingConfirmedStage ? (
                     <Save className="w-3.5 h-3.5 text-amber-400" />

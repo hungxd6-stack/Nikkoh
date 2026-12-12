@@ -825,12 +825,23 @@ export type ClientPaymentStageKey = 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT';
 
 export interface ClientSettlementAddendum {
   id: string;
-  /** Số Phụ lục Hợp đồng (VD: Appendix 01/PLHĐ/NIKKOH-DREAM GAMES) */
+  /** Số Phụ lục Hợp đồng (VD: PLHĐ số 01/2026/NIKKOH-...) */
   addendumNumber: string;
+  /** Nội dung / diễn giải Phụ lục (VD: Phát sinh tăng hạng mục... hoặc Giảm trừ khối lượng / Bù trừ thiết bị...) */
+  description?: string;
+  /** Loại điều chỉnh: Phát sinh tăng (+) hoặc Phát sinh giảm (-) */
+  adjustmentType?: 'INCREASE' | 'DECREASE';
   /** Giá trị phát sinh tăng (+) hoặc giảm (-) đã gồm VAT (VNĐ) */
   amount: number;
   /** Ghi chú thêm (tùy chọn) */
   note?: string;
+  /** Ngày ký Phụ lục (YYYY-MM-DD, tùy chọn) */
+  date?: string;
+  /** ID bản ghi khấu trừ/bù trừ cũ được ánh xạ tự động để không mất dữ liệu */
+  legacyDeductionId?: string;
+  createdById?: string;
+  createdByName?: string;
+  createdAt?: string;
 }
 
 export interface ClientPaymentTerms {
@@ -838,6 +849,8 @@ export interface ClientPaymentTerms {
   advance1Percent: number;
   /** Tỷ lệ Thanh toán lần 2 (% giá trị hợp đồng gốc, bước 0.1) */
   payment2Percent: number;
+  /** Thuế suất VAT đầu ra của Hợp đồng CĐT (mặc định 8%, hỗ trợ 8% hoặc 10%) */
+  clientVatRatePercent?: number;
   /** Hình thức bảo hành cuối kỳ: Giữ lại tiền mặt (CASH_RETENTION) hoặc Bảo lãnh ngân hàng (BANK_GUARANTEE) */
   warrantyMode: WarrantyGuaranteeMode;
   /** Ngày bắt đầu hiệu lực Bảo lãnh bảo hành (YYYY-MM-DD) — dùng khi warrantyMode === 'BANK_GUARANTEE' */
@@ -903,12 +916,14 @@ export interface ClientSettlementDeduction {
 export interface ClientPaymentTracking {
   stages: Record<ClientPaymentStageKey, ClientPaymentStageRecord>;
   revocationHistory: ClientPaymentRevocationLog[];
-  /** Các khoản khấu trừ / bù trừ công nợ khi quyết toán với Chủ đầu tư */
+  /** Các khoản khấu trừ / bù trừ công nợ cũ (tự động ánh xạ sang danh sách Phụ lục Hợp đồng giảm trừ) */
   settlementDeductions?: ClientSettlementDeduction[];
   /** Thời điểm hệ thống đã bắn cảnh báo sắp hết hạn Bảo lãnh bảo hành (15 ngày trước hạn) */
   warrantyGuaranteePreExpiryAlertSentAt?: string;
   /** Thời điểm hệ thống đã bắn cảnh báo hết hạn Bảo lãnh bảo hành (khi đến/quá ngày hết hạn) */
   warrantyGuaranteeExpiryAlertSentAt?: string;
+  /** Thời điểm hệ thống đã bắn nhắc việc Kế toán & PM khi nghiệm thu 100% mà chưa thu Quyết toán CĐT */
+  settlementReminderSentAt?: string;
 }
 
 export interface Project {
@@ -994,6 +1009,12 @@ export interface Project {
   bonusSettlement?: ProjectBonusSettlement;
   /** Cơ chế Thưởng Khuyến Khích Theo % Doanh Thu dành riêng cho Giám đốc (SUPER_ADMIN) khi LN <= 0 hoặc thưởng đặc biệt */
   revenueBonusConfig?: ProjectRevenueBonusConfig;
+  /** Thuế suất VAT đầu ra Hợp đồng CĐT (mặc định 8%, chọn 8% hoặc 10%) */
+  clientVatRatePercent?: number;
+  /** Tỷ lệ Thuế Thu Nhập Doanh Nghiệp (TNDN) áp dụng cho dự án (mặc định 17%, Kế toán & Giám đốc điều chỉnh được) */
+  corporateTaxRate?: number;
+  corporateTaxUpdatedByName?: string;
+  corporateTaxUpdatedAt?: string;
   /** Lịch sử loại bỏ / thay thế nhân sự & chốt quyền lợi thưởng bàn giao */
   memberHandovers?: ProjectMemberHandoverRecord[];
   /** Danh sách Đơn đặt hàng (PO) & Hợp đồng liên kết (HĐTC / HĐGKTG) */
@@ -1844,6 +1865,13 @@ export interface ProjectBonusSettlement {
   actualTotalCost: number;
   actualNetProfit: number;
   actualNetProfitMargin: number;
+  /** Chi tiết chiết tính lợi nhuận ròng chuẩn kế toán (loại trừ VAT & sau thuế TNDN) */
+  clientVatRatePercent?: number;
+  netRevenue?: number;
+  netTotalCost?: number;
+  profitBeforeTax?: number;
+  corporateTaxRate?: number;
+  corporateTaxAmount?: number;
   bonusPoolRate: number;
   totalBonusPoolAmount: number;
   totalNetPayable: number;

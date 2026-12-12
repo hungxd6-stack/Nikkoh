@@ -285,29 +285,60 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
           </p>
         </div>
 
-        <div
-          data-testid={`${idPrefix}-payment-terms-validation`}
-          className={`inline-flex items-center gap-1.5 text-xs font-semibold font-mono-tabular px-2.5 py-1 rounded-lg border ${
-            validation.isValid
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-700'
-          }`}
-        >
-          {validation.isValid ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-          )}
-          <span>
-            Tổng tỷ lệ: {validation.totalPercent}%
-            {validation.isValid
-              ? ' (Hợp lệ)'
-              : validation.settlementPercent < 0 || validation.totalPercent > 100
-              ? ' (Vượt 100%)'
-              : validation.totalPercent !== 100
-              ? ' (Chưa đủ 100%)'
-              : ' (Kiểm tra ngày bảo lãnh)'}
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Thuế suất VAT Hợp đồng CĐT (8% mặc định / 10%) */}
+          <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs">
+            <span className="text-[11px] font-semibold text-slate-600">VAT HĐ CĐT:</span>
+            {[8, 10].map((rate) => {
+              const currentVat = terms.clientVatRatePercent ?? 8;
+              const active = currentVat === rate;
+              return (
+                <button
+                  key={rate}
+                  type="button"
+                  data-testid={`${idPrefix}-client-vat-${rate}`}
+                  onClick={() =>
+                    onChangeTerms({
+                      ...terms,
+                      clientVatRatePercent: rate,
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {rate}%
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            data-testid={`${idPrefix}-payment-terms-validation`}
+            className={`inline-flex items-center gap-1.5 text-xs font-semibold font-mono-tabular px-2.5 py-1 rounded-lg border ${
+              validation.isValid
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
+            }`}
+          >
+            {validation.isValid ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+            )}
+            <span>
+              Tổng tỷ lệ: {validation.totalPercent}%
+              {validation.isValid
+                ? ' (Hợp lệ)'
+                : validation.settlementPercent < 0 || validation.totalPercent > 100
+                ? ' (Vượt 100%)'
+                : validation.totalPercent !== 100
+                ? ' (Chưa đủ 100%)'
+                : ' (Kiểm tra ngày bảo lãnh)'}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -559,24 +590,13 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
             )}
           </div>
 
-          {/* Tùy chọn thêm khoản khấu trừ / bù trừ hợp đồng (Chỉ hiển thị khi bấm mở hoặc đã có dữ liệu) */}
-          {onChangeSettlementDeductions && (
+          {/* Chỉ hiển thị phần Khấu trừ / Bù trừ cũ nếu dự án chưa ánh xạ sang Phụ lục HĐ */}
+          {onChangeSettlementDeductions && settlementDeductions.length > 0 && showDeductionsBox && (
             <div className="pt-2 border-t border-slate-200/80 space-y-2.5">
-              {!showDeductionsBox ? (
-                <button
-                  type="button"
-                  data-testid={`${idPrefix}-open-deductions-btn`}
-                  onClick={handleAddDeductionRow}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 hover:border-slate-400 text-slate-700 text-xs font-semibold cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Thêm khoản khấu trừ / bù trừ hợp đồng (Nếu có)</span>
-                </button>
-              ) : (
-                <div
-                  data-testid={`${idPrefix}-deductions-editor`}
-                  className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2.5"
-                >
+              <div
+                data-testid={`${idPrefix}-deductions-editor`}
+                className="rounded-lg border border-amber-200 bg-amber-50/40 p-3 space-y-2.5"
+              >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-bold text-slate-900">
@@ -646,7 +666,6 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                     <span>Thêm dòng khấu trừ khác</span>
                   </button>
                 </div>
-              )}
             </div>
           )}
         </div>

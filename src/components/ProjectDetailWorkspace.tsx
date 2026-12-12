@@ -160,6 +160,7 @@ import { DefectListSection } from './DefectListSection';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
+import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
 import { PoAuditRequestModal } from './PoAuditRequestModal';
 import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
 import type { UnifiedPoTabId } from '../utils/unifiedPoWorkspace';
@@ -760,6 +761,10 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     config: ProjectRevenueBonusConfig
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectTaxConfig?: (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -916,6 +921,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
   onUpdateRevenueBonusConfig,
+  onUpdateProjectTaxConfig,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -2120,8 +2126,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                             </p>
                           </div>
                           <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
-                            <p className="text-[11px] text-slate-400">Lợi nhuận ròng thực tế</p>
-                            {canSeeSensitive || isBonusSettled ? (
+                            <p className="text-[11px] text-slate-400">
+                              Lợi nhuận Ròng Sau Thuế ({projectFinancials.corporateTaxRate}% TNDN)
+                            </p>
+                            {canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT' ? (
                               <>
                                 <p
                                   data-testid="overview-net-profit"
@@ -2135,20 +2143,32 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                                   {projectFinancials.netProfitMargin}%)
                                 </p>
                                 <p className="text-[10px] text-slate-400 mt-1">
-                                  {projectFinancials.isCompleted
-                                    ? 'Đã chốt quyết toán (Trừ Thực chi 4 nhóm)'
-                                    : 'Đang thi công (Trừ Thực chi 4 nhóm + Dự chi)'}
+                                  Đã loại trừ VAT đầu ra ({projectFinancials.clientVatRatePercent}%), VAT đầu vào &amp; Thuế TNDN
                                 </p>
                               </>
                             ) : (
                               <p className="text-xs font-semibold text-slate-400 mt-1">
-                                Chỉ Giám đốc &amp; GĐDA
+                                Chỉ Giám đốc, GĐDA &amp; Kế toán
                               </p>
                             )}
                           </div>
                         </div>
                       </div>
                     )}
+
+                    {/* Bảng Chiết Tính 5 Dòng Minh Bạch: Doanh thu thuần -> Chi phí thuần (3 nhóm) -> EBT -> Thuế TNDN -> Lợi nhuận Ròng Sau Thuế */}
+                    {showFinancialTotals &&
+                      (canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT') && (
+                        <div className="sm:col-span-2">
+                          <ProjectProfitBreakdownCard
+                            project={project}
+                            financials={projectFinancials}
+                            currentUser={currentUser}
+                            testIdPrefix="overview-profit-breakdown"
+                            onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                          />
+                        </div>
+                      )}
 
                     {/* Khung tùy chọn Thưởng Khuyến Khích Theo % Doanh Thu — CHỈ duy nhất Giám đốc (SUPER_ADMIN) */}
                     {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
@@ -2766,6 +2786,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               onUpdateMemberBank={onUpdateBonusMemberBank}
               onUpdateMemberTncn={onUpdateBonusMemberTncn}
               onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+              onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
             />
           )}
 
@@ -3110,6 +3131,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onUpdateBonusMemberBank={onUpdateBonusMemberBank}
             onUpdateBonusMemberTncn={onUpdateBonusMemberTncn}
             onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+            onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
             onOpenWarrantyTab={() => setActiveTab('warranty')}
             canEditDepartedBonus={canHandoverMembers}
             onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
