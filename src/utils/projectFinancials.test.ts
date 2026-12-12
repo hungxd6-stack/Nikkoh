@@ -7,7 +7,10 @@ import {
   getTotalExpensesAfterTax,
 } from './calculations';
 import { computeVerifiedProjectSpendSummary } from './expenseSummaryBars';
-import { resolveBonusSettlementForDisplay } from './bonusSettlement';
+import {
+  resolveBonusSettlementForDisplay,
+  syncSettledProjectsBonusSettlements,
+} from './bonusSettlement';
 
 const adminUser: UserAccount = {
   id: 'u-sa',
@@ -790,6 +793,243 @@ test('Ex-VAT (8% / 10% output & input), 3-bucket Net Cost, EBT, and Corporate In
   assert.equal(finCustom.corporateTaxRate, 20);
   assert.equal(finCustom.corporateTaxAmount, expectedCit20);
   assert.equal(finCustom.netProfitAfterTax, expectedNetAfterTax20);
+});
+
+function makeKt02(overrides: Partial<Kt02Entry> = {}): Kt02Entry {
+  return {
+    id: 'kt-local-1',
+    category: 'Nhà thầu phụ',
+    vendorName: 'Nhà thầu A',
+    workScope: 'Thi công nội thất',
+    preTaxAmount: 100_000_000,
+    vatPercent: 0,
+    tncnPercent: 0,
+    variationAmount: 0,
+    hasAdvance: false,
+    advancePercent: 0,
+    requestedAdvanceAmount: 0,
+    installments: [],
+    isSettled: false,
+    settledAmount: 0,
+    hasWarrantyRetention: false,
+    warrantyPercent: 0,
+    status: 'Đã duyệt chi',
+    hasEditWarning: false,
+    editHistory: [],
+    note: '',
+    createdById: adminUser.id,
+    createdByName: adminUser.name,
+    createdByRole: 'SUPER_ADMIN',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('COMPLETED & PAID projects dynamically recalculate Ex-VAT + CIT Net Profit & bonus while preserving saved TNCN %, bank details, and PAID history', () => {
+  const completedPaidProject = makeProject({
+    id: 'p-completed-paid',
+    code: 'NK-DONE-01',
+    name: 'Dự án Đã Hoàn Thành & Đã Chi Thưởng',
+    stage: 'COMPLETED',
+    handoverAccepted: true,
+    completedDate: '2026-03-01',
+    contractValue: 1_080_000_000, // Ex-VAT 8% = 1,000,000,000
+    clientVatRatePercent: 8,
+    corporateTaxRate: 17,
+    kt02Entries: [
+      makeKt02({
+        id: 'kt-done-1',
+        vendorName: 'Nhà thầu Chính',
+        preTaxAmount: 500_000_000,
+        vatPercent: 8, // 540M gross, 500M net
+        isSettled: true,
+        settledAmount: 540_000_000,
+        installments: [
+          {
+            id: 'i-done-1',
+            label: 'Quyết toán',
+            amount: 540_000_000,
+            date: '2026-02-28',
+            note: '',
+            approved: true,
+          },
+        ],
+      }),
+    ],
+    // Stale legacy bonusSettlement saved BEFORE Ex-VAT + CIT formula (profit was 540M gross!)
+    bonusSettlement: {
+      id: 'bs-legacy-paid',
+      projectId: 'p-completed-paid',
+      projectCode: 'NK-DONE-01',
+      projectName: 'Dự án Đã Hoàn Thành & Đã Chi Thưởng',
+      status: 'PAID',
+      generatedAt: '2026-03-01T10:00:00.000Z',
+      generatedById: adminUser.id,
+      generatedByName: adminUser.name,
+      effectiveContractValue: 1_080_000_000,
+      actualTotalCost: 540_000_000,
+      actualNetProfit: 540_000_000, // STALE old formula!
+      actualNetProfitMargin: 50,
+      bonusPoolRate: 15,
+      totalBonusPoolAmount: 81_000_000, // STALE!
+      totalNetPayable: 72_900_000, // STALE!
+      sentToAccountantAt: '2026-03-01T10:00:00.000Z',
+      paidAt: '2026-03-05T08:00:00.000Z',
+      paidDate: '2026-03-05',
+      paidById: 'u-acc',
+      paidByName: 'Kế toán trưởng',
+      voucherNumber: 'UNC-2026-099',
+      payoutNote: 'Đã chuyển khoản đợt 1',
+      rows: [
+        {
+          slotKey: 'PM',
+          userId: pmUser.id,
+          userName: pmUser.name,
+          roleLabel: 'PM',
+          sharePercent: 60,
+          grossBonus: 48_600_000,
+          penaltyTotal: 0,
+          tncnPercent: 10, // Saved 10% TNCN by Accountant -> MUST BE PRESERVED!
+          tncnAmount: 4_860_000,
+          netBonus: 43_740_000,
+          bankAccountNumber: '190333888999',
+          bankName: 'Techcombank',
+        },
+        {
+          slotKey: 'SUP_1',
+          userId: supUser.id,
+          userName: supUser.name,
+          roleLabel: 'Giám sát',
+          sharePercent: 40,
+          grossBonus: 32_400_000,
+          penaltyTotal: 0,
+          tncnPercent: 5, // Saved 5% TNCN -> MUST BE PRESERVED!
+          tncnAmount: 1_620_000,
+          netBonus: 30_780_000,
+          bankAccountNumber: '0011002233445',
+          bankName: 'Vietcombank',
+        },
+      ],
+    },
+  });
+
+  const runningProject = makeProject({
+    id: 'p-running',
+    code: 'NK-RUN-01',
+    stage: 'IN_EXECUTION',
+    handoverAccepted: false,
+  });
+
+  // Latest Ex-VAT (8%) + CIT (17%) math:
+  // netRevenue = 1,000,000,000; netCost = 500,000,000; EBT = 500,000,000
+  // CIT (17%) = 85,000,000; Net Profit After Tax = 415,000,000!
+  const fin = calculateProjectFinancials(completedPaidProject);
+  assert.equal(fin.netProfitAfterTax, 415_000_000);
+
+  const displayed = resolveBonusSettlementForDisplay(completedPaidProject, [
+    adminUser,
+    pmUser,
+    supUser,
+  ]);
+  // MUST NOT return stale 540M! Must reflect 415M dynamically even though status === 'PAID'!
+  assert.equal(displayed.status, 'PAID');
+  assert.equal(displayed.actualNetProfit, 415_000_000);
+  assert.equal(displayed.corporateTaxRate, 17);
+  assert.equal(displayed.corporateTaxAmount, 85_000_000);
+  // Paid metadata preserved 100%
+  assert.equal(displayed.paidDate, '2026-03-05');
+  assert.equal(displayed.paidByName, 'Kế toán trưởng');
+  assert.equal(displayed.voucherNumber, 'UNC-2026-099');
+  assert.equal(displayed.payoutNote, 'Đã chuyển khoản đợt 1');
+
+  // Saved % TNCN and bank details preserved 100%, while grossBonus & netBonus recalculated from 415M!
+  const pmRow = displayed.rows.find((r) => r.userId === pmUser.id);
+  const supRow = displayed.rows.find((r) => r.userId === supUser.id);
+  assert.ok(pmRow);
+  assert.ok(supRow);
+  assert.equal(pmRow.tncnPercent, 10);
+  assert.equal(pmRow.bankAccountNumber, '190333888999');
+  assert.equal(pmRow.bankName, 'Techcombank');
+  assert.equal(pmRow.tncnAmount, Math.round(pmRow.grossBonus * 0.1));
+  assert.equal(pmRow.netBonus, pmRow.grossBonus - pmRow.tncnAmount - pmRow.penaltyTotal);
+
+  assert.equal(supRow.tncnPercent, 5);
+  assert.equal(supRow.bankAccountNumber, '0011002233445');
+  assert.equal(supRow.bankName, 'Vietcombank');
+  assert.equal(supRow.tncnAmount, Math.round(supRow.grossBonus * 0.05));
+  assert.equal(supRow.netBonus, supRow.grossBonus - supRow.tncnAmount - supRow.penaltyTotal);
+
+  // Bulk 1-click Supabase sync helper updates ONLY settled/completed projects and preserves running ones untouched
+  const synced = syncSettledProjectsBonusSettlements(
+    [completedPaidProject, runningProject],
+    [adminUser, pmUser, supUser],
+    { id: adminUser.id, name: adminUser.name },
+    '2026-04-01T00:00:00.000Z'
+  );
+  assert.equal(synced.changedProjects.length, 1);
+  assert.equal(synced.changedProjects[0].id, completedPaidProject.id);
+  assert.equal(synced.changedProjects[0].bonusSettlement?.actualNetProfit, 415_000_000);
+  assert.equal(synced.changedProjects[0].bonusSettlement?.status, 'PAID');
+  assert.equal(synced.updatedProjects[1].bonusSettlement, undefined);
+});
+
+test('Site advance 60M duplicated in both siteAdvances and KT-02 (Tạm ứng công trình) is strictly deduplicated with exact Thực chi + Dự chi === Tổng Cam Kết Chi', () => {
+  const proj = makeProject({
+    kt02Entries: [
+      makeKt02({
+        id: 'kt-po-main',
+        vendorName: 'Nhà thầu Nội thất A',
+        preTaxAmount: 164_332_121,
+        installments: [
+          {
+            id: 'i-1',
+            label: 'Đợt 1',
+            amount: 33_231_269,
+            date: '2026-03-01',
+            note: '',
+            approved: true,
+          },
+        ],
+      }),
+      // Duplicate unlinked KT-02 row for 60M "Tạm ứng công trình" -> MUST NOT inflate Dự chi by +60M!
+      makeKt02({
+        id: 'kt-dup-advance-60m',
+        vendorName: 'Nguyễn Văn B',
+        workScope: 'Tạm ứng công trình mua vật tư phụ',
+        preTaxAmount: 60_000_000,
+        installments: [],
+      }),
+    ],
+    siteAdvances: [
+      {
+        id: 'adv-60m',
+        code: 'TU-01',
+        projectId: 'p-fin',
+        description: 'Tạm ứng công trình',
+        requestedAmount: 60_000_000,
+        disbursedAmount: 60_000_000,
+        neededDate: '2026-03-01',
+        status: 'DISBURSED_OPEN',
+        createdById: supUser.id,
+        createdByName: supUser.name,
+        createdByRole: 'SITE_SUPERVISOR',
+        createdAt: '2026-03-01T00:00:00.000Z',
+        updatedAt: '2026-03-01T00:00:00.000Z',
+        manualSpentAmount: 0,
+        reconciliationAction: 'NONE',
+      } as SiteAdvanceRequest,
+    ],
+  });
+
+  const fin = calculateProjectFinancials(proj);
+  // Thực chi = 33.231.269 (PO) + 60.000.000 (Tạm ứng) = 93.231.269 đ (KHÔNG nhân đôi 120M!)
+  assert.equal(fin.totalActualSpent, 93_231_269);
+  // Tổng Cam Kết Chi = 164.332.121 (PO) + 60.000.000 (Tạm ứng) = 224.332.121 đ (KHÔNG cộng thừa 60M từ kt-dup-advance-60m!)
+  assert.equal(fin.totalCommittedSpend, 224_332_121);
+  // Dự chi = Tổng Cam Kết Chi - Thực chi = 224.332.121 - 93.231.269 = 131.100.852 đ
+  assert.equal(fin.totalProjectedPayable, 131_100_852);
+  assert.equal(fin.totalActualSpent + fin.totalProjectedPayable, fin.totalCommittedSpend);
 });
 
 

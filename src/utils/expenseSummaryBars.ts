@@ -32,6 +32,7 @@ export interface ClientRevenueBarModel {
 export type BudgetLabelLayoutMode =
   | 'EMPTY'
   | 'SEPARATE'
+  | 'BELOW_BAR'
   | 'COMBINED_OVERLAY'
   | 'OUTSIDE_RIGHT';
 
@@ -232,12 +233,19 @@ export function computeClientRevenueBarModel(
 export function computeBudgetUsageBarModel(params: {
   totalBudget: number;
   actualSpent: number;
-  projectedPayable: number;
+  projectedPayable?: number;
+  totalCommittedSpend?: number;
 }): BudgetUsageBarModel {
   const totalBudget = Math.max(0, Math.round(params.totalBudget || 0));
   const actualSpent = Math.max(0, Math.round(params.actualSpent || 0));
-  const projectedPayable = Math.max(0, Math.round(params.projectedPayable || 0));
-  const totalCommittedSpend = actualSpent + projectedPayable;
+  const hasExplicitCommitted =
+    typeof params.totalCommittedSpend === 'number' &&
+    Number.isFinite(params.totalCommittedSpend);
+  const totalCommittedSpend = hasExplicitCommitted
+    ? Math.max(actualSpent, Math.round(params.totalCommittedSpend!))
+    : actualSpent + Math.max(0, Math.round(params.projectedPayable || 0));
+  // Luôn áp dụng công thức đối trừ tổng thể: Dự chi = Math.max(0, Tổng Cam Kết Chi - Thực chi)
+  const projectedPayable = Math.max(0, totalCommittedSpend - actualSpent);
 
   let actualRawPercent = 0;
   let projectedRawPercent = 0;
@@ -280,16 +288,16 @@ export function computeBudgetUsageBarModel(params: {
   if (!hasActual && !hasProjected) {
     labelLayoutMode = 'EMPTY';
   } else if (hasActual && hasProjected) {
-    // Hiển thị tách trực tiếp trong từng vùng màu nếu cả 2 vùng đều đủ rộng (>= 28%);
-    // nếu một vùng quá hẹp thì trải gọn 2 nhãn tách biệt trên lớp overlay toàn thanh để không cắt chữ
+    // Chỉ đặt nhãn trực tiếp bên trong từng dải màu khi CẢ 2 vùng đủ rộng (>= 38%) để hiển thị trọn vẹn không bị cắt dấu `...`;
+    // khi bất kỳ vùng nào hẹp (< 38%, bao gồm < 28%), đẩy nhãn đầy đủ xuống dải chú thích sạch ngay dưới thanh bar.
     labelLayoutMode =
-      actualWidthPercent >= 28 && projectedWidthPercent >= 28
+      actualWidthPercent >= 38 && projectedWidthPercent >= 38
         ? 'SEPARATE'
-        : 'COMBINED_OVERLAY';
+        : 'BELOW_BAR';
   } else {
     // Chỉ có Thực chi hoặc chỉ có Dự chi
     const singleWidth = hasActual ? actualWidthPercent : projectedWidthPercent;
-    labelLayoutMode = singleWidth >= 28 ? 'SEPARATE' : 'OUTSIDE_RIGHT';
+    labelLayoutMode = singleWidth >= 38 ? 'SEPARATE' : 'BELOW_BAR';
   }
 
   return {

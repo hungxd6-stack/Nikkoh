@@ -70,46 +70,61 @@ export function buildProjectBonusSettlement(
   const existing = project.bonusSettlement;
   const summary = calculateBonusDistribution(project, users);
   const existingBySlot = new Map<string, BonusSettlementMemberRow>();
+  const existingByUserId = new Map<string, BonusSettlementMemberRow>();
   for (const row of existing?.rows ?? []) {
     existingBySlot.set(row.slotKey, row);
+    if (row.userId && !existingByUserId.has(row.userId)) {
+      existingByUserId.set(row.userId, row);
+    }
   }
 
-  const rows: BonusSettlementMemberRow[] = summary.rows.map((r) => {
-    const userRec = r.userId ? users.find((u) => u.id === r.userId) : undefined;
-    const prevRow = existingBySlot.get(r.slotKey);
-    const grossBonus = Math.max(0, Math.round(r.grossBonus));
-    const penaltyTotal = Math.max(
-      0,
-      Math.round(r.schedulePenalty + r.budgetPenalty + r.settlementPenalty)
-    );
-    const tncnPercent =
-      typeof prevRow?.tncnPercent === 'number' && Number.isFinite(prevRow.tncnPercent)
-        ? Math.min(100, Math.max(0, Math.round(prevRow.tncnPercent * 100) / 100))
-        : 0;
-    const tncnAmount = Math.round(grossBonus * (tncnPercent / 100));
-    const netBonus = Math.max(0, grossBonus - tncnAmount - penaltyTotal);
-    return {
-      slotKey: r.slotKey,
-      userId: r.userId ?? undefined,
-      userName: r.userName,
-      roleLabel: r.roleLabel,
-      sharePercent: r.sharePercentOfPool,
-      grossBonus,
-      penaltyTotal,
-      tncnPercent,
-      tncnAmount,
-      netBonus,
-      bankAccountNumber:
-        prevRow?.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
-      bankName: prevRow?.bankName?.trim() || userRec?.bankName?.trim() || '',
-      isDeparted: Boolean(r.isDeparted),
-      departedNote: r.isDeparted
-        ? `${r.departedReason ?? ''}${
-            r.departedReplacementName ? ` · Bàn giao → ${r.departedReplacementName}` : ''
-          }`.trim()
-        : undefined,
-    };
-  });
+  const allUserIds = new Set(users.map((u) => u.id));
+
+  const rows: BonusSettlementMemberRow[] = summary.rows
+    .filter((r) => {
+      if (r.isDeparted || r.slotKey === 'RESERVE') return true;
+      if (isRawGhostIdLabel(r.userName)) return false;
+      if (users.length > 0 && r.userId && !allUserIds.has(r.userId)) return false;
+      return true;
+    })
+    .map((r) => {
+      const userRec = r.userId ? users.find((u) => u.id === r.userId) : undefined;
+      const prevRow =
+        existingBySlot.get(r.slotKey) ??
+        (r.userId ? existingByUserId.get(r.userId) : undefined);
+      const grossBonus = Math.max(0, Math.round(r.grossBonus));
+      const penaltyTotal = Math.max(
+        0,
+        Math.round(r.schedulePenalty + r.budgetPenalty + r.settlementPenalty)
+      );
+      const tncnPercent =
+        typeof prevRow?.tncnPercent === 'number' && Number.isFinite(prevRow.tncnPercent)
+          ? Math.min(100, Math.max(0, Math.round(prevRow.tncnPercent * 100) / 100))
+          : 0;
+      const tncnAmount = Math.round(grossBonus * (tncnPercent / 100));
+      const netBonus = Math.max(0, grossBonus - tncnAmount - penaltyTotal);
+      return {
+        slotKey: r.slotKey,
+        userId: r.userId ?? undefined,
+        userName: r.userName,
+        roleLabel: r.roleLabel,
+        sharePercent: r.sharePercentOfPool,
+        grossBonus,
+        penaltyTotal,
+        tncnPercent,
+        tncnAmount,
+        netBonus,
+        bankAccountNumber:
+          prevRow?.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
+        bankName: prevRow?.bankName?.trim() || userRec?.bankName?.trim() || '',
+        isDeparted: Boolean(r.isDeparted),
+        departedNote: r.isDeparted
+          ? `${r.departedReason ?? ''}${
+              r.departedReplacementName ? ` · Bàn giao → ${r.departedReplacementName}` : ''
+            }`.trim()
+          : undefined,
+      };
+    });
 
   const totalNetPayable = rows.reduce((sum, r) => sum + r.netBonus, 0);
 
@@ -119,9 +134,9 @@ export function buildProjectBonusSettlement(
     projectCode: project.code,
     projectName: project.name,
     status: existing?.status === 'PAID' ? 'PAID' : 'PENDING_PAYOUT',
-    generatedAt: existing?.status === 'PAID' ? existing.generatedAt : nowIso,
-    generatedById: existing?.status === 'PAID' ? existing.generatedById : actor.id,
-    generatedByName: existing?.status === 'PAID' ? existing.generatedByName : actor.name,
+    generatedAt: existing?.status === 'PAID' ? existing.generatedAt : existing?.generatedAt || nowIso,
+    generatedById: existing?.status === 'PAID' ? existing.generatedById : existing?.generatedById || actor.id,
+    generatedByName: existing?.status === 'PAID' ? existing.generatedByName : existing?.generatedByName || actor.name,
     effectiveContractValue: Math.round(summary.effectiveContractValue),
     actualTotalCost: Math.round(summary.projectedTotalCost),
     actualNetProfit: Math.round(summary.rawNetProfit),
@@ -154,59 +169,62 @@ export function buildProjectBonusSettlement(
 }
 
 /**
- * Lấy bản quyết toán chi thưởng để hiển thị (ưu tiên bản đã chốt lưu trong dự án,
- * nếu dự án cũ đã hoàn thành trước tính năng này thì tự động tổng hợp live không mất dữ liệu).
+ * Lấy bản quyết toán chi thưởng để hiển thị:
+ * LUÔN tính động trực tiếp từ `calculateProjectFinancials` / `calculateBonusDistribution` (Lợi nhuận Ròng Sau Thuế
+ * sau loại trừ VAT đầu ra/đầu vào & Thuế TNDN mặc định 17%) cho TẤT CẢ các dự án — BAO GỒM CẢ dự án đã
+ * Hoàn thành (`COMPLETED`) và Đã chi thưởng (`PAID`), đồng thời giữ nguyên 100% `% Thuế TNCN`, STK ngân hàng
+ * và lịch sử giải ngân (`paidDate`, `voucherNumber`, `paidByName`) đã lưu trước đó.
  */
 export function resolveBonusSettlementForDisplay(
   project: Project,
   users: UserAccount[]
 ): ProjectBonusSettlement {
-  if (project.bonusSettlement) {
-    const allUserIds = new Set(users.map((u) => u.id));
-
-    // Nếu chưa chi thưởng (`status !== 'PAID'`): LUÔN đồng bộ live từ calculateProjectFinancials / calculateBonusDistribution
-    // (đồng thời giữ nguyên % TNCN, STK ngân hàng, ngày tạo đã lưu của từng nhân sự) để Bảng chi thưởng khớp 100% từng đồng với Tab Chi phí & Tab Tổng quan.
-    if (project.bonusSettlement.status !== 'PAID') {
-      return buildProjectBonusSettlement(
-        project,
-        users,
-        {
-          id: project.bonusSettlement.generatedById || 'system',
-          name: project.bonusSettlement.generatedByName || 'Hệ thống tự động',
-        },
-        project.bonusSettlement.generatedAt || new Date().toISOString()
-      );
-    }
-
-    // Ngay cả khi đã PAID, không bao giờ hiển thị chuỗi ID rác (u-...) đã bị xóa hoàn toàn
-    if (users.length > 0) {
-      const cleanedPaidRows = project.bonusSettlement.rows.filter((row) => {
-        if (row.isDeparted || row.slotKey === 'RESERVE') return true;
-        if (isRawGhostIdLabel(row.userName)) return false;
-        if (row.userId && !allUserIds.has(row.userId)) return false;
-        return true;
-      });
-      if (cleanedPaidRows.length !== project.bonusSettlement.rows.length) {
-        return {
-          ...project.bonusSettlement,
-          rows: cleanedPaidRows,
-          totalNetPayable: Math.round(
-            cleanedPaidRows.reduce((sum, r) => sum + (Number(r.netBonus) || 0), 0)
-          ),
-        };
-      }
-    }
-
-    return project.bonusSettlement;
-  }
+  const existing = project.bonusSettlement;
   return buildProjectBonusSettlement(
     project,
     users,
-    { id: 'system', name: 'Hệ thống tự động' },
-    project.completedDate
-      ? `${project.completedDate}T09:00:00.000Z`
-      : new Date().toISOString()
+    {
+      id: existing?.generatedById || 'system',
+      name: existing?.generatedByName || 'Hệ thống tự động',
+    },
+    existing?.generatedAt ||
+      (project.completedDate
+        ? `${project.completedDate}T09:00:00.000Z`
+        : new Date().toISOString())
   );
+}
+
+/**
+ * Đồng bộ & cập nhật lại `bonusSettlement` theo công thức Lợi nhuận Ròng Sau Thuế mới nhất
+ * cho toàn bộ các dự án đã Hoàn thành / đã chốt quyết toán (kể cả dự án đã `PAID`),
+ * bảo toàn 100% `% Thuế TNCN`, thông tin ngân hàng và chứng từ chi thưởng đã lưu.
+ */
+export function syncSettledProjectsBonusSettlements(
+  projects: Project[],
+  users: UserAccount[],
+  actor: Pick<UserAccount, 'id' | 'name'>,
+  nowIso = new Date().toISOString()
+): { updatedProjects: Project[]; changedProjects: Project[] } {
+  const changedProjects: Project[] = [];
+  const updatedProjects = projects.map((project) => {
+    if (!isProjectBonusSettled(project)) {
+      return project;
+    }
+    const rebuilt = buildProjectBonusSettlement(
+      project,
+      users,
+      actor,
+      project.bonusSettlement?.generatedAt || nowIso
+    );
+    const updatedProject: Project = {
+      ...project,
+      bonusSettlement: rebuilt,
+    };
+    changedProjects.push(updatedProject);
+    return updatedProject;
+  });
+
+  return { updatedProjects, changedProjects };
 }
 
 /**

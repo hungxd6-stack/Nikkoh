@@ -185,6 +185,8 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     combined.includes('tam ung thi cong') ||
     combined.includes('tam ung chi phi thi cong') ||
     combined.includes('tam ung cong truong') ||
+    combined.includes('tam ung cong trinh') ||
+    combined.includes('tam ung chi phi cong trinh') ||
     combined.includes('[tam ung cong truong]')
   ) {
     return true;
@@ -195,6 +197,7 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     descNorm.startsWith('tam ung') &&
     (combined.includes('thi cong') ||
       combined.includes('cong truong') ||
+      combined.includes('cong trinh') ||
       combined.includes('chi phi') ||
       combined.includes('vat tu') ||
       combined.includes('nhan cong'))
@@ -206,7 +209,7 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
 }
 
 /**
- * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường" đã chi tiền.
+ * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường / Tạm ứng công trình" đã chi tiền.
  */
 export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
@@ -230,13 +233,16 @@ export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   return (
     combined.includes('tam ung thi cong') ||
     combined.includes('tam ung chi phi thi cong') ||
-    combined.includes('tam ung cong truong')
+    combined.includes('tam ung cong truong') ||
+    combined.includes('tam ung cong trinh') ||
+    combined.includes('tam ung chi phi cong trinh')
   );
 }
 
 /**
  * Tự động quét và đồng bộ mọi khoản "Tạm ứng thi công / Tạm ứng công trường" hiện có
- * (từ `project.expenses` & `project.kt02Entries`) vào `SiteAdvanceRequest[]` một cách idempotent.
+ * (từ `project.expenses` & `project.kt02Entries`) vào `SiteAdvanceRequest[]` một cách idempotent,
+ * chống cộng đúp nếu cùng 1 khoản tạm ứng đã tồn tại song song ở `siteAdvances` và `kt02Entries`/`expenses`.
  */
 export function syncConstructionAdvancesToSiteAdvances(
   project: Project
@@ -245,12 +251,17 @@ export function syncConstructionAdvancesToSiteAdvances(
   const linkedExpenseIds = new Set<string>();
   const linkedKt02Ids = new Set<string>();
   const existingIds = new Set<string>();
+  const activeExistingAmounts = new Set<number>();
 
   for (const adv of existing) {
     existingIds.add(adv.id);
     if (adv.linkedExpenseId) linkedExpenseIds.add(adv.linkedExpenseId);
     if (adv.sourceExpenseId) linkedExpenseIds.add(adv.sourceExpenseId);
     if (adv.sourceKt02EntryId) linkedKt02Ids.add(adv.sourceKt02EntryId);
+    if (adv.status !== 'REJECTED_BY_PM') {
+      const amt = Math.round(Number(adv.disbursedAmount || adv.requestedAmount) || 0);
+      if (amt > 0) activeExistingAmounts.add(amt);
+    }
   }
 
   const syncedExtras: SiteAdvanceRequest[] = [];
@@ -314,6 +325,7 @@ export function syncConstructionAdvancesToSiteAdvances(
     });
     linkedExpenseIds.add(exp.id);
     existingIds.add(syncId);
+    activeExistingAmounts.add(grossAmount);
   }
 
   for (const entry of project.kt02Entries ?? []) {
@@ -333,6 +345,12 @@ export function syncConstructionAdvancesToSiteAdvances(
         : entry.preTaxAmount
     );
     if (amount <= 0) continue;
+
+    // Nếu khoản tạm ứng cùng số tiền đã có trong siteAdvances (hoặc vừa đồng bộ từ project.expenses) -> không nhân đôi!
+    if (activeExistingAmounts.has(amount)) {
+      linkedKt02Ids.add(entry.id);
+      continue;
+    }
 
     seq += 1;
     const holderName = (entry.vendorName || entry.createdByName || 'Nhân sự dự án').trim();
@@ -362,6 +380,7 @@ export function syncConstructionAdvancesToSiteAdvances(
     });
     linkedKt02Ids.add(entry.id);
     existingIds.add(syncId);
+    activeExistingAmounts.add(amount);
   }
 
   return [...existing, ...syncedExtras];

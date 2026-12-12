@@ -220,20 +220,32 @@ test('Client revenue bar sums partial cash receipts + deductions proportionally 
   assert.equal(model.segments[1].displayText, 'Bù trừ: -100.000.000 đ');
 });
 
-test('Budget usage bar strictly separates Thực chi and Dự chi with accurate widths & over-budget scaling', () => {
-  const normal = computeBudgetUsageBarModel({
+test('Budget usage bar strictly separates Thực chi and Dự chi with accurate widths, BELOW_BAR for narrow segments, & over-budget scaling', () => {
+  const wide = computeBudgetUsageBarModel({
     totalBudget: 1_000_000_000,
-    actualSpent: 350_000_000,
+    actualSpent: 400_000_000,
     projectedPayable: 400_000_000,
   });
-  assert.equal(normal.actualWidthPercent, 35);
-  assert.equal(normal.projectedWidthPercent, 40);
-  assert.equal(normal.totalFillPercent, 75);
-  assert.equal(normal.remainingBudgetPercent, 25);
-  assert.equal(normal.isOverBudget, false);
-  assert.equal(normal.actualLabelText, 'Thực chi: 350.000.000 đ');
-  assert.equal(normal.projectedLabelText, 'Dự chi: 400.000.000 đ');
-  assert.equal(normal.labelLayoutMode, 'SEPARATE');
+  assert.equal(wide.actualWidthPercent, 40);
+  assert.equal(wide.projectedWidthPercent, 40);
+  assert.equal(wide.totalFillPercent, 80);
+  assert.equal(wide.remainingBudgetPercent, 20);
+  assert.equal(wide.isOverBudget, false);
+  assert.equal(wide.actualLabelText, 'Thực chi: 400.000.000 đ');
+  assert.equal(wide.projectedLabelText, 'Dự chi: 400.000.000 đ');
+  assert.equal(wide.labelLayoutMode, 'SEPARATE');
+
+  // Narrow Thực chi (< 28% / < 38%): switches cleanly to BELOW_BAR so "Thực chi: 93.231.269 đ" is NEVER truncated with `...`
+  const narrow = computeBudgetUsageBarModel({
+    totalBudget: 500_000_000,
+    actualSpent: 93_231_269,
+    totalCommittedSpend: 164_332_121,
+  });
+  assert.equal(narrow.projectedPayable, 71_100_852);
+  assert.equal(narrow.actualSpent + narrow.projectedPayable, 164_332_121);
+  assert.equal(narrow.actualLabelText, 'Thực chi: 93.231.269 đ');
+  assert.equal(narrow.projectedLabelText, 'Dự chi: 71.100.852 đ');
+  assert.equal(narrow.labelLayoutMode, 'BELOW_BAR');
 
   const over = computeBudgetUsageBarModel({
     totalBudget: 1_000_000_000,
@@ -246,6 +258,7 @@ test('Budget usage bar strictly separates Thực chi and Dự chi with accurate 
   assert.equal(over.actualWidthPercent, 50);
   assert.equal(over.projectedWidthPercent, 50);
   assert.equal(over.remainingBudgetPercent, 0);
+  assert.equal(over.labelLayoutMode, 'SEPARATE');
 });
 
 test('Spend summary excludes CANCELLED POs, deduplicates proposal vs official PO, and excludes site-advance sub-items', () => {

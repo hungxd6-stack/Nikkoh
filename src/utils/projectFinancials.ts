@@ -18,6 +18,7 @@ import {
 } from './kt02';
 import {
   computeAdvanceReconciliation,
+  isConstructionAdvanceKt02Entry,
   syncConstructionAdvancesToSiteAdvances,
 } from './siteSupervisorWorkflow';
 
@@ -621,7 +622,9 @@ export function calculateProjectFinancials(
         )
       : project.kt02Entries ?? [];
 
-  const nonAdvanceKt02Entries = rawKt02Entries.filter((entry) => !advanceKt02Ids.has(entry.id));
+  const nonAdvanceKt02Entries = rawKt02Entries.filter(
+    (entry) => !advanceKt02Ids.has(entry.id) && !isConstructionAdvanceKt02Entry(entry)
+  );
   const activeKt02Entries = getActiveDeduplicatedKt02Entries(nonAdvanceKt02Entries, project);
   const kt02Totals = computeKt02ProjectTotals(nonAdvanceKt02Entries, project);
 
@@ -734,8 +737,11 @@ export function calculateProjectFinancials(
     group2OutOfPocketPaid + group3InternalExpensesPaid + group4TaxAndInvoiceFeesPaid;
 
   const totalActualSpent = group1PoActualPaid + nonPoActualPaid;
-  const totalProjectedPayable = group1PoProjectedPayable;
-  const totalCommittedSpend = totalActualSpent + totalProjectedPayable;
+  // Tổng Cam Kết Chi Dự Án = Tổng giá trị cam kết của toàn bộ các khoản chi hợp lệ (PO/KT-02 + Tạm ứng/Ngoài PO + Nội bộ + Thuế/Phí, đã chống cộng đúp)
+  const totalCommittedSpend = Math.max(group1PoCommitted + nonPoActualPaid, totalActualSpent);
+  // Công thức đối trừ tổng thể bắt buộc: Dự chi = Math.max(0, Tổng Cam Kết Chi Dự Án - Thực chi)
+  // Đảm bảo tuyệt đối Thực chi + Dự chi === Tổng Cam Kết Chi Dự Án, không bao giờ cộng thừa
+  const totalProjectedPayable = Math.max(0, totalCommittedSpend - totalActualSpent);
   const effectiveTotalCost = isCompleted ? totalActualSpent : totalCommittedSpend;
 
   const netProjectedPayable = Math.max(0, netCommittedSpend - netActualSpent);
