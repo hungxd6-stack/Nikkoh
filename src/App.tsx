@@ -34,6 +34,7 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
+  ProjectRevenueBonusConfig,
   ProjectTabStatus,
   PurchaseOrder,
   RoleId,
@@ -2333,6 +2334,62 @@ export default function App() {
     const updatedProject: Project = {
       ...existing,
       bonusSettlement: refreshed,
+    };
+    void updateDuAnDirect(updatedProject);
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleUpdateRevenueBonusConfig = async (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || currentUser.role !== 'SUPER_ADMIN') {
+      return {
+        ok: false,
+        error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền cấu hình thưởng theo % Doanh thu.',
+      };
+    }
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (!existing) {
+      return { ok: false, error: 'Không tìm thấy dự án.' };
+    }
+    if (existing.bonusSettlement?.status === 'PAID') {
+      return {
+        ok: false,
+        error: 'Dự án đã xác nhận Đã chi thưởng, không thể thay đổi cơ chế thưởng.',
+      };
+    }
+    const normalizedConfig: ProjectRevenueBonusConfig = {
+      enabled: Boolean(config.enabled),
+      percent: Math.min(100, Math.max(0, Math.round((Number(config.percent) || 0) * 100) / 100)),
+      basis: config.basis === 'PRE_VAT' ? 'PRE_VAT' : 'POST_VAT',
+      vatRatePercent:
+        typeof config.vatRatePercent === 'number' && Number.isFinite(config.vatRatePercent)
+          ? Math.min(100, Math.max(0, Math.round(config.vatRatePercent * 10) / 10))
+          : 10,
+      updatedById: currentUser.id,
+      updatedByName: currentUser.name,
+      updatedAt: new Date().toISOString(),
+    };
+    const nextBase: Project = {
+      ...existing,
+      revenueBonusConfig: normalizedConfig,
+    };
+    const nextSettlement = existing.bonusSettlement
+      ? buildProjectBonusSettlement(
+          nextBase,
+          state.users,
+          { id: currentUser.id, name: currentUser.name },
+          existing.bonusSettlement.generatedAt || new Date().toISOString()
+        )
+      : undefined;
+    const updatedProject: Project = {
+      ...nextBase,
+      ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
     };
     void updateDuAnDirect(updatedProject);
     updateState((prev) => ({
@@ -9123,6 +9180,7 @@ export default function App() {
               onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
+              onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
               partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
@@ -9184,6 +9242,7 @@ export default function App() {
               onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
+              onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView

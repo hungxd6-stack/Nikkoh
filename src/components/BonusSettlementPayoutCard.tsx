@@ -11,7 +11,12 @@ import {
   Save,
   X,
 } from 'lucide-react';
-import { Project, ProjectBonusSettlement, UserAccount } from '../types/nikkoh';
+import {
+  Project,
+  ProjectBonusSettlement,
+  ProjectRevenueBonusConfig,
+  UserAccount,
+} from '../types/nikkoh';
 import {
   canConfirmBonusSettlementPayout,
   ConfirmBonusPayoutPayload,
@@ -21,6 +26,7 @@ import { formatDateVN, formatVND } from '../utils/formatters';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
+import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 
 interface BonusSettlementPayoutCardProps {
   project: Project;
@@ -47,6 +53,10 @@ interface BonusSettlementPayoutCardProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateRevenueBonusConfig?: (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenProject?: (projectId: string) => void;
 }
 
@@ -60,6 +70,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   onRecalculateSettlement,
   onUpdateMemberBank,
   onUpdateMemberTncn,
+  onUpdateRevenueBonusConfig,
   onOpenProject,
 }) => {
   const isPaid = settlement.status === 'PAID';
@@ -321,24 +332,53 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
               Chi thực tế: {formatVND(settlement.actualTotalCost)}
             </p>
           </div>
-          <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/50">
-            <p className="font-sans text-[11px] text-emerald-800">Lợi nhuận thực tế</p>
-            <p className="font-bold text-emerald-800 text-sm mt-0.5">
+          <div
+            className={`p-3 rounded-lg border ${
+              settlement.actualNetProfit > 0
+                ? 'border-emerald-200 bg-emerald-50/50'
+                : 'border-rose-200 bg-rose-50/60'
+            }`}
+          >
+            <p
+              className={`font-sans text-[11px] ${
+                settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-800'
+              }`}
+            >
+              Lợi nhuận thực tế
+            </p>
+            <p
+              className={`font-bold text-sm mt-0.5 ${
+                settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-700'
+              }`}
+            >
               {formatVND(settlement.actualNetProfit)}
             </p>
-            <p className="text-[10px] text-emerald-700 mt-0.5">
+            <p
+              className={`text-[10px] mt-0.5 ${
+                settlement.actualNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
               Tỷ suất LN: {settlement.actualNetProfitMargin}%
             </p>
           </div>
           <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/60">
             <p className="font-sans text-[11px] text-amber-900">
-              Tổng quỹ thưởng Team ({settlement.bonusPoolRate}%)
+              {settlement.bonusMode === 'REVENUE_OVERRIDE'
+                ? `Quỹ thưởng (${settlement.revenueBonusPercent ?? 0}% Doanh thu)`
+                : `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%)`}
             </p>
-            <p className="font-bold text-amber-900 text-sm mt-0.5">
+            <p
+              data-testid={`bonus-settlement-pool-${project.id}`}
+              className="font-bold text-amber-900 text-sm mt-0.5"
+            >
               {formatVND(settlement.totalBonusPoolAmount)}
             </p>
-            <p className="text-[10px] text-amber-800 mt-0.5">
-              {settlement.rows.length} nhân sự nhận thưởng
+            <p className="text-[10px] text-amber-800 mt-0.5 font-sans">
+              {settlement.bonusMode === 'REVENUE_OVERRIDE'
+                ? `Giám đốc duyệt theo DT ${
+                    settlement.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'
+                  }`
+                : `${settlement.rows.length} nhân sự nhận thưởng`}
             </p>
           </div>
           <div className="p-3 rounded-lg border border-slate-300 bg-slate-900 text-white">
@@ -351,6 +391,18 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             </p>
           </div>
         </div>
+
+        {/* Khung tùy chọn Cơ chế Thưởng theo % Doanh thu — CHỈ hiển thị với Giám đốc (SUPER_ADMIN) */}
+        {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
+          <RevenueBonusOverridePanel
+            project={project}
+            currentUser={currentUser}
+            effectiveContractValue={settlement.effectiveContractValue}
+            rawNetProfit={settlement.actualNetProfit}
+            compact
+            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+          />
+        )}
 
         {/* Member Payout Table */}
         <div className="overflow-x-auto border border-slate-200 rounded-lg">

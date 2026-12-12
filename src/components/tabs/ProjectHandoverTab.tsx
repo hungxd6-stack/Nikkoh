@@ -19,6 +19,7 @@ import {
   AcceptanceType,
   DepartedBonusDecision,
   Project,
+  ProjectRevenueBonusConfig,
   ProjectTabStatus,
   UserAccount,
   WarrantyIncident,
@@ -39,6 +40,7 @@ import {
   resolveBonusSettlementForDisplay,
 } from '../../utils/bonusSettlement';
 import { BonusSettlementPayoutCard } from '../BonusSettlementPayoutCard';
+import { RevenueBonusOverridePanel } from '../RevenueBonusOverridePanel';
 import { DefectListSection } from '../DefectListSection';
 import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
@@ -197,6 +199,10 @@ interface ProjectHandoverTabProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateRevenueBonusConfig?: (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   deepLinkEntityId?: string | null;
   deepLinkActionKind?: NotificationDeepLinkActionKind;
   deepLinkNonce?: number;
@@ -233,6 +239,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
+  onUpdateRevenueBonusConfig,
   deepLinkEntityId,
   deepLinkActionKind,
   deepLinkNonce,
@@ -1142,6 +1149,8 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   ? 'Trạng thái Nghiệm thu & Bàn giao Công trình'
                   : isAccountantHiddenRunningBonus
                   ? 'Nghiệm thu Bàn giao & Quyết toán Dự án'
+                  : bonusSummary.isRevenueBonusOverride
+                  ? `Nghiệm thu Bàn giao & Bảng chia Quỹ thưởng Dự án (${bonusSummary.revenueBonusPercent}% Doanh thu)`
                   : `Nghiệm thu Bàn giao & Bảng chia Quỹ thưởng Dự án (${project.bonusPoolRate}%)`}
               </h3>
             </div>
@@ -1291,6 +1300,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             onRecalculateSettlement={onRecalculateBonusSettlement}
             onUpdateMemberBank={onUpdateBonusMemberBank}
             onUpdateMemberTncn={onUpdateBonusMemberTncn}
+            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
           />
         ) : !canSeeFullTeamBonus ? (
           <div className="space-y-4">
@@ -1377,9 +1387,13 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 </p>
               </div>
               <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-xs text-slate-500">Lợi nhuận ròng dự kiến</p>
-                <p className="text-base font-bold font-mono-tabular text-emerald-700 mt-1">
-                  {formatVND(bonusSummary.netProfit)} ({bonusSummary.netProfitMargin}%)
+                <p className="text-xs text-slate-500">Lợi nhuận ròng thực tế</p>
+                <p
+                  className={`text-base font-bold font-mono-tabular mt-1 ${
+                    bonusSummary.rawNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {formatVND(bonusSummary.rawNetProfit)} ({bonusSummary.netProfitMargin}%)
                 </p>
                 {bonusSummary.isExceedingStandard && (
                   <p className="text-[11px] text-emerald-700 mt-0.5">
@@ -1389,11 +1403,21 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
               </div>
               <div className="p-4 rounded-lg border border-amber-200 bg-amber-50">
                 <p className="text-xs text-amber-800">
-                  Tổng quỹ thưởng ({bonusSummary.bonusPoolRate}% + Vượt chuẩn)
+                  {bonusSummary.isRevenueBonusOverride
+                    ? `Tổng quỹ thưởng (${bonusSummary.revenueBonusPercent}% Doanh thu)`
+                    : `Tổng quỹ thưởng (${bonusSummary.bonusPoolRate}% + Vượt chuẩn)`}
                 </p>
-                <p className="text-base font-bold font-mono-tabular text-amber-900 mt-1">
+                <p
+                  data-testid="handover-bonus-pool-amount"
+                  className="text-base font-bold font-mono-tabular text-amber-900 mt-1"
+                >
                   {formatVND(bonusSummary.bonusPoolAmount)}
                 </p>
+                {bonusSummary.isRevenueBonusOverride && (
+                  <p className="text-[11px] text-amber-900/90 mt-0.5 font-sans">
+                    Áp dụng theo DT {bonusSummary.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'} (Quyền Giám đốc)
+                  </p>
+                )}
                 {bonusSummary.totalDepartedFixedBonus > 0 && (
                   <p className="text-[11px] text-amber-900/90 mt-1 font-mono-tabular">
                     Chốt đã rời: {formatVND(bonusSummary.totalDepartedFixedBonus)} · Chia đội hiện tại:{' '}
@@ -1402,6 +1426,16 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 )}
               </div>
             </div>
+
+            {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
+              <RevenueBonusOverridePanel
+                project={project}
+                currentUser={currentUser}
+                effectiveContractValue={bonusSummary.effectiveContractValue}
+                rawNetProfit={bonusSummary.rawNetProfit}
+                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+              />
+            )}
 
             <PenaltyAdjustmentPanel
               project={project}

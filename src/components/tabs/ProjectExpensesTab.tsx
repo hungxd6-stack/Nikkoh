@@ -1677,7 +1677,26 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             <div
               className="relative h-[44px] w-full bg-slate-100 overflow-hidden"
               role="img"
-              aria-label={`Thực thu CĐT: ${formatBarVnd(clientRevenueBar.totalReceived)} trên tổng ${formatBarVnd(clientRevenueBar.totalContractValue)}`}
+              aria-label={`Thực thu CĐT: ${formatBarVnd(clientRevenueBar.totalReceived)}${
+                clientRevenueBar.totalDeductions > 0
+                  ? ` + Bù trừ: ${formatBarVnd(clientRevenueBar.totalDeductions)} = ${formatBarVnd(
+                      clientRevenueBar.totalSettledWithClient
+                    )}`
+                  : ''
+              } trên tổng ${formatBarVnd(clientRevenueBar.totalContractValue)}`}
+              title={
+                clientRevenueBar.totalDeductions > 0
+                  ? `Đã thực nhận: ${formatBarVnd(clientRevenueBar.totalReceived)} + Khấu trừ / Bù trừ CĐT: ${formatBarVnd(
+                      clientRevenueBar.totalDeductions
+                    )} = Tổng đã tất toán CĐT: ${formatBarVnd(
+                      clientRevenueBar.totalSettledWithClient
+                    )} / ${formatBarVnd(clientRevenueBar.totalContractValue)} (${Math.round(
+                      clientRevenueBar.filledWidthPercent * 10
+                    ) / 10}%)`
+                  : `Thực thu CĐT: ${formatBarVnd(clientRevenueBar.totalReceived)} / ${formatBarVnd(
+                      clientRevenueBar.totalContractValue
+                    )} (${Math.round(clientRevenueBar.filledWidthPercent * 10) / 10}%)`
+              }
             >
               {clientRevenueBar.segments.length === 0 ? (
                 <div
@@ -1688,9 +1707,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 </div>
               ) : (
                 <>
-                  {/* Lớp dải chuyển màu mượt liên tục (Cam -> Vàng -> Xanh lá) trải trên toàn bộ phần tiền đã thu */}
+                  {/* Lớp dải chuyển màu mượt liên tục (Cam -> Vàng -> Xanh lá) trải trên toàn bộ phần đã tất toán với CĐT (Thực nhận + Khấu trừ/Bù trừ) */}
                   <div
                     data-testid="client-revenue-gradient-fill"
+                    data-filled-percent={Math.round(clientRevenueBar.filledWidthPercent * 10) / 10}
                     className="absolute inset-0 pointer-events-none transition-[clip-path] duration-300"
                     style={{
                       backgroundImage:
@@ -1698,21 +1718,67 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       clipPath: `inset(0 ${Math.max(0, 100 - clientRevenueBar.filledWidthPercent)}% 0 0)`,
                     }}
                   />
-                  {/* Các mốc số tiền Đợt 1, Đợt 2, Đợt cuối nằm gọn trên dải màu mượt (không vạch cắt cứng) */}
+                  {/* Các mốc số tiền Đợt 1, Đợt 2, Đợt cuối và nhãn Bù trừ (nếu có) nằm gọn trên dải màu mượt */}
                   <div className="relative z-10 h-full w-full flex items-stretch">
-                    {clientRevenueBar.segments.map((seg) => (
-                      <div
-                        key={seg.key}
-                        data-testid={`client-revenue-segment-${seg.key}`}
-                        style={{ width: `${seg.widthPercent}%` }}
-                        title={`${seg.label}: ${formatBarVnd(seg.amount)} (${seg.rawPercent}%)`}
-                        className="h-full flex items-center justify-center px-1.5 overflow-hidden"
-                      >
-                        <span className="font-mono-tabular text-xs sm:text-[13px] font-extrabold text-slate-950 leading-none truncate [text-shadow:0_1px_0_rgba(255,255,255,0.45)]">
-                          {formatBarVnd(seg.amount)}
-                        </span>
-                      </div>
-                    ))}
+                    <div
+                      className="h-full flex items-stretch shrink-0"
+                      style={{ width: `${clientRevenueBar.filledWidthPercent}%` }}
+                    >
+                      {clientRevenueBar.segments
+                        .filter((seg) => !seg.isDeduction || clientRevenueBar.filledWidthPercent >= 24)
+                        .map((seg) =>
+                          seg.isDeduction ? (
+                            <div
+                              key={seg.key}
+                              data-testid={`client-revenue-segment-${seg.key}`}
+                              title={`${seg.label}: -${formatBarVnd(seg.amount)} (${seg.rawPercent}% giá trị QT CĐT)`}
+                              className="h-full shrink-0 flex items-center justify-center px-2 border-l border-slate-900/15 bg-slate-950/10"
+                            >
+                              <span className="font-mono-tabular text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap [text-shadow:0_1px_0_rgba(255,255,255,0.45)]">
+                                {seg.displayText ?? `Bù trừ: -${formatBarVnd(seg.amount)}`}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              key={seg.key}
+                              data-testid={`client-revenue-segment-${seg.key}`}
+                              style={{
+                                flexGrow: Math.max(seg.widthPercent, 1),
+                                flexBasis: 0,
+                              }}
+                              title={`${seg.label}: ${formatBarVnd(seg.amount)} (${seg.rawPercent}%)`}
+                              className={`h-full min-w-0 flex items-center justify-center overflow-hidden ${
+                                clientRevenueBar.segments.length >= 4 ? 'px-1' : 'px-1.5'
+                              }`}
+                            >
+                              <span
+                                className={`font-mono-tabular font-extrabold text-slate-950 leading-none truncate [text-shadow:0_1px_0_rgba(255,255,255,0.45)] ${
+                                  clientRevenueBar.segments.length >= 4
+                                    ? 'text-[11px]'
+                                    : 'text-xs sm:text-[13px]'
+                                }`}
+                              >
+                                {formatBarVnd(seg.amount)}
+                              </span>
+                            </div>
+                          )
+                        )}
+                    </div>
+                    {clientRevenueBar.filledWidthPercent < 24 &&
+                      clientRevenueBar.segments
+                        .filter((seg) => seg.isDeduction)
+                        .map((seg) => (
+                          <div
+                            key={seg.key}
+                            data-testid={`client-revenue-segment-${seg.key}`}
+                            title={`${seg.label}: -${formatBarVnd(seg.amount)} (${seg.rawPercent}% giá trị QT CĐT)`}
+                            className="h-full shrink-0 flex items-center px-2.5"
+                          >
+                            <span className="font-mono-tabular text-[11px] font-extrabold text-slate-800 leading-none whitespace-nowrap">
+                              {seg.displayText ?? `Bù trừ: -${formatBarVnd(seg.amount)}`}
+                            </span>
+                          </div>
+                        ))}
                   </div>
                 </>
               )}

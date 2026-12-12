@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Award, CheckCircle2, Clock, Lock, ShieldCheck } from 'lucide-react';
-import { Project, UserAccount } from '../types/nikkoh';
+import { Project, ProjectRevenueBonusConfig, UserAccount } from '../types/nikkoh';
 import {
   ConfirmBonusPayoutPayload,
   isProjectBonusSettled,
@@ -13,6 +13,7 @@ import {
 import { formatVND } from '../utils/formatters';
 import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
+import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 
 interface BonusFundsViewProps {
   projects: Project[];
@@ -39,6 +40,10 @@ interface BonusFundsViewProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateRevenueBonusConfig?: (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 type AdminFilterTab = 'PENDING_PAYOUT' | 'PAID' | 'IN_PROGRESS';
@@ -53,6 +58,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
+  onUpdateRevenueBonusConfig,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isAccountant = currentUser.role === 'ACCOUNTANT';
@@ -374,6 +380,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 onRecalculateSettlement={onRecalculateBonusSettlement}
                 onUpdateMemberBank={onUpdateBonusMemberBank}
                 onUpdateMemberTncn={onUpdateBonusMemberTncn}
+                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
               />
             ))
           )}
@@ -447,15 +454,17 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                         <span
                           data-testid={`bonus-inprogress-profit-${project.id}`}
                           className={`font-bold ${
-                            summary.netProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
+                            summary.rawNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
                           }`}
                         >
-                          {formatVND(summary.netProfit)} ({summary.netProfitMargin}%)
+                          {formatVND(summary.rawNetProfit)} ({summary.netProfitMargin}%)
                         </span>
                       </div>
                       <div>
                         <span className="font-sans text-[10px] text-amber-800 block">
-                          Quỹ thưởng ({summary.bonusPoolRate}%)
+                          {summary.isRevenueBonusOverride
+                            ? `Quỹ thưởng (${summary.revenueBonusPercent}% DT)`
+                            : `Quỹ thưởng (${summary.bonusPoolRate}%)`}
                         </span>
                         <span
                           data-testid={`bonus-inprogress-pool-${project.id}`}
@@ -466,6 +475,18 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                       </div>
                     </div>
                   </div>
+                  {onUpdateRevenueBonusConfig && (
+                    <div className="px-4 py-3 border-b border-slate-100 bg-white">
+                      <RevenueBonusOverridePanel
+                        project={project}
+                        currentUser={currentUser}
+                        effectiveContractValue={summary.effectiveContractValue}
+                        rawNetProfit={summary.rawNetProfit}
+                        compact
+                        onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                      />
+                    </div>
+                  )}
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>

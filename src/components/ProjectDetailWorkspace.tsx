@@ -40,6 +40,7 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
+  ProjectRevenueBonusConfig,
   PurchaseOrder,
   RoleId,
   SampleApprovalStatus,
@@ -151,6 +152,7 @@ import {
 } from '../utils/bonusSettlement';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
+import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ClientPaymentTimelineBar } from './ClientPaymentTimelineBar';
 import { ClientPaymentTrackingPanel } from './ClientPaymentTrackingPanel';
@@ -754,6 +756,10 @@ interface ProjectDetailWorkspaceProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateRevenueBonusConfig?: (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -909,6 +915,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
+  onUpdateRevenueBonusConfig,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -2052,9 +2059,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
                     {!isAccountantHiddenRunningBonus && (
                       <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                        <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
+                        <p className="text-slate-500">
+                          {project.revenueBonusConfig?.enabled &&
+                          currentUser.role === 'SUPER_ADMIN'
+                            ? 'Quỹ thưởng team (Theo % Doanh thu)'
+                            : 'Tỷ lệ quỹ thưởng team dự án'}
+                        </p>
                         <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                          {project.bonusPoolRate}%
+                          {project.revenueBonusConfig?.enabled &&
+                          currentUser.role === 'SUPER_ADMIN'
+                            ? `${project.revenueBonusConfig.percent}% Doanh thu`
+                            : `${project.bonusPoolRate}%`}
                         </p>
                       </div>
                     )}
@@ -2132,6 +2147,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                             )}
                           </div>
                         </div>
+                      </div>
+                    )}
+
+                    {/* Khung tùy chọn Thưởng Khuyến Khích Theo % Doanh Thu — CHỈ duy nhất Giám đốc (SUPER_ADMIN) */}
+                    {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
+                      <div className="sm:col-span-2">
+                        <RevenueBonusOverridePanel
+                          project={project}
+                          currentUser={currentUser}
+                          effectiveContractValue={projectFinancials.effectiveContractValue}
+                          rawNetProfit={projectFinancials.rawNetProfit}
+                          compact
+                          onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                        />
                       </div>
                     )}
                   </div>
@@ -2736,6 +2765,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               onRecalculateSettlement={onRecalculateBonusSettlement}
               onUpdateMemberBank={onUpdateBonusMemberBank}
               onUpdateMemberTncn={onUpdateBonusMemberTncn}
+              onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
             />
           )}
 
@@ -3079,6 +3109,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onRecalculateBonusSettlement={onRecalculateBonusSettlement}
             onUpdateBonusMemberBank={onUpdateBonusMemberBank}
             onUpdateBonusMemberTncn={onUpdateBonusMemberTncn}
+            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
             onOpenWarrantyTab={() => setActiveTab('warranty')}
             canEditDepartedBonus={canHandoverMembers}
             onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {

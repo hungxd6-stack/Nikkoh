@@ -992,6 +992,8 @@ export interface Project {
   bonusShareHistory?: BonusShareHistoryItem[];
   /** Bảng Quyết toán & Chi thưởng dự án tự động tổng hợp gửi Kế toán khi Hoàn thành & Bàn giao / Chốt quyết toán */
   bonusSettlement?: ProjectBonusSettlement;
+  /** Cơ chế Thưởng Khuyến Khích Theo % Doanh Thu dành riêng cho Giám đốc (SUPER_ADMIN) khi LN <= 0 hoặc thưởng đặc biệt */
+  revenueBonusConfig?: ProjectRevenueBonusConfig;
   /** Lịch sử loại bỏ / thay thế nhân sự & chốt quyền lợi thưởng bàn giao */
   memberHandovers?: ProjectMemberHandoverRecord[];
   /** Danh sách Đơn đặt hàng (PO) & Hợp đồng liên kết (HĐTC / HĐGKTG) */
@@ -1796,6 +1798,22 @@ export interface DirectoryPartner {
 
 export type BonusSettlementStatus = 'PENDING_PAYOUT' | 'PAID';
 
+export type RevenueBonusBasis = 'POST_VAT' | 'PRE_VAT';
+
+export interface ProjectRevenueBonusConfig {
+  /** Bật cơ chế thưởng khuyến khích theo % Doanh thu (chỉ SUPER_ADMIN có quyền bật/sửa) */
+  enabled: boolean;
+  /** Tỷ lệ % trên doanh thu (VD: 0.5, 1, 1.5, 2...) */
+  percent: number;
+  /** Căn cứ doanh thu: Sau VAT (mặc định = Doanh thu Quyết toán/HĐ CĐT) hoặc Trước VAT */
+  basis: RevenueBonusBasis;
+  /** Thuế suất VAT (%) dùng để quy đổi ngược về Doanh thu trước VAT khi basis === 'PRE_VAT' (mặc định 10%) */
+  vatRatePercent?: number;
+  updatedById?: string;
+  updatedByName?: string;
+  updatedAt?: string;
+}
+
 export interface BonusSettlementMemberRow {
   slotKey: string;
   userId?: string;
@@ -1829,6 +1847,12 @@ export interface ProjectBonusSettlement {
   bonusPoolRate: number;
   totalBonusPoolAmount: number;
   totalNetPayable: number;
+  /** Chế độ tính quỹ thưởng: theo Lợi nhuận (mặc định) hoặc theo % Doanh thu do Giám đốc phê duyệt */
+  bonusMode?: 'PROFIT' | 'REVENUE_OVERRIDE';
+  revenueBonusPercent?: number;
+  revenueBonusBasis?: RevenueBonusBasis;
+  revenueBonusVatRate?: number;
+  revenueBonusBaseAmount?: number;
   rows: BonusSettlementMemberRow[];
   sentToAccountantAt: string;
   paidAt?: string;
