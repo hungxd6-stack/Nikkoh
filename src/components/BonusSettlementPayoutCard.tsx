@@ -263,16 +263,16 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
 
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {!isPaid && canConfirm && onRecalculateSettlement && (
+          {canConfirm && onRecalculateSettlement && (
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleRecalculate()}
-              title="Tính lại theo lợi nhuận & chi phí thực tế mới nhất"
+              title="Tính lại và đồng bộ lên Supabase theo Lợi nhuận Ròng Sau Thuế mới nhất (giữ nguyên % TNCN & chứng từ đã chi)"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Cập nhật số liệu</span>
+              <span>{isPaid ? 'Đồng bộ lại số liệu' : 'Cập nhật số liệu'}</span>
             </button>
           )}
           <button
@@ -400,13 +400,13 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
           </div>
         </div>
 
-        {/* Chiết tính 5 dòng Lợi nhuận Ròng (Chưa VAT & Sau Thuế TNDN — Kế toán & Giám đốc chỉnh được % TNDN) */}
+        {/* Chiết tính 5 dòng Lợi nhuận Ròng (Chưa VAT & Sau Thuế TNDN — Kế toán & Giám đốc chỉnh được % TNDN kể cả dự án đã hoàn thành) */}
         <ProjectProfitBreakdownCard
           project={project}
           financials={liveFinancials}
           currentUser={currentUser}
           compact
-          readOnly={isPaid}
+          readOnly={false}
           testIdPrefix={`bonus-settlement-breakdown-${project.id}`}
           onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
         />

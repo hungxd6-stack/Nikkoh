@@ -854,9 +854,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       computeBudgetUsageBarModel({
         totalBudget: initialBudget,
         actualSpent: verifiedSpend.actualSpent,
-        projectedPayable: verifiedSpend.projectedPayable,
+        totalCommittedSpend: verifiedSpend.totalCommittedSpend,
       }),
-    [initialBudget, verifiedSpend.actualSpent, verifiedSpend.projectedPayable]
+    [initialBudget, verifiedSpend.actualSpent, verifiedSpend.totalCommittedSpend]
   );
   const approverLabel = getKt02ApproverRoleLabel(project);
   const transferableTargets = useMemo(
@@ -1806,7 +1806,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             </div>
 
             <div
-              className="relative h-[44px] w-full bg-slate-100 overflow-hidden"
+              className={`relative w-full bg-slate-100 overflow-hidden ${
+                budgetUsageBar.labelLayoutMode === 'BELOW_BAR' ? 'h-[34px]' : 'h-[44px]'
+              }`}
               role="img"
               aria-label={`${budgetUsageBar.actualLabelText} · ${budgetUsageBar.projectedLabelText} trên dự toán ${formatBarVnd(budgetUsageBar.totalBudget)}`}
               title={`${budgetUsageBar.actualLabelText} (${budgetUsageBar.actualRawPercent}% — PO/KT-02: ${formatBarVnd(verifiedSpend.financials.group1PoActualPaid)} · Tạm ứng/Ngoài CT: ${formatBarVnd(verifiedSpend.financials.group2TotalPaid)} · Nội bộ: ${formatBarVnd(verifiedSpend.financials.group3InternalExpensesPaid)} · Thuế/Phí HĐ: ${formatBarVnd(verifiedSpend.financials.group4TaxAndInvoiceFeesPaid)}) + ${budgetUsageBar.projectedLabelText} (${budgetUsageBar.projectedRawPercent}%) = ${formatBarVnd(budgetUsageBar.totalCommittedSpend)} (${budgetUsageBar.totalUtilizationPercent}% dự toán${budgetUsageBar.isOverBudget ? ` · Vượt ${formatBarVnd(budgetUsageBar.overBudgetAmount)}` : ''})`}
@@ -1843,17 +1845,17 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     />
                   )}
 
-                  {/* Nhãn tách rạch ròi Thực chi & Dự chi */}
+                  {/* Chế độ SEPARATE (Cả 2 vùng >= 38%): Nhãn đầy đủ trực tiếp trên dải màu, KHÔNG bao giờ dùng truncate */}
                   {budgetUsageBar.labelLayoutMode === 'SEPARATE' && (
                     <div className="relative z-10 h-full w-full flex items-stretch">
                       {budgetUsageBar.actualSpent > 0 && (
                         <div
                           data-testid="budget-bar-actual-label"
                           style={{ width: `${budgetUsageBar.actualWidthPercent}%` }}
-                          className="h-full flex items-center justify-center px-2 overflow-hidden"
+                          className="h-full flex items-center justify-center px-1.5"
                         >
                           <span
-                            className={`font-mono-tabular text-[11px] sm:text-xs font-extrabold leading-none truncate ${
+                            className={`font-mono-tabular text-xs sm:text-sm font-extrabold leading-none whitespace-nowrap ${
                               budgetUsageBar.isOverBudget && budgetUsageBar.actualWidthPercent >= 80
                                 ? 'text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.4)]'
                                 : 'text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.45)]'
@@ -1868,15 +1870,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         <div
                           data-testid="budget-bar-projected-label"
                           style={{ width: `${budgetUsageBar.projectedWidthPercent}%` }}
-                          className="h-full flex items-center justify-center px-2 overflow-hidden"
+                          className="h-full flex items-center justify-center px-1.5"
                         >
-                          <span
-                            className={`font-mono-tabular text-[11px] sm:text-xs font-extrabold leading-none truncate ${
-                              budgetUsageBar.isOverBudget && budgetUsageBar.actualWidthPercent >= 60
-                                ? 'text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.65)]'
-                                : 'text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.55)]'
-                            }`}
-                          >
+                          <span className="font-mono-tabular text-xs sm:text-sm font-extrabold leading-none whitespace-nowrap text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.55)]">
                             {budgetUsageBar.projectedLabelText}
                           </span>
                         </div>
@@ -1884,51 +1880,85 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     </div>
                   )}
 
-                  {budgetUsageBar.labelLayoutMode === 'COMBINED_OVERLAY' && (
-                    <div className="relative z-10 h-full w-full flex items-center justify-center gap-3 px-3 overflow-hidden">
-                      <span
-                        data-testid="budget-bar-actual-label"
-                        className="font-mono-tabular text-[11px] sm:text-xs font-extrabold text-slate-950 leading-none truncate [text-shadow:0_1px_0_rgba(255,255,255,0.6)]"
-                      >
-                        {budgetUsageBar.actualLabelText}
-                      </span>
-                      <span className="text-slate-600 font-bold" aria-hidden="true">
-                        |
-                      </span>
-                      <span
-                        data-testid="budget-bar-projected-label"
-                        className="font-mono-tabular text-[11px] sm:text-xs font-extrabold text-slate-950 leading-none truncate [text-shadow:0_1px_0_rgba(255,255,255,0.6)]"
-                      >
-                        {budgetUsageBar.projectedLabelText}
-                      </span>
-                    </div>
-                  )}
-
-                  {budgetUsageBar.labelLayoutMode === 'OUTSIDE_RIGHT' && (
-                    <div className="relative z-10 h-full w-full flex items-center">
-                      <div
-                        style={{ width: `${budgetUsageBar.totalFillPercent}%` }}
-                        className="h-full shrink-0"
-                      />
-                      <div className="h-full flex items-center px-2.5 min-w-0">
-                        <span
-                          data-testid={
-                            budgetUsageBar.actualSpent > 0
-                              ? 'budget-bar-actual-label'
-                              : 'budget-bar-projected-label'
-                          }
-                          className="font-mono-tabular text-[11px] sm:text-xs font-extrabold text-slate-900 leading-none truncate"
+                  {/* Chế độ BELOW_BAR: Bên trong thanh chỉ hiển thị % gọn khi vùng đủ rộng (>= 12%), toàn bộ số tiền hiển thị trọn vẹn ngay dưới thanh */}
+                  {budgetUsageBar.labelLayoutMode === 'BELOW_BAR' && (
+                    <div className="relative z-10 h-full w-full flex items-stretch">
+                      {budgetUsageBar.actualWidthPercent > 0 && (
+                        <div
+                          style={{ width: `${budgetUsageBar.actualWidthPercent}%` }}
+                          className="h-full flex items-center justify-center px-1"
                         >
-                          {budgetUsageBar.actualSpent > 0
-                            ? budgetUsageBar.actualLabelText
-                            : budgetUsageBar.projectedLabelText}
-                        </span>
-                      </div>
+                          {budgetUsageBar.actualWidthPercent >= 12 && (
+                            <span
+                              className={`font-mono-tabular text-[11px] font-extrabold leading-none whitespace-nowrap ${
+                                budgetUsageBar.isOverBudget && budgetUsageBar.actualWidthPercent >= 80
+                                  ? 'text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.4)]'
+                                  : 'text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.5)]'
+                              }`}
+                            >
+                              {budgetUsageBar.actualRawPercent}%
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {budgetUsageBar.projectedWidthPercent > 0 && (
+                        <div
+                          style={{ width: `${budgetUsageBar.projectedWidthPercent}%` }}
+                          className="h-full flex items-center justify-center px-1"
+                        >
+                          {budgetUsageBar.projectedWidthPercent >= 12 && (
+                            <span className="font-mono-tabular text-[11px] font-extrabold leading-none whitespace-nowrap text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.55)]">
+                              {budgetUsageBar.projectedRawPercent}%
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
               )}
             </div>
+
+            {/* Dải nhãn đầy đủ dưới thanh khi vùng màu hẹp (< 38%): đảm bảo 100% không bao giờ cắt chữ `...` */}
+            {budgetUsageBar.labelLayoutMode === 'BELOW_BAR' && (
+              <div
+                data-testid="budget-bar-caption-strip"
+                className="border-t border-slate-200 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
+              >
+                {budgetUsageBar.actualSpent > 0 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs shrink-0 bg-emerald-500 border border-emerald-700/30"
+                      aria-hidden="true"
+                    />
+                    <span
+                      data-testid="budget-bar-actual-label"
+                      className="font-mono-tabular text-xs sm:text-sm font-extrabold text-slate-900 whitespace-nowrap"
+                    >
+                      {budgetUsageBar.actualLabelText}
+                    </span>
+                  </div>
+                )}
+                {budgetUsageBar.projectedPayable > 0 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs shrink-0 border border-amber-600/40"
+                      style={{
+                        backgroundImage:
+                          'repeating-linear-gradient(-45deg, rgba(255,255,255,0.55) 0px, rgba(255,255,255,0.55) 2px, #f59e0b 2px, #f59e0b 4px)',
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span
+                      data-testid="budget-bar-projected-label"
+                      className="font-mono-tabular text-xs sm:text-sm font-extrabold text-slate-700 whitespace-nowrap"
+                    >
+                      {budgetUsageBar.projectedLabelText}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

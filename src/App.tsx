@@ -92,7 +92,9 @@ import {
   canConfirmBonusSettlementPayout,
   ConfirmBonusPayoutPayload,
   getPendingBonusSettlementCount,
+  isProjectBonusSettled,
   resolveBonusSettlementForDisplay,
+  syncSettledProjectsBonusSettlements,
 } from './utils/bonusSettlement';
 import {
   applyMemberRemovalAndHandover,
@@ -2378,24 +2380,64 @@ export default function App() {
     if (!existing) {
       return { ok: false, error: 'Không tìm thấy dự án.' };
     }
-    if (existing.bonusSettlement?.status === 'PAID') {
-      return { ok: false, error: 'Bảng thưởng đã xác nhận Đã chi, không thể tính lại.' };
-    }
     const refreshed = buildProjectBonusSettlement(
       existing,
       state.users,
-      { id: currentUser.id, name: currentUser.name }
+      { id: currentUser.id, name: currentUser.name },
+      existing.bonusSettlement?.generatedAt || new Date().toISOString()
     );
     const updatedProject: Project = {
       ...existing,
       bonusSettlement: refreshed,
     };
-    void updateDuAnDirect(updatedProject);
+    const dbRes = await updateDuAnDirect(updatedProject);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu số liệu quyết toán lên Supabase.' };
+    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
     }));
     return { ok: true };
+  };
+
+  const handleSyncAllBonusSettlementsToSupabase = async (): Promise<{
+    ok: boolean;
+    syncedCount?: number;
+    error?: string;
+  }> => {
+    if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
+      return {
+        ok: false,
+        error: 'Chỉ Giám đốc (SUPER_ADMIN) hoặc Kế toán mới có quyền đồng bộ quyết toán lên Supabase.',
+      };
+    }
+    const { updatedProjects, changedProjects } = syncSettledProjectsBonusSettlements(
+      state.projects,
+      state.users,
+      { id: currentUser.id, name: currentUser.name }
+    );
+    if (changedProjects.length === 0) {
+      return { ok: true, syncedCount: 0 };
+    }
+    const dbResults = await Promise.all(
+      changedProjects.map((proj) => updateDuAnDirect(proj))
+    );
+    const failed = dbResults.find((r) => !r.ok);
+    updateState((prev) => {
+      const updatedById = new Map(updatedProjects.map((p) => [p.id, p]));
+      return {
+        ...prev,
+        projects: prev.projects.map((p) => updatedById.get(p.id) ?? p),
+      };
+    });
+    if (failed) {
+      return {
+        ok: false,
+        error: failed.error || 'Một số dự án chưa thể lưu lên Supabase. Vui lòng thử lại.',
+      };
+    }
+    return { ok: true, syncedCount: changedProjects.length };
   };
 
   const handleUpdateRevenueBonusConfig = async (
@@ -8183,15 +8225,14 @@ export default function App() {
       corporateTaxUpdatedAt: updatingCit ? nowIso : target.corporateTaxUpdatedAt,
     };
 
-    const nextSettlement =
-      draftProj.bonusSettlement && draftProj.bonusSettlement.status !== 'PAID'
-        ? buildProjectBonusSettlement(
-            draftProj,
-            state.users,
-            { id: currentUser.id, name: currentUser.name },
-            nowIso
-          )
-        : draftProj.bonusSettlement;
+    const nextSettlement = isProjectBonusSettled(draftProj)
+      ? buildProjectBonusSettlement(
+          draftProj,
+          state.users,
+          { id: currentUser.id, name: currentUser.name },
+          draftProj.bonusSettlement?.generatedAt || nowIso
+        )
+      : draftProj.bonusSettlement;
 
     const updatedProj: Project = {
       ...draftProj,
@@ -9385,6 +9426,7 @@ export default function App() {
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
               onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
               onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
+              onSyncAllBonusSettlements={handleSyncAllBonusSettlementsToSupabase}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView
