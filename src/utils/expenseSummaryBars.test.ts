@@ -357,16 +357,21 @@ test('Top DỰ TOÁN CHI bar and bottom TỔNG CỘNG KT-02 bar match 100% down 
 
   const summary = computeVerifiedProjectSpendSummary(project.kt02Entries ?? [], project);
 
-  // Khớp 100% từng đồng giữa thanh trên (DỰ TOÁN CHI) và thanh dưới (TỔNG CỘNG KT-02)
+  // Khớp 100% từng đồng theo hàm chuẩn hóa 4 nhóm chi phí:
+  // - Nhóm 1 (PO/KT-02 hợp lệ): Đã chi 33.231.269 đ / Cam kết KT-02 164.332.121 đ / Dự chi còn lại 131.100.852 đ
+  // - Nhóm 3 (Chi phí nội bộ ngoài PO): 40.000.000 đ (được cộng đầy đủ vào Tổng Thực Chi)
+  // - Tổng Thực Chi = 33.231.269 + 40.000.000 = 73.231.269 đ
+  // - Tổng Cam Kết Chi = 73.231.269 + 131.100.852 = 204.332.121 đ
   assert.equal(summary.kt02ActiveBaselineTotal, 164_332_121);
-  assert.equal(summary.actualSpent, 33_231_269);
+  assert.equal(summary.kt02Paid, 33_231_269);
+  assert.equal(summary.validOtherExpensesActualPaid, 40_000_000);
+  assert.equal(summary.actualSpent, 73_231_269);
   assert.equal(summary.projectedPayable, 131_100_852);
-  assert.equal(summary.actualSpent + summary.projectedPayable, 164_332_121);
-  assert.equal(summary.actualSpent, summary.kt02Totals.totalPaid);
+  assert.equal(summary.totalCommittedSpend, 204_332_121);
+  assert.equal(summary.actualSpent + summary.projectedPayable, summary.totalCommittedSpend);
+  assert.equal(summary.kt02Paid, summary.kt02Totals.totalPaid);
   assert.equal(summary.projectedPayable, summary.kt02Totals.totalRemaining);
   assert.equal(summary.kt02ActiveBaselineTotal, summary.kt02Totals.totalEffectiveBaseline);
-  // Mục phụ chi phí nội bộ vẫn giữ số liệu riêng cho bảng phụ bên dưới
-  assert.equal(summary.validOtherExpensesActualPaid, 40_000_000);
 });
 
 test('Direct aggregate subtraction guarantees Thực chi + Dự chi === Tổng Cam Kết Chi even when a settled row was overpaid', () => {

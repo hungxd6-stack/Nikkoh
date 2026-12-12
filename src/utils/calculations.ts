@@ -22,14 +22,29 @@ import {
   canDirectAssignQuestAfter24h,
   canManageProjectContractors,
 } from './permissions';
-import { getKt02EffectiveCostTotal } from './kt02';
+import {
+  calculateExpectedCostBudget,
+  calculateExpenseAfterTax,
+  calculateProjectFinancials,
+  ClientSettlementBreakdown,
+  computeClientSettlementBreakdown,
+  getEffectiveContractValue,
+  getInitialBudgetTotal,
+  getOriginalContractValue,
+  isExpenseActiveRecord,
+  isExpenseApproved,
+  isExpensePaidFromSiteAdvance,
+  isOutOfPocketOrLegacySettledAdvanceExpense,
+  isTaxOrInvoiceFeeExpense,
+  ProjectFinancialsSummary,
+  sanitizeSettlementAddenda,
+} from './projectFinancials';
 import {
   diffContractorEdits,
   validateContractorForHandover,
 } from './subcontractors';
 import {
   getOpenAdvanceExpenseIds,
-  getOpenAdvanceKt02Ids,
 } from './siteSupervisorWorkflow';
 import {
   getActiveUserMap,
@@ -38,117 +53,27 @@ import {
   sanitizeBonusShareItems,
 } from './projectTeamSanitizer';
 
+export {
+  calculateExpectedCostBudget,
+  calculateExpenseAfterTax,
+  calculateProjectFinancials,
+  computeClientSettlementBreakdown,
+  getEffectiveContractValue,
+  getInitialBudgetTotal,
+  getOriginalContractValue,
+  isExpenseActiveRecord,
+  isExpenseApproved,
+  isExpensePaidFromSiteAdvance,
+  isOutOfPocketOrLegacySettledAdvanceExpense,
+  isTaxOrInvoiceFeeExpense,
+  sanitizeSettlementAddenda,
+};
+export type { ClientSettlementBreakdown, ProjectFinancialsSummary };
+
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
 export function isAutoSmallProject(contractValue: number): boolean {
   return contractValue > 0 && contractValue < SMALL_PROJECT_THRESHOLD_VND;
-}
-
-export function calculateExpenseAfterTax(item: Pick<ExpenseItem, 'preTaxAmount' | 'vatPercent' | 'tncnPercent'>): number {
-  const vatAmount = item.preTaxAmount * (item.vatPercent / 100);
-  const tncnAmount = item.preTaxAmount * (item.tncnPercent / 100);
-  return Math.round(item.preTaxAmount + vatAmount + tncnAmount);
-}
-
-export function sanitizeSettlementAddenda(
-  items?: ClientSettlementAddendum[] | null
-): ClientSettlementAddendum[] {
-  if (!Array.isArray(items) || items.length === 0) return [];
-  return items
-    .map((item, idx) => ({
-      id: item.id?.trim() || `csa-${idx + 1}`,
-      addendumNumber: (item.addendumNumber ?? '').trim(),
-      amount: Number.isFinite(Number(item.amount)) ? Math.round(Number(item.amount)) : 0,
-      note: item.note?.trim() || undefined,
-    }))
-    .filter((item) => item.addendumNumber.length > 0 || item.amount !== 0);
-}
-
-export interface ClientSettlementBreakdown {
-  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT + contractVariations nếu có) */
-  originalContractValue: number;
-  /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (VNĐ) */
-  actualOriginalContractValue: number;
-  /** Chênh lệch Tăng/Giảm (2) - (1) */
-  originalContractVariance: number;
-  /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) */
-  settlementAddenda: ClientSettlementAddendum[];
-  /** Tổng giá trị các Phụ lục Hợp đồng (3) */
-  totalAddendaAmount: number;
-  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) */
-  finalSettlementValue: number;
-  /** Tổng chênh lệch (4) - (1) */
-  totalVariance: number;
-  /** True nếu có điều chỉnh nghiệm thu (2) khác (1) hoặc có Phụ lục (3) */
-  hasSettlementAdjustment: boolean;
-}
-
-export function computeClientSettlementBreakdown(
-  originalContractValueRaw: number,
-  terms?: Pick<
-    ClientPaymentTerms,
-    'actualOriginalContractValue' | 'settlementAddenda' | 'actualSettlementValue'
-  > | null
-): ClientSettlementBreakdown {
-  const originalContractValue = Math.max(0, Math.round(Number(originalContractValueRaw) || 0));
-  const settlementAddenda = sanitizeSettlementAddenda(terms?.settlementAddenda);
-  const totalAddendaAmount = settlementAddenda.reduce(
-    (sum, item) => sum + Math.round(item.amount || 0),
-    0
-  );
-
-  let actualOriginalContractValue = originalContractValue;
-  if (
-    typeof terms?.actualOriginalContractValue === 'number' &&
-    Number.isFinite(terms.actualOriginalContractValue) &&
-    terms.actualOriginalContractValue >= 0
-  ) {
-    actualOriginalContractValue = Math.round(terms.actualOriginalContractValue);
-  } else if (
-    settlementAddenda.length === 0 &&
-    typeof terms?.actualSettlementValue === 'number' &&
-    Number.isFinite(terms.actualSettlementValue) &&
-    terms.actualSettlementValue > 0
-  ) {
-    // Tương thích ngược với dữ liệu đã lưu chỉ có actualSettlementValue
-    actualOriginalContractValue = Math.round(terms.actualSettlementValue);
-  }
-
-  const finalSettlementValue = Math.max(0, actualOriginalContractValue + totalAddendaAmount);
-  const originalContractVariance = actualOriginalContractValue - originalContractValue;
-  const totalVariance = finalSettlementValue - originalContractValue;
-  const hasSettlementAdjustment =
-    actualOriginalContractValue !== originalContractValue || settlementAddenda.length > 0;
-
-  return {
-    originalContractValue,
-    actualOriginalContractValue,
-    originalContractVariance,
-    settlementAddenda,
-    totalAddendaAmount,
-    finalSettlementValue,
-    totalVariance,
-    hasSettlementAdjustment,
-  };
-}
-
-export function getOriginalContractValue(project: Pick<Project, 'contractValue' | 'contractVariations'>): number {
-  const variationsTotal = (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0);
-  return project.contractValue + variationsTotal;
-}
-
-export function getEffectiveContractValue(project: Project): number {
-  const original = getOriginalContractValue(project);
-  return computeClientSettlementBreakdown(original, project.clientPaymentTerms).finalSettlementValue;
-}
-
-export function calculateExpectedCostBudget(
-  contractValue: number,
-  expectedProfitMargin: number
-): number {
-  const safeContract = normalizeNonNegativeVnd(contractValue);
-  const safeMargin = normalizePercentage(expectedProfitMargin, 0, 100);
-  return Math.round(safeContract * (1 - safeMargin / 100));
 }
 
 export function calculateTotalContractorQuotes(
@@ -158,21 +83,6 @@ export function calculateTotalContractorQuotes(
   return contractors.reduce(
     (sum, c) => sum + normalizeNonNegativeVnd(c.quotedAmount),
     0
-  );
-}
-
-export function getInitialBudgetTotal(project: Project): number {
-  if (project.budgetMode === 'PROFIT_TARGET') {
-    return calculateExpectedCostBudget(
-      project.contractValue,
-      project.expectedProfitMargin
-    );
-  }
-  return (
-    project.estimatedSubcontractorCost +
-    project.estimatedMaterialCost +
-    project.managementCost +
-    project.diplomaticCost
   );
 }
 
@@ -381,35 +291,8 @@ export function applyProjectInfoBudgetUpdate(
   };
 }
 
-export function isExpenseActiveRecord(
-  item: Pick<ExpenseItem, 'recordState'>
-): boolean {
-  return item.recordState !== 'DELETED' && item.recordState !== 'TRANSFERRED_OUT';
-}
-
-export function isExpenseApproved(
-  item: Pick<ExpenseItem, 'approvalStatus' | 'workflowStatus' | 'recordState'>
-): boolean {
-  if (!isExpenseActiveRecord(item)) {
-    return false;
-  }
-  if (item.workflowStatus && item.workflowStatus !== 'COMPLETED') {
-    return false;
-  }
-  return item.approvalStatus !== 'Chờ duyệt' && item.approvalStatus !== 'Từ chối';
-}
-
 export function getTotalExpensesAfterTax(project: Project): number {
-  const openAdvanceExpenseIds = getOpenAdvanceExpenseIds(project);
-  const openAdvanceKt02Ids = getOpenAdvanceKt02Ids(project);
-  const legacyTotal = project.expenses
-    .filter((e) => isExpenseApproved(e) && !openAdvanceExpenseIds.has(e.id))
-    .reduce((sum, e) => sum + calculateExpenseAfterTax(e), 0);
-  const filteredKt02 = (project.kt02Entries ?? []).filter(
-    (entry) => !openAdvanceKt02Ids.has(entry.id)
-  );
-  const kt02Total = getKt02EffectiveCostTotal(filteredKt02);
-  return legacyTotal + kt02Total;
+  return calculateProjectFinancials(project).totalActualSpent;
 }
 
 export function getTotalExpensesPreTax(project: Project): number {
@@ -672,16 +555,14 @@ export function calculateBonusDistribution(
   users: UserAccount[],
   referenceDate?: string
 ): ProjectBonusSummary {
-  const effectiveContractValue = getEffectiveContractValue(project);
-  const initialBudget = getInitialBudgetTotal(project);
-  const actualCost = getTotalExpensesAfterTax(project);
-  const isCompleted = project.stage === 'COMPLETED' || project.handoverAccepted;
-  const projectedTotalCost = isCompleted ? actualCost : Math.max(initialBudget, actualCost);
-  const netProfit = Math.max(0, effectiveContractValue - projectedTotalCost);
-  const netProfitMargin =
-    effectiveContractValue > 0
-      ? Math.round((netProfit / effectiveContractValue) * 1000) / 10
-      : 0;
+  const financials = calculateProjectFinancials(project);
+  const effectiveContractValue = financials.effectiveContractValue;
+  const initialBudget = financials.initialBudget;
+  const actualCost = financials.totalActualSpent;
+  const isCompleted = financials.isCompleted;
+  const projectedTotalCost = financials.effectiveTotalCost;
+  const netProfit = financials.netProfit;
+  const netProfitMargin = financials.netProfitMargin;
 
   const standardProfit25 = Math.round(effectiveContractValue * 0.25);
   const isExceedingStandard = netProfit > standardProfit25;

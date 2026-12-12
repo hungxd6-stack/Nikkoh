@@ -163,6 +163,16 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     return false;
   }
 
+  // Khoản chi lẻ lấy TỪ nguồn tạm ứng công trường -> đã nằm trong khoản tạm ứng gốc, tuyệt đối không tạo thêm tạm ứng mới
+  if (
+    combined.includes('chi tu nguon tam ung') ||
+    combined.includes('chi tu tam ung') ||
+    combined.includes('nguon tam ung cong truong') ||
+    combined.includes('tu nguon tam ung')
+  ) {
+    return false;
+  }
+
   // Chỉ đồng bộ khoản đã được duyệt / giải ngân (không lấy nháp chờ duyệt)
   const isApprovedOrCompleted =
     exp.workflowStatus === 'COMPLETED' ||
@@ -208,7 +218,15 @@ export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   const combined = normalizeVnToken(
     `${entry.vendorName} ${entry.workScope} ${entry.note}`
   );
-  if (combined.includes('da hoan ung')) return false;
+  if (
+    combined.includes('da hoan ung') ||
+    combined.includes('chi tu nguon tam ung') ||
+    combined.includes('chi tu tam ung') ||
+    combined.includes('nguon tam ung cong truong') ||
+    combined.includes('tu nguon tam ung')
+  ) {
+    return false;
+  }
   return (
     combined.includes('tam ung thi cong') ||
     combined.includes('tam ung chi phi thi cong') ||

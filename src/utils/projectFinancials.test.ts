@@ -1,0 +1,517 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Kt02Entry, Project, PurchaseOrder, SiteAdvanceRequest, UserAccount } from '../types/nikkoh';
+import {
+  calculateBonusDistribution,
+  calculateProjectFinancials,
+  getTotalExpensesAfterTax,
+} from './calculations';
+import { computeVerifiedProjectSpendSummary } from './expenseSummaryBars';
+import { resolveBonusSettlementForDisplay } from './bonusSettlement';
+
+const adminUser: UserAccount = {
+  id: 'u-sa',
+  name: 'Giám đốc Nikkoh',
+  email: 'admin@nikkoh.vn',
+  passwordHash: 'test',
+  role: 'SUPER_ADMIN',
+  status: 'ACTIVE',
+  createdBy: 'system',
+  createdAt: '2026-01-01',
+  phone: '0900',
+  salary: 60_000_000,
+  onTimeRate: 100,
+  qaScore: 100,
+  completedCount: 10,
+  specialty: 'Điều hành',
+  personalTaxRate: 10,
+};
+
+const pmUser: UserAccount = {
+  ...adminUser,
+  id: 'u-pm',
+  name: 'PM Nguyễn Văn A',
+  email: 'pm@nikkoh.vn',
+  role: 'PM',
+};
+
+const supUser: UserAccount = {
+  ...adminUser,
+  id: 'u-sup',
+  name: 'GS Trần Văn B',
+  email: 'sup@nikkoh.vn',
+  role: 'SITE_SUPERVISOR',
+};
+
+function makeProject(overrides: Partial<Project> = {}): Project {
+  return {
+    id: 'p-fin-1',
+    code: 'NK-FIN-01',
+    name: 'Dự án Chuẩn hóa Tài chính 4 Nhóm',
+    client: 'CĐT Alpha',
+    location: 'TP.HCM',
+    startDate: '2026-01-01',
+    endDate: '2026-06-30',
+    stage: 'IN_EXECUTION',
+    contractValue: 500_000_000,
+    estimatedSubcontractorCost: 300_000_000,
+    estimatedMaterialCost: 50_000_000,
+    managementCost: 15_000_000,
+    diplomaticCost: 10_000_000,
+    expectedProfitMargin: 25,
+    bonusPoolRate: 12,
+    budgetMode: 'PROFIT_TARGET',
+    isDirectPM: true,
+    isAutoSmallProject: false,
+    directPMNote: '',
+    directorId: null,
+    rejectedDirectorIds: [],
+    leadPmId: pmUser.id,
+    teamMemberIds: [pmUser.id, supUser.id],
+    createdById: adminUser.id,
+    createdByRole: 'SUPER_ADMIN',
+    questSlots: [],
+    suppliers: [],
+    contractors: [],
+    expenses: [],
+    kt02Entries: [],
+    purchaseOrders: [],
+    siteAdvances: [],
+    contractVariations: [],
+    materials: [],
+    sampleHeader: {
+      docCode: 'NK-FIN-01-SMP',
+      revision: 'Rev.01',
+      issueDate: '2026-01-01',
+      designer: 'Nikkoh',
+      drawingBasis: 'Hồ sơ TKBVTC',
+      contactPerson: adminUser.name,
+    },
+    samples: [],
+    scheduleTasks: [],
+    dailyReports: [],
+    warrantyIncidents: [],
+    handoverAccepted: false,
+    ...overrides,
+  };
+}
+
+test('calculateProjectFinancials aggregates all 4 cost groups accurately with zero double-counting and 100% cross-view parity', () => {
+  // === GROUP 1: PO / Hợp đồng / Tổ thợ ===
+  // 1a. Active PO with finalSettlementAmount = 120M (overrides original 150M!), paid 80M -> Remaining 40M
+  const po1: PurchaseOrder = {
+    id: 'po-1',
+    poNumber: 'PO-001',
+    revision: 0,
+    projectId: 'p-fin-1',
+    partnerType: 'SUBCONTRACTOR',
+    partnerName: 'Thầu phụ Perfecthome',
+    workScope: 'Thi công nội thất gỗ',
+    preTaxAmount: 150_000_000,
+    vatPercent: 0,
+    finalSettlementAmount: 120_000_000,
+    status: 'APPROVED',
+    linkedKt02EntryId: 'kt-1',
+    linkedContractorId: 'c-1',
+    createdById: adminUser.id,
+    createdByName: adminUser.name,
+    createdAt: '2026-01-10',
+    updatedAt: '2026-01-10',
+  } as unknown as PurchaseOrder;
+
+  const kt1: Kt02Entry = {
+    id: 'kt-1',
+    purchaseOrderId: 'po-1',
+    contractorId: 'c-1',
+    category: 'Nhà thầu phụ',
+    vendorName: 'Thầu phụ Perfecthome',
+    workScope: 'Thi công nội thất gỗ',
+    preTaxAmount: 150_000_000,
+    vatPercent: 0,
+    tncnPercent: 0,
+    variationAmount: 0,
+    hasAdvance: false,
+    advancePercent: 0,
+    requestedAdvanceAmount: 0,
+    installments: [
+      { id: 'inst-1', label: 'Đợt 1', amount: 80_000_000, date: '2026-02-01', approved: true, note: '' },
+    ],
+    isSettled: true,
+    settledAmount: 120_000_000,
+    hasWarrantyRetention: false,
+    warrantyPercent: 0,
+    status: 'Đã quyết toán',
+    hasEditWarning: false,
+    editHistory: [],
+    note: '',
+    createdById: adminUser.id,
+    createdByName: adminUser.name,
+    createdByRole: 'SUPER_ADMIN',
+    createdAt: '2026-01-10',
+    updatedAt: '2026-01-10',
+  };
+
+  // 1b. Cancelled PO & KT-02 row -> MUST BE EXCLUDED (0 đ)
+  const poCancelled: PurchaseOrder = {
+    ...po1,
+    id: 'po-cancel',
+    poNumber: 'PO-002',
+    status: 'CANCELLED',
+    linkedKt02EntryId: 'kt-cancel',
+    linkedContractorId: undefined,
+  };
+  const ktCancelled: Kt02Entry = {
+    ...kt1,
+    id: 'kt-cancel',
+    purchaseOrderId: 'po-cancel',
+    contractorId: undefined,
+    vendorName: 'NCC Đã Hủy',
+    preTaxAmount: 90_000_000,
+    settledAmount: 0,
+    isSettled: false,
+    installments: [],
+    status: 'ĐÃ HỦY BỎ' as Kt02Entry['status'],
+  };
+
+  // 1c. Duplicate draft proposal for contractor c-1 (already covered by po-1) -> MUST BE EXCLUDED
+  const ktDraftDup: Kt02Entry = {
+    ...kt1,
+    id: 'kt-draft-dup',
+    purchaseOrderId: undefined,
+    contractorId: 'c-1',
+    preTaxAmount: 150_000_000,
+    settledAmount: 0,
+    isSettled: false,
+    installments: [],
+    status: 'Chờ Purchasing lập PO & HĐ',
+  };
+
+  // 1d. PO paid from site advance -> MUST BE EXCLUDED from Group 1 (already counted in Group 2 advance)
+  const poPaidFromAdvance: PurchaseOrder = {
+    ...po1,
+    id: 'po-from-adv',
+    poNumber: 'PO-003',
+    partnerName: 'Tổ thợ phụ công trường',
+    preTaxAmount: 12_000_000,
+    finalSettlementAmount: undefined,
+    isPaidFromAdvance: true,
+    linkedAdvanceId: 'adv-settled',
+    linkedKt02EntryId: 'kt-from-adv',
+    linkedContractorId: undefined,
+  };
+  const ktPaidFromAdvance: Kt02Entry = {
+    ...kt1,
+    id: 'kt-from-adv',
+    purchaseOrderId: 'po-from-adv',
+    contractorId: undefined,
+    preTaxAmount: 12_000_000,
+    settledAmount: 0,
+    isSettled: false,
+    installments: [{ id: 'i-adv', label: 'Trừ TU', amount: 12_000_000, date: '2026-02-05', approved: true, note: '' }],
+    status: 'Đã duyệt chi',
+  };
+
+  // === GROUP 2: Tạm ứng & Chi phí ngoài công trường ===
+  // 2a. Open disbursed site advance: disbursed 20M -> counts 20M (linked expense MUST NOT double-count)
+  const advOpen: SiteAdvanceRequest = {
+    id: 'adv-open',
+    code: 'TU-01',
+    projectId: 'p-fin-1',
+    description: 'Tạm ứng mua vật tư phụ đợt 1',
+    requestedAmount: 20_000_000,
+    disbursedAmount: 20_000_000,
+    neededDate: '2026-02-01',
+    note: '',
+    requestAttachments: [],
+    status: 'DISBURSED_OPEN',
+    linkedExpenseId: 'exp-adv-adv-open',
+    createdById: supUser.id,
+    createdByName: supUser.name,
+    createdByRole: 'SITE_SUPERVISOR',
+    createdAt: '2026-02-01',
+    updatedAt: '2026-02-01',
+  };
+
+  // 2b. Settled site advance: disbursed 25M, spent 12M (po-from-adv) + 5M manual = 17M (8M surplus returned)
+  // -> counts EXACT settled spend 17M! Linked expense MUST NOT double-count!
+  const advSettled: SiteAdvanceRequest = {
+    id: 'adv-settled',
+    code: 'TU-02',
+    projectId: 'p-fin-1',
+    description: 'Tạm ứng nhân công phát sinh',
+    requestedAmount: 25_000_000,
+    disbursedAmount: 25_000_000,
+    manualSpentAmount: 5_000_000,
+    neededDate: '2026-02-02',
+    note: '',
+    requestAttachments: [],
+    status: 'SETTLED',
+    reconciliationAction: 'SURPLUS_RETURNED',
+    linkedExpenseId: 'exp-adv-adv-settled',
+    createdById: supUser.id,
+    createdByName: supUser.name,
+    createdByRole: 'SITE_SUPERVISOR',
+    createdAt: '2026-02-02',
+    updatedAt: '2026-02-10',
+  };
+
+  // 2c. Pending advance (not yet disbursed) -> MUST BE 0 đ
+  const advPending: SiteAdvanceRequest = {
+    ...advOpen,
+    id: 'adv-pending',
+    code: 'TU-03',
+    requestedAmount: 15_000_000,
+    disbursedAmount: undefined,
+    status: 'PENDING_PM_APPROVAL',
+    linkedExpenseId: undefined,
+  };
+
+  const project = makeProject({
+    contractValue: 500_000_000,
+    clientPaymentTerms: {
+      advance1Percent: 30,
+      payment2Percent: 40,
+      warrantyMode: 'CASH_RETENTION',
+      actualOriginalContractValue: 480_000_000, // Adjusted settlement 480M + 20M addendum = 500M
+      settlementAddenda: [{ id: 'a1', addendumNumber: 'PL-01', amount: 20_000_000 }],
+    },
+    purchaseOrders: [po1, poCancelled, poPaidFromAdvance],
+    kt02Entries: [kt1, ktCancelled, ktDraftDup, ktPaidFromAdvance],
+    siteAdvances: [advOpen, advSettled, advPending],
+    expenses: [
+      // Linked advance expense for adv-open (MUST NOT double-count)
+      {
+        id: 'exp-adv-adv-open',
+        category: 'Chi phí khác',
+        description: '[Tạm ứng công trường] TU-01',
+        preTaxAmount: 20_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'unc-tu1.pdf',
+        date: '2026-02-01',
+        approvalStatus: 'Đã duyệt',
+      },
+      // Linked advance expense for adv-settled (MUST NOT double-count)
+      {
+        id: 'exp-adv-adv-settled',
+        category: 'Chi phí khác',
+        description: '[Tạm ứng đã hoàn ứng] TU-02',
+        preTaxAmount: 17_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'qt-tu2.pdf',
+        date: '2026-02-10',
+        approvalStatus: 'Đã duyệt',
+      },
+      // Out-of-pocket TH3 reimbursement -> Group 2 (10M)
+      {
+        id: 'exp-th3',
+        category: 'Chi phí khác',
+        description: 'Hoàn ứng tiền mua khóa cửa gấp',
+        preTaxAmount: 10_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        flowType: 'PERSONAL_REIMBURSEMENT',
+        workflowStatus: 'COMPLETED',
+        approvalStatus: 'Đã duyệt',
+        enteredBy: pmUser.name,
+        enteredByRole: 'PM',
+        attachmentName: 'hd-khoa.pdf',
+        date: '2026-02-12',
+      },
+      // Group 3: Internal non-PO expense (Chi phí quản lý / tòa nhà / bảo hiểm) -> 30M + 10% VAT = 33M
+      {
+        id: 'exp-internal-1',
+        category: 'Chi phí quản lý',
+        description: 'Phí quản lý thi công tòa nhà & bảo hiểm công trình',
+        preTaxAmount: 30_000_000,
+        vatPercent: 10,
+        tncnPercent: 0,
+        workflowStatus: 'COMPLETED',
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'hd-toanha.pdf',
+        date: '2026-02-14',
+      },
+      // Group 4: Extra TNCN tax & invoice processing fee supplements -> 3M + 2M = 5M
+      {
+        id: 'exp-tax-1',
+        category: 'Nộp Thuế TNCN',
+        description: 'Thuế TNCN 10% chi phí ngoài',
+        preTaxAmount: 3_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        isNoPersonalTransfer: true,
+        linkedExpenseId: 'exp-internal-1',
+        workflowStatus: 'COMPLETED',
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'thue-tncn.pdf',
+        date: '2026-02-15',
+      },
+      {
+        id: 'exp-fee-1',
+        category: 'Phí xử lý hóa đơn',
+        description: 'Phí xử lý hóa đơn đầu vào',
+        preTaxAmount: 2_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        isNoPersonalTransfer: true,
+        linkedExpenseId: 'exp-internal-1',
+        workflowStatus: 'COMPLETED',
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'phi-hd.pdf',
+        date: '2026-02-15',
+      },
+      // Unapproved / pending internal expense -> MUST BE EXCLUDED
+      {
+        id: 'exp-pending',
+        category: 'Chi phí khác',
+        description: 'Khoản chi chờ duyệt',
+        preTaxAmount: 50_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        workflowStatus: 'PENDING_LEADER_APPROVAL',
+        approvalStatus: 'Chờ duyệt',
+        enteredBy: supUser.name,
+        enteredByRole: 'SITE_SUPERVISOR',
+        attachmentName: '',
+        date: '2026-02-16',
+      },
+      // Sub-expense marked "Chi từ nguồn tạm ứng công trường" -> MUST BE EXCLUDED
+      {
+        id: 'exp-from-adv-note',
+        category: 'Chi phí khác',
+        description: 'Mua băng keo (Chi từ nguồn tạm ứng công trường)',
+        preTaxAmount: 4_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        enteredBy: supUser.name,
+        enteredByRole: 'SITE_SUPERVISOR',
+        attachmentName: 'bill.jpg',
+        date: '2026-02-16',
+      },
+    ],
+  });
+
+  const fin = calculateProjectFinancials(project);
+
+  // Verify exact 4-group breakdown
+  assert.equal(fin.effectiveContractValue, 500_000_000);
+  assert.equal(fin.group1PoActualPaid, 80_000_000);
+  assert.equal(fin.group1PoCommitted, 120_000_000);
+  assert.equal(fin.group1PoProjectedPayable, 40_000_000);
+  assert.equal(fin.group2SiteAdvancesOpenPaid, 20_000_000);
+  assert.equal(fin.group2SiteAdvancesSettledPaid, 17_000_000);
+  assert.equal(fin.group2OutOfPocketPaid, 10_000_000);
+  assert.equal(fin.group2TotalPaid, 47_000_000);
+  assert.equal(fin.group3InternalExpensesPaid, 33_000_000);
+  assert.equal(fin.group4TaxAndInvoiceFeesPaid, 5_000_000);
+
+  // Total Actual Spent = 80M + 47M + 33M + 5M = 165M
+  assert.equal(fin.totalActualSpent, 165_000_000);
+  // Total Projected Payable = 40M
+  assert.equal(fin.totalProjectedPayable, 40_000_000);
+  // Total Committed Spend = 165M + 40M = 205M
+  assert.equal(fin.totalCommittedSpend, 205_000_000);
+
+  // In-progress Real Net Profit = 500M - 165M - 40M = 295M (59%)
+  assert.equal(fin.isCompleted, false);
+  assert.equal(fin.effectiveTotalCost, 205_000_000);
+  assert.equal(fin.rawNetProfit, 295_000_000);
+  assert.equal(fin.netProfit, 295_000_000);
+  assert.equal(fin.netProfitMargin, 59);
+
+  // === 100% CROSS-VIEW PARITY CHECK ===
+  // 1. ProjectExpensesTab (`computeVerifiedProjectSpendSummary`)
+  const expSummary = computeVerifiedProjectSpendSummary(project.kt02Entries ?? [], project);
+  assert.equal(expSummary.actualSpent, fin.totalActualSpent);
+  assert.equal(expSummary.projectedPayable, fin.totalProjectedPayable);
+  assert.equal(expSummary.totalCommittedSpend, fin.totalCommittedSpend);
+  assert.equal(expSummary.financials.rawNetProfit, fin.rawNetProfit);
+  assert.equal(expSummary.financials.netProfitMargin, fin.netProfitMargin);
+
+  // 2. Dashboard / KPI (`getTotalExpensesAfterTax`)
+  assert.equal(getTotalExpensesAfterTax(project), fin.totalActualSpent);
+
+  // 3. Bonus Funds (`calculateBonusDistribution`)
+  const bonus = calculateBonusDistribution(project, [adminUser, pmUser, supUser]);
+  assert.equal(bonus.actualCost, fin.totalActualSpent);
+  assert.equal(bonus.projectedTotalCost, fin.effectiveTotalCost);
+  assert.equal(bonus.netProfit, fin.netProfit);
+  assert.equal(bonus.netProfitMargin, fin.netProfitMargin);
+
+  // === COMPLETED PROJECT CHECK (excludes remaining projected payable from profit & live-syncs unpaid settlement) ===
+  const completedProject: Project = {
+    ...project,
+    stage: 'COMPLETED',
+    handoverAccepted: true,
+    completedDate: '2026-06-20',
+    // Simulate stale unpaid bonusSettlement saved before Group 4 taxes were added
+    bonusSettlement: {
+      id: 'bs-p-fin-1',
+      projectId: project.id,
+      projectCode: project.code,
+      projectName: project.name,
+      status: 'PENDING_PAYOUT',
+      generatedAt: '2026-06-20T00:00:00.000Z',
+      sentToAccountantAt: '2026-06-20T00:00:00.000Z',
+      generatedById: adminUser.id,
+      generatedByName: adminUser.name,
+      effectiveContractValue: 500_000_000,
+      actualTotalCost: 80_000_000, // STALE old cost
+      actualNetProfit: 420_000_000, // STALE old profit
+      actualNetProfitMargin: 84,
+      bonusPoolRate: 12,
+      totalBonusPoolAmount: 99_999_999,
+      totalNetPayable: 99_999_999,
+      rows: [
+        {
+          slotKey: 'PM',
+          userId: pmUser.id,
+          userName: pmUser.name,
+          roleLabel: 'PM',
+          sharePercent: 40,
+          grossBonus: 40_000_000,
+          penaltyTotal: 0,
+          tncnPercent: 5, // Must preserve saved TNCN %
+          tncnAmount: 2_000_000,
+          netBonus: 38_000_000,
+          bankAccountNumber: '123456789',
+          bankName: 'Vietcombank',
+        },
+      ],
+    },
+  };
+
+  const completedFin = calculateProjectFinancials(completedProject);
+  assert.equal(completedFin.isCompleted, true);
+  assert.equal(completedFin.effectiveTotalCost, 165_000_000);
+  // 500M - 165M = 335M (67%)
+  assert.equal(completedFin.rawNetProfit, 335_000_000);
+  assert.equal(completedFin.netProfitMargin, 67);
+
+  // Accountant's unpaid Bonus Settlement Card MUST auto-sync live to 165M cost & 335M profit while preserving 5% TNCN & bank!
+  const liveSettlement = resolveBonusSettlementForDisplay(completedProject, [
+    adminUser,
+    pmUser,
+    supUser,
+  ]);
+  assert.equal(liveSettlement.actualTotalCost, 165_000_000);
+  assert.equal(liveSettlement.actualNetProfit, 335_000_000);
+  assert.equal(liveSettlement.actualNetProfitMargin, 67);
+  const pmRow = liveSettlement.rows.find((r) => r.userId === pmUser.id);
+  assert.ok(pmRow);
+  assert.equal(pmRow.tncnPercent, 5);
+  assert.equal(pmRow.bankAccountNumber, '123456789');
+  assert.equal(pmRow.bankName, 'Vietcombank');
+});

@@ -822,8 +822,8 @@ test('Auto-syncs existing construction advance ("Tạm ứng chi phí thi công"
   assert.equal(synced[0].holderName, 'Trần Tăng Cường');
   assert.equal(synced[0].status, 'DISBURSED_OPEN');
 
-  // 2. Open advance is excluded from actual settled expenses to prevent double-counting
-  assert.equal(getTotalExpensesAfterTax(projectWithLegacyAdvance), 3_300_000);
+  // 2. Open disbursed advance (20M) is counted ONCE in Group 2 + normal expense (3.3M) = 23.3M (zero double-counting)
+  assert.equal(getTotalExpensesAfterTax(projectWithLegacyAdvance), 23_300_000);
 
   // 3. Supervisor sees the auto-synced 20M advance in dropdown and submits proposal
   const openList = getDisbursedOpenAdvancesForProject(projectWithLegacyAdvance, supervisor.id);

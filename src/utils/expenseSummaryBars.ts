@@ -1,15 +1,13 @@
-import { ExpenseItem, Kt02Entry, Project } from '../types/nikkoh';
-import { calculateExpenseAfterTax, isExpenseApproved } from './calculations';
+import { Kt02Entry, Project } from '../types/nikkoh';
 import { ClientPaymentScheduleSummary } from './clientPayments';
+import { Kt02ProjectSummary } from './kt02';
 import {
-  computeKt02ProjectTotals,
-  getActiveDeduplicatedKt02Entries,
-  Kt02ProjectSummary,
-} from './kt02';
-import {
-  getOpenAdvanceExpenseIds,
-  syncConstructionAdvancesToSiteAdvances,
-} from './siteSupervisorWorkflow';
+  calculateProjectFinancials,
+  isExpensePaidFromSiteAdvance,
+  ProjectFinancialsSummary,
+} from './projectFinancials';
+
+export { isExpensePaidFromSiteAdvance };
 
 export interface RevenueBarSegment {
   key: 'ADVANCE_1' | 'PAYMENT_2' | 'FINAL';
@@ -62,6 +60,7 @@ export interface VerifiedProjectSpendSummary {
   validOtherExpensesActualPaid: number;
   activeKt02Count: number;
   kt02Totals: Kt02ProjectSummary;
+  financials: ProjectFinancialsSummary;
 }
 
 export function formatBarVnd(amount: number): string {
@@ -69,98 +68,31 @@ export function formatBarVnd(amount: number): string {
   return `${new Intl.NumberFormat('vi-VN').format(safe)} đ`;
 }
 
-function normalizeVn(input: string | undefined): string {
-  return (input || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .trim();
-}
-
-/**
- * Nhận diện khoản chi lẻ ghi nhận "Chi từ nguồn tạm ứng công trường"
- * để không cộng đúp vào Thực chi (vì đã tính ở khoản tạm ứng gốc).
- */
-export function isExpensePaidFromSiteAdvance(
-  expense: Pick<ExpenseItem, 'description' | 'note' | 'category'> & {
-    isPaidFromAdvance?: boolean;
-    linkedAdvanceId?: string;
-  }
-): boolean {
-  if (expense.isPaidFromAdvance || expense.linkedAdvanceId) {
-    return true;
-  }
-  const combined = normalizeVn(
-    `${expense.description || ''} ${expense.note || ''} ${expense.category || ''}`
-  );
-  return (
-    combined.includes('chi tu nguon tam ung cong truong') ||
-    combined.includes('chi tu tam ung cong truong') ||
-    combined.includes('nguon tam ung cong truong') ||
-    combined.includes('tu nguon tam ung')
-  );
-}
-
 /**
  * Nguồn dữ liệu tài chính duy nhất (Single Source of Truth) cho cả:
  * - Thanh biểu đồ `DỰ TOÁN CHI` ở đầu Tab Chi phí & Công nợ
  * - Thanh `TỔNG CỘNG KT-02` ở đáy bảng KT-02
- *
- * Quy tắc tính chuẩn xác từ các dòng hợp lệ đang hiển thị trên bảng KT-02:
- * 1. Loại bỏ toàn bộ dòng CANCELLED / Đã hủy bỏ / DELETED / TRANSFERRED_OUT và dòng chi từ nguồn tạm ứng công trường.
- * 2. Tổng Cam Kết Chi (HĐ / Quyết toán) = Tổng cột [Giá trị HĐ / Quyết toán] của các dòng KT-02 hợp lệ.
- * 3. Thực chi (Đã thanh toán thực tế) = Tổng cột [Đã thanh toán] của chính các dòng KT-02 hợp lệ đó (không cộng đúp project.expenses).
- * 4. Dự chi (Công nợ còn phải trả) = Math.max(0, Tổng Cam Kết Chi - Thực chi) -> luôn đảm bảo Thực chi + Dự chi === 100% Tổng Cam Kết Chi.
+ * - Khớp 100% từng đồng với `calculateProjectFinancials(project)` trên Tab Tổng quan, Quỹ thưởng & Dashboard.
  */
 export function computeVerifiedProjectSpendSummary(
   kt02Entries: Kt02Entry[],
   project: Project
 ): VerifiedProjectSpendSummary {
-  const activeKt02 = getActiveDeduplicatedKt02Entries(kt02Entries, project);
-  const kt02Totals = computeKt02ProjectTotals(kt02Entries, project);
-
-  const activeKt02IdSet = new Set(activeKt02.map((e) => e.id));
-  const openAdvanceExpenseIds = getOpenAdvanceExpenseIds(project);
-  const advances = syncConstructionAdvancesToSiteAdvances(project);
-
-  // Chỉ dùng riêng cho mục phụ "Chi phí nội bộ (Không qua PO) & Hoàn ứng ngoài PO" bên dưới, KHÔNG cộng vào thanh DỰ TOÁN CHI
-  const advanceExpenseIdsDuplicatedInKt02 = new Set<string>();
-  for (const adv of advances) {
-    if (adv.sourceKt02EntryId && activeKt02IdSet.has(adv.sourceKt02EntryId)) {
-      if (adv.linkedExpenseId) advanceExpenseIdsDuplicatedInKt02.add(adv.linkedExpenseId);
-      if (adv.sourceExpenseId) advanceExpenseIdsDuplicatedInKt02.add(adv.sourceExpenseId);
-    }
-  }
-
-  const validOtherExpensesActualPaid = (project.expenses ?? [])
-    .filter((exp) => {
-      if (!isExpenseApproved(exp)) return false;
-      const wf = String(exp.workflowStatus ?? '').trim().toUpperCase();
-      if (wf === 'CANCELLED' || wf === 'REJECTED') return false;
-      if (openAdvanceExpenseIds.has(exp.id)) return false;
-      if (advanceExpenseIdsDuplicatedInKt02.has(exp.id)) return false;
-      if (isExpensePaidFromSiteAdvance(exp)) return false;
-      return true;
-    })
-    .reduce((sum, exp) => sum + calculateExpenseAfterTax(exp), 0);
-
-  const kt02ActiveBaselineTotal = Math.max(0, Math.round(kt02Totals.totalEffectiveBaseline));
-  const actualSpent = Math.max(0, Math.round(kt02Totals.totalPaid));
-  const projectedPayable = Math.max(0, kt02ActiveBaselineTotal - actualSpent);
-  const totalCommittedSpend = actualSpent + projectedPayable;
+  const financials = calculateProjectFinancials(project, {
+    kt02EntriesOverride: kt02Entries,
+  });
 
   return {
-    actualSpent,
-    projectedPayable,
-    totalCommittedSpend,
-    kt02Paid: actualSpent,
-    kt02Remaining: projectedPayable,
-    kt02ActiveBaselineTotal,
-    validOtherExpensesActualPaid: Math.max(0, Math.round(validOtherExpensesActualPaid)),
-    activeKt02Count: activeKt02.length,
-    kt02Totals,
+    actualSpent: financials.totalActualSpent,
+    projectedPayable: financials.totalProjectedPayable,
+    totalCommittedSpend: financials.totalCommittedSpend,
+    kt02Paid: financials.group1PoActualPaid,
+    kt02Remaining: financials.group1PoProjectedPayable,
+    kt02ActiveBaselineTotal: financials.group1PoCommitted,
+    validOtherExpensesActualPaid: financials.validOtherExpensesActualPaid,
+    activeKt02Count: financials.activeKt02Count,
+    kt02Totals: financials.kt02Totals,
+    financials,
   };
 }
 

@@ -261,7 +261,7 @@ test('Accountant edit triggers Yellow Warning Triangle + edit history log, Leade
   const totals = computeKt02ProjectTotals(settled.entries!, projWithKt02);
   assert.equal(totals.totalSettled, 600_000_000);
   assert.equal(totals.totalPaid, 350_000_000);
-  assert.equal(getTotalExpensesAfterTax(projWithKt02), 600_000_000);
+  assert.equal(getTotalExpensesAfterTax(projWithKt02), 350_000_000);
 
   // Accountant delete works, non-accountant blocked
   assert.equal(accountantDeleteKt02Entry(settled.entries!, supervisor, target.id).ok, false);

@@ -215,16 +215,33 @@ test('calculateBonusDistribution switches between Standard (with GĐDA 35%) and 
     },
   ];
 
-  // Contract 2B, Initial Budget = 1.35B -> Projected Net Profit = 650M (32.5% > 25% standard 500M)
+  // Contract 2B, Real Committed Cost = 1.35B -> Real Net Profit = 650M (32.5% > 25% standard 500M)
   // Base pool = 500M * 12% = 60M; Excess profit = 150M -> 30% to team = 45M; Total pool = 105M
-  const stdBonus = calculateBonusDistribution(baseProject, users);
+  const stdProject: Project = {
+    ...baseProject,
+    expenses: [
+      {
+        id: 'e-std-budget',
+        category: 'Thầu phụ thi công',
+        description: 'Chi phí thi công thực tế dự án',
+        preTaxAmount: 1_350_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'cp.pdf',
+        date: '2026-11-15',
+      },
+    ],
+  };
+  const stdBonus = calculateBonusDistribution(stdProject, users);
   assert.equal(stdBonus.rows[0].sharePercentOfPool, 35);
   assert.equal(stdBonus.isExceedingStandard, true);
   assert.equal(stdBonus.baseTeamBonusPool, 60_000_000);
   assert.equal(stdBonus.excessTeamBonusPool, 45_000_000);
   assert.equal(stdBonus.bonusPoolAmount, 105_000_000);
 
-  const gdPersonal = getPersonalBonusForUser(stdBonus, baseProject, users[0]);
+  const gdPersonal = getPersonalBonusForUser(stdBonus, stdProject, users[0]);
   // 35% of 60M = 21M base; 35% of 45M = 15.75M excess; total = 36.75M; 10% TNCN = 3.675M -> 33.075M
   assert.equal(gdPersonal.baseBonus, 21_000_000);
   assert.equal(gdPersonal.excessBonus, 15_750_000);

@@ -654,7 +654,7 @@ export function computeKt02ProjectTotals(
   );
 
   const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(activeEntries, project);
-  const clientVariationsTotal = project.contractVariations.reduce(
+  const clientVariationsTotal = (project.contractVariations ?? []).reduce(
     (sum, v) => sum + v.amount,
     0
   );

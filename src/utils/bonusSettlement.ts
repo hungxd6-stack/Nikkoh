@@ -6,11 +6,7 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { calculateBonusDistribution } from './calculations';
-import {
-  getActiveUserMap,
-  getEligibleBonusMemberIds,
-  isRawGhostIdLabel,
-} from './projectTeamSanitizer';
+import { isRawGhostIdLabel } from './projectTeamSanitizer';
 
 /**
  * Xác định dự án đã Hoàn thành & Bàn giao hoặc đã chốt quyết toán để mở khóa
@@ -153,57 +149,20 @@ export function resolveBonusSettlementForDisplay(
   users: UserAccount[]
 ): ProjectBonusSettlement {
   if (project.bonusSettlement) {
-    const activeMap = getActiveUserMap(users);
     const allUserIds = new Set(users.map((u) => u.id));
-    const eligibleIds = getEligibleBonusMemberIds(project, users);
 
-    // Nếu chưa chi thưởng: kiểm tra có dòng ID rác / nhân sự đã xóa / không thuộc dự án không.
-    // Nếu phát hiện dòng rác -> tự động tính lại sạch hoàn toàn từ calculateBonusDistribution (vẫn giữ % TNCN & STK của người hợp lệ).
+    // Nếu chưa chi thưởng (`status !== 'PAID'`): LUÔN đồng bộ live từ calculateProjectFinancials / calculateBonusDistribution
+    // (đồng thời giữ nguyên % TNCN, STK ngân hàng, ngày tạo đã lưu của từng nhân sự) để Bảng chi thưởng khớp 100% từng đồng với Tab Chi phí & Tab Tổng quan.
     if (project.bonusSettlement.status !== 'PAID') {
-      const hasInvalidRow =
-        users.length > 0 &&
-        project.bonusSettlement.rows.some((row) => {
-          if (row.isDeparted || row.slotKey === 'RESERVE') return false;
-          if (isRawGhostIdLabel(row.userName)) return true;
-          if (row.userId && !activeMap.has(row.userId)) return true;
-          if (row.userId && eligibleIds.size > 0 && !eligibleIds.has(row.userId)) return true;
-          return false;
-        });
-
-      if (hasInvalidRow) {
-        return buildProjectBonusSettlement(
-          project,
-          users,
-          { id: 'system', name: 'Hệ thống tự động' },
-          project.bonusSettlement.generatedAt || new Date().toISOString()
-        );
-      }
-
-      const normalizedRows = project.bonusSettlement.rows.map((row) => {
-        const userRec = row.userId ? activeMap.get(row.userId) : undefined;
-        const hasExplicitPct =
-          typeof row.tncnPercent === 'number' && Number.isFinite(row.tncnPercent);
-        const tncnPercent = hasExplicitPct
-          ? Math.min(100, Math.max(0, Math.round(row.tncnPercent! * 100) / 100))
-          : 0;
-        const tncnAmount = Math.round(row.grossBonus * (tncnPercent / 100));
-        const netBonus = Math.max(0, row.grossBonus - tncnAmount - row.penaltyTotal);
-        return {
-          ...row,
-          tncnPercent,
-          tncnAmount,
-          netBonus,
-          bankAccountNumber:
-            row.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
-          bankName: row.bankName?.trim() || userRec?.bankName?.trim() || '',
-        };
-      });
-      const totalNetPayable = normalizedRows.reduce((sum, r) => sum + r.netBonus, 0);
-      return {
-        ...project.bonusSettlement,
-        rows: normalizedRows,
-        totalNetPayable: Math.round(totalNetPayable),
-      };
+      return buildProjectBonusSettlement(
+        project,
+        users,
+        {
+          id: project.bonusSettlement.generatedById || 'system',
+          name: project.bonusSettlement.generatedByName || 'Hệ thống tự động',
+        },
+        project.bonusSettlement.generatedAt || new Date().toISOString()
+      );
     }
 
     // Ngay cả khi đã PAID, không bao giờ hiển thị chuỗi ID rác (u-...) đã bị xóa hoàn toàn
