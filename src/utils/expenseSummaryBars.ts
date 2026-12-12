@@ -10,16 +10,20 @@ import {
 export { isExpensePaidFromSiteAdvance };
 
 export interface RevenueBarSegment {
-  key: 'ADVANCE_1' | 'PAYMENT_2' | 'FINAL';
+  key: 'ADVANCE_1' | 'PAYMENT_2' | 'FINAL' | 'DEDUCTION';
   label: string;
   amount: number;
   rawPercent: number;
   widthPercent: number;
+  isDeduction?: boolean;
+  displayText?: string;
 }
 
 export interface ClientRevenueBarModel {
   totalContractValue: number;
   totalReceived: number;
+  totalDeductions: number;
+  totalSettledWithClient: number;
   filledWidthPercent: number;
   remainingPercent: number;
   segments: RevenueBarSegment[];
@@ -97,7 +101,8 @@ export function computeVerifiedProjectSpendSummary(
 }
 
 export function computeClientRevenueBarModel(
-  summary: Pick<ClientPaymentScheduleSummary, 'effectiveContractValue' | 'stages' | 'warrantyRow'>
+  summary: Pick<ClientPaymentScheduleSummary, 'effectiveContractValue' | 'stages' | 'warrantyRow'> &
+    Partial<Pick<ClientPaymentScheduleSummary, 'totalSettlementDeductions'>>
 ): ClientRevenueBarModel {
   const totalContractValue = Math.max(0, Math.round(summary.effectiveContractValue || 0));
 
@@ -107,6 +112,7 @@ export function computeClientRevenueBarModel(
   const warrantyRecoveredAmount = summary.warrantyRow.recovered
     ? Math.max(0, Math.round(summary.warrantyRow.recoveredAmount || 0))
     : 0;
+  const totalDeductions = Math.max(0, Math.round(summary.totalSettlementDeductions || 0));
 
   const hasStage3 = Boolean(
     (stage3 &&
@@ -120,6 +126,8 @@ export function computeClientRevenueBarModel(
     key: RevenueBarSegment['key'];
     label: string;
     amount: number;
+    isDeduction?: boolean;
+    displayText?: string;
   }> = [];
 
   if (stage1?.received && stage1.actualAmount > 0) {
@@ -150,23 +158,41 @@ export function computeClientRevenueBarModel(
 
   const totalReceived = rawSegments.reduce((sum, item) => sum + item.amount, 0);
 
+  // Cộng thêm khoản Khấu trừ / Bù trừ CĐT vào tổng đã tất toán với Chủ đầu tư
+  if (totalDeductions > 0) {
+    rawSegments.push({
+      key: 'DEDUCTION',
+      label: 'Khấu trừ / Bù trừ CĐT',
+      amount: totalDeductions,
+      isDeduction: true,
+      displayText: `Bù trừ: -${formatBarVnd(totalDeductions)}`,
+    });
+  }
+
+  const totalSettledWithClient = totalReceived + totalDeductions;
+
   if (rawSegments.length === 0) {
     return {
       totalContractValue,
       totalReceived: 0,
+      totalDeductions: 0,
+      totalSettledWithClient: 0,
       filledWidthPercent: 0,
       remainingPercent: 100,
       segments: [],
     };
   }
 
+  const isFullySettled =
+    totalContractValue > 0 && totalSettledWithClient >= totalContractValue;
+
   const withRawPct = rawSegments.map((seg) => ({
     ...seg,
     rawPercent:
       totalContractValue > 0
         ? (seg.amount / totalContractValue) * 100
-        : totalReceived > 0
-        ? (seg.amount / totalReceived) * 100
+        : totalSettledWithClient > 0
+        ? (seg.amount / totalSettledWithClient) * 100
         : 0,
   }));
 
@@ -179,19 +205,24 @@ export function computeClientRevenueBarModel(
     amount: seg.amount,
     rawPercent: Math.round(seg.rawPercent * 10) / 10,
     widthPercent: Math.max(0, seg.rawPercent * scale),
+    isDeduction: seg.isDeduction,
+    displayText: seg.displayText,
   }));
 
-  const filledWidthPercent = Math.min(
+  const computedFill = Math.min(
     100,
     Math.max(
       0,
       segments.reduce((sum, seg) => sum + seg.widthPercent, 0)
     )
   );
+  const filledWidthPercent = isFullySettled ? 100 : computedFill;
 
   return {
     totalContractValue,
     totalReceived,
+    totalDeductions,
+    totalSettledWithClient,
     filledWidthPercent,
     remainingPercent: Math.max(0, 100 - filledWidthPercent),
     segments,

@@ -4,6 +4,8 @@ import {
   ExpenseItem,
   Kt02Entry,
   Project,
+  ProjectRevenueBonusConfig,
+  RevenueBonusBasis,
 } from '../types/nikkoh';
 import {
   computeKt02ProjectTotals,
@@ -474,5 +476,70 @@ export function calculateProjectFinancials(
     rawNetProfit,
     netProfit,
     netProfitMargin,
+  };
+}
+
+export interface RevenueBonusPoolResult {
+  enabled: boolean;
+  percent: number;
+  basis: RevenueBonusBasis;
+  vatRatePercent: number;
+  revenueBaseAmount: number;
+  bonusPoolAmount: number;
+}
+
+/**
+ * Tính Quỹ thưởng khuyến khích theo % Doanh thu (quyền riêng của Giám đốc SUPER_ADMIN).
+ * - Mặc định (enabled = false): bonusPoolAmount = 0 (không ghi đè cơ chế thưởng theo lợi nhuận).
+ * - Khi enabled = true:
+ *   + Căn cứ POST_VAT (mặc định): Doanh thu Quyết toán / Hợp đồng CĐT (Đã gồm VAT).
+ *   + Căn cứ PRE_VAT: Quy đổi ngược Doanh thu trước VAT = Math.round(effectiveContractValue / (1 + vatRatePercent / 100)).
+ *   + Tổng Quỹ Thưởng Team = Math.round(revenueBaseAmount * (percent / 100)).
+ */
+export function computeRevenueBonusPool(
+  project: Pick<Project, 'revenueBonusConfig' | 'contractValue' | 'contractVariations' | 'clientPaymentTerms'>,
+  effectiveContractValueOverride?: number
+): RevenueBonusPoolResult {
+  const effectiveContractValue =
+    typeof effectiveContractValueOverride === 'number' && Number.isFinite(effectiveContractValueOverride)
+      ? Math.max(0, Math.round(effectiveContractValueOverride))
+      : getEffectiveContractValue(project as Project);
+
+  const cfg: ProjectRevenueBonusConfig | undefined = project.revenueBonusConfig;
+  const basis: RevenueBonusBasis = cfg?.basis === 'PRE_VAT' ? 'PRE_VAT' : 'POST_VAT';
+  const vatRatePercent =
+    typeof cfg?.vatRatePercent === 'number' && Number.isFinite(cfg.vatRatePercent) && cfg.vatRatePercent >= 0
+      ? Math.min(100, Math.round(cfg.vatRatePercent * 10) / 10)
+      : 10;
+  const percent =
+    typeof cfg?.percent === 'number' && Number.isFinite(cfg.percent) && cfg.percent >= 0
+      ? Math.min(100, Math.round(cfg.percent * 100) / 100)
+      : 0;
+
+  const revenueBaseAmount =
+    basis === 'PRE_VAT'
+      ? Math.round(effectiveContractValue / (1 + vatRatePercent / 100))
+      : effectiveContractValue;
+
+  if (!cfg?.enabled) {
+    return {
+      enabled: false,
+      percent,
+      basis,
+      vatRatePercent,
+      revenueBaseAmount,
+      bonusPoolAmount: 0,
+    };
+  }
+
+  const bonusPoolAmount = Math.max(0, Math.round(revenueBaseAmount * (percent / 100)));
+
+  return {
+    enabled: true,
+    percent,
+    basis,
+    vatRatePercent,
+    revenueBaseAmount,
+    bonusPoolAmount,
   };
 }

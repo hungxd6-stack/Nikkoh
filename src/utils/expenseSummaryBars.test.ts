@@ -126,6 +126,100 @@ test('Client revenue bar calculates continuous filled width and proportional sta
   assert.equal(model.segments[1].widthPercent, 40);
 });
 
+test('Client revenue bar includes Khấu trừ / Bù trừ CĐT and fills 100% width with compact Bù trừ label (DG - DEMOLISHION BOWLING case)', () => {
+  const model = computeClientRevenueBarModel({
+    effectiveContractValue: 1_864_367_280,
+    totalSettlementDeductions: 117_700_000,
+    stages: [
+      {
+        stage: 'ADVANCE_1',
+        label: 'Tạm ứng lần 1',
+        percent: 30,
+        expectedAmount: 559_310_184,
+        received: true,
+        actualAmount: 559_310_184,
+      },
+      {
+        stage: 'PAYMENT_2',
+        label: 'Thanh toán lần 2',
+        percent: 40,
+        expectedAmount: 745_746_912,
+        received: true,
+        actualAmount: 745_746_912,
+      },
+      {
+        stage: 'SETTLEMENT',
+        label: 'Thanh toán Quyết toán',
+        percent: 30,
+        expectedAmount: 559_310_184,
+        received: true,
+        actualAmount: 441_610_184,
+      },
+    ],
+    warrantyRow: {
+      percent: 0,
+      expectedRetentionAmount: 0,
+      recovered: false,
+      recoveredAmount: 0,
+      guaranteeDaysRemaining: null,
+      guaranteeStatus: 'NOT_APPLICABLE',
+      shouldShowGuaranteeExpiryAlert: false,
+      shouldDispatchGuaranteeExpiryNotification: false,
+      guaranteeAlertMessage: '',
+    },
+  });
+
+  // 559.310.184 + 745.746.912 + 441.610.184 = 1.746.667.280 đ thực nhận
+  // + 117.700.000 đ bù trừ = 1.864.367.280 đ (100% HĐ)
+  assert.equal(model.totalReceived, 1_746_667_280);
+  assert.equal(model.totalDeductions, 117_700_000);
+  assert.equal(model.totalSettledWithClient, 1_864_367_280);
+  assert.equal(model.filledWidthPercent, 100);
+  assert.equal(model.remainingPercent, 0);
+  const deductionSeg = model.segments.find((s) => s.key === 'DEDUCTION');
+  assert.ok(deductionSeg);
+  assert.equal(deductionSeg.isDeduction, true);
+  assert.equal(deductionSeg.amount, 117_700_000);
+  assert.equal(deductionSeg.displayText, 'Bù trừ: -117.700.000 đ');
+});
+
+test('Client revenue bar sums partial cash receipts + deductions proportionally when still below 100%', () => {
+  const model = computeClientRevenueBarModel({
+    effectiveContractValue: 1_000_000_000,
+    totalSettlementDeductions: 100_000_000,
+    stages: [
+      {
+        stage: 'ADVANCE_1',
+        label: 'Tạm ứng lần 1',
+        percent: 50,
+        expectedAmount: 500_000_000,
+        received: true,
+        actualAmount: 500_000_000,
+      },
+    ],
+    warrantyRow: {
+      percent: 0,
+      expectedRetentionAmount: 0,
+      recovered: false,
+      recoveredAmount: 0,
+      guaranteeDaysRemaining: null,
+      guaranteeStatus: 'NOT_APPLICABLE',
+      shouldShowGuaranteeExpiryAlert: false,
+      shouldDispatchGuaranteeExpiryNotification: false,
+      guaranteeAlertMessage: '',
+    },
+  });
+
+  assert.equal(model.totalReceived, 500_000_000);
+  assert.equal(model.totalDeductions, 100_000_000);
+  assert.equal(model.totalSettledWithClient, 600_000_000);
+  assert.equal(model.filledWidthPercent, 60);
+  assert.equal(model.remainingPercent, 40);
+  assert.equal(model.segments.length, 2);
+  assert.equal(model.segments[1].key, 'DEDUCTION');
+  assert.equal(model.segments[1].displayText, 'Bù trừ: -100.000.000 đ');
+});
+
 test('Budget usage bar strictly separates Thực chi and Dự chi with accurate widths & over-budget scaling', () => {
   const normal = computeBudgetUsageBarModel({
     totalBudget: 1_000_000_000,

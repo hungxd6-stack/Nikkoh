@@ -124,11 +124,18 @@ export function buildProjectBonusSettlement(
     generatedByName: existing?.status === 'PAID' ? existing.generatedByName : actor.name,
     effectiveContractValue: Math.round(summary.effectiveContractValue),
     actualTotalCost: Math.round(summary.projectedTotalCost),
-    actualNetProfit: Math.round(summary.netProfit),
+    actualNetProfit: Math.round(summary.rawNetProfit),
     actualNetProfitMargin: summary.netProfitMargin,
     bonusPoolRate: summary.bonusPoolRate,
     totalBonusPoolAmount: Math.round(summary.bonusPoolAmount),
     totalNetPayable: Math.round(totalNetPayable),
+    bonusMode: summary.isRevenueBonusOverride ? 'REVENUE_OVERRIDE' : 'PROFIT',
+    revenueBonusPercent: summary.isRevenueBonusOverride ? summary.revenueBonusPercent : undefined,
+    revenueBonusBasis: summary.isRevenueBonusOverride ? summary.revenueBonusBasis : undefined,
+    revenueBonusVatRate: summary.isRevenueBonusOverride ? summary.revenueBonusVatRate : undefined,
+    revenueBonusBaseAmount: summary.isRevenueBonusOverride
+      ? Math.round(summary.revenueBonusBaseAmount)
+      : undefined,
     rows,
     sentToAccountantAt: existing?.sentToAccountantAt || nowIso,
     paidAt: existing?.paidAt,
@@ -287,7 +294,11 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       `${settlement.actualNetProfitMargin}%`,
     ],
     [
-      `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%):`,
+      settlement.bonusMode === 'REVENUE_OVERRIDE'
+        ? `Tổng quỹ thưởng Team (${settlement.revenueBonusPercent ?? 0}% Doanh thu ${
+            settlement.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'
+          }):`
+        : `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%):`,
       settlement.totalBonusPoolAmount,
       'Tổng thực nhận Net (VNĐ):',
       settlement.totalNetPayable,

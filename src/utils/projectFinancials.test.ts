@@ -515,3 +515,119 @@ test('calculateProjectFinancials aggregates all 4 cost groups accurately with ze
   assert.equal(pmRow.bankAccountNumber, '123456789');
   assert.equal(pmRow.bankName, 'Vietcombank');
 });
+
+test('Loss-making project (Lợi nhuận <= 0) defaults bonus pool to 0 đ and supports SUPER_ADMIN revenue-percentage override (POST_VAT & PRE_VAT) synced to Accountant', () => {
+  // Contract 1.8B, actual expenses 1.95B => rawNetProfit = -150M <= 0
+  const lossProject = makeProject({
+    id: 'p-loss-1',
+    code: 'NK-LOSS-01',
+    name: 'Dự án Lợi nhuận âm',
+    contractValue: 1_800_000_000,
+    estimatedSubcontractorCost: 1_300_000_000,
+    estimatedMaterialCost: 0,
+    managementCost: 0,
+    diplomaticCost: 0,
+    expenses: [
+      {
+        id: 'exp-big-loss',
+        category: 'Chi phí khác',
+        description: 'Chi phí thi công thực tế vượt HĐ',
+        preTaxAmount: 1_950_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        workflowStatus: 'COMPLETED',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'unc.pdf',
+        date: '2026-03-01',
+      },
+    ],
+  });
+
+  // 1. Default rule when rawNetProfit <= 0: bonus pool = 0 đ, never negative
+  const defaultBonus = calculateBonusDistribution(lossProject, [adminUser, pmUser, supUser]);
+  assert.equal(defaultBonus.rawNetProfit, -150_000_000);
+  assert.equal(defaultBonus.netProfit, 0);
+  assert.equal(defaultBonus.isRevenueBonusOverride, false);
+  assert.equal(defaultBonus.bonusPoolAmount, 0);
+  for (const row of defaultBonus.rows) {
+    assert.equal(row.grossBonus, 0);
+    assert.equal(row.netBonus, 0);
+  }
+
+  // 2. SUPER_ADMIN activates 1.5% of POST_VAT contract value (1.8B * 1.5% = 27.000.000 đ)
+  const postVatOverrideProject: Project = {
+    ...lossProject,
+    revenueBonusConfig: {
+      enabled: true,
+      percent: 1.5,
+      basis: 'POST_VAT',
+      vatRatePercent: 10,
+      updatedById: adminUser.id,
+      updatedByName: adminUser.name,
+      updatedAt: '2026-04-01T00:00:00.000Z',
+    },
+  };
+
+  const postVatBonus = calculateBonusDistribution(postVatOverrideProject, [
+    adminUser,
+    pmUser,
+    supUser,
+  ]);
+  assert.equal(postVatBonus.rawNetProfit, -150_000_000);
+  assert.equal(postVatBonus.isRevenueBonusOverride, true);
+  assert.equal(postVatBonus.revenueBonusPercent, 1.5);
+  assert.equal(postVatBonus.revenueBonusBasis, 'POST_VAT');
+  assert.equal(postVatBonus.revenueBonusBaseAmount, 1_800_000_000);
+  assert.equal(postVatBonus.bonusPoolAmount, 27_000_000);
+  // Automatic over-budget penalty must be exempted when Director approves revenue-based override
+  assert.equal(postVatBonus.effectiveTotalPenalty, 0);
+  const sumGross = postVatBonus.rows.reduce((s, r) => s + r.grossBonus, 0);
+  assert.equal(sumGross, 27_000_000);
+  assert.ok(postVatBonus.rows.every((r) => r.netBonus > 0));
+
+  // 3. SUPER_ADMIN switches basis to PRE_VAT (VAT 10%): 1.8B / 1.1 = 1.636.363.636 đ -> 1% = 16.363.636 đ
+  const preVatOverrideProject: Project = {
+    ...lossProject,
+    revenueBonusConfig: {
+      enabled: true,
+      percent: 1,
+      basis: 'PRE_VAT',
+      vatRatePercent: 10,
+      updatedById: adminUser.id,
+      updatedByName: adminUser.name,
+      updatedAt: '2026-04-01T00:00:00.000Z',
+    },
+  };
+  const preVatBonus = calculateBonusDistribution(preVatOverrideProject, [
+    adminUser,
+    pmUser,
+    supUser,
+  ]);
+  const expectedPreVatBase = Math.round(1_800_000_000 / 1.1);
+  assert.equal(preVatBonus.revenueBonusBasis, 'PRE_VAT');
+  assert.equal(preVatBonus.revenueBonusBaseAmount, expectedPreVatBase);
+  assert.equal(preVatBonus.bonusPoolAmount, Math.round((expectedPreVatBase * 1) / 100));
+
+  // 4. Completed project syncs to Accountant's BonusSettlementPayoutCard with REVENUE_OVERRIDE metadata & negative signed actualNetProfit
+  const completedOverrideProject: Project = {
+    ...postVatOverrideProject,
+    stage: 'COMPLETED',
+    handoverAccepted: true,
+    completedDate: '2026-04-05',
+  };
+  const settlement = resolveBonusSettlementForDisplay(completedOverrideProject, [
+    adminUser,
+    pmUser,
+    supUser,
+  ]);
+  assert.equal(settlement.actualNetProfit, -150_000_000);
+  assert.equal(settlement.bonusMode, 'REVENUE_OVERRIDE');
+  assert.equal(settlement.revenueBonusPercent, 1.5);
+  assert.equal(settlement.revenueBonusBasis, 'POST_VAT');
+  assert.equal(settlement.revenueBonusBaseAmount, 1_800_000_000);
+  assert.equal(settlement.totalBonusPoolAmount, 27_000_000);
+  assert.ok(settlement.totalNetPayable > 0);
+});
+

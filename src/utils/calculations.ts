@@ -28,6 +28,7 @@ import {
   calculateProjectFinancials,
   ClientSettlementBreakdown,
   computeClientSettlementBreakdown,
+  computeRevenueBonusPool,
   getEffectiveContractValue,
   getInitialBudgetTotal,
   getOriginalContractValue,
@@ -37,6 +38,7 @@ import {
   isOutOfPocketOrLegacySettledAdvanceExpense,
   isTaxOrInvoiceFeeExpense,
   ProjectFinancialsSummary,
+  RevenueBonusPoolResult,
   sanitizeSettlementAddenda,
 } from './projectFinancials';
 import {
@@ -58,6 +60,7 @@ export {
   calculateExpenseAfterTax,
   calculateProjectFinancials,
   computeClientSettlementBreakdown,
+  computeRevenueBonusPool,
   getEffectiveContractValue,
   getInitialBudgetTotal,
   getOriginalContractValue,
@@ -68,7 +71,11 @@ export {
   isTaxOrInvoiceFeeExpense,
   sanitizeSettlementAddenda,
 };
-export type { ClientSettlementBreakdown, ProjectFinancialsSummary };
+export type {
+  ClientSettlementBreakdown,
+  ProjectFinancialsSummary,
+  RevenueBonusPoolResult,
+};
 
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
@@ -488,6 +495,9 @@ export interface ProjectBonusSummary {
   initialBudget: number;
   actualCost: number;
   projectedTotalCost: number;
+  /** Lợi nhuận ròng thực tế có dấu (âm nếu dự án lỗ) */
+  rawNetProfit: number;
+  /** Lợi nhuận ròng không âm (floor 0) */
   netProfit: number;
   netProfitMargin: number;
   standardProfit25: number;
@@ -499,6 +509,12 @@ export interface ProjectBonusSummary {
   excessTeamBonusPool: number;
   companyExcessShare: number;
   bonusPoolAmount: number;
+  /** True khi Giám đốc (SUPER_ADMIN) bật cơ chế thưởng khuyến khích theo % Doanh thu */
+  isRevenueBonusOverride: boolean;
+  revenueBonusPercent: number;
+  revenueBonusBasis: 'POST_VAT' | 'PRE_VAT';
+  revenueBonusVatRate: number;
+  revenueBonusBaseAmount: number;
   /** Tổng phần thưởng chốt cố định cho nhân sự đã rời dự án (Phương án A) */
   totalDepartedFixedBonus: number;
   /** Quỹ thưởng còn lại chia cho đội ngũ đang tham gia theo tỷ lệ % */
@@ -561,25 +577,50 @@ export function calculateBonusDistribution(
   const actualCost = financials.totalActualSpent;
   const isCompleted = financials.isCompleted;
   const projectedTotalCost = financials.effectiveTotalCost;
+  const rawNetProfit = financials.rawNetProfit;
   const netProfit = financials.netProfit;
   const netProfitMargin = financials.netProfitMargin;
 
+  const revenueBonus = computeRevenueBonusPool(project, effectiveContractValue);
+  const isRevenueBonusOverride = revenueBonus.enabled;
+
   const standardProfit25 = Math.round(effectiveContractValue * 0.25);
-  const isExceedingStandard = netProfit > standardProfit25;
-  const excessProfitAmount = Math.max(0, netProfit - standardProfit25);
+  const isExceedingStandard = !isRevenueBonusOverride && rawNetProfit > standardProfit25;
+  const excessProfitAmount = isExceedingStandard
+    ? Math.max(0, netProfit - standardProfit25)
+    : 0;
   const excessProfitPercent =
-    effectiveContractValue > 0
+    effectiveContractValue > 0 && isExceedingStandard
       ? Math.round((excessProfitAmount / effectiveContractValue) * 1000) / 10
       : 0;
 
-  const baseTeamBonusPool = isExceedingStandard
-    ? Math.round(standardProfit25 * (project.bonusPoolRate / 100))
-    : Math.round(netProfit * (project.bonusPoolRate / 100));
-  const excessTeamBonusPool = isExceedingStandard ? Math.round(excessProfitAmount * 0.3) : 0;
-  const companyExcessShare = isExceedingStandard
-    ? Math.max(0, excessProfitAmount - excessTeamBonusPool)
-    : 0;
-  const bonusPoolAmount = baseTeamBonusPool + excessTeamBonusPool;
+  let baseTeamBonusPool = 0;
+  let excessTeamBonusPool = 0;
+  let companyExcessShare = 0;
+  let bonusPoolAmount = 0;
+
+  if (isRevenueBonusOverride) {
+    // Cơ chế thưởng khuyến khích theo % Doanh thu do Giám đốc (SUPER_ADMIN) phê duyệt
+    baseTeamBonusPool = revenueBonus.bonusPoolAmount;
+    excessTeamBonusPool = 0;
+    companyExcessShare = 0;
+    bonusPoolAmount = revenueBonus.bonusPoolAmount;
+  } else if (rawNetProfit <= 0) {
+    // Quy tắc mặc định khi Lợi nhuận <= 0: Tổng Quỹ Thưởng Team = 0 đ (tuyệt đối không âm)
+    baseTeamBonusPool = 0;
+    excessTeamBonusPool = 0;
+    companyExcessShare = 0;
+    bonusPoolAmount = 0;
+  } else {
+    baseTeamBonusPool = isExceedingStandard
+      ? Math.round(standardProfit25 * (project.bonusPoolRate / 100))
+      : Math.round(netProfit * (project.bonusPoolRate / 100));
+    excessTeamBonusPool = isExceedingStandard ? Math.round(excessProfitAmount * 0.3) : 0;
+    companyExcessShare = isExceedingStandard
+      ? Math.max(0, excessProfitAmount - excessTeamBonusPool)
+      : 0;
+    bonusPoolAmount = Math.max(0, baseTeamBonusPool + excessTeamBonusPool);
+  }
 
   // Step 2 metrics
   const taskEnds = project.scheduleTasks
@@ -623,13 +664,17 @@ export function calculateBonusDistribution(
   const overrideValue = project.penaltyAdjustment?.approvedAmount;
   const isPenaltyOverridden =
     typeof overrideValue === 'number' && Number.isFinite(overrideValue);
+  // Khi Giám đốc bật cơ chế thưởng khuyến khích theo % Doanh thu (dành cho dự án LN <= 0 / vượt dự toán),
+  // mặc định không áp dụng phạt vượt dự toán tự động để tránh trừ về 0 đ (trừ khi Giám đốc chủ động chốt phạt tay).
   const effectiveTotalPenalty = isPenaltyOverridden
     ? normalizeNonNegativeVnd(overrideValue)
+    : isRevenueBonusOverride
+    ? 0
     : autoTotalPenalty;
 
-  let totalSchedulePenalty = autoSchedulePenalty;
-  let totalBudgetPenalty = autoBudgetPenalty;
-  let totalSettlementPenalty = autoSettlementPenalty;
+  let totalSchedulePenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoSchedulePenalty;
+  let totalBudgetPenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoBudgetPenalty;
+  let totalSettlementPenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoSettlementPenalty;
 
   if (isPenaltyOverridden) {
     if (effectiveTotalPenalty === 0) {
@@ -1047,6 +1092,7 @@ export function calculateBonusDistribution(
     initialBudget,
     actualCost,
     projectedTotalCost,
+    rawNetProfit,
     netProfit,
     netProfitMargin,
     standardProfit25,
@@ -1058,6 +1104,11 @@ export function calculateBonusDistribution(
     excessTeamBonusPool,
     companyExcessShare,
     bonusPoolAmount,
+    isRevenueBonusOverride,
+    revenueBonusPercent: revenueBonus.percent,
+    revenueBonusBasis: revenueBonus.basis,
+    revenueBonusVatRate: revenueBonus.vatRatePercent,
+    revenueBonusBaseAmount: revenueBonus.revenueBaseAmount,
     totalDepartedFixedBonus,
     activeDistributablePool,
     isDirectPMMode,
