@@ -46,7 +46,6 @@ import {
   AccountantUpsertKt02Payload,
   canAccountantEditKt02,
   canLeaderApproveKt02,
-  computeKt02ProjectTotals,
   computeKt02RowMetrics,
   FieldPaymentRequestPayload,
   getActiveDeduplicatedKt02Entries,
@@ -806,19 +805,16 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     [project.purchaseOrders]
   );
 
-  const totals = useMemo(
-    () => computeKt02ProjectTotals(kt02Entries, project),
+  const verifiedSpend = useMemo(
+    () => computeVerifiedProjectSpendSummary(kt02Entries, project),
     [kt02Entries, project]
   );
+  const totals = verifiedSpend.kt02Totals;
 
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
   const clientPaymentSummary = useMemo(
     () => calculateClientPaymentSchedule(project),
     [project]
-  );
-  const verifiedSpend = useMemo(
-    () => computeVerifiedProjectSpendSummary(kt02Entries, project),
-    [kt02Entries, project]
   );
   const approvedOtherExpensesTotal = verifiedSpend.validOtherExpensesActualPaid;
   const tabAlerts = useMemo(
@@ -1995,9 +1991,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     const isDeleted = entry.recordState === 'DELETED';
                     const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                     const isInactive = !isKt02EntryActive(entry);
-                    const entryDisplayValue = m.hasFinalSettlement
-                      ? m.effectiveBaseline
-                      : m.contractValueAfterTax || m.paidTotal;
+                    const entryDisplayValue = m.effectiveBaseline;
                     const dupVendorPoCount =
                       !isInactive && linkedPo
                         ? duplicatePoStats.getDuplicateCountForPo(linkedPo)
@@ -2465,15 +2459,23 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     </td>
                     <td className="py-3 px-4 text-right font-bold">
                       <div>
-                        <span className="text-emerald-300">
-                          {formatVND(totals.totalPaid)}
+                        <span
+                          data-testid="kt02-footer-paid"
+                          className="text-emerald-300"
+                        >
+                          {formatVND(verifiedSpend.actualSpent)}
                         </span>
                         <span className="mx-1 text-slate-500">/</span>
-                        <span>{formatVND(totals.totalEffectiveBaseline)}</span>
+                        <span data-testid="kt02-footer-committed">
+                          {formatVND(verifiedSpend.kt02ActiveBaselineTotal)}
+                        </span>
                       </div>
                       <div className="text-[10px] text-amber-300 font-normal">
-                        Còn lại: {formatVND(totals.totalRemaining)} · BH:{' '}
-                        {formatVND(totals.totalWarrantyRetention)}
+                        Còn lại (Dự chi):{' '}
+                        <span data-testid="kt02-footer-remaining">
+                          {formatVND(verifiedSpend.projectedPayable)}
+                        </span>{' '}
+                        · BH: {formatVND(totals.totalWarrantyRetention)}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right font-sans text-[10px] text-slate-300">
@@ -2498,9 +2500,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 const isDeleted = entry.recordState === 'DELETED';
                 const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                 const isInactive = !isKt02EntryActive(entry);
-                const entryDisplayValue = m.hasFinalSettlement
-                  ? m.effectiveBaseline
-                  : m.contractValueAfterTax || m.paidTotal;
+                const entryDisplayValue = m.effectiveBaseline;
                 const dupVendorPoCount =
                   !isInactive && linkedPo
                     ? duplicatePoStats.getDuplicateCountForPo(linkedPo)
