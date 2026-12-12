@@ -126,6 +126,12 @@ export function buildProjectBonusSettlement(
     actualTotalCost: Math.round(summary.projectedTotalCost),
     actualNetProfit: Math.round(summary.rawNetProfit),
     actualNetProfitMargin: summary.netProfitMargin,
+    clientVatRatePercent: summary.clientVatRatePercent,
+    netRevenue: Math.round(summary.netRevenue),
+    netTotalCost: Math.round(summary.netEffectiveTotalCost),
+    profitBeforeTax: Math.round(summary.profitBeforeTax),
+    corporateTaxRate: summary.corporateTaxRate,
+    corporateTaxAmount: Math.round(summary.corporateTaxAmount),
     bonusPoolRate: summary.bonusPoolRate,
     totalBonusPoolAmount: Math.round(summary.bonusPoolAmount),
     totalNetPayable: Math.round(totalNetPayable),
@@ -282,15 +288,31 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       (settlement.generatedAt || '').slice(0, 10),
     ],
     [
-      'Giá trị HĐ / Quyết toán CĐT (VNĐ):',
+      'Giá trị HĐ / Quyết toán CĐT (Đã gồm VAT):',
       settlement.effectiveContractValue,
-      'Tổng chi phí thực tế (VNĐ):',
+      'Tổng chi phí thực tế (Đã gồm VAT):',
       settlement.actualTotalCost,
     ],
+    ...(typeof settlement.netRevenue === 'number'
+      ? [
+          [
+            `Doanh thu thuần (Chưa VAT ${settlement.clientVatRatePercent ?? 8}%):`,
+            settlement.netRevenue,
+            'Tổng chi phí thuần (Chưa VAT đầu vào):',
+            settlement.netTotalCost ?? settlement.actualTotalCost,
+          ],
+          [
+            'Lợi nhuận thuần trước thuế (EBT):',
+            settlement.profitBeforeTax ?? settlement.actualNetProfit,
+            `Thuế TNDN tạm tính (${settlement.corporateTaxRate ?? 17}%):`,
+            settlement.corporateTaxAmount ?? 0,
+          ],
+        ]
+      : []),
     [
-      'Lợi nhuận thực tế (VNĐ):',
+      'Lợi nhuận Ròng Sau Thuế (VNĐ):',
       settlement.actualNetProfit,
-      'Tỷ suất LN (%):',
+      'Tỷ suất LN Ròng / DT thuần (%):',
       `${settlement.actualNetProfitMargin}%`,
     ],
     [

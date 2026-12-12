@@ -424,12 +424,31 @@ test('calculateProjectFinancials aggregates all 4 cost groups accurately with ze
   // Total Committed Spend = 165M + 40M = 205M
   assert.equal(fin.totalCommittedSpend, 205_000_000);
 
-  // In-progress Real Net Profit = 500M - 165M - 40M = 295M (59%)
+  // In-progress Ex-VAT (8%) & CIT (17%) Net Profit:
+  // netRevenue = round(500M / 1.08) = 462,962,963
+  // Group 1/2/3/4 items in this fixture have vatPercent=0 except kt02-1 (hasVat=false) & exp-int-1 (vatPercent=10 on 30M -> 33M gross, 30M net!)
+  // So netTotalCost = 205M - 3M (VAT 10% stripped from exp-int-1) = 202M
+  // EBT = 462,962,963 - 202,000,000 = 260,962,963
+  // CIT (17%) = round(260,962,963 * 0.17) = 44,363,704
+  // Net Profit After Tax = 260,962,963 - 44,363,704 = 216,599,259
+  const expectedNetRevenue = Math.round(500_000_000 / 1.08);
+  const expectedInProgressNetCost = 202_000_000;
+  const expectedInProgressEbt = expectedNetRevenue - expectedInProgressNetCost;
+  const expectedInProgressCit = Math.round(expectedInProgressEbt * 0.17);
+  const expectedInProgressNetProfit = expectedInProgressEbt - expectedInProgressCit;
+  const expectedInProgressMargin =
+    Math.round((expectedInProgressNetProfit / expectedNetRevenue) * 1000) / 10;
+
   assert.equal(fin.isCompleted, false);
   assert.equal(fin.effectiveTotalCost, 205_000_000);
-  assert.equal(fin.rawNetProfit, 295_000_000);
-  assert.equal(fin.netProfit, 295_000_000);
-  assert.equal(fin.netProfitMargin, 59);
+  assert.equal(fin.netRevenue, expectedNetRevenue);
+  assert.equal(fin.netEffectiveTotalCost, expectedInProgressNetCost);
+  assert.equal(fin.inputVatDeducted, 3_000_000);
+  assert.equal(fin.profitBeforeTax, expectedInProgressEbt);
+  assert.equal(fin.corporateTaxAmount, expectedInProgressCit);
+  assert.equal(fin.rawNetProfit, expectedInProgressNetProfit);
+  assert.equal(fin.netProfit, expectedInProgressNetProfit);
+  assert.equal(fin.netProfitMargin, expectedInProgressMargin);
 
   // === 100% CROSS-VIEW PARITY CHECK ===
   // 1. ProjectExpensesTab (`computeVerifiedProjectSpendSummary`)
@@ -494,21 +513,28 @@ test('calculateProjectFinancials aggregates all 4 cost groups accurately with ze
   };
 
   const completedFin = calculateProjectFinancials(completedProject);
+  const expectedCompletedNetCost = 162_000_000; // 165M gross - 3M input VAT
+  const expectedCompletedEbt = expectedNetRevenue - expectedCompletedNetCost;
+  const expectedCompletedCit = Math.round(expectedCompletedEbt * 0.17);
+  const expectedCompletedNetProfit = expectedCompletedEbt - expectedCompletedCit;
+  const expectedCompletedMargin =
+    Math.round((expectedCompletedNetProfit / expectedNetRevenue) * 1000) / 10;
+
   assert.equal(completedFin.isCompleted, true);
   assert.equal(completedFin.effectiveTotalCost, 165_000_000);
-  // 500M - 165M = 335M (67%)
-  assert.equal(completedFin.rawNetProfit, 335_000_000);
-  assert.equal(completedFin.netProfitMargin, 67);
+  assert.equal(completedFin.netEffectiveTotalCost, expectedCompletedNetCost);
+  assert.equal(completedFin.rawNetProfit, expectedCompletedNetProfit);
+  assert.equal(completedFin.netProfitMargin, expectedCompletedMargin);
 
-  // Accountant's unpaid Bonus Settlement Card MUST auto-sync live to 165M cost & 335M profit while preserving 5% TNCN & bank!
+  // Accountant's unpaid Bonus Settlement Card MUST auto-sync live to Ex-VAT/CIT profit while preserving 5% TNCN & bank!
   const liveSettlement = resolveBonusSettlementForDisplay(completedProject, [
     adminUser,
     pmUser,
     supUser,
   ]);
   assert.equal(liveSettlement.actualTotalCost, 165_000_000);
-  assert.equal(liveSettlement.actualNetProfit, 335_000_000);
-  assert.equal(liveSettlement.actualNetProfitMargin, 67);
+  assert.equal(liveSettlement.actualNetProfit, expectedCompletedNetProfit);
+  assert.equal(liveSettlement.actualNetProfitMargin, expectedCompletedMargin);
   const pmRow = liveSettlement.rows.find((r) => r.userId === pmUser.id);
   assert.ok(pmRow);
   assert.equal(pmRow.tncnPercent, 5);
@@ -545,9 +571,11 @@ test('Loss-making project (Lợi nhuận <= 0) defaults bonus pool to 0 đ and s
     ],
   });
 
-  // 1. Default rule when rawNetProfit <= 0: bonus pool = 0 đ, never negative
+  // 1. Default rule when rawNetProfit <= 0: Ex-VAT netRevenue (1.8B / 1.08 = 1,666,666,667) - 1.95B = -283,333,333, CIT = 0
+  const expectedLossNetProfit = Math.round(1_800_000_000 / 1.08) - 1_950_000_000;
   const defaultBonus = calculateBonusDistribution(lossProject, [adminUser, pmUser, supUser]);
-  assert.equal(defaultBonus.rawNetProfit, -150_000_000);
+  assert.equal(defaultBonus.rawNetProfit, expectedLossNetProfit);
+  assert.equal(defaultBonus.corporateTaxAmount, 0);
   assert.equal(defaultBonus.netProfit, 0);
   assert.equal(defaultBonus.isRevenueBonusOverride, false);
   assert.equal(defaultBonus.bonusPoolAmount, 0);
@@ -575,7 +603,7 @@ test('Loss-making project (Lợi nhuận <= 0) defaults bonus pool to 0 đ and s
     pmUser,
     supUser,
   ]);
-  assert.equal(postVatBonus.rawNetProfit, -150_000_000);
+  assert.equal(postVatBonus.rawNetProfit, expectedLossNetProfit);
   assert.equal(postVatBonus.isRevenueBonusOverride, true);
   assert.equal(postVatBonus.revenueBonusPercent, 1.5);
   assert.equal(postVatBonus.revenueBonusBasis, 'POST_VAT');
@@ -622,7 +650,7 @@ test('Loss-making project (Lợi nhuận <= 0) defaults bonus pool to 0 đ and s
     pmUser,
     supUser,
   ]);
-  assert.equal(settlement.actualNetProfit, -150_000_000);
+  assert.equal(settlement.actualNetProfit, expectedLossNetProfit);
   assert.equal(settlement.bonusMode, 'REVENUE_OVERRIDE');
   assert.equal(settlement.revenueBonusPercent, 1.5);
   assert.equal(settlement.revenueBonusBasis, 'POST_VAT');
@@ -630,4 +658,138 @@ test('Loss-making project (Lợi nhuận <= 0) defaults bonus pool to 0 đ and s
   assert.equal(settlement.totalBonusPoolAmount, 27_000_000);
   assert.ok(settlement.totalNetPayable > 0);
 });
+
+test('Ex-VAT (8% / 10% output & input), 3-bucket Net Cost, EBT, and Corporate Income Tax (17% default & custom 20%)', () => {
+  // Contract Gross = 1,080,000,000 đ (at 8% VAT -> Net Revenue = 1,000,000,000 đ)
+  const proj = makeProject({
+    id: 'p-tax-1',
+    code: 'NK-TAX-01',
+    name: 'Dự án Test VAT & Thuế TNDN',
+    contractValue: 1_080_000_000,
+    bonusPoolRate: 10,
+    expenses: [
+      // 1. Direct construction WITH 8% VAT: preTax 400M + 8% VAT = 432M Gross -> Net Cost = 400M (Input VAT 32M stripped)
+      {
+        id: 'e-dir-vat8',
+        category: 'Thầu phụ thi công',
+        description: 'Thầu phụ hạng mục M&E có HĐ VAT 8%',
+        preTaxAmount: 400_000_000,
+        vatPercent: 8,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        workflowStatus: 'COMPLETED',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'vat8.pdf',
+        date: '2026-03-01',
+      },
+      // 2. Direct construction WITHOUT VAT but WITH 10% TNCN (Tổ thợ): 100M + 10% TNCN = 110M Gross -> kept 100% (110M)
+      {
+        id: 'e-dir-tncn',
+        category: 'Thầu phụ thi công',
+        description: 'Nhân công tổ thợ không HĐ VAT (chịu 10% TNCN)',
+        preTaxAmount: 100_000_000,
+        vatPercent: 0,
+        tncnPercent: 10,
+        approvalStatus: 'Đã duyệt',
+        workflowStatus: 'COMPLETED',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'tncn.pdf',
+        date: '2026-03-05',
+      },
+      // 3. Direct construction WITH 10% VAT material: 100M + 10% VAT = 110M Gross -> Net Cost = 100M (Input VAT 10M stripped)
+      {
+        id: 'e-mat-vat10',
+        category: 'Vật tư hoàn thiện',
+        description: 'Gỗ An Cường có VAT 10%',
+        preTaxAmount: 100_000_000,
+        vatPercent: 10,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        workflowStatus: 'COMPLETED',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'vat10.pdf',
+        date: '2026-03-08',
+      },
+      // 4. Financial cost (Lãi vay / Phí ngân hàng) WITHOUT VAT: 20M -> kept 100% (20M) in FINANCIAL bucket
+      {
+        id: 'e-fin-bank',
+        category: 'Chi phí khác',
+        description: 'Lãi vay ngân hàng & phí bảo lãnh thực hiện HĐ',
+        preTaxAmount: 20_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        workflowStatus: 'COMPLETED',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'bank.pdf',
+        date: '2026-03-10',
+      },
+      // 5. Management & Sales cost (Phí quản lý tòa nhà / xử lý hóa đơn) WITHOUT VAT: 30M -> kept 100% (30M) in MANAGEMENT_AND_SALES bucket
+      {
+        id: 'e-mgmt',
+        category: 'Chi phí quản lý',
+        description: 'Phí quản lý tòa nhà & bảo hiểm công trình',
+        preTaxAmount: 30_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        workflowStatus: 'COMPLETED',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: 'mgmt.pdf',
+        date: '2026-03-12',
+      },
+    ],
+  });
+
+  // Case A: Default VAT 8% & Default CIT 17%
+  const finDefault = calculateProjectFinancials(proj);
+  assert.equal(finDefault.clientVatRatePercent, 8);
+  assert.equal(finDefault.netRevenue, 1_000_000_000);
+  assert.equal(finDefault.outputVatAmount, 80_000_000);
+  assert.equal(finDefault.totalActualSpent, 702_000_000); // 432 + 110 + 110 + 20 + 30
+  assert.equal(finDefault.inputVatDeducted, 42_000_000); // 32M + 10M
+  assert.equal(finDefault.netDirectConstructionCost, 610_000_000); // 400 + 110 + 100
+  assert.equal(finDefault.netFinancialCost, 20_000_000);
+  assert.equal(finDefault.netManagementAndSalesCost, 30_000_000);
+  assert.equal(finDefault.netEffectiveTotalCost, 660_000_000);
+  assert.equal(finDefault.grossProfit, 390_000_000); // 1,000M - 610M
+  assert.equal(finDefault.profitBeforeTax, 340_000_000); // 390M - 20M - 30M
+  assert.equal(finDefault.corporateTaxRate, 17);
+  assert.equal(finDefault.corporateTaxAmount, 57_800_000); // 340M * 17%
+  assert.equal(finDefault.netProfitAfterTax, 282_200_000); // 340M - 57.8M
+  assert.equal(finDefault.rawNetProfit, 282_200_000);
+  assert.equal(finDefault.netProfitMargin, 28.2); // 282.2M / 1000M
+
+  // Bonus pool uses exact Net Profit After Tax (282.2M > 25% of 1000M = 250M standard)
+  const bonusDefault = calculateBonusDistribution(proj, [adminUser, pmUser, supUser]);
+  assert.equal(bonusDefault.netProfit, 282_200_000);
+  assert.equal(bonusDefault.standardProfit25, 250_000_000);
+  assert.equal(bonusDefault.baseTeamBonusPool, 25_000_000); // 250M * 10%
+  assert.equal(bonusDefault.excessTeamBonusPool, Math.round(32_200_000 * 0.3)); // 9,660,000
+  assert.equal(bonusDefault.bonusPoolAmount, 25_000_000 + Math.round(32_200_000 * 0.3));
+
+  // Case B: Client VAT switched to 10% & Corporate Tax Rate updated to 20%
+  const projVat10Cit20: Project = {
+    ...proj,
+    clientVatRatePercent: 10,
+    corporateTaxRate: 20,
+  };
+  const finCustom = calculateProjectFinancials(projVat10Cit20);
+  const expectedNetRev10 = Math.round(1_080_000_000 / 1.1); // 981,818,182
+  const expectedEbt10 = expectedNetRev10 - 660_000_000; // 321,818,182
+  const expectedCit20 = Math.round(expectedEbt10 * 0.2); // 64,363,636
+  const expectedNetAfterTax20 = expectedEbt10 - expectedCit20;
+
+  assert.equal(finCustom.clientVatRatePercent, 10);
+  assert.equal(finCustom.netRevenue, expectedNetRev10);
+  assert.equal(finCustom.corporateTaxRate, 20);
+  assert.equal(finCustom.corporateTaxAmount, expectedCit20);
+  assert.equal(finCustom.netProfitAfterTax, expectedNetAfterTax20);
+});
+
 

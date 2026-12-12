@@ -26,12 +26,19 @@ import {
   calculateExpectedCostBudget,
   calculateExpenseAfterTax,
   calculateProjectFinancials,
+  classifyCostAccountingBucket,
   ClientSettlementBreakdown,
   computeClientSettlementBreakdown,
   computeRevenueBonusPool,
+  CostAccountingBucket,
+  DEFAULT_CLIENT_VAT_RATE_PERCENT,
+  DEFAULT_CORPORATE_TAX_RATE_PERCENT,
   getEffectiveContractValue,
   getInitialBudgetTotal,
   getOriginalContractValue,
+  getProjectClientVatRatePercent,
+  getProjectCorporateTaxRatePercent,
+  getUnifiedSettlementAddenda,
   isExpenseActiveRecord,
   isExpenseApproved,
   isExpensePaidFromSiteAdvance,
@@ -40,6 +47,7 @@ import {
   ProjectFinancialsSummary,
   RevenueBonusPoolResult,
   sanitizeSettlementAddenda,
+  stripInputVatFromGross,
 } from './projectFinancials';
 import {
   diffContractorEdits,
@@ -59,20 +67,28 @@ export {
   calculateExpectedCostBudget,
   calculateExpenseAfterTax,
   calculateProjectFinancials,
+  classifyCostAccountingBucket,
   computeClientSettlementBreakdown,
   computeRevenueBonusPool,
+  DEFAULT_CLIENT_VAT_RATE_PERCENT,
+  DEFAULT_CORPORATE_TAX_RATE_PERCENT,
   getEffectiveContractValue,
   getInitialBudgetTotal,
   getOriginalContractValue,
+  getProjectClientVatRatePercent,
+  getProjectCorporateTaxRatePercent,
+  getUnifiedSettlementAddenda,
   isExpenseActiveRecord,
   isExpenseApproved,
   isExpensePaidFromSiteAdvance,
   isOutOfPocketOrLegacySettledAdvanceExpense,
   isTaxOrInvoiceFeeExpense,
   sanitizeSettlementAddenda,
+  stripInputVatFromGross,
 };
 export type {
   ClientSettlementBreakdown,
+  CostAccountingBucket,
   ProjectFinancialsSummary,
   RevenueBonusPoolResult,
 };
@@ -176,19 +192,57 @@ export function applyProjectInfoBudgetUpdate(
       ? sanitizeSettlementAddenda(updates.clientPaymentTerms.settlementAddenda)
       : undefined;
 
+  const sanitizedDeductions = Array.isArray(updates.settlementDeductions)
+    ? updates.settlementDeductions
+        .map((d) => ({
+          ...d,
+          id: d.id?.trim() || `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: (d.title ?? '').trim(),
+          amount: Number.isFinite(Number(d.amount)) ? Math.max(0, Math.round(Number(d.amount))) : 0,
+          date: d.date?.trim() || undefined,
+          note: d.note?.trim() || undefined,
+        }))
+        .filter((d) => d.title.length > 0 && d.amount > 0)
+    : undefined;
+
+  const legacyDeductionsForBreakdown =
+    sanitizedDeductions !== undefined
+      ? sanitizedDeductions
+      : cleanedAddenda !== undefined
+        ? []
+        : project.clientPaymentTracking?.settlementDeductions;
+
   const rawActualSettlement =
     updates.clientPaymentTerms?.actualSettlementValue ?? updates.actualSettlementValue;
-  const fallbackBreakdown = computeClientSettlementBreakdown(updatedOriginalContract, {
-    actualOriginalContractValue: cleanedActualOriginal,
-    settlementAddenda: cleanedAddenda,
-    actualSettlementValue: rawActualSettlement,
-  });
+  const fallbackBreakdown = computeClientSettlementBreakdown(
+    updatedOriginalContract,
+    {
+      actualOriginalContractValue: cleanedActualOriginal,
+      settlementAddenda: cleanedAddenda,
+      actualSettlementValue: rawActualSettlement,
+    },
+    legacyDeductionsForBreakdown
+  );
+  const persistedActualOriginal =
+    cleanedActualOriginal !== undefined
+      ? cleanedActualOriginal
+      : fallbackBreakdown.actualOriginalContractValue !== updatedOriginalContract
+        ? fallbackBreakdown.actualOriginalContractValue
+        : undefined;
+  const unifiedAddenda = fallbackBreakdown.settlementAddenda;
   const cleanedActualSettlement = fallbackBreakdown.hasSettlementAdjustment
     ? fallbackBreakdown.finalSettlementValue
     : undefined;
   const cleanedAddendumNumber =
     (updates.clientPaymentTerms?.settlementAddendumNumber ?? updates.settlementAddendumNumber)
       ?.trim() || undefined;
+
+  const cleanedClientVatRate =
+    typeof updates.clientPaymentTerms?.clientVatRatePercent === 'number' &&
+    Number.isFinite(updates.clientPaymentTerms.clientVatRatePercent) &&
+    updates.clientPaymentTerms.clientVatRatePercent >= 0
+      ? Math.round(Math.min(50, updates.clientPaymentTerms.clientVatRatePercent) * 10) / 10
+      : project.clientPaymentTerms?.clientVatRatePercent ?? project.clientVatRatePercent;
 
   const nextClientPaymentTerms = updates.clientPaymentTerms
     ? {
@@ -209,10 +263,11 @@ export function applyProjectInfoBudgetUpdate(
           updates.clientPaymentTerms.expectedPayment2Date?.trim() || undefined,
         expectedSettlementDate:
           updates.clientPaymentTerms.expectedSettlementDate?.trim() || undefined,
-        actualOriginalContractValue: cleanedActualOriginal,
-        settlementAddenda: cleanedAddenda && cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
+        actualOriginalContractValue: persistedActualOriginal,
+        settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
         actualSettlementValue: cleanedActualSettlement,
         settlementAddendumNumber: cleanedAddendumNumber,
+        clientVatRatePercent: cleanedClientVatRate,
       }
     : cleanedActualSettlement !== undefined || cleanedAddendumNumber !== undefined
       ? {
@@ -224,10 +279,11 @@ export function applyProjectInfoBudgetUpdate(
           expectedAdvance1Date: project.clientPaymentTerms?.expectedAdvance1Date,
           expectedPayment2Date: project.clientPaymentTerms?.expectedPayment2Date,
           expectedSettlementDate: project.clientPaymentTerms?.expectedSettlementDate,
-          actualOriginalContractValue: cleanedActualOriginal,
-          settlementAddenda: cleanedAddenda && cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
+          actualOriginalContractValue: persistedActualOriginal,
+          settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
           actualSettlementValue: cleanedActualSettlement,
           settlementAddendumNumber: cleanedAddendumNumber,
+          clientVatRatePercent: cleanedClientVatRate,
         }
       : project.clientPaymentTerms;
 
@@ -237,19 +293,6 @@ export function applyProjectInfoBudgetUpdate(
       project.clientPaymentTerms?.warrantyGuaranteeEndDate !==
         nextClientPaymentTerms?.warrantyGuaranteeEndDate);
 
-  const sanitizedDeductions = Array.isArray(updates.settlementDeductions)
-    ? updates.settlementDeductions
-        .map((d) => ({
-          ...d,
-          id: d.id?.trim() || `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title: (d.title ?? '').trim(),
-          amount: Number.isFinite(Number(d.amount)) ? Math.max(0, Math.round(Number(d.amount))) : 0,
-          date: d.date?.trim() || undefined,
-          note: d.note?.trim() || undefined,
-        }))
-        .filter((d) => d.title.length > 0 && d.amount > 0)
-    : undefined;
-
   let nextClientPaymentTracking = project.clientPaymentTracking;
   if (guaranteeDateChanged && nextClientPaymentTracking) {
     nextClientPaymentTracking = {
@@ -258,18 +301,13 @@ export function applyProjectInfoBudgetUpdate(
       warrantyGuaranteeExpiryAlertSentAt: undefined,
     };
   }
-  if (sanitizedDeductions !== undefined) {
-    const baseTracking = nextClientPaymentTracking ?? {
-      stages: {
-        ADVANCE_1: { stage: 'ADVANCE_1' as const, received: false, actualAmount: 0 },
-        PAYMENT_2: { stage: 'PAYMENT_2' as const, received: false, actualAmount: 0 },
-        SETTLEMENT: { stage: 'SETTLEMENT' as const, received: false, actualAmount: 0 },
-      },
-      revocationHistory: [],
-    };
+  if (
+    nextClientPaymentTracking &&
+    (sanitizedDeductions !== undefined || cleanedAddenda !== undefined)
+  ) {
     nextClientPaymentTracking = {
-      ...baseTracking,
-      settlementDeductions: sanitizedDeductions,
+      ...nextClientPaymentTracking,
+      settlementDeductions: [],
     };
   }
 
@@ -294,6 +332,7 @@ export function applyProjectInfoBudgetUpdate(
     warrantyRetentionPercent,
     clientPaymentTerms: nextClientPaymentTerms,
     clientPaymentTracking: nextClientPaymentTracking,
+    clientVatRatePercent: cleanedClientVatRate ?? project.clientVatRatePercent,
     isAutoSmallProject: isAutoSmallProject(contractValue),
   };
 }
@@ -495,9 +534,33 @@ export interface ProjectBonusSummary {
   initialBudget: number;
   actualCost: number;
   projectedTotalCost: number;
-  /** Lợi nhuận ròng thực tế có dấu (âm nếu dự án lỗ) */
+  /** Thuế suất VAT đầu ra HĐ CĐT (%) */
+  clientVatRatePercent: number;
+  /** Doanh thu thuần chưa VAT đầu ra */
+  netRevenue: number;
+  /** VAT đầu ra đã loại trừ */
+  outputVatAmount: number;
+  /** (1) Giá vốn thi công trực tiếp (Chưa VAT đầu vào) */
+  netDirectConstructionCost: number;
+  /** (2) Chi phí tài chính — Lãi vay / Phí NH (Chưa VAT đầu vào) */
+  netFinancialCost: number;
+  /** (3) Chi phí quản lý & bán hàng phân bổ (Chưa VAT đầu vào) */
+  netManagementAndSalesCost: number;
+  /** Tổng Chi phí thuần áp dụng tính Lợi nhuận (Chưa VAT đầu vào) */
+  netEffectiveTotalCost: number;
+  /** Tổng VAT đầu vào đã loại trừ */
+  inputVatDeducted: number;
+  /** Lợi nhuận gộp = Doanh thu thuần - Giá vốn thi công trực tiếp */
+  grossProfit: number;
+  /** Lợi nhuận thuần trước thuế (EBT) */
+  profitBeforeTax: number;
+  /** Thuế suất TNDN (%, mặc định 17%) */
+  corporateTaxRate: number;
+  /** Thuế TNDN tạm tính */
+  corporateTaxAmount: number;
+  /** Lợi nhuận ròng sau thuế có dấu (âm nếu dự án lỗ) */
   rawNetProfit: number;
-  /** Lợi nhuận ròng không âm (floor 0) */
+  /** Lợi nhuận ròng sau thuế không âm (floor 0) */
   netProfit: number;
   netProfitMargin: number;
   standardProfit25: number;
@@ -584,14 +647,14 @@ export function calculateBonusDistribution(
   const revenueBonus = computeRevenueBonusPool(project, effectiveContractValue);
   const isRevenueBonusOverride = revenueBonus.enabled;
 
-  const standardProfit25 = Math.round(effectiveContractValue * 0.25);
+  const standardProfit25 = Math.round(financials.netRevenue * 0.25);
   const isExceedingStandard = !isRevenueBonusOverride && rawNetProfit > standardProfit25;
   const excessProfitAmount = isExceedingStandard
     ? Math.max(0, netProfit - standardProfit25)
     : 0;
   const excessProfitPercent =
-    effectiveContractValue > 0 && isExceedingStandard
-      ? Math.round((excessProfitAmount / effectiveContractValue) * 1000) / 10
+    financials.netRevenue > 0 && isExceedingStandard
+      ? Math.round((excessProfitAmount / financials.netRevenue) * 1000) / 10
       : 0;
 
   let baseTeamBonusPool = 0;
@@ -1092,6 +1155,18 @@ export function calculateBonusDistribution(
     initialBudget,
     actualCost,
     projectedTotalCost,
+    clientVatRatePercent: financials.clientVatRatePercent,
+    netRevenue: financials.netRevenue,
+    outputVatAmount: financials.outputVatAmount,
+    netDirectConstructionCost: financials.netDirectConstructionCost,
+    netFinancialCost: financials.netFinancialCost,
+    netManagementAndSalesCost: financials.netManagementAndSalesCost,
+    netEffectiveTotalCost: financials.netEffectiveTotalCost,
+    inputVatDeducted: financials.inputVatDeducted,
+    grossProfit: financials.grossProfit,
+    profitBeforeTax: financials.profitBeforeTax,
+    corporateTaxRate: financials.corporateTaxRate,
+    corporateTaxAmount: financials.corporateTaxAmount,
     rawNetProfit,
     netProfit,
     netProfitMargin,
@@ -1867,7 +1942,11 @@ function computeClientPaymentSnapshotForAlert(project: Project) {
       : 40;
   const isBankGuarantee = rawTerms?.warrantyMode === 'BANK_GUARANTEE';
 
-  const breakdown = computeClientSettlementBreakdown(getOriginalContractValue(project), rawTerms);
+  const breakdown = computeClientSettlementBreakdown(
+    getOriginalContractValue(project),
+    rawTerms,
+    project.clientPaymentTracking?.settlementDeductions
+  );
   const originalContractValue = breakdown.originalContractValue;
   const effectiveContractValue = breakdown.finalSettlementValue;
 
@@ -1901,16 +1980,12 @@ function computeClientPaymentSnapshotForAlert(project: Project) {
       )
     : 0;
 
-  const totalSettlementDeductions = (project.clientPaymentTracking?.settlementDeductions ?? []).reduce(
-    (sum, item) =>
-      sum + (item?.title?.trim() ? Math.max(0, Math.round(Number(item.amount) || 0)) : 0),
-    0
-  );
-
   const totalReceivedFromClient = receivedFromStages + recoveredAmount;
+  // Lưu ý: Các khoản bù trừ cũ (`settlementDeductions`) đã được hợp nhất thành Phụ lục giảm trừ vào `effectiveContractValue`,
+  // do đó tuyệt đối không trừ lặp lại một lần nữa.
   const totalRemainingFromClient = Math.max(
     0,
-    effectiveContractValue - totalReceivedFromClient - totalSettlementDeductions
+    effectiveContractValue - totalReceivedFromClient
   );
 
   const advance1Expected = Math.round((originalContractValue * Math.max(0, advance1Percent)) / 100);

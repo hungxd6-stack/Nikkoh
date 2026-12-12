@@ -215,8 +215,8 @@ test('calculateBonusDistribution switches between Standard (with GĐDA 35%) and 
     },
   ];
 
-  // Contract 2B, Real Committed Cost = 1.35B -> Real Net Profit = 650M (32.5% > 25% standard 500M)
-  // Base pool = 500M * 12% = 60M; Excess profit = 150M -> 30% to team = 45M; Total pool = 105M
+  // Contract 2B (Ex-VAT 8% -> netRevenue = 1,851,851,852), Net Cost = 1.2B -> EBT = 651,851,852
+  // CIT (17%) = 110,814,815 -> Net Profit After Tax = 541,037,037 (> 25% of netRevenue = 462,962,963)
   const stdProject: Project = {
     ...baseProject,
     expenses: [
@@ -224,7 +224,7 @@ test('calculateBonusDistribution switches between Standard (with GĐDA 35%) and 
         id: 'e-std-budget',
         category: 'Thầu phụ thi công',
         description: 'Chi phí thi công thực tế dự án',
-        preTaxAmount: 1_350_000_000,
+        preTaxAmount: 1_200_000_000,
         vatPercent: 0,
         tncnPercent: 0,
         enteredBy: 'Kế toán',
@@ -234,18 +234,28 @@ test('calculateBonusDistribution switches between Standard (with GĐDA 35%) and 
       },
     ],
   };
+  const stdNetRev = Math.round(2_000_000_000 / 1.08);
+  const stdEbt = stdNetRev - 1_200_000_000;
+  const stdCit = Math.round(stdEbt * 0.17);
+  const stdNetProfit = stdEbt - stdCit;
+  const std25 = Math.round(stdNetRev * 0.25);
+  const stdBasePool = Math.round(std25 * 0.12);
+  const stdExcessPool = Math.round((stdNetProfit - std25) * 0.3);
+
   const stdBonus = calculateBonusDistribution(stdProject, users);
   assert.equal(stdBonus.rows[0].sharePercentOfPool, 35);
   assert.equal(stdBonus.isExceedingStandard, true);
-  assert.equal(stdBonus.baseTeamBonusPool, 60_000_000);
-  assert.equal(stdBonus.excessTeamBonusPool, 45_000_000);
-  assert.equal(stdBonus.bonusPoolAmount, 105_000_000);
+  assert.equal(stdBonus.baseTeamBonusPool, stdBasePool);
+  assert.equal(stdBonus.excessTeamBonusPool, stdExcessPool);
+  assert.equal(stdBonus.bonusPoolAmount, stdBasePool + stdExcessPool);
 
   const gdPersonal = getPersonalBonusForUser(stdBonus, stdProject, users[0]);
-  // 35% of 60M = 21M base; 35% of 45M = 15.75M excess; total = 36.75M; 10% TNCN = 3.675M -> 33.075M
-  assert.equal(gdPersonal.baseBonus, 21_000_000);
-  assert.equal(gdPersonal.excessBonus, 15_750_000);
-  assert.equal(gdPersonal.netBonus, 33_075_000);
+  const expectedGdBase = Math.round(stdBasePool * 0.35);
+  const expectedGdExcess = Math.round(stdExcessPool * 0.35);
+  const expectedGdPreTax = expectedGdBase + expectedGdExcess;
+  assert.equal(gdPersonal.baseBonus, expectedGdBase);
+  assert.equal(gdPersonal.excessBonus, expectedGdExcess);
+  assert.equal(gdPersonal.netBonus, expectedGdPreTax - Math.round(expectedGdPreTax * 0.1));
 
   // Direct PM mode + 5 days late + 20M over-budget + 15 days (0.5 month) late settlement
   const directPenalizedProj: Project = {
@@ -446,12 +456,15 @@ test('applyProjectInfoBudgetUpdate preserves exact 1-VND precision and recalcula
   assert.equal(alerts.isOverTotalBudget, true);
   assert.equal(alerts.overBudgetCategories.includes('Thầu phụ thi công'), true);
 
-  // Bonus cashflow automatically recalculates from updated contractValue, initialBudget, and bonusPoolRate
+  // Bonus cashflow automatically recalculates from updated contractValue (Ex-VAT 8% + CIT 17%), initialBudget, and bonusPoolRate
   const bonus = calculateBonusDistribution(updated, []);
+  const expectedNetRevUpdated = Math.round(1_234_567_891 / 1.08);
+  const expectedEbtUpdated = expectedNetRevUpdated - 900_000_000;
+  const expectedCitUpdated = Math.round(expectedEbtUpdated * 0.17);
   assert.equal(bonus.effectiveContractValue, 1_234_567_891);
   assert.equal(bonus.initialBudget, expectedInitialBudget);
   assert.equal(bonus.bonusPoolRate, 15);
-  assert.equal(bonus.netProfit, 1_234_567_891 - 900_000_000);
+  assert.equal(bonus.netProfit, expectedEbtUpdated - expectedCitUpdated);
 });
 
 test('Penalty adjustment workflow: Super Admin direct adjust (including 0 VND waiver) and GĐDA proposal approve/reject', () => {
@@ -551,9 +564,14 @@ test('Penalty adjustment workflow: Super Admin direct adjust (including 0 VND wa
   assert.equal(approvedSummary.isPenaltyOverridden, true);
   assert.equal(approvedSummary.effectiveTotalPenalty, 4_000_001);
 
-  // Before waiver: 35% of 510M = 178.5M; GĐDA bears 50% of 20M penalty = 10M -> preTax = 168.5M -> net (90%) = 151,650,000
+  // Before waiver: GĐDA bears 50% of 20M penalty = 10M
   const initialGdRow = initialSummary.rows.find((r) => r.roleId === 'PROJECT_DIRECTOR')!;
-  assert.equal(initialGdRow.netBonus, 151_650_000);
+  const expectedGdGrossBefore = initialGdRow.baseBonus + initialGdRow.excessBonus;
+  const expectedGdPreTaxBefore = Math.max(0, expectedGdGrossBefore - 10_000_000);
+  assert.equal(
+    initialGdRow.netBonus,
+    expectedGdPreTaxBefore - Math.round(expectedGdPreTaxBefore * 0.1)
+  );
 
   // Super Admin directly waives penalty to 0 VND
   const waiveRes = applyDirectPenaltyAdjustment(
@@ -568,8 +586,10 @@ test('Penalty adjustment workflow: Super Admin direct adjust (including 0 VND wa
   assert.equal(waivedSummary.effectiveTotalPenalty, 0);
   const gdRow = waivedSummary.rows.find((r) => r.roleId === 'PROJECT_DIRECTOR')!;
   assert.equal(gdRow.schedulePenalty, 0);
-  // After waiver: 178.5M * 0.9 = 160,650,000
-  assert.equal(gdRow.netBonus, 160_650_000);
+  assert.equal(
+    gdRow.netBonus,
+    expectedGdGrossBefore - Math.round(expectedGdGrossBefore * 0.1)
+  );
 });
 
 test('70% Payment Milestone workflow: triggers at >=70% schedule/contract/budget, Accountant confirms Step 1, Super Admin closes Step 2', () => {
