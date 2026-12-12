@@ -20,13 +20,12 @@ import {
 import { Project, UserAccount } from '../types/nikkoh';
 import { formatVND, getRoleLabel } from '../utils/formatters';
 import {
+  calculateProjectFinancials,
   evaluateBudgetAlerts,
   evaluateMaterialTiming,
   evaluatePayment70Milestone,
   evaluateScheduleVariance,
   evaluateTwoStageSettlementReminder,
-  getEffectiveContractValue,
-  getTotalExpensesAfterTax,
 } from '../utils/calculations';
 import {
   canViewFinancialProjectTotals,
@@ -93,8 +92,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const completedProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'COMPLETED');
 
-  const totalActiveContract = activeProjects.reduce((sum, p) => sum + getEffectiveContractValue(p), 0);
-  const totalActiveExpenses = activeProjects.reduce((sum, p) => sum + getTotalExpensesAfterTax(p), 0);
+  const totalActiveContract = activeProjects.reduce(
+    (sum, p) => sum + calculateProjectFinancials(p).effectiveContractValue,
+    0
+  );
+  const totalActiveExpenses = activeProjects.reduce(
+    (sum, p) => sum + calculateProjectFinancials(p).totalActualSpent,
+    0
+  );
   const pendingUserApprovals = users.filter((u) => u.status === 'PENDING_APPROVAL').length;
 
   // Material & budget alerts across visible active projects
@@ -134,11 +139,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     .slice(0, 6)
     .map((p) => {
       const sched = evaluateScheduleVariance(p.scheduleTasks);
+      const fin = calculateProjectFinancials(p);
       return {
         name: p.code,
         fullName: p.name,
-        contract: Math.round(getEffectiveContractValue(p) / 1_000_000),
-        expense: Math.round(getTotalExpensesAfterTax(p) / 1_000_000),
+        contract: Math.round(fin.effectiveContractValue / 1_000_000),
+        expense: Math.round(fin.totalActualSpent / 1_000_000),
         plannedPct: sched.avgPlannedProgress,
         actualPct: sched.avgActualProgress,
       };
@@ -231,9 +237,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-2">
             {showFinancialAggregate ? formatVND(totalActiveContract) : 'Phạm vi quản lý'}
           </p>
-          <p className="text-xs text-slate-500 mt-1">
+          <p
+            data-testid="dashboard-total-active-expenses"
+            className="text-xs text-slate-500 mt-1"
+          >
             {showFinancialAggregate
-              ? `Đã chi sau thuế: ${formatVND(totalActiveExpenses)}`
+              ? `Thực chi (4 nhóm): ${formatVND(totalActiveExpenses)}`
               : 'Chi tiết tài chính hiển thị theo vai trò'}
           </p>
         </div>
@@ -619,11 +628,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="divide-y divide-slate-100">
             {activeProjects.map((p) => {
               const budget = evaluateBudgetAlerts(p);
+              const fin = calculateProjectFinancials(p);
               const sched = evaluateScheduleVariance(p.scheduleTasks);
               const lateMats = p.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk).length;
               return (
                 <div
                   key={p.id}
+                  data-testid={`dashboard-project-row-${p.id}`}
                   className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50 transition-colors"
                 >
                   <div className="min-w-0">
@@ -644,13 +655,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <div className="flex flex-wrap items-center gap-6 text-xs">
                     {!isSupervisor && (
                       <div>
-                        <p className="text-slate-400">Ngân sách đã dùng</p>
+                        <p className="text-slate-400">Thực chi (4 nhóm)</p>
                         <p
+                          data-testid={`dashboard-project-spent-${p.id}`}
                           className={`font-mono-tabular font-bold ${
                             budget.shouldTriggerAdvanceRequest ? 'text-amber-700' : 'text-slate-900'
                           }`}
                         >
-                          {budget.utilizationPercent}%
+                          {formatVND(fin.totalActualSpent)} ({budget.utilizationPercent}%)
                         </p>
                       </div>
                     )}

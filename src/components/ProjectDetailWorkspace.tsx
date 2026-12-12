@@ -57,9 +57,8 @@ import {
 } from '../utils/formatters';
 import {
   calculateBonusDistribution,
+  calculateProjectFinancials,
   evaluatePayment70Milestone,
-  getEffectiveContractValue,
-  getInitialBudgetTotal,
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
 import { resolveProjectBonusShares } from '../utils/bonusShares';
@@ -1116,8 +1115,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canToggleAcctDelegation =
     !isPartner && canToggleAccountantPoDelegation(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
-  const effectiveContract = getEffectiveContractValue(project);
-  const initialBudgetTotal = getInitialBudgetTotal(project);
+  const projectFinancials = useMemo(
+    () => calculateProjectFinancials(project),
+    [project]
+  );
+  const effectiveContract = projectFinancials.effectiveContractValue;
+  const initialBudgetTotal = projectFinancials.initialBudget;
 
   const purchasingOverviewStats = useMemo(() => {
     const pos = project.purchaseOrders ?? [];
@@ -2053,6 +2056,82 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                           {project.bonusPoolRate}%
                         </p>
+                      </div>
+                    )}
+
+                    {/* Khối Tài chính & Lợi nhuận ròng thực tế đồng bộ 100% từ calculateProjectFinancials */}
+                    {showFinancialTotals && (
+                      <div
+                        data-testid="overview-financials-summary-card"
+                        className="sm:col-span-2 p-4 rounded-xl border border-slate-200 bg-slate-900 text-white space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                            Tài chính &amp; Lợi nhuận ròng thực tế (Đồng bộ 4 nhóm chi phí)
+                          </span>
+                          <span className="text-[11px] text-slate-400 font-mono-tabular">
+                            HĐ / QT CĐT: {formatVND(projectFinancials.effectiveContractValue)}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
+                            <p className="text-[11px] text-slate-400">Tổng Thực chi (4 nhóm)</p>
+                            <p
+                              data-testid="overview-actual-spent"
+                              className="text-sm font-bold text-emerald-300 font-mono-tabular mt-0.5"
+                            >
+                              {formatVND(projectFinancials.totalActualSpent)}
+                            </p>
+                            <p className="text-[10px] text-slate-400 mt-1 font-mono-tabular">
+                              PO: {formatVND(projectFinancials.group1PoActualPaid)} · TƯ:{' '}
+                              {formatVND(projectFinancials.group2TotalPaid)} · NB:{' '}
+                              {formatVND(projectFinancials.group3InternalExpensesPaid)} · Thuế/HĐ:{' '}
+                              {formatVND(projectFinancials.group4TaxAndInvoiceFeesPaid)}
+                            </p>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
+                            <p className="text-[11px] text-slate-400">Dự chi còn phải trả</p>
+                            <p
+                              data-testid="overview-projected-payable"
+                              className="text-sm font-bold text-amber-300 font-mono-tabular mt-0.5"
+                            >
+                              {formatVND(projectFinancials.totalProjectedPayable)}
+                            </p>
+                            <p className="text-[10px] text-slate-400 mt-1 font-mono-tabular">
+                              Tổng Cam Kết Chi:{' '}
+                              <span data-testid="overview-committed-spend">
+                                {formatVND(projectFinancials.totalCommittedSpend)}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
+                            <p className="text-[11px] text-slate-400">Lợi nhuận ròng thực tế</p>
+                            {canSeeSensitive || isBonusSettled ? (
+                              <>
+                                <p
+                                  data-testid="overview-net-profit"
+                                  className={`text-sm font-extrabold font-mono-tabular mt-0.5 ${
+                                    projectFinancials.rawNetProfit >= 0
+                                      ? 'text-emerald-300'
+                                      : 'text-rose-300'
+                                  }`}
+                                >
+                                  {formatVND(projectFinancials.rawNetProfit)} (
+                                  {projectFinancials.netProfitMargin}%)
+                                </p>
+                                <p className="text-[10px] text-slate-400 mt-1">
+                                  {projectFinancials.isCompleted
+                                    ? 'Đã chốt quyết toán (Trừ Thực chi 4 nhóm)'
+                                    : 'Đang thi công (Trừ Thực chi 4 nhóm + Dự chi)'}
+                                </p>
+                              </>
+                            ) : (
+                              <p className="text-xs font-semibold text-slate-400 mt-1">
+                                Chỉ Giám đốc &amp; GĐDA
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>

@@ -428,12 +428,28 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                         Đang thi công · Ẩn với Kế toán và toàn bộ thành viên khác (chỉ riêng Giám đốc thấy)
                       </p>
                     </div>
-                    <div className="flex items-center gap-4 font-mono-tabular">
+                    <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
                       <div>
                         <span className="font-sans text-[10px] text-slate-500 block">
-                          LN dự kiến
+                          Tổng chi (4 nhóm)
                         </span>
-                        <span className="font-bold text-emerald-700">
+                        <span
+                          data-testid={`bonus-inprogress-cost-${project.id}`}
+                          className="font-bold text-slate-800"
+                        >
+                          {formatVND(summary.projectedTotalCost)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] text-slate-500 block">
+                          LN ròng thực tế
+                        </span>
+                        <span
+                          data-testid={`bonus-inprogress-profit-${project.id}`}
+                          className={`font-bold ${
+                            summary.netProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
                           {formatVND(summary.netProfit)} ({summary.netProfitMargin}%)
                         </span>
                       </div>
@@ -441,7 +457,10 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                         <span className="font-sans text-[10px] text-amber-800 block">
                           Quỹ thưởng ({summary.bonusPoolRate}%)
                         </span>
-                        <span className="font-bold text-amber-900">
+                        <span
+                          data-testid={`bonus-inprogress-pool-${project.id}`}
+                          className="font-bold text-amber-900"
+                        >
                           {formatVND(summary.bonusPoolAmount)}
                         </span>
                       </div>

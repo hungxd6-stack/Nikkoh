@@ -1743,7 +1743,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               className="relative h-[44px] w-full bg-slate-100 overflow-hidden"
               role="img"
               aria-label={`${budgetUsageBar.actualLabelText} · ${budgetUsageBar.projectedLabelText} trên dự toán ${formatBarVnd(budgetUsageBar.totalBudget)}`}
-              title={`${budgetUsageBar.actualLabelText} (${budgetUsageBar.actualRawPercent}%) + ${budgetUsageBar.projectedLabelText} (${budgetUsageBar.projectedRawPercent}%) = ${formatBarVnd(budgetUsageBar.totalCommittedSpend)} (${budgetUsageBar.totalUtilizationPercent}% dự toán${budgetUsageBar.isOverBudget ? ` · Vượt ${formatBarVnd(budgetUsageBar.overBudgetAmount)}` : ''})`}
+              title={`${budgetUsageBar.actualLabelText} (${budgetUsageBar.actualRawPercent}% — PO/KT-02: ${formatBarVnd(verifiedSpend.financials.group1PoActualPaid)} · Tạm ứng/Ngoài CT: ${formatBarVnd(verifiedSpend.financials.group2TotalPaid)} · Nội bộ: ${formatBarVnd(verifiedSpend.financials.group3InternalExpensesPaid)} · Thuế/Phí HĐ: ${formatBarVnd(verifiedSpend.financials.group4TaxAndInvoiceFeesPaid)}) + ${budgetUsageBar.projectedLabelText} (${budgetUsageBar.projectedRawPercent}%) = ${formatBarVnd(budgetUsageBar.totalCommittedSpend)} (${budgetUsageBar.totalUtilizationPercent}% dự toán${budgetUsageBar.isOverBudget ? ` · Vượt ${formatBarVnd(budgetUsageBar.overBudgetAmount)}` : ''})`}
             >
               {budgetUsageBar.labelLayoutMode === 'EMPTY' ? (
                 <div className="w-full h-full flex items-center justify-center font-mono-tabular text-xs font-semibold text-slate-400">
@@ -1955,10 +1955,62 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         </div>
 
         {filteredEntries.length === 0 ? (
-          <div className="py-12 px-6 text-center text-xs text-slate-500">
-            {searchQuery
-              ? 'Không tìm thấy đối tác, hạng mục hoặc số PO phù hợp.'
-              : 'Chưa có dữ liệu công nợ trong nhóm này.'}
+          <div>
+            <div className="py-10 px-6 text-center text-xs text-slate-500">
+              {searchQuery
+                ? 'Không tìm thấy đối tác, hạng mục hoặc số PO phù hợp.'
+                : 'Chưa có dữ liệu công nợ PO / nhà thầu trong nhóm này.'}
+            </div>
+            {!searchQuery &&
+              (verifiedSpend.actualSpent > 0 ||
+                verifiedSpend.totalCommittedSpend > 0) && (
+                <div className="bg-slate-900 text-white text-xs font-mono-tabular px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="font-sans">
+                    <div className="font-bold">TỔNG CỘNG KT-02 &amp; CHI PHÍ DỰ ÁN</div>
+                    <div className="text-[10px] text-slate-300 mt-0.5">
+                      LN ròng thực tế:{' '}
+                      <span
+                        data-testid="kt02-footer-net-profit"
+                        className={
+                          verifiedSpend.financials.rawNetProfit >= 0
+                            ? 'text-emerald-300 font-bold'
+                            : 'text-rose-300 font-bold'
+                        }
+                      >
+                        {formatVND(verifiedSpend.financials.rawNetProfit)} (
+                        {verifiedSpend.financials.netProfitMargin}%)
+                      </span>
+                    </div>
+                    {verifiedSpend.financials.nonPoActualPaid > 0 && (
+                      <div className="text-[10px] text-slate-400 mt-0.5 font-mono-tabular">
+                        PO/KT-02: {formatVND(verifiedSpend.kt02Paid)} + Ngoài PO (Tạm ứng/Nội bộ/Thuế phí):{' '}
+                        {formatVND(verifiedSpend.financials.nonPoActualPaid)}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-right font-bold">
+                    <div>
+                      <span
+                        data-testid="kt02-footer-paid"
+                        className="text-emerald-300"
+                      >
+                        {formatVND(verifiedSpend.actualSpent)}
+                      </span>
+                      <span className="mx-1 text-slate-500">/</span>
+                      <span data-testid="kt02-footer-committed">
+                        {formatVND(verifiedSpend.totalCommittedSpend)}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-amber-300 font-normal">
+                      Còn lại (Dự chi):{' '}
+                      <span data-testid="kt02-footer-remaining">
+                        {formatVND(verifiedSpend.projectedPayable)}
+                      </span>{' '}
+                      · BH: {formatVND(totals.totalWarrantyRetention)}
+                    </div>
+                  </div>
+                </div>
+              )}
           </div>
         ) : (
           <>
@@ -2424,20 +2476,27 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 <tfoot className="bg-slate-900 text-white text-xs font-mono-tabular">
                   <tr>
                     <td className="py-3 px-4 font-sans">
-                      <div className="font-bold">TỔNG CỘNG KT-02</div>
+                      <div className="font-bold">TỔNG CỘNG KT-02 &amp; CHI PHÍ DỰ ÁN</div>
                       <div className="text-[10px] text-slate-300 mt-0.5">
-                        LN tạm tính:{' '}
+                        LN ròng thực tế:{' '}
                         <span
+                          data-testid="kt02-footer-net-profit"
                           className={
-                            totals.projectedGrossMarginValue >= 0
+                            verifiedSpend.financials.rawNetProfit >= 0
                               ? 'text-emerald-300 font-bold'
                               : 'text-rose-300 font-bold'
                           }
                         >
-                          {formatVND(totals.projectedGrossMarginValue)} (
-                          {totals.projectedGrossMarginPercent}%)
+                          {formatVND(verifiedSpend.financials.rawNetProfit)} (
+                          {verifiedSpend.financials.netProfitMargin}%)
                         </span>
                       </div>
+                      {verifiedSpend.financials.nonPoActualPaid > 0 && (
+                        <div className="text-[10px] text-slate-400 mt-0.5 font-mono-tabular">
+                          PO/KT-02: {formatVND(verifiedSpend.kt02Paid)} + Ngoài PO (Tạm ứng/Nội bộ/Thuế phí):{' '}
+                          {formatVND(verifiedSpend.financials.nonPoActualPaid)}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-slate-300 font-sans text-[11px]">
                       {totals.pendingPurchasingPoCount +
@@ -2467,7 +2526,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         </span>
                         <span className="mx-1 text-slate-500">/</span>
                         <span data-testid="kt02-footer-committed">
-                          {formatVND(verifiedSpend.kt02ActiveBaselineTotal)}
+                          {formatVND(verifiedSpend.totalCommittedSpend)}
                         </span>
                       </div>
                       <div className="text-[10px] text-amber-300 font-normal">
