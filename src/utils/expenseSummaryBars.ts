@@ -1,7 +1,11 @@
 import { ExpenseItem, Kt02Entry, Project } from '../types/nikkoh';
 import { calculateExpenseAfterTax, isExpenseApproved } from './calculations';
 import { ClientPaymentScheduleSummary } from './clientPayments';
-import { computeKt02ProjectTotals, getActiveDeduplicatedKt02Entries } from './kt02';
+import {
+  computeKt02ProjectTotals,
+  getActiveDeduplicatedKt02Entries,
+  Kt02ProjectSummary,
+} from './kt02';
 import {
   getOpenAdvanceExpenseIds,
   syncConstructionAdvancesToSiteAdvances,
@@ -57,6 +61,7 @@ export interface VerifiedProjectSpendSummary {
   kt02ActiveBaselineTotal: number;
   validOtherExpensesActualPaid: number;
   activeKt02Count: number;
+  kt02Totals: Kt02ProjectSummary;
 }
 
 export function formatBarVnd(amount: number): string {
@@ -99,11 +104,15 @@ export function isExpensePaidFromSiteAdvance(
 }
 
 /**
- * Tổng hợp Thực chi (đã thanh toán) & Dự chi (công nợ cam kết còn phải trả) đã chống trùng lặp:
- * 1. Loại bỏ toàn bộ dòng CANCELLED / Đã hủy bỏ / DELETED / TRANSFERRED_OUT.
- * 2. Chống cộng đúp Đề xuất dự kiến & PO chính thức (chỉ tính PO chính thức).
- * 3. Chống cộng đúp Tạm ứng công trường (bỏ qua PO `isPaidFromAdvance`, bỏ qua khoản chi lẻ "Chi từ nguồn tạm ứng công trường", và bỏ qua expense trùng khoản tạm ứng đã nằm trên KT-02).
- * 4. Đảm bảo với bảng KT-02: `kt02Paid + kt02Remaining === kt02ActiveBaselineTotal`.
+ * Nguồn dữ liệu tài chính duy nhất (Single Source of Truth) cho cả:
+ * - Thanh biểu đồ `DỰ TOÁN CHI` ở đầu Tab Chi phí & Công nợ
+ * - Thanh `TỔNG CỘNG KT-02` ở đáy bảng KT-02
+ *
+ * Quy tắc tính chuẩn xác từ các dòng hợp lệ đang hiển thị trên bảng KT-02:
+ * 1. Loại bỏ toàn bộ dòng CANCELLED / Đã hủy bỏ / DELETED / TRANSFERRED_OUT và dòng chi từ nguồn tạm ứng công trường.
+ * 2. Tổng Cam Kết Chi (HĐ / Quyết toán) = Tổng cột [Giá trị HĐ / Quyết toán] của các dòng KT-02 hợp lệ.
+ * 3. Thực chi (Đã thanh toán thực tế) = Tổng cột [Đã thanh toán] của chính các dòng KT-02 hợp lệ đó (không cộng đúp project.expenses).
+ * 4. Dự chi (Công nợ còn phải trả) = Math.max(0, Tổng Cam Kết Chi - Thực chi) -> luôn đảm bảo Thực chi + Dự chi === 100% Tổng Cam Kết Chi.
  */
 export function computeVerifiedProjectSpendSummary(
   kt02Entries: Kt02Entry[],
@@ -116,7 +125,7 @@ export function computeVerifiedProjectSpendSummary(
   const openAdvanceExpenseIds = getOpenAdvanceExpenseIds(project);
   const advances = syncConstructionAdvancesToSiteAdvances(project);
 
-  // Tập expense ID gắn với tạm ứng công trường đã có dòng trên KT-02 (chống tính 2 lần giữa KT-02 và project.expenses)
+  // Chỉ dùng riêng cho mục phụ "Chi phí nội bộ (Không qua PO) & Hoàn ứng ngoài PO" bên dưới, KHÔNG cộng vào thanh DỰ TOÁN CHI
   const advanceExpenseIdsDuplicatedInKt02 = new Set<string>();
   for (const adv of advances) {
     if (adv.sourceKt02EntryId && activeKt02IdSet.has(adv.sourceKt02EntryId)) {
@@ -137,18 +146,21 @@ export function computeVerifiedProjectSpendSummary(
     })
     .reduce((sum, exp) => sum + calculateExpenseAfterTax(exp), 0);
 
-  const actualSpent = Math.max(0, Math.round(kt02Totals.totalPaid + validOtherExpensesActualPaid));
-  const projectedPayable = Math.max(0, Math.round(kt02Totals.totalRemaining));
+  const kt02ActiveBaselineTotal = Math.max(0, Math.round(kt02Totals.totalEffectiveBaseline));
+  const actualSpent = Math.max(0, Math.round(kt02Totals.totalPaid));
+  const projectedPayable = Math.max(0, kt02ActiveBaselineTotal - actualSpent);
+  const totalCommittedSpend = actualSpent + projectedPayable;
 
   return {
     actualSpent,
     projectedPayable,
-    totalCommittedSpend: actualSpent + projectedPayable,
-    kt02Paid: Math.max(0, Math.round(kt02Totals.totalPaid)),
+    totalCommittedSpend,
+    kt02Paid: actualSpent,
     kt02Remaining: projectedPayable,
-    kt02ActiveBaselineTotal: Math.max(0, Math.round(kt02Totals.totalEffectiveBaseline)),
+    kt02ActiveBaselineTotal,
     validOtherExpensesActualPaid: Math.max(0, Math.round(validOtherExpensesActualPaid)),
     activeKt02Count: activeKt02.length,
+    kt02Totals,
   };
 }
 

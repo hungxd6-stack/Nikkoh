@@ -114,7 +114,9 @@ export function computeKt02RowMetrics(
 
   const effectiveBaseline = hasFinalSettlement
     ? finalSettlementAmount
-    : contractValueAfterTax;
+    : contractValueAfterTax > 0
+    ? contractValueAfterTax
+    : paidTotal;
 
   const paidPercent =
     effectiveBaseline > 0
@@ -187,11 +189,14 @@ export function isKt02EntryPaidFromSiteAdvance(
   if (matchedPo?.isPaidFromAdvance) {
     return true;
   }
-  const text = normalizeTextForAdvanceCheck(`${entry.workScope} ${entry.note}`);
+  const text = normalizeTextForAdvanceCheck(
+    `${entry.vendorName} ${entry.workScope} ${entry.note} ${entry.category}`
+  );
   if (
     text.includes('chi tu nguon tam ung cong truong') ||
     text.includes('chi tu tam ung cong truong') ||
-    text.includes('nguon tam ung cong truong')
+    text.includes('nguon tam ung cong truong') ||
+    text.includes('tu nguon tam ung')
   ) {
     return true;
   }
@@ -607,8 +612,6 @@ export function computeKt02ProjectTotals(
   let totalSettled = 0;
   let settledRowCount = 0;
   let totalWarrantyRetention = 0;
-  let totalRemaining = 0;
-  let totalRemainingPayableNow = 0;
   let pendingPurchasingPoCount = 0;
   let pendingPurchasingDnttCount = 0;
   let pendingAccountantCount = 0;
@@ -627,8 +630,6 @@ export function computeKt02ProjectTotals(
       settledRowCount += 1;
     }
     totalWarrantyRetention += m.warrantyRetentionAmount;
-    totalRemaining += m.remainingTotal;
-    totalRemainingPayableNow += m.remainingPayableNow;
 
     const pipeline = resolveKt02PipelineState(entry, project);
     if (pipeline.stage === 'WAITING_PURCHASING_PO') pendingPurchasingPoCount += 1;
@@ -637,6 +638,20 @@ export function computeKt02ProjectTotals(
     if (entry.status === 'Chờ duyệt chi') pendingApprovalCount += 1;
     if (entry.hasEditWarning) editWarningCount += 1;
   }
+
+  totalContractValue = Math.max(0, Math.round(totalContractValue));
+  totalEffectiveBaseline = Math.max(0, Math.round(totalEffectiveBaseline));
+  totalPaid = Math.max(0, Math.round(totalPaid));
+  totalSettled = Math.max(0, Math.round(totalSettled));
+  totalWarrantyRetention = Math.max(0, Math.round(totalWarrantyRetention));
+
+  // Dự chi (Công nợ còn phải trả) tính trực tiếp từ hiệu Tổng Cam Kết Chi - Thực chi
+  // để luôn đảm bảo Thực chi + Dự chi === 100% Tổng Cam Kết Chi
+  const totalRemaining = Math.max(0, totalEffectiveBaseline - totalPaid);
+  const totalRemainingPayableNow = Math.max(
+    0,
+    totalEffectiveBaseline - totalWarrantyRetention - totalPaid
+  );
 
   const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(activeEntries, project);
   const clientVariationsTotal = project.contractVariations.reduce(

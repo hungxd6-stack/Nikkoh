@@ -277,4 +277,136 @@ test('Spend summary excludes CANCELLED POs, deduplicates proposal vs official PO
   assert.equal(summary.projectedPayable, 120_000_000);
   assert.equal(summary.kt02ActiveBaselineTotal, 200_000_000);
   assert.equal(summary.actualSpent + summary.projectedPayable, summary.kt02ActiveBaselineTotal);
+  assert.equal(summary.actualSpent, summary.kt02Totals.totalPaid);
+  assert.equal(summary.projectedPayable, summary.kt02Totals.totalRemaining);
 });
+
+test('Top DỰ TOÁN CHI bar and bottom TỔNG CỘNG KT-02 bar match 100% down to the exact đồng with zero double-counting from project.expenses', () => {
+  const project = makeBaseProject({
+    kt02Entries: [
+      makeKt02({
+        id: 'kt-row-1',
+        vendorName: 'Perfecthome',
+        preTaxAmount: 100_000_000,
+        installments: [
+          {
+            id: 'i-1',
+            label: 'Đợt 1',
+            amount: 33_231_269,
+            date: '2026-03-01',
+            note: '',
+            approved: true,
+          },
+        ],
+      }),
+      makeKt02({
+        id: 'kt-row-2',
+        vendorName: 'Nhà thầu Cơ điện',
+        preTaxAmount: 64_332_121,
+        installments: [],
+      }),
+      // Dòng đã hủy bỏ -> phải loại trừ hoàn toàn
+      makeKt02({
+        id: 'kt-cancelled-status',
+        vendorName: 'Thợ nề đã hủy',
+        preTaxAmount: 45_000_000,
+        status: 'Đã hủy bỏ' as Kt02Entry['status'],
+      }),
+      // Dòng đã xóa mềm -> phải loại trừ hoàn toàn
+      makeKt02({
+        id: 'kt-deleted',
+        vendorName: 'Nhà thầu đã xóa',
+        preTaxAmount: 30_000_000,
+        recordState: 'DELETED',
+      }),
+      // Dòng chi lẻ ghi chú "Chi từ nguồn tạm ứng công trường" -> phải loại trừ hoàn toàn
+      makeKt02({
+        id: 'kt-from-advance',
+        vendorName: 'Vật tư phụ công trường',
+        workScope: 'Mua vật tư lẻ (Chi từ nguồn tạm ứng công trường)',
+        preTaxAmount: 12_000_000,
+        installments: [
+          {
+            id: 'i-adv',
+            label: 'Chi lẻ',
+            amount: 12_000_000,
+            date: '2026-03-02',
+            note: '',
+            approved: true,
+          },
+        ],
+      }),
+    ],
+    // Khoản chi nội bộ nằm ở bảng project.expenses (40.000.000 đ) -> KHÔNG được cộng đúp vào thanh DỰ TOÁN CHI
+    expenses: [
+      {
+        id: 'exp-internal-40m',
+        category: 'Chi phí khác',
+        description: 'Phí bảo hiểm công trình & lệ phí tòa nhà ngoài PO',
+        preTaxAmount: 40_000_000,
+        vatPercent: 0,
+        tncnPercent: 0,
+        approvalStatus: 'Đã duyệt',
+        enteredBy: 'Kế toán',
+        enteredByRole: 'ACCOUNTANT',
+        attachmentName: '',
+        date: '2026-03-03',
+      },
+    ],
+  });
+
+  const summary = computeVerifiedProjectSpendSummary(project.kt02Entries ?? [], project);
+
+  // Khớp 100% từng đồng giữa thanh trên (DỰ TOÁN CHI) và thanh dưới (TỔNG CỘNG KT-02)
+  assert.equal(summary.kt02ActiveBaselineTotal, 164_332_121);
+  assert.equal(summary.actualSpent, 33_231_269);
+  assert.equal(summary.projectedPayable, 131_100_852);
+  assert.equal(summary.actualSpent + summary.projectedPayable, 164_332_121);
+  assert.equal(summary.actualSpent, summary.kt02Totals.totalPaid);
+  assert.equal(summary.projectedPayable, summary.kt02Totals.totalRemaining);
+  assert.equal(summary.kt02ActiveBaselineTotal, summary.kt02Totals.totalEffectiveBaseline);
+  // Mục phụ chi phí nội bộ vẫn giữ số liệu riêng cho bảng phụ bên dưới
+  assert.equal(summary.validOtherExpensesActualPaid, 40_000_000);
+});
+
+test('Direct aggregate subtraction guarantees Thực chi + Dự chi === Tổng Cam Kết Chi even when a settled row was overpaid', () => {
+  const project = makeBaseProject({
+    kt02Entries: [
+      // Dòng 1: Quyết toán cuối 10M nhưng đã tạm ứng 12M (vượt 2M so với quyết toán dòng này)
+      makeKt02({
+        id: 'kt-overpaid',
+        vendorName: 'Nhà thầu QT giảm',
+        preTaxAmount: 20_000_000,
+        isSettled: true,
+        settledAmount: 10_000_000,
+        installments: [
+          {
+            id: 'i-ov',
+            label: 'Tạm ứng',
+            amount: 12_000_000,
+            date: '2026-03-01',
+            note: '',
+            approved: true,
+          },
+        ],
+      }),
+      // Dòng 2: 20M chưa thanh toán
+      makeKt02({
+        id: 'kt-unpaid',
+        vendorName: 'Nhà thầu Sơn',
+        preTaxAmount: 20_000_000,
+        installments: [],
+      }),
+    ],
+  });
+
+  const summary = computeVerifiedProjectSpendSummary(project.kt02Entries ?? [], project);
+
+  // Tổng Cam Kết Chi = 10M + 20M = 30M; Thực chi = 12M; Dự chi = 30M - 12M = 18M (KHÔNG phải 20M)
+  assert.equal(summary.kt02ActiveBaselineTotal, 30_000_000);
+  assert.equal(summary.actualSpent, 12_000_000);
+  assert.equal(summary.projectedPayable, 18_000_000);
+  assert.equal(summary.actualSpent + summary.projectedPayable, summary.kt02ActiveBaselineTotal);
+  assert.equal(summary.kt02Totals.totalRemaining, 18_000_000);
+});
+
