@@ -1476,6 +1476,19 @@ export async function markThongBaoManyReadDirect(ids: string[]): Promise<void> {
   }
 }
 
+export async function deleteThongBaoManyDirect(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (!isSupabaseConfigured || !supabase || uniqueIds.length === 0) return;
+  try {
+    await supabase
+      .from(SUPABASE_TABLES.thongBao)
+      .delete()
+      .in('id', uniqueIds);
+  } catch {
+    // Graceful no-op if thong_bao table or delete policy is unavailable
+  }
+}
+
 export async function insertThongBaoDirect(
   notif: AppNotification
 ): Promise<void> {

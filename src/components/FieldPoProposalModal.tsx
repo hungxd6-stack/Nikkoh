@@ -242,6 +242,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     null
   );
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const laborSummary = useMemo(
@@ -551,6 +552,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || submittingRef.current) return;
     setErrorMsg(null);
 
     const effectiveScope =
@@ -621,47 +623,55 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSaving(true);
-    const res = await onSubmit({
-      targetType,
-      partnerName: partnerName.trim(),
-      partnerDob: targetType === 'LABOR' ? partnerDob.trim() : undefined,
-      partnerAddress: targetType === 'LABOR' ? partnerAddress.trim() : undefined,
-      workScope: effectiveScope,
-      amount:
-        targetType === 'LABOR' ? laborSummary.totalGross : Math.round(amount),
-      phone: phone.trim(),
-      idCardNumber: idCardNumber.trim(),
-      idCardDate: targetType === 'LABOR' ? idCardDate.trim() : undefined,
-      idCardPlace: targetType === 'LABOR' ? idCardPlace.trim() : undefined,
-      idCardFrontUrl,
-      idCardFrontName,
-      idCardBackUrl,
-      idCardBackName,
-      quotationUrl: quoteFileUrl || undefined,
-      quotationName: quoteFileName || undefined,
-      bankAccountNumber:
-        targetType === 'LABOR' ? bankAccountNumber.trim() : undefined,
-      bankAccountHolder:
-        targetType === 'LABOR'
-          ? bankAccountHolder.trim() || partnerName.trim().toUpperCase()
-          : undefined,
-      bankName: targetType === 'LABOR' ? bankName.trim() : undefined,
-      laborWorkItems: targetType === 'LABOR' ? laborRows : undefined,
-      hasInvoice: targetType === 'LABOR' ? false : hasInvoice,
-      isPaidFromAdvance,
-      linkedAdvanceId: isPaidFromAdvance ? linkedAdvanceId : undefined,
-    });
-    setSaving(false);
+    try {
+      const res = await onSubmit({
+        targetType,
+        partnerName: partnerName.trim(),
+        partnerDob: targetType === 'LABOR' ? partnerDob.trim() : undefined,
+        partnerAddress: targetType === 'LABOR' ? partnerAddress.trim() : undefined,
+        workScope: effectiveScope,
+        amount:
+          targetType === 'LABOR' ? laborSummary.totalGross : Math.round(amount),
+        phone: phone.trim(),
+        idCardNumber: idCardNumber.trim(),
+        idCardDate: targetType === 'LABOR' ? idCardDate.trim() : undefined,
+        idCardPlace: targetType === 'LABOR' ? idCardPlace.trim() : undefined,
+        idCardFrontUrl,
+        idCardFrontName,
+        idCardBackUrl,
+        idCardBackName,
+        quotationUrl: quoteFileUrl || undefined,
+        quotationName: quoteFileName || undefined,
+        bankAccountNumber:
+          targetType === 'LABOR' ? bankAccountNumber.trim() : undefined,
+        bankAccountHolder:
+          targetType === 'LABOR'
+            ? bankAccountHolder.trim() || partnerName.trim().toUpperCase()
+            : undefined,
+        bankName: targetType === 'LABOR' ? bankName.trim() : undefined,
+        laborWorkItems: targetType === 'LABOR' ? laborRows : undefined,
+        hasInvoice: targetType === 'LABOR' ? false : hasInvoice,
+        isPaidFromAdvance,
+        linkedAdvanceId: isPaidFromAdvance ? linkedAdvanceId : undefined,
+      });
 
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Không thể gửi đề xuất phê duyệt.');
-      return;
+      if (!res.ok) {
+        submittingRef.current = false;
+        setSaving(false);
+        setErrorMsg(res.error || 'Không thể gửi đề xuất phê duyệt.');
+        return;
+      }
+      if (!isEditMode) {
+        clearProjectFormDraft(draftKey);
+      }
+      onClose();
+    } catch {
+      submittingRef.current = false;
+      setSaving(false);
+      setErrorMsg('Không thể gửi đề xuất phê duyệt. Vui lòng thử lại.');
     }
-    if (!isEditMode) {
-      clearProjectFormDraft(draftKey);
-    }
-    onClose();
   };
 
   const isPmDirectSubmit =

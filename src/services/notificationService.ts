@@ -1,8 +1,114 @@
-import { AppNotification, UserAccount } from '../types/nikkoh';
+import { AppNotification, RoleId, UserAccount } from '../types/nikkoh';
+import {
+  isSuperAdminEmailAlias,
+  SUPER_ADMIN_EMAIL_ALIASES,
+} from '../utils/accounts';
 import {
   insertThongBaoDirect,
   saveUserPushSubscriptionDirect,
 } from './nikkohStore';
+
+export const DEFAULT_NOTIF_DEDUP_WINDOW_MS = 60_000;
+
+export function buildNotificationContentKey(
+  notif: Pick<AppNotification, 'title' | 'message' | 'projectId'>
+): string {
+  const pid = (notif.projectId ?? '').trim().toLowerCase();
+  const title = (notif.title ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const message = (notif.message ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return `${pid}::${title}::${message}`;
+}
+
+export function parseNotificationTimestampMs(createdAt?: string): number {
+  if (!createdAt) return 0;
+  const ms = Date.parse(createdAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function hasMatchingRecentNotification(
+  list: AppNotification[],
+  candidate: Pick<AppNotification, 'id' | 'title' | 'message' | 'projectId' | 'createdAt'>,
+  windowMs: number = DEFAULT_NOTIF_DEDUP_WINDOW_MS
+): boolean {
+  const candKey = buildNotificationContentKey(candidate);
+  const candTs = parseNotificationTimestampMs(candidate.createdAt) || Date.now();
+  return list.some((item) => {
+    if (item.id === candidate.id) return true;
+    if (buildNotificationContentKey(item) !== candKey) return false;
+    if (!Number.isFinite(windowMs)) return true;
+    const itemTs = parseNotificationTimestampMs(item.createdAt);
+    if (itemTs === 0) return true;
+    return Math.abs(candTs - itemTs) <= windowMs;
+  });
+}
+
+export function deduplicateNotificationsList(
+  list: AppNotification[],
+  windowMs: number = DEFAULT_NOTIF_DEDUP_WINDOW_MS
+): { cleaned: AppNotification[]; duplicateIds: string[] } {
+  const byId = new Map<string, AppNotification>();
+  for (const n of list) {
+    if (!n || !n.id) continue;
+    const existing = byId.get(n.id);
+    if (existing) {
+      byId.set(n.id, {
+        ...existing,
+        ...n,
+        targetTab: n.targetTab ?? existing.targetTab,
+        targetEntityId: n.targetEntityId ?? existing.targetEntityId,
+        targetSubTab: n.targetSubTab ?? existing.targetSubTab,
+        read: Boolean(existing.read || n.read),
+      });
+    } else {
+      byId.set(n.id, n);
+    }
+  }
+
+  const sorted = Array.from(byId.values()).sort((a, b) => {
+    const diff =
+      parseNotificationTimestampMs(b.createdAt) -
+      parseNotificationTimestampMs(a.createdAt);
+    if (diff !== 0) return diff;
+    return (b.createdAt ?? '').localeCompare(a.createdAt ?? '');
+  });
+
+  const keptByKey = new Map<string, AppNotification[]>();
+  const cleaned: AppNotification[] = [];
+  const duplicateIds: string[] = [];
+
+  for (const item of sorted) {
+    const key = buildNotificationContentKey(item);
+    const ts = parseNotificationTimestampMs(item.createdAt);
+    const bucket = keptByKey.get(key) ?? [];
+
+    const match = bucket.find((kept) => {
+      if (!Number.isFinite(windowMs)) return true;
+      const keptTs = parseNotificationTimestampMs(kept.createdAt);
+      if (keptTs === 0 || ts === 0) return true;
+      return Math.abs(keptTs - ts) <= windowMs;
+    });
+
+    if (match) {
+      match.read = Boolean(match.read || item.read);
+      if (!match.targetTab && item.targetTab) match.targetTab = item.targetTab;
+      if (!match.targetEntityId && item.targetEntityId) {
+        match.targetEntityId = item.targetEntityId;
+      }
+      if (!match.targetSubTab && item.targetSubTab) {
+        match.targetSubTab = item.targetSubTab;
+      }
+      duplicateIds.push(item.id);
+      continue;
+    }
+
+    const copy: AppNotification = { ...item };
+    cleaned.push(copy);
+    bucket.push(copy);
+    keptByKey.set(key, bucket);
+  }
+
+  return { cleaned, duplicateIds };
+}
 
 export type BrowserPushPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -166,16 +272,104 @@ export function isNotificationTargetedToUser(
   return notif.targetRoles.includes(user.role);
 }
 
-export function resolveNotificationRecipientEmails(
+/**
+ * Chuẩn hóa & khử trùng tuyệt đối danh sách người nhận (`targetRoles`, `targetUserIds`) theo `user.id` duy nhất
+ * trước khi đẩy lên Supabase `thong_bao` / Push / Email.
+ */
+export function normalizeAndDeduplicateNotificationRecipients(
+  notif: AppNotification,
+  allUsers: UserAccount[]
+): AppNotification {
+  const uniqueRoles: RoleId[] = Array.from(
+    new Set((notif.targetRoles ?? []).filter((r): r is RoleId => Boolean(r)))
+  );
+
+  const rawIds = (notif.targetUserIds ?? []).filter((id): id is string =>
+    Boolean(id && id.trim())
+  );
+  if (rawIds.length === 0) {
+    return {
+      ...notif,
+      targetRoles: uniqueRoles,
+      targetUserIds: undefined,
+    };
+  }
+
+  const usersById = new Map<string, UserAccount>();
+  for (const u of allUsers) {
+    usersById.set(u.id, u);
+  }
+
+  // Deduplicate strictly by unique user.id & collapse any duplicate Director alias profiles
+  const seenIds = new Set<string>();
+  let includedDirectorAlias = false;
+  const dedupedIds: string[] = [];
+
+  for (const id of rawIds) {
+    const cleanId = id.trim();
+    if (seenIds.has(cleanId)) continue;
+    const acc = usersById.get(cleanId);
+    if (acc && acc.role === 'SUPER_ADMIN' && isSuperAdminEmailAlias(acc.email || '')) {
+      if (includedDirectorAlias) continue;
+      includedDirectorAlias = true;
+    }
+    seenIds.add(cleanId);
+    dedupedIds.push(cleanId);
+  }
+
+  return {
+    ...notif,
+    targetRoles: uniqueRoles,
+    targetUserIds: dedupedIds.length > 0 ? dedupedIds : undefined,
+  };
+}
+
+export function resolveUniqueNotificationRecipientUserIds(
   notif: Pick<AppNotification, 'targetRoles' | 'targetUserIds'>,
   allUsers: UserAccount[]
 ): string[] {
   const activeUsers = allUsers.filter((u) => u.status === 'ACTIVE');
   const matched = activeUsers.filter((u) => isNotificationTargetedToUser(notif, u));
-  const emails = matched
-    .map((u) => u.email?.trim().toLowerCase())
-    .filter((e): e is string => Boolean(e && e.includes('@')));
-  return Array.from(new Set(emails));
+
+  const seenIds = new Set<string>();
+  let includedDirectorAlias = false;
+  const uniqueIds: string[] = [];
+
+  for (const u of matched) {
+    if (seenIds.has(u.id)) continue;
+    if (u.role === 'SUPER_ADMIN' && isSuperAdminEmailAlias(u.email || '')) {
+      if (includedDirectorAlias) continue;
+      includedDirectorAlias = true;
+    }
+    seenIds.add(u.id);
+    uniqueIds.push(u.id);
+  }
+
+  return uniqueIds;
+}
+
+export function resolveNotificationRecipientEmails(
+  notif: Pick<AppNotification, 'targetRoles' | 'targetUserIds'>,
+  allUsers: UserAccount[]
+): string[] {
+  const uniqueUserIds = new Set(
+    resolveUniqueNotificationRecipientUserIds(notif, allUsers)
+  );
+  const uniqueEmails = new Set<string>();
+  let hasDirectorAliasEmail = false;
+
+  for (const u of allUsers) {
+    if (!uniqueUserIds.has(u.id)) continue;
+    const email = u.email?.trim().toLowerCase();
+    if (!email || !email.includes('@')) continue;
+    if ((SUPER_ADMIN_EMAIL_ALIASES as readonly string[]).includes(email)) {
+      if (hasDirectorAliasEmail) continue;
+      hasDirectorAliasEmail = true;
+    }
+    uniqueEmails.add(email);
+  }
+
+  return Array.from(uniqueEmails);
 }
 
 export function triggerDevicePushNotification(

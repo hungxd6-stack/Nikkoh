@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -138,6 +138,8 @@ export const SiteAdvanceSettlementPanel: React.FC<
   >([]);
   const [uploadingReqFile, setUploadingReqFile] = useState(false);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
+  const settlingAdvanceRef = useRef(false);
 
   // Reject reason per advance
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -224,33 +226,38 @@ export const SiteAdvanceSettlementPanel: React.FC<
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onCreateSiteAdvance) return;
+    if (!onCreateSiteAdvance || creating || creatingRef.current) return;
+    creatingRef.current = true;
     setFeedback(null);
     setCreating(true);
-    const res = await onCreateSiteAdvance(project.id, {
-      description: description.trim(),
-      requestedAmount: Math.round(requestedAmount),
-      neededDate,
-      note: requestNote.trim(),
-      requestAttachments,
-    });
-    setCreating(false);
-    if (!res.ok) {
-      setFeedback({
-        type: 'err',
-        text: res.error || 'Không thể gửi đề xuất tạm ứng.',
+    try {
+      const res = await onCreateSiteAdvance(project.id, {
+        description: description.trim(),
+        requestedAmount: Math.round(requestedAmount),
+        neededDate,
+        note: requestNote.trim(),
+        requestAttachments,
       });
-      return;
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể gửi đề xuất tạm ứng.',
+        });
+        return;
+      }
+      setDescription('');
+      setRequestedAmount(0);
+      setRequestNote('');
+      setRequestAttachments([]);
+      setShowCreateForm(false);
+      setFeedback({
+        type: 'ok',
+        text: 'Đã gửi đề xuất Tạm ứng / Chi phí công trường tới PM phụ trách duyệt.',
+      });
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
-    setDescription('');
-    setRequestedAmount(0);
-    setRequestNote('');
-    setRequestAttachments([]);
-    setShowCreateForm(false);
-    setFeedback({
-      type: 'ok',
-      text: 'Đã gửi đề xuất Tạm ứng / Chi phí công trường tới PM phụ trách duyệt.',
-    });
   };
 
   const handleUploadDisburseUnc = async (
@@ -1259,35 +1266,41 @@ export const SiteAdvanceSettlementPanel: React.FC<
                             type="button"
                             disabled={isBusy || uploadingReceiptId === adv.id}
                             onClick={async () => {
+                              if (isBusy || settlingAdvanceRef.current) return;
+                              settlingAdvanceRef.current = true;
                               setBusyAdvanceId(adv.id);
-                              const res = await onSubmitSiteAdvanceSettlement(
-                                project.id,
-                                adv.id,
-                                {
-                                  manualSpentAmount:
-                                    settleDraft.manualSpentAmount,
-                                  attachments: settleDraft.attachments,
-                                  note: settleDraft.note,
+                              try {
+                                const res = await onSubmitSiteAdvanceSettlement(
+                                  project.id,
+                                  adv.id,
+                                  {
+                                    manualSpentAmount:
+                                      settleDraft.manualSpentAmount,
+                                    attachments: settleDraft.attachments,
+                                    note: settleDraft.note,
+                                  }
+                                );
+                                if (!res.ok) {
+                                  setFeedback({
+                                    type: 'err',
+                                    text:
+                                      res.error ||
+                                      'Không thể gửi hồ sơ hoàn ứng.',
+                                  });
+                                } else {
+                                  setFeedback({
+                                    type: 'ok',
+                                    text: 'Đã gửi hồ sơ hoàn ứng để Kế toán và PM đối soát.',
+                                  });
                                 }
-                              );
-                              setBusyAdvanceId(null);
-                              if (!res.ok) {
-                                setFeedback({
-                                  type: 'err',
-                                  text:
-                                    res.error ||
-                                    'Không thể gửi hồ sơ hoàn ứng.',
-                                });
-                              } else {
-                                setFeedback({
-                                  type: 'ok',
-                                  text: 'Đã gửi hồ sơ hoàn ứng để Kế toán và PM đối soát.',
-                                });
+                              } finally {
+                                settlingAdvanceRef.current = false;
+                                setBusyAdvanceId(null);
                               }
                             }}
-                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                           >
-                            Gửi hồ sơ hoàn ứng
+                            {isBusy ? 'Đang gửi...' : 'Gửi hồ sơ hoàn ứng'}
                           </button>
                         </div>
                       )}

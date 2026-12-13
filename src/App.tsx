@@ -296,6 +296,7 @@ import {
   createProductionSeedState,
   deleteDuAnCascadeDirect,
   deleteNhanSuDirect,
+  deleteThongBaoManyDirect,
   fetchLatestDuAnAndChiPhi,
   fetchLatestThongBao,
   hydrateNikkohState,
@@ -318,8 +319,13 @@ import {
   verifyNhanSuSessionUser,
 } from './services/nikkohStore';
 import {
+  buildNotificationContentKey,
+  deduplicateNotificationsList,
+  DEFAULT_NOTIF_DEDUP_WINDOW_MS,
   emitSystemNotification,
+  hasMatchingRecentNotification,
   isNotificationTargetedToUser,
+  normalizeAndDeduplicateNotificationRecipients,
   playNotificationChime,
   syncWebPushSubscription,
   triggerDevicePushNotification,
@@ -431,6 +437,7 @@ export default function App() {
   const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
   const autoSettlementReminderIdsRef = useRef<Set<string>>(new Set());
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const recentNotifDispatchRef = useRef<Map<string, number>>(new Map());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
   const currentUserRef = useRef<UserAccount | null>(null);
 
@@ -438,28 +445,11 @@ export default function App() {
     prevList: AppNotification[],
     incomingList: AppNotification[]
   ): AppNotification[] => {
-    const byId = new Map<string, AppNotification>();
-    for (const n of prevList) {
-      byId.set(n.id, n);
-    }
-    for (const n of incomingList) {
-      const existing = byId.get(n.id);
-      if (existing) {
-        byId.set(n.id, {
-          ...existing,
-          ...n,
-          targetTab: n.targetTab ?? existing.targetTab,
-          targetEntityId: n.targetEntityId ?? existing.targetEntityId,
-          targetSubTab: n.targetSubTab ?? existing.targetSubTab,
-          read: Boolean(existing.read || n.read),
-        });
-      } else {
-        byId.set(n.id, n);
-      }
-    }
-    return Array.from(byId.values()).sort((a, b) =>
-      (b.createdAt ?? '').localeCompare(a.createdAt ?? '')
+    const { cleaned } = deduplicateNotificationsList(
+      [...prevList, ...incomingList],
+      DEFAULT_NOTIF_DEDUP_WINDOW_MS
     );
+    return cleaned;
   };
 
   useEffect(() => {
@@ -535,10 +525,18 @@ export default function App() {
       }
 
       isRemoteSyncRef.current = true;
+      const { cleaned: dedupedInitialNotifs } = deduplicateNotificationsList(
+        hydrated.notifications,
+        DEFAULT_NOTIF_DEDUP_WINDOW_MS
+      );
       for (const n of hydrated.notifications) {
         seenNotifIdsRef.current.add(n.id);
       }
-      setState({ ...hydrated, users: nextUsers });
+      setState({
+        ...hydrated,
+        users: nextUsers,
+        notifications: dedupedInitialNotifs,
+      });
       if (restoredUser) {
         setCurrentUserId(restoredUser.id);
       }
@@ -559,17 +557,35 @@ export default function App() {
       },
       onThongBaoInsert: (notif) => {
         if (!active) return;
-        const alreadySeen = seenNotifIdsRef.current.has(notif.id);
+        const now = Date.now();
+        const contentKey = buildNotificationContentKey(notif);
+        const lastDispatchedAt = recentNotifDispatchRef.current.get(contentKey) ?? 0;
+        const alreadySeenById = seenNotifIdsRef.current.has(notif.id);
+        const alreadySeenByContent =
+          lastDispatchedAt > 0 && now - lastDispatchedAt <= DEFAULT_NOTIF_DEDUP_WINDOW_MS;
+
         seenNotifIdsRef.current.add(notif.id);
+        recentNotifDispatchRef.current.set(contentKey, now);
+
         setState((prev) => {
           if (prev.notifications.some((n) => n.id === notif.id)) return prev;
+          if (
+            hasMatchingRecentNotification(
+              prev.notifications,
+              notif,
+              DEFAULT_NOTIF_DEDUP_WINDOW_MS
+            )
+          ) {
+            return prev;
+          }
           return {
             ...prev,
             notifications: mergeAppNotifications(prev.notifications, [notif]),
           };
         });
         if (
-          !alreadySeen &&
+          !alreadySeenById &&
+          !alreadySeenByContent &&
           !notif.read &&
           isNotificationTargetedToUser(notif, currentUserRef.current)
         ) {
@@ -601,16 +617,40 @@ export default function App() {
             delta.changedExpense
           ) {
             const notifId = buildExpenseNotificationId(delta.changedExpense.id, 'created');
-            if (!prev.notifications.some((n) => n.id === notifId)) {
-              nextNotifications = [
-                buildExpenseSyncNotification(
-                  delta.affectedProject,
-                  delta.changedExpense,
-                  prev.users,
-                  { id: notifId }
-                ),
-                ...prev.notifications,
-              ];
+            const candidateNotif = buildExpenseSyncNotification(
+              delta.affectedProject,
+              delta.changedExpense,
+              prev.users,
+              { id: notifId }
+            );
+            const expDescNorm = (delta.changedExpense.description || '')
+              .trim()
+              .toLowerCase();
+            const nowMs = Date.now();
+            const alreadyNotifiedExpense = prev.notifications.some((n) => {
+              if (n.id === notifId) return true;
+              if (n.projectId !== delta.affectedProject!.id) return false;
+              const ts = Date.parse(n.createdAt || '');
+              if (Number.isFinite(ts) && Math.abs(nowMs - ts) > DEFAULT_NOTIF_DEDUP_WINDOW_MS) {
+                return false;
+              }
+              return (
+                Boolean(expDescNorm) &&
+                (n.message || '').toLowerCase().includes(expDescNorm)
+              );
+            });
+            if (
+              !alreadyNotifiedExpense &&
+              !hasMatchingRecentNotification(
+                prev.notifications,
+                candidateNotif,
+                DEFAULT_NOTIF_DEDUP_WINDOW_MS
+              )
+            ) {
+              seenNotifIdsRef.current.add(notifId);
+              nextNotifications = mergeAppNotifications(prev.notifications, [
+                candidateNotif,
+              ]);
             }
           }
           return {
@@ -694,9 +734,48 @@ export default function App() {
       ? latestProjectsByIdRef.current[rawNotif.projectId] ??
         state.projects.find((p) => p.id === rawNotif.projectId)
       : undefined;
-    const notif = enrichNotificationNavigationMetadata(rawNotif, projectForNotif);
+    const enrichedMeta = enrichNotificationNavigationMetadata(
+      rawNotif,
+      projectForNotif
+    );
+    const notif = normalizeAndDeduplicateNotificationRecipients(
+      enrichedMeta,
+      usersSnapshot
+    );
+
+    const now = Date.now();
+    const contentKey = buildNotificationContentKey(notif);
+    const prevDispatchedAt = recentNotifDispatchRef.current.get(contentKey) ?? 0;
+
+    // Chặn tuyệt đối bắn trùng cùng ID hoặc cùng (dự án + tiêu đề + nội dung) trong 60 giây
+    if (
+      seenNotifIdsRef.current.has(notif.id) ||
+      (prevDispatchedAt > 0 && now - prevDispatchedAt <= DEFAULT_NOTIF_DEDUP_WINDOW_MS)
+    ) {
+      return;
+    }
+
+    seenNotifIdsRef.current.add(notif.id);
+    recentNotifDispatchRef.current.set(contentKey, now);
+    if (recentNotifDispatchRef.current.size > 200) {
+      for (const [k, ts] of recentNotifDispatchRef.current.entries()) {
+        if (now - ts > 5 * 60_000) {
+          recentNotifDispatchRef.current.delete(k);
+        }
+      }
+    }
+
     setState((prev) => {
-      if (prev.notifications.some((n) => n.id === notif.id)) return prev;
+      if (
+        prev.notifications.some((n) => n.id === notif.id) ||
+        hasMatchingRecentNotification(
+          prev.notifications,
+          notif,
+          DEFAULT_NOTIF_DEDUP_WINDOW_MS
+        )
+      ) {
+        return prev;
+      }
       return {
         ...prev,
         notifications: [notif, ...prev.notifications],
@@ -8507,6 +8586,31 @@ export default function App() {
     }));
   };
 
+  const handleCleanDuplicateNotifications = async (): Promise<number> => {
+    // Dọn dẹp toàn bộ bản ghi trùng lặp (cùng dự án + tiêu đề + nội dung trong vòng 5 phút)
+    // đồng thời đồng bộ xóa/đánh dấu đã đọc trên bảng `thong_bao` Supabase.
+    const latestRemote = await fetchLatestThongBao(200);
+    const combined = [...state.notifications, ...latestRemote];
+    const { cleaned, duplicateIds } = deduplicateNotificationsList(
+      combined,
+      5 * 60_000
+    );
+    setState((prev) => ({
+      ...prev,
+      notifications: deduplicateNotificationsList(
+        [...prev.notifications, ...cleaned],
+        5 * 60_000
+      ).cleaned,
+    }));
+    if (duplicateIds.length > 0) {
+      await Promise.all([
+        markThongBaoManyReadDirect(duplicateIds),
+        deleteThongBaoManyDirect(duplicateIds),
+      ]);
+    }
+    return duplicateIds.length;
+  };
+
   // Company Warehouse (KCT) & Requisition Handlers
   const handleAddWarehouseItem = (item: WarehouseItem) => {
     updateState((prev) => {
@@ -9223,6 +9327,7 @@ export default function App() {
           onSelectUserId={handleSelectUserId}
           onMarkNotificationRead={handleMarkNotificationRead}
           onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+          onCleanDuplicateNotifications={handleCleanDuplicateNotifications}
           onSelectProjectFromNotification={(pid) => {
             const found = state.projects.find((p) => p.id === pid);
             if (found && canViewProject(found, currentUser)) {
