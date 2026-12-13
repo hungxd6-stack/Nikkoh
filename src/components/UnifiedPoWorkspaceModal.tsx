@@ -64,7 +64,10 @@ import {
   canPmOrSupervisorSupplementPo,
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
-import { canAccountantConfirmDnttPaidNow } from '../utils/documentApprovals';
+import {
+  canAccountantConfirmDnttPaidNow,
+  isPoUnlockedForDntt,
+} from '../utils/documentApprovals';
 import {
   canAdjustExistingPo,
   canCancelProposalOrPo,
@@ -510,8 +513,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     [project, effectivePo, paymentRequests]
   );
 
+  const isPoUnlocked = isPoUnlockedForDntt(effectivePo);
+
   const canCreateAdHocDntt = Boolean(
     editingPo &&
+      isPoUnlocked &&
       !effectivePo?.isPaidFromAdvance &&
       !isFullyPaidLocked &&
       onCreateAdHocPaymentRequest &&
@@ -788,8 +794,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       id: 'DNTT',
       testId: 'unified-tab-dntt',
       label: 'PHIẾU ĐNTT',
-      badge: installments.length > 1 ? `${installments.length} đợt` : undefined,
-      icon: <Receipt className="w-3.5 h-3.5 shrink-0" />,
+      badge:
+        editingPo && !effectivePo?.isPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment
+          ? '🔒 Chờ duyệt PO'
+          : installments.length > 1
+          ? `${installments.length} đợt`
+          : undefined,
+      icon:
+        editingPo && !effectivePo?.isPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment ? (
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+        ) : (
+          <Receipt className="w-3.5 h-3.5 shrink-0" />
+        ),
       activeClass: 'bg-emerald-600 text-white border-emerald-700 shadow-sm',
     },
     {
@@ -1528,16 +1544,22 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                         inst.isPaid || matchedPr?.status === 'PAID';
                       const instIsApproved =
                         !instIsPaid &&
-                        (Boolean(matchedPr?.directorApproval) ||
-                          matchedPr?.status === 'APPROVED_WAITING_PAYMENT');
+                        Boolean(matchedPr?.directorApproval) &&
+                        Boolean(matchedPr?.accountantApproval);
+                      const instIsWaitingDirector =
+                        !instIsPaid &&
+                        !instIsApproved &&
+                        Boolean(matchedPr?.accountantApproval);
                       const instIsPending =
                         !instIsPaid &&
                         !instIsApproved &&
+                        !instIsWaitingDirector &&
                         (matchedPr?.status === 'COMPLETED' ||
                           Boolean(matchedPr?.requesterSignature));
                       const instIsReturned =
                         !instIsPaid &&
                         !instIsApproved &&
+                        !instIsWaitingDirector &&
                         !instIsPending &&
                         Boolean(matchedPr?.returnedReason);
 
@@ -1545,8 +1567,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                         ? '✓ Đã TT'
                         : instIsApproved
                         ? '✓ APPROVED'
-                        : instIsPending
+                        : instIsWaitingDirector
                         ? '⏳ Chờ GĐ duyệt'
+                        : instIsPending
+                        ? '⏳ Chờ KT ký'
                         : instIsReturned
                         ? '↩ Trả lại'
                         : 'Nháp';
@@ -1568,7 +1592,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                               ? 'bg-rose-50 text-rose-900 border-rose-200 hover:bg-rose-100'
                               : instIsApproved
                               ? 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100'
-                              : instIsPending
+                              : instIsWaitingDirector || instIsPending
                               ? 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
                               : instIsReturned
                               ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
@@ -1608,7 +1632,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             {livePaymentRequest ? (() => {
               const isActiveDnttPaid = livePaymentRequest.status === 'PAID';
               const isActiveDnttDirectorApproved = Boolean(livePaymentRequest.directorApproval);
+              const poUnlockedForThisDntt = isPoUnlocked || isActiveDnttPaid;
               const canEditCurrentDntt =
+                poUnlockedForThisDntt &&
                 !isActiveDnttPaid &&
                 !isFullyPaidLocked &&
                 !isActiveDnttDirectorApproved &&
@@ -1617,12 +1643,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               <PaymentRequestPdfModal
                 embedded
                 isUnsavedDraft={isUnsavedDraft}
+                isPoApprovedForDntt={poUnlockedForThisDntt}
                 project={project}
                 paymentRequest={livePaymentRequest}
                 currentUser={currentUser}
                 users={users}
                 companyLogoUrl={companyLogoUrl}
                 canEdit={canEditCurrentDntt}
+                onOpenPo={() => setActiveTab('PO')}
                 onClose={onClose}
                 onSaveDetails={async (reqId, updates) => {
                   if (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved) {
@@ -1692,8 +1720,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   ) {
                     return {
                       ok: false,
-                      error:
-                        'Phiếu ĐNTT phải được chốt gửi duyệt và được Giám đốc phê duyệt (APPROVED) trước khi Kế toán xác nhận thanh toán.',
+                      error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
                     };
                   }
                   if (!editingPo || !onConfirmPaymentRequestPaid) {
@@ -2561,12 +2588,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             {!isPaidLocked &&
               isAccountant &&
               canConfirmPaid &&
-              canAccountantConfirmDnttPaidNow(
+              livePaymentRequest &&
+              livePaymentRequest.status !== 'PAID' &&
+              (canAccountantConfirmDnttPaidNow(
                 livePaymentRequest,
                 currentUser,
                 project,
                 isUnsavedDraft
-              ) && (
+              ) ? (
                 <button
                   type="button"
                   data-testid="unified-primary-action-btn"
@@ -2577,7 +2606,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   <Check className="w-4 h-4 shrink-0" />
                   <span>Xác nhận Đã Thanh Toán</span>
                 </button>
-              )}
+              ) : (
+                <span
+                  data-testid="unified-payment-locked-badge"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold whitespace-nowrap"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                  <span>🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền</span>
+                </span>
+              ))}
 
             {canSupplementOnly && editingPo && (
               <button

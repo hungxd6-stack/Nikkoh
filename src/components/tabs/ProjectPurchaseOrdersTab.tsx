@@ -77,9 +77,11 @@ import {
 } from '../../utils/poProposalWorkflow';
 import {
   canAccountantConfirmDnttPaidNow,
+  canAccountantSignDnttNow,
   canDirectorApproveDnttNow,
   canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
+  isPoUnlockedForDntt,
 } from '../../utils/documentApprovals';
 import {
   canAdjustExistingPo,
@@ -924,7 +926,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       const fin = computePoFinancials(po);
       const contractRevStatus = getEffectiveContractReviewStatus(po);
 
-      // Accountant priorities: 1) Confirm ĐNTT payout (only after Director APPROVED), 2) Approve Contract print, 3) Delegated PO drafting
+      // Accountant priorities: 1) Confirm ĐNTT payout (only after Director APPROVED), 2) Sign ĐNTT (Step 2B), 3) Approve Contract print
       if (isAccountant) {
         if (
           row.pendingDntt &&
@@ -933,8 +935,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           !(canStrictEditOrDeletePo && po.status === 'DRAFT')
         ) {
           return {
-            label: 'Xác nhận đi tiền',
+            label: 'Xác nhận Đã Thanh Toán',
             tone: 'emerald',
+            onClick: () =>
+              openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
+          };
+        }
+        if (
+          row.pendingDntt &&
+          canAccountantSignDnttNow(row.pendingDntt, currentUser)
+        ) {
+          return {
+            label: '✓ Kế toán Ký xác nhận ĐNTT',
+            tone: 'blue',
             onClick: () =>
               openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
           };
@@ -952,24 +965,27 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       }
 
       if (currentUser.role === 'SUPER_ADMIN') {
-        if (row.pendingDntt && canDirectorApproveDnttNow(row.pendingDntt, currentUser)) {
+        const dnttNeedingDirector = paymentRequests.find(
+          (pr) => pr.poId === po.id && canDirectorApproveDnttNow(pr, currentUser)
+        );
+        if (dnttNeedingDirector) {
           return {
-            label: 'Duyệt ĐNTT (APPROVED)',
+            label: '✓ Giám đốc Duyệt ĐNTT (APPROVED)',
             tone: 'emerald',
             onClick: () =>
-              openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
+              openEditPo(po, 'DNTT', dnttNeedingDirector.installmentId),
           };
         }
         if (canDirectorApprovePoNow(po, currentUser)) {
           return {
-            label: 'Duyệt PO (APPROVED)',
+            label: '✓ Giám đốc Duyệt PO (APPROVED)',
             tone: 'emerald',
             onClick: () => openEditPo(po, 'PO'),
           };
         }
       }
 
-      // Purchasing (hoặc Kế toán được ủy quyền): 1) Chốt PO, 2) Hoàn tất Hợp đồng, 3) Lập & Gửi ĐNTT (khi chưa APPROVED)
+      // Purchasing (hoặc Kế toán được ủy quyền): 1) Chốt PO, 2) Hoàn tất Hợp đồng, 3) Lập & Gửi ĐNTT (chỉ sau khi PO đã APPROVED)
       if (canSubmitDocumentForApproval(currentUser, project, users)) {
         if (po.status === 'DRAFT' && !po.directorApproval) {
           return {
@@ -994,6 +1010,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         }
         if (
           !po.isPaidFromAdvance &&
+          isPoUnlockedForDntt(po) &&
           row.draftDntt &&
           !row.draftDntt.directorApproval &&
           canEditDntt
@@ -1200,7 +1217,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             Đang mở quyền Kế toán kiêm nhiệm lập PO / Hợp đồng / ĐNTT &amp; yêu cầu BỔ SUNG ({accountantDelegationInfo.reasonLabel}).
           </span>
           <span className="text-[11px] text-emerald-800">
-            Quy trình chuẩn: Chốt &amp; Gửi duyệt → Giám đốc APPROVED → Kế toán Xác nhận Đã Thanh Toán.
+            Quy trình 2 chặng: ① PO (Chốt &amp; Gửi duyệt → Giám đốc APPROVED) → ② ĐNTT (Purchasing ký → Kế toán ký → Giám đốc APPROVED → Kế toán Xác nhận Đã Thanh Toán).
           </span>
         </div>
       )}

@@ -21,8 +21,7 @@ import {
   canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
   isPoSubmittedForApproval,
-  resolveAutoPmApprovalStamp,
-  resolveSignatureImageUrl,
+  resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
 import { NikkohLogo } from './NikkohLogo';
@@ -100,22 +99,20 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       !isPoFullyPaid
   );
 
-  const effectivePmStamp = useMemo(
-    () =>
-      po.pmApproval ||
-      (isPurchasingSubmitted || po.linkedFieldProposalId || po.proposalOrigin === 'DRAFT_FROM_PROPOSAL'
-        ? resolveAutoPmApprovalStamp(project, po, users)
-        : undefined),
-    [po, project, users, isPurchasingSubmitted]
+  const {
+    requesterSigUrl,
+    requesterName,
+    pmStamp: effectivePmStamp,
+    pmSigUrl,
+    pmName,
+    dirSigUrl: directorSigUrl,
+    dirName: directorName,
+    showDirectorApprovedStamp,
+    directorApprovedDate,
+  } = useMemo(
+    () => resolvePoFooterSignatures(project, po, users),
+    [project, po, users]
   );
-
-  const requesterSigUrl =
-    resolveSignatureImageUrl(po.requesterSignature, users) ||
-    (po.status === 'COMPLETED' && po.createdById
-      ? users.find((u) => u.id === po.createdById)?.signatureUrl
-      : undefined);
-  const pmSigUrl = resolveSignatureImageUrl(effectivePmStamp, users);
-  const directorSigUrl = resolveSignatureImageUrl(po.directorApproval, users);
 
   const handleRunApprove = async (tier: 'PM' | 'DIRECTOR') => {
     if (!onApprovePoTier) return;
@@ -422,7 +419,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Chốt &amp; Gửi duyệt</span>
+                      <span>✓ Chốt &amp; Gửi duyệt PO</span>
                     </button>
                   )}
 
@@ -438,7 +435,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       <span>
                         {approvingTier === 'DIRECTOR'
                           ? 'Đang đóng dấu...'
-                          : '✓ Giám đốc Phê duyệt (APPROVED)'}
+                          : '✓ Giám đốc Duyệt PO (APPROVED)'}
                       </span>
                     </button>
                   )}
@@ -1066,7 +1063,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {requesterSigUrl && (
                     <img
                       src={requesterSigUrl}
-                      alt={`Chữ ký ${po.requesterSignature?.userName || po.createdByName}`}
+                      alt={`Chữ ký ${requesterName || po.createdByName}`}
                       data-testid="po-sig-img-requester"
                       className="max-h-[68px] max-w-[165px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
@@ -1074,7 +1071,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   )}
                 </div>
                 <p className="font-semibold">
-                  {po.requesterSignature?.userName || po.createdByName}
+                  {requesterName || po.createdByName}
                 </p>
               </div>
               <div>
@@ -1086,14 +1083,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {pmSigUrl && (
                     <img
                       src={pmSigUrl}
-                      alt={`Chữ ký ${effectivePmStamp?.userName || 'PM / GĐDA'}`}
+                      alt={`Chữ ký ${pmName || 'PM / GĐDA'}`}
                       data-testid="po-sig-img-pm"
                       className="max-h-[68px] max-w-[165px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
                     />
                   )}
                 </div>
-                <p className="font-semibold">{effectivePmStamp?.userName || '\u00A0'}</p>
+                <p className="font-semibold">{pmName || '\u00A0'}</p>
               </div>
               <div className="relative">
                 <p className="font-bold">Giám đốc/ Director</p>
@@ -1104,23 +1101,23 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {directorSigUrl && (
                     <img
                       src={directorSigUrl}
-                      alt={`Chữ ký ${po.directorApproval?.userName || 'Nguyễn Duy Hưng'}`}
+                      alt={`Chữ ký ${directorName}`}
                       data-testid="po-sig-img-director"
                       className="max-h-[68px] max-w-[165px] object-contain select-none relative z-10"
                       style={{ mixBlendMode: 'multiply' }}
                     />
                   )}
-                  {po.directorApproval && (
+                  {showDirectorApprovedStamp && (
                     <div className="absolute -top-2 -right-2 sm:right-0 z-20 pointer-events-none">
                       <ApprovedRedStamp
-                        approvedDate={po.directorApproval.signedAt}
+                        approvedDate={directorApprovedDate}
                         size="md"
                       />
                     </div>
                   )}
                 </div>
                 <p className="font-bold">
-                  {po.directorApproval?.userName || 'Nguyễn Duy Hưng'}
+                  {directorName}
                 </p>
               </div>
             </div>

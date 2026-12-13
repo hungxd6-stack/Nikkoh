@@ -1523,15 +1523,21 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             {pipeline.label}
           </span>
         );
-      case 'PO_READY_WAITING_DNTT':
+      case 'PO_READY_WAITING_DNTT': {
+        const isLockedWaitingApproval = pipeline.label.startsWith('🔒');
         return (
           <span
             data-testid={`kt02-status-badge-${entry.id}`}
-            className="inline-flex items-center rounded px-2 py-0.5 bg-sky-100 border border-sky-300 text-sky-900 font-bold text-[11px] leading-snug"
+            className={`inline-flex items-center rounded px-2 py-0.5 font-bold text-[11px] leading-snug ${
+              isLockedWaitingApproval
+                ? 'bg-amber-50 border border-amber-300 text-amber-950'
+                : 'bg-sky-100 border border-sky-300 text-sky-900'
+            }`}
           >
             {pipeline.label}
           </span>
         );
+      }
       case 'READY_FOR_ACCOUNTANT':
         return (
           <span

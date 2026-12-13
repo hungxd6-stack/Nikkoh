@@ -38,9 +38,12 @@ import { NikkohLogo } from './NikkohLogo';
 import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
 import {
   canAccountantConfirmDnttPaidNow,
+  canAccountantSignDnttNow,
   canDirectorApproveDnttNow,
   canSubmitDocumentForApproval,
-  isDnttSubmittedForApproval,
+  isDnttAccountantSigned,
+  isDnttPurchasingSigned,
+  isPoUnlockedForDntt,
   resolveDnttFooterSignatures,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
@@ -99,6 +102,7 @@ interface PaymentRequestPdfModalProps {
     | { ok: boolean; error?: string; paymentRequest?: PaymentRequest };
   embedded?: boolean;
   isUnsavedDraft?: boolean;
+  isPoApprovedForDntt?: boolean;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -140,36 +144,66 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   onCreateAdHocPaymentRequest,
   embedded = false,
   isUnsavedDraft = false,
+  isPoApprovedForDntt,
 }) => {
   const canConfirmPaid = canConfirmPaymentRequestPaid(currentUser, project);
   const canAccountantApprove = canAccountantApproveContractPrint(currentUser, project);
   const canAdjustAmount = canAdjustPaymentRequestAmount(currentUser);
   const isPaid = paymentRequest.status === 'PAID';
+  const linkedPoForLock = useMemo(
+    () => (project.purchaseOrders ?? []).find((p) => p.id === paymentRequest.poId),
+    [project.purchaseOrders, paymentRequest.poId]
+  );
+  const poApprovedForDntt =
+    typeof isPoApprovedForDntt === 'boolean'
+      ? isPoApprovedForDntt
+      : isPaid || !linkedPoForLock || isPoUnlockedForDntt(linkedPoForLock);
   const isDirectorApproved = Boolean(paymentRequest.directorApproval);
-  const isPurchasingSubmitted = isDnttSubmittedForApproval(paymentRequest);
+  const isPurchasingSubmitted = isDnttPurchasingSigned(paymentRequest);
+  const isAccountantSigned = isDnttAccountantSigned(paymentRequest);
+  const canAccountantSignNow = Boolean(
+    poApprovedForDntt &&
+      onApproveDnttTier &&
+      canAccountantSignDnttNow(paymentRequest, currentUser, isUnsavedDraft)
+  );
   const canDirectorApproveNow = Boolean(
-    onApproveDnttTier &&
+    (poApprovedForDntt || isPaid) &&
+      onApproveDnttTier &&
       canDirectorApproveDnttNow(paymentRequest, currentUser, isUnsavedDraft)
   );
-  const canConfirmPaidNow = canAccountantConfirmDnttPaidNow(
-    paymentRequest,
-    currentUser,
-    project,
-    isUnsavedDraft
+  const isDirectorWaitingPriorSignatures = Boolean(
+    !isUnsavedDraft &&
+      poApprovedForDntt &&
+      currentUser.role === 'SUPER_ADMIN' &&
+      !isDirectorApproved &&
+      !isPaid &&
+      !canDirectorApproveNow
+  );
+  const canConfirmPaidNow = Boolean(
+    poApprovedForDntt &&
+      canAccountantConfirmDnttPaidNow(
+        paymentRequest,
+        currentUser,
+        project,
+        isUnsavedDraft
+      )
   );
   const canRequesterRoleSubmit = canSubmitDocumentForApproval(currentUser, project, users);
   const canSubmitDntt = Boolean(
     !isUnsavedDraft &&
+      poApprovedForDntt &&
       canRequesterRoleSubmit &&
       !isPurchasingSubmitted &&
       !isDirectorApproved &&
       !isPaid
   );
-  const canMutateDntt = Boolean(canEdit && !isPaid && !isDirectorApproved);
+  const canMutateDntt = Boolean(
+    canEdit && poApprovedForDntt && !isPaid && !isDirectorApproved
+  );
   const isApprovedForPrint =
     Boolean(paymentRequest.accountantApprovedForPrint) ||
-    Boolean(paymentRequest.accountantApproval) ||
-    Boolean(paymentRequest.directorApproval) ||
+    isAccountantSigned ||
+    isDirectorApproved ||
     paymentRequest.status === 'APPROVED_WAITING_PAYMENT' ||
     isPaid;
   const canExportPdf =
@@ -859,10 +893,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     ? `Đã thanh toán (${formatVND(paymentRequest.actualPaymentAmount)})`
                     : postEditedSet.size > 0
                     ? `Đã sửa (${postEditedSet.size})`
-                    : isDirectorApproved || paymentRequest.status === 'APPROVED_WAITING_PAYMENT'
+                    : isDirectorApproved && isAccountantSigned
                     ? 'APPROVED · Chờ Kế toán đi tiền'
-                    : paymentRequest.status === 'COMPLETED'
-                    ? 'Đã chốt · Chờ Giám đốc duyệt'
+                    : isAccountantSigned
+                    ? 'Đã đủ chữ ký · Chờ Giám đốc APPROVED'
+                    : isPurchasingSubmitted
+                    ? 'Purchasing đã ký · Chờ Kế toán ký'
                     : 'Bản nháp'}
                 </span>
               </div>
@@ -965,7 +1001,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                   className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>✓ Chốt &amp; Gửi duyệt</span>
+                  <span>✓ Purchasing Ký &amp; Gửi Kế toán</span>
                 </button>
               )}
 
@@ -1341,17 +1377,39 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
-          {/* Thông báo cho Kế toán khi ĐNTT chưa được Giám đốc APPROVED */}
+          {/* Khóa Chặng 1 -> Chặng 2: Chưa có PO Giám đốc APPROVED */}
+          {!poApprovedForDntt && !isPaid && (
+            <div
+              data-testid="dntt-po-locked-banner"
+              className="no-print rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-950 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>
+                  🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT
+                </span>
+              </div>
+              {onOpenPo && (
+                <button
+                  type="button"
+                  onClick={onOpenPo}
+                  className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Mở ① Đơn đặt hàng (PO)
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Thông báo khóa cứng cho Kế toán khi ĐNTT chưa được Giám đốc APPROVED */}
           {canConfirmPaid && !isPaid && !canConfirmPaidNow && (
             <div
               data-testid="dntt-waiting-director-notice"
-              className="no-print rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-950 flex items-center gap-2"
+              className="no-print rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-950 flex items-center gap-2"
             >
               <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
               <span>
-                {isPurchasingSubmitted
-                  ? 'ĐNTT đã chốt — Đang chờ Giám đốc phê duyệt (APPROVED) trước khi mở khóa nút Xác nhận Đã Thanh Toán.'
-                  : 'Chờ Purchasing bấm "✓ Chốt & Gửi duyệt" và Giám đốc phê duyệt (APPROVED) để mở khóa chi tiền.'}
+                🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền
               </span>
             </div>
           )}
@@ -1638,7 +1696,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           {/* PRINTABLE A4 PORTRAIT SHEET (Bám sát 100% mẫu ĐNTT Thầu phụ.pdf — Times New Roman 12pt / 1.45, xóa sạch nền vàng khi in) */}
-          {/* 3-Step Streamlined Electronic Approval Strip for ĐNTT */}
+          {/* 4-Step Sequential Electronic Approval Strip for ĐNTT */}
           {!isUnsavedDraft && (
             <div
               data-testid="dntt-approval-strip"
@@ -1658,38 +1716,52 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     }`}
                   >
                     {isPurchasingSubmitted
-                      ? '1. Purchasing lập ĐNTT ✓'
-                      : '1. Chờ Purchasing chốt ĐNTT'}
+                      ? '1. Purchasing ký ĐNTT ✓'
+                      : '1. Chờ Purchasing ký'}
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      isAccountantSigned || isPaid
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : isPurchasingSubmitted
+                        ? 'bg-sky-50 text-sky-900 border border-sky-300'
+                        : 'bg-slate-100 text-slate-500 border border-slate-200'
+                    }`}
+                  >
+                    {isAccountantSigned || isPaid
+                      ? '2. Kế toán đã ký ✓'
+                      : '2. Chờ Kế toán ký'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
-                      showDirectorApprovedStamp
+                      isDirectorApproved
                         ? 'bg-red-50 text-red-700 border border-red-300'
-                        : isPurchasingSubmitted
-                        ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                        : isPurchasingSubmitted && isAccountantSigned
+                        ? 'bg-amber-50 text-amber-800 border border-amber-300'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {showDirectorApprovedStamp
-                      ? '2. Giám đốc APPROVED ✓'
-                      : '2. Chờ Giám đốc duyệt'}
+                    {isDirectorApproved
+                      ? '3. Giám đốc APPROVED ✓'
+                      : '3. Chờ Giám đốc duyệt'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
                       isPaid
                         ? 'bg-emerald-600 text-white'
-                        : showDirectorApprovedStamp
+                        : isDirectorApproved && isAccountantSigned
                         ? 'bg-amber-50 text-amber-900 border border-amber-300'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
                     {isPaid
-                      ? '3. Kế toán đã chi & ký ✓'
-                      : showDirectorApprovedStamp
-                      ? '3. Chờ Kế toán đi tiền'
-                      : '3. Kế toán đi tiền & ký'}
+                      ? '4. Đã thanh toán ✓'
+                      : isDirectorApproved && isAccountantSigned
+                      ? '4. Chờ Kế toán đi tiền'
+                      : '4. Kế toán Đã Thanh Toán'}
                   </span>
                 </div>
 
@@ -1703,7 +1775,34 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Chốt &amp; Gửi duyệt</span>
+                      <span>✓ Purchasing Ký &amp; Gửi Kế toán</span>
+                    </button>
+                  )}
+
+                  {canAccountantSignNow && (
+                    <button
+                      type="button"
+                      data-testid="dntt-approve-accountant-btn"
+                      disabled={saving}
+                      onClick={async () => {
+                        if (!onApproveDnttTier) return;
+                        setSaving(true);
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                        const res = await onApproveDnttTier(paymentRequest.id, 'ACCOUNTANT');
+                        setSaving(false);
+                        if (!res.ok) {
+                          setErrorMsg(res.error || 'Không thể ký xác nhận ĐNTT.');
+                        } else {
+                          setSuccessMsg(
+                            'Kế toán đã ký xác nhận cột PHÒNG KẾ TOÁN — Đã đủ chữ ký trình Giám đốc duyệt (APPROVED).'
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>✓ Kế toán Ký xác nhận ĐNTT</span>
                     </button>
                   )}
 
@@ -1723,20 +1822,31 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                           setErrorMsg(res.error || 'Không thể phê duyệt ĐNTT.');
                         } else {
                           setSuccessMsg(
-                            'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED — đã chuyển thông báo khẩn mở khóa Kế toán giải ngân.'
+                            isPaid
+                              ? 'Giám đốc đã ký duyệt & đóng con dấu đỏ APPROVED bổ sung (giữ nguyên trạng thái ĐÃ THANH TOÁN).'
+                              : 'Giám đốc đã phê duyệt & đóng con dấu đỏ APPROVED — đã mở khóa nút Xác nhận Đã Thanh Toán cho Kế toán.'
                           );
                         }
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>✓ Giám đốc Phê duyệt (APPROVED)</span>
+                      <span>✓ Giám đốc Duyệt ĐNTT (APPROVED)</span>
                     </button>
+                  )}
+
+                  {isDirectorWaitingPriorSignatures && (
+                    <span
+                      data-testid="dntt-director-waiting-prior-badge"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold"
+                    >
+                      ⏳ Đang chờ Purchasing &amp; Kế toán ký xác nhận ĐNTT trước khi trình Giám đốc
+                    </span>
                   )}
                 </div>
               </div>
 
-              {!currentUser.signatureUrl && canDirectorApproveNow && (
+              {!currentUser.signatureUrl && (canDirectorApproveNow || canAccountantSignNow) && (
                 <p className="text-[10.5px] text-amber-800">
                   Mẹo: Tài khoản của bạn chưa có mẫu chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên &amp; tách nền tự động).
                 </p>

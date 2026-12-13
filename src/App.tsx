@@ -352,14 +352,19 @@ import {
   applyPoTierApproval,
   buildSignatureStamp,
   canAccountantConfirmDnttPaidNow,
+  canAccountantSignDnttNow,
   canApproveAsDirector,
   canApproveDnttAsAccountant,
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
+  canDirectorApproveDnttNow,
+  canDirectorApprovePoNow,
   canEditUserSignature,
   canSubmitDocumentForApproval,
+  isDnttPurchasingSigned,
   isDnttSubmittedForApproval,
   isPoSubmittedForApproval,
+  isPoUnlockedForDntt,
   resolveAutoPmApprovalStamp,
 } from './utils/documentApprovals';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
@@ -3934,7 +3939,8 @@ export default function App() {
       'REQUESTER',
       currentUser,
       undefined,
-      autoPmStamp
+      autoPmStamp,
+      state.users
     );
     const stampedPos = res.purchaseOrders.map((p) => (p.id === poId ? stampedPo : p));
 
@@ -3968,8 +3974,8 @@ export default function App() {
     dispatchAppNotification({
       id: `n-po-done-${poId}-${Date.now()}`,
       title: `Chờ Giám đốc duyệt PO ${poDisplay} — ${project.code}`,
-      message: `${currentUser.name} đã chốt & gửi duyệt Đơn đặt hàng (PO) cho "${stampedPo.partnerName}" (đã đính kèm xác nhận PM từ bước đề xuất).`,
-      type: 'info',
+      message: `${currentUser.name} đã chốt & gửi duyệt Đơn đặt hàng (PO) cho "${stampedPo.partnerName}". Chờ Giám đốc bấm APPROVED để mở khóa lập Phiếu ĐNTT.`,
+      type: 'danger',
       targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
       targetUserIds: Array.from(
         new Set([project.createdById, project.leadPmId ?? '', project.directorId ?? ''].filter(Boolean))
@@ -4022,18 +4028,25 @@ export default function App() {
 
     const existingPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
     if (!existingPo) return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO).' };
-    if (tier === 'DIRECTOR' && !isPoSubmittedForApproval(existingPo)) {
-      return {
-        ok: false,
-        error:
-          'Đơn đặt hàng (PO) đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Giám đốc phê duyệt.',
-      };
-    }
     if (tier === 'DIRECTOR' && existingPo.directorApproval) {
       return { ok: false, error: 'Đơn đặt hàng (PO) này đã được Giám đốc phê duyệt (APPROVED).' };
     }
+    if (tier === 'DIRECTOR' && !canDirectorApprovePoNow(existingPo, currentUser)) {
+      return {
+        ok: false,
+        error:
+          'Đơn đặt hàng (PO) đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt PO" trước khi Giám đốc phê duyệt.',
+      };
+    }
 
-    const nextPo = applyPoTierApproval(existingPo, tier, currentUser);
+    const nextPo = applyPoTierApproval(
+      existingPo,
+      tier,
+      currentUser,
+      undefined,
+      undefined,
+      state.users
+    );
     const nextPos = (project.purchaseOrders ?? []).map((p) => (p.id === poId ? nextPo : p));
     const updatedProj: Project = { ...project, purchaseOrders: nextPos };
 
@@ -4693,6 +4706,15 @@ export default function App() {
       };
     }
 
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (targetPo && !isPoUnlockedForDntt(targetPo)) {
+      return {
+        ok: false,
+        error:
+          '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+      };
+    }
+
     const res = createAdHocPaymentRequest(project, currentUser, poId, payload);
     if (!res.ok || !res.project || !res.paymentRequest) {
       return { ok: false, error: res.error };
@@ -4885,6 +4907,16 @@ export default function App() {
         error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa.',
       };
     }
+    const preLinkedPo = existingPr
+      ? synced.purchaseOrders.find((p) => p.id === existingPr.poId)
+      : undefined;
+    if (preLinkedPo && !isPoUnlockedForDntt(preLinkedPo)) {
+      return {
+        ok: false,
+        error:
+          '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+      };
+    }
     const res = completePaymentRequest(
       synced.paymentRequests,
       currentUser,
@@ -4902,7 +4934,10 @@ export default function App() {
     const stampedPr = applyDnttTierApproval(
       res.paymentRequest,
       'REQUESTER',
-      currentUser
+      currentUser,
+      undefined,
+      undefined,
+      state.users
     );
     const stampedPrs = res.paymentRequests.map((r) => (r.id === requestId ? stampedPr : r));
 
@@ -4938,10 +4973,10 @@ export default function App() {
     const pr = stampedPr;
     dispatchAppNotification({
       id: `n-dntt-done-${requestId}-${Date.now()}`,
-      title: `Chờ Giám đốc duyệt (APPROVED) ĐNTT ${pr.requestNumber} — ${project.code}`,
-      message: `${currentUser.name} đã chốt & gửi duyệt ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}.`,
+      title: `Chờ Kế toán ký xác nhận ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message: `${currentUser.name} đã ký & gửi Phiếu ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}. Vui lòng Kế toán ký xác nhận để trình Giám đốc duyệt.`,
       type: 'danger',
-      targetRoles: ['SUPER_ADMIN'],
+      targetRoles: ['ACCOUNTANT'],
       targetUserIds: [],
       projectId,
       targetTab: 'purchaseOrders',
@@ -4976,30 +5011,56 @@ export default function App() {
 
     const existingPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
     if (!existingPr) return { ok: false, error: 'Không tìm thấy Phiếu ĐNTT.' };
-    if (existingPr.directorApproval || existingPr.status === 'PAID') {
+    if (existingPr.directorApproval) {
       return {
         ok: false,
-        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) hoặc đã thanh toán.',
+        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED).',
       };
     }
-    if (tier === 'DIRECTOR' && !isDnttSubmittedForApproval(existingPr)) {
-      return {
-        ok: false,
-        error:
-          'Phiếu ĐNTT đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Giám đốc phê duyệt.',
-      };
+    if (tier === 'ACCOUNTANT') {
+      if (existingPr.status === 'PAID') {
+        return { ok: false, error: 'Phiếu ĐNTT đã thanh toán.' };
+      }
+      if (!canAccountantSignDnttNow(existingPr, currentUser)) {
+        return {
+          ok: false,
+          error: !isDnttPurchasingSigned(existingPr)
+            ? 'Purchasing cần bấm "✓ Purchasing Ký & Gửi Kế toán" trước khi Kế toán ký xác nhận ĐNTT.'
+            : 'Phòng Kế toán đã ký xác nhận Phiếu ĐNTT này.',
+        };
+      }
     }
-    if (tier === 'ACCOUNTANT' && !isDnttSubmittedForApproval(existingPr)) {
-      return {
-        ok: false,
-        error: 'Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Kế toán duyệt ĐNTT.',
-      };
+    if (tier === 'DIRECTOR') {
+      if (!canDirectorApproveDnttNow(existingPr, currentUser)) {
+        return {
+          ok: false,
+          error:
+            '⏳ Đang chờ Purchasing & Kế toán ký xác nhận ĐNTT trước khi trình Giám đốc phê duyệt (APPROVED).',
+        };
+      }
     }
 
-    const nextPr = applyDnttTierApproval(existingPr, tier, currentUser);
+    const nextPr = applyDnttTierApproval(
+      existingPr,
+      tier,
+      currentUser,
+      undefined,
+      undefined,
+      state.users
+    );
     const nextPrs = (project.paymentRequests ?? []).map((r) =>
       r.id === requestId ? nextPr : r
     );
+    const linkedPo = (project.purchaseOrders ?? []).find((p) => p.id === nextPr.poId);
+    const nextKt02Entries = linkedPo
+      ? syncPurchaseOrderToKt02(
+          linkedPo,
+          project.kt02Entries ?? [],
+          currentUser,
+          undefined,
+          nextPrs
+        ).entries
+      : project.kt02Entries ?? [];
     const updatedProj: Project = {
       ...project,
       purchaseOrders: syncDnttListOntoPurchaseOrders(
@@ -5007,6 +5068,7 @@ export default function App() {
         nextPrs
       ),
       paymentRequests: nextPrs,
+      kt02Entries: nextKt02Entries,
     };
 
     const dbRes = await updateDuAnDirect(updatedProj);
@@ -5024,20 +5086,31 @@ export default function App() {
         : tier === 'TECHNICAL'
         ? 'Phòng Kỹ thuật / PM'
         : 'Giám đốc';
+    const isAlreadyPaidRetro = nextPr.status === 'PAID';
     dispatchAppNotification({
       id: `n-dntt-approve-${tier.toLowerCase()}-${requestId}-${Date.now()}`,
       title:
         tier === 'DIRECTOR'
-          ? `APPROVED — Chờ Kế toán đi tiền ĐNTT ${nextPr.requestNumber} (${project.code})`
+          ? isAlreadyPaidRetro
+            ? `APPROVED — Giám đốc đã đóng dấu duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`
+            : `APPROVED — Chờ Kế toán đi tiền ĐNTT ${nextPr.requestNumber} (${project.code})`
+          : tier === 'ACCOUNTANT'
+          ? `Đã đủ chữ ký Purchasing & Kế toán — Chờ Giám đốc duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`
           : `${tierLabel} đã duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`,
       message:
         tier === 'DIRECTOR'
-          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}). Đã mở khóa Kế toán giải ngân.`
+          ? isAlreadyPaidRetro
+            ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED bổ sung cho ĐNTT "${nextPr.partnerName}" (giữ nguyên trạng thái ĐÃ THANH TOÁN).`
+            : `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}). Đã mở khóa Kế toán xác nhận Đã Thanh Toán.`
+          : tier === 'ACCOUNTANT'
+          ? `${currentUser.name} đã ký xác nhận cột Phòng Kế toán cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}). Đã đủ chữ ký để trình Giám đốc duyệt (APPROVED).`
           : `${currentUser.name} đã ký duyệt cấp ${tierLabel} cho ĐNTT "${nextPr.partnerName}".`,
-      type: tier === 'DIRECTOR' ? 'danger' : 'success',
+      type: tier === 'DIRECTOR' || tier === 'ACCOUNTANT' ? 'danger' : 'success',
       targetRoles:
         tier === 'DIRECTOR'
           ? ['ACCOUNTANT', 'PURCHASING', 'PROJECT_DIRECTOR', 'PM']
+          : tier === 'ACCOUNTANT'
+          ? ['SUPER_ADMIN']
           : ['SUPER_ADMIN', 'ACCOUNTANT', 'PURCHASING'],
       targetUserIds: [existingPr.createdById].filter(Boolean),
       projectId,
@@ -5069,8 +5142,7 @@ export default function App() {
     if (targetPr && !canAccountantConfirmDnttPaidNow(targetPr, currentUser, project)) {
       return {
         ok: false,
-        error:
-          'Phiếu ĐNTT phải được chốt gửi duyệt và được Giám đốc phê duyệt (APPROVED) trước khi xác nhận đã thanh toán.',
+        error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
       };
     }
 
