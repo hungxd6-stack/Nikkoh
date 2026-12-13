@@ -96,7 +96,10 @@ import {
   getOtherExpenseStatusBadge,
 } from '../../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
-import { evaluateExpensesTabAlerts } from '../../utils/projectAlerts';
+import {
+  evaluateExpensesTabAlerts,
+  evaluateRoleScopedTabActionItems,
+} from '../../utils/projectAlerts';
 import {
   ConfirmWarrantyRecoveryPayload,
   evaluateProjectWarranty,
@@ -715,10 +718,54 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     return entry.category === 'Chi phí khác';
   };
 
+  const myExpenseActionItems = useMemo(
+    () =>
+      evaluateRoleScopedTabActionItems(project, currentUser, [], undefined, users)
+        .expenses,
+    [project, currentUser, users]
+  );
+
+  const [onlyMyActions, setOnlyMyActions] = useState(false);
+
+  useEffect(() => {
+    setOnlyMyActions(false);
+  }, [project.id, currentUser.id]);
+
+  useEffect(() => {
+    if (onlyMyActions && myExpenseActionItems.length === 0) {
+      setOnlyMyActions(false);
+    }
+  }, [onlyMyActions, myExpenseActionItems.length]);
+
+  const {
+    kt02ActionReasonById,
+    advanceActionReasonById,
+    otherExpActionReasonById,
+  } = useMemo(() => {
+    const kt02Map: Record<string, string> = {};
+    const advMap: Record<string, string> = {};
+    const otherMap: Record<string, string> = {};
+    for (const item of myExpenseActionItems) {
+      if (item.entityKind === 'KT02' && item.entityId) {
+        if (!kt02Map[item.entityId]) kt02Map[item.entityId] = item.reason;
+      } else if (item.entityKind === 'SITE_ADVANCE' && item.entityId) {
+        if (!advMap[item.entityId]) advMap[item.entityId] = item.reason;
+      } else if (item.entityKind === 'OTHER_EXPENSE' && item.entityId) {
+        if (!otherMap[item.entityId]) otherMap[item.entityId] = item.reason;
+      }
+    }
+    return {
+      kt02ActionReasonById: kt02Map,
+      advanceActionReasonById: advMap,
+      otherExpActionReasonById: otherMap,
+    };
+  }, [myExpenseActionItems]);
+
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return kt02Entries.filter((e) => {
-      if (!matchesKt02Filter(e, categoryFilter)) return false;
+      if (onlyMyActions && !kt02ActionReasonById[e.id]) return false;
+      if (!onlyMyActions && !matchesKt02Filter(e, categoryFilter)) return false;
       if (!q) return true;
       const linkedPo = resolveKt02PipelineState(e, project).linkedPo;
       const haystack = [
@@ -732,7 +779,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [kt02Entries, categoryFilter, searchQuery, project]);
+  }, [
+    kt02Entries,
+    categoryFilter,
+    searchQuery,
+    project,
+    onlyMyActions,
+    kt02ActionReasonById,
+  ]);
 
   const filterTabs: { id: Kt02UnifiedFilter; label: string; count: number }[] = useMemo(
     () => [
@@ -822,14 +876,24 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     [project, currentUser]
   );
   const visibleOtherExpenses = useMemo(() => {
-    if (!isGroup3Restricted) return project.expenses;
-    return project.expenses.filter(
-      (e) =>
-        ((e.enteredById && e.enteredById === currentUser.id) ||
-          e.enteredBy === currentUser.name) &&
-        e.category !== 'Chi phí ngoại giao'
-    );
-  }, [isGroup3Restricted, project.expenses, currentUser.id, currentUser.name]);
+    const base = !isGroup3Restricted
+      ? project.expenses
+      : project.expenses.filter(
+          (e) =>
+            ((e.enteredById && e.enteredById === currentUser.id) ||
+              e.enteredBy === currentUser.name) &&
+            e.category !== 'Chi phí ngoại giao'
+        );
+    if (!onlyMyActions) return base;
+    return base.filter((e) => Boolean(otherExpActionReasonById[e.id]));
+  }, [
+    isGroup3Restricted,
+    project.expenses,
+    currentUser.id,
+    currentUser.name,
+    onlyMyActions,
+    otherExpActionReasonById,
+  ]);
   const activeDnttExpense = useMemo(
     () =>
       activeDnttExpenseId
@@ -1574,6 +1638,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           onCreateFieldPoProposal={onCreateFieldPoProposal}
           onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
           onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
+          actionReasonByAdvanceId={advanceActionReasonById}
+          onlyShowActionable={onlyMyActions}
+          onToggleOnlyShowActionable={() => setOnlyMyActions((v) => !v)}
+          actionableCount={myExpenseActionItems.length}
         />
       </div>
     );
@@ -2006,14 +2074,45 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         {/* Filter Tabs + Search Input */}
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
+            {myExpenseActionItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="expenses-filter-my-actions"
+                onClick={() => {
+                  setOnlyMyActions((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setCategoryFilter('ALL');
+                      const first = myExpenseActionItems[0];
+                      if (first?.targetDomId) {
+                        setTimeout(() => {
+                          scrollToAndHighlightDomId(first.targetDomId!);
+                        }, 60);
+                      }
+                    }
+                    return next;
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                  onlyMyActions
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                    : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                }`}
+              >
+                <span>🔴 Cần bạn xử lý ({myExpenseActionItems.length})</span>
+              </button>
+            )}
             {filterTabs.map((tab) => {
-              const isActive = categoryFilter === tab.id;
+              const isActive = !onlyMyActions && categoryFilter === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   data-testid={`kt02-filter-${tab.id}`}
-                  onClick={() => setCategoryFilter(tab.id)}
+                  onClick={() => {
+                    setOnlyMyActions(false);
+                    setCategoryFilter(tab.id);
+                  }}
                   className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-slate-900 text-white'
@@ -2190,6 +2289,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       (entry.installments ?? []).filter((i) => i.amount > 0).length
                     );
 
+                    const myKt02Reason = !isInactive
+                      ? kt02ActionReasonById[entry.id]
+                      : undefined;
+
                     return (
                       <tr
                         key={entry.id}
@@ -2200,6 +2303,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             ? 'bg-slate-100/90 text-slate-400 opacity-75'
                             : isTransferredOut
                             ? 'bg-amber-50/70 text-slate-500 opacity-80'
+                            : myKt02Reason
+                            ? 'border-l-4 border-l-rose-500 bg-rose-50/30 hover:bg-rose-50/60'
                             : 'hover:bg-slate-50/80'
                         }`}
                       >
@@ -2240,6 +2345,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               >
                                 {entry.vendorName}
                               </button>
+                              {myKt02Reason && (
+                                <span
+                                  data-testid={`kt02-my-action-badge-${entry.id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                                >
+                                  🔴 Việc của bạn: {myKt02Reason}
+                                </span>
+                              )}
                               {dupVendorPoCount >= 2 && (
                                 <span
                                   data-testid={`kt02-duplicate-vendor-badge-${entry.id}`}
@@ -2706,6 +2819,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   (entry.installments ?? []).filter((i) => i.amount > 0).length
                 );
 
+                const myKt02Reason = !isInactive
+                  ? kt02ActionReasonById[entry.id]
+                  : undefined;
+
                 return (
                   <div
                     key={entry.id}
@@ -2715,6 +2832,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         ? 'bg-slate-100/90 opacity-75'
                         : isTransferredOut
                         ? 'bg-amber-50/70 opacity-80'
+                        : myKt02Reason
+                        ? 'border-l-4 border-l-rose-500 bg-rose-50/30'
                         : 'bg-white'
                     }`}
                   >
@@ -2743,6 +2862,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             >
                               {entry.vendorName}
                             </button>
+                            {myKt02Reason && (
+                              <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
+                                🔴 Việc của bạn: {myKt02Reason}
+                              </span>
+                            )}
                             {dupVendorPoCount >= 2 && (
                               <span className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
                                 ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
@@ -3378,6 +3502,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 canDirectorApproveReimbursementDntt(currentUser);
               const expAfterTax = calculateExpenseAfterTax(exp);
 
+              const myOtherExpReason = !isInactive
+                ? otherExpActionReasonById[exp.id]
+                : undefined;
+
               return (
                 <div
                   key={exp.id}
@@ -3388,12 +3516,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       ? 'border-slate-300 bg-slate-100/90'
                       : isTransferredOut
                       ? 'border-amber-300 bg-amber-50/75'
-                      : exp.flowType === 'COMPANY_PREPAID' && exp.workflowStatus !== 'COMPLETED'
-                      ? 'border-amber-300 bg-amber-50/40'
-                      : exp.workflowStatus === 'NEED_MORE_DOCS' || exp.workflowStatus === 'REJECTED'
-                      ? 'border-rose-300 bg-rose-50/40'
-                      : !isExpenseApproved(exp) && exp.approvalStatus !== 'Từ chối'
-                      ? 'border-amber-200 bg-amber-50/30'
+                      : myOtherExpReason
+                      ? 'border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30'
                       : 'border-slate-200 bg-white'
                   }`}
                 >
@@ -3459,6 +3583,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             ? 'Chi phí ngoại giao (Bảo mật)'
                             : exp.description}
                         </span>
+                        {myOtherExpReason && (
+                          <span
+                            data-testid={`other-expense-my-action-badge-${exp.id}`}
+                            className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                          >
+                            🔴 Việc của bạn: {myOtherExpReason}
+                          </span>
+                        )}
                         <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold">
                           {exp.category}
                         </span>
@@ -4076,6 +4208,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         onCreateFieldPoProposal={onCreateFieldPoProposal}
         onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
         onJumpToPurchaseOrdersTab={onJumpToPurchaseOrdersTab}
+        actionReasonByAdvanceId={advanceActionReasonById}
+        onlyShowActionable={onlyMyActions}
       />
 
       {/* MODAL 1: Accountant Edit KT-02 Entry */}

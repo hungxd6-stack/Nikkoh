@@ -80,6 +80,10 @@ interface SiteAdvanceSettlementPanelProps {
     decision: 'APPROVE_ADVANCE' | 'REDIRECT_TO_NEW_FUND',
     note?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  actionReasonByAdvanceId?: Record<string, string>;
+  onlyShowActionable?: boolean;
+  onToggleOnlyShowActionable?: () => void;
+  actionableCount?: number;
 }
 
 export const SiteAdvanceSettlementPanel: React.FC<
@@ -95,6 +99,10 @@ export const SiteAdvanceSettlementPanel: React.FC<
   onJumpToPurchaseOrdersTab,
   onCreateFieldPoProposal,
   onReviewFieldPoProposalAdvance,
+  actionReasonByAdvanceId,
+  onlyShowActionable = false,
+  onToggleOnlyShowActionable,
+  actionableCount = 0,
 }) => {
   const isGroup3PersonalView = isRestrictedExpensesTabViewer(currentUser, project);
   const canCreateRequest = canCreateSiteAdvanceRequest(currentUser, project);
@@ -122,6 +130,11 @@ export const SiteAdvanceSettlementPanel: React.FC<
     }
     return all;
   }, [project, isGroup3PersonalView, currentUser.id, currentUser.name, currentUser.role]);
+
+  const displayedAdvances = useMemo(() => {
+    if (!onlyShowActionable || !actionReasonByAdvanceId) return visibleAdvances;
+    return visibleAdvances.filter((a) => Boolean(actionReasonByAdvanceId[a.id]));
+  }, [visibleAdvances, onlyShowActionable, actionReasonByAdvanceId]);
 
   // Create Advance Modal & Field PO Proposal Modal state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -413,6 +426,20 @@ export const SiteAdvanceSettlementPanel: React.FC<
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleOnlyShowActionable && actionableCount > 0 && (
+            <button
+              type="button"
+              data-testid="site-advance-filter-my-actions"
+              onClick={onToggleOnlyShowActionable}
+              className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+                onlyShowActionable
+                  ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                  : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+              }`}
+            >
+              <span>🔴 Cần bạn xử lý ({actionableCount})</span>
+            </button>
+          )}
           {canProposeFieldPo && onCreateFieldPoProposal && (
             <button
               type="button"
@@ -610,13 +637,15 @@ export const SiteAdvanceSettlementPanel: React.FC<
       )}
 
       {/* Advances List */}
-      {visibleAdvances.length === 0 ? (
+      {displayedAdvances.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-          Chưa có khoản tạm ứng công trường nào được tạo trong dự án này.
+          {onlyShowActionable
+            ? 'Không có khoản tạm ứng công trường nào cần bạn xử lý.'
+            : 'Chưa có khoản tạm ứng công trường nào được tạo trong dự án này.'}
         </div>
       ) : (
         <div className="space-y-4">
-          {visibleAdvances.map((adv) => {
+          {displayedAdvances.map((adv) => {
             const disburseDraft = getDisburseDraft(adv);
             const settleDraft = getSettlementDraft(adv);
             const isDisbursedOrBeyond =
@@ -647,13 +676,18 @@ export const SiteAdvanceSettlementPanel: React.FC<
               project
             );
             const isBusy = busyAdvanceId === adv.id;
+            const myActionReason = actionReasonByAdvanceId?.[adv.id];
 
             return (
               <div
                 key={adv.id}
                 id={`alert-target-site-advance-${adv.id}`}
                 data-testid={`site-advance-card-${adv.id}`}
-                className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 text-xs"
+                className={`rounded-xl border p-4 space-y-3 text-xs ${
+                  myActionReason
+                    ? 'border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30'
+                    : 'border-slate-200 bg-white'
+                }`}
               >
                 {/* Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -662,6 +696,14 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       <span className="font-bold text-sm text-slate-900">
                         {adv.description}
                       </span>
+                      {myActionReason && (
+                        <span
+                          data-testid={`site-advance-my-action-badge-${adv.id}`}
+                          className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                        >
+                          🔴 Việc của bạn: {myActionReason}
+                        </span>
+                      )}
                       {renderStatusBadge(adv.status)}
                       {adv.isAutoSyncedFromExpense && (
                         <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">

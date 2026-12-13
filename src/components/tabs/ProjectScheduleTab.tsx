@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   BarChart,
@@ -45,6 +45,7 @@ import {
   DailyReportPdfPreviewModal,
 } from '../DailyReportFormModal';
 import { InteractiveGanttChart } from './InteractiveGanttChart';
+import { evaluateRoleScopedTabActionItems } from '../../utils/projectAlerts';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 
 interface ProjectScheduleTabProps {
@@ -95,6 +96,44 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
 
   const todayStr = getLocalDateStr();
   const summary = evaluateScheduleVariance(project.scheduleTasks, todayStr);
+
+  const myScheduleActionItems = useMemo(
+    () =>
+      evaluateRoleScopedTabActionItems(project, currentUser, [], todayStr)
+        .schedule,
+    [project, currentUser, todayStr]
+  );
+  const [onlyMyActions, setOnlyMyActions] = useState(false);
+
+  useEffect(() => {
+    setOnlyMyActions(false);
+  }, [project.id, currentUser.id]);
+
+  useEffect(() => {
+    if (onlyMyActions && myScheduleActionItems.length === 0) {
+      setOnlyMyActions(false);
+    }
+  }, [onlyMyActions, myScheduleActionItems.length]);
+
+  const scheduleActionReasonByTaskId = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const item of myScheduleActionItems) {
+      if (item.entityId && !map[item.entityId]) {
+        map[item.entityId] = item.reason;
+      }
+    }
+    return map;
+  }, [myScheduleActionItems]);
+
+  const displayedTasks = useMemo(
+    () =>
+      onlyMyActions
+        ? project.scheduleTasks.filter((t) =>
+            Boolean(scheduleActionReasonByTaskId[t.id])
+          )
+        : project.scheduleTasks,
+    [project.scheduleTasks, onlyMyActions, scheduleActionReasonByTaskId]
+  );
 
   const sortedDailyReports = [...(project.dailyReports ?? [])].sort((a, b) => {
     const dateCmp = String(b.date ?? '').localeCompare(String(a.date ?? ''));
@@ -334,32 +373,55 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
 
         {/* View Switcher */}
         <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setViewMode('gantt')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                viewMode === 'gantt'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <CalendarRange className="w-3.5 h-3.5 text-amber-600" />
-              <span>Chế độ Biểu đồ Gantt (Kéo thả)</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setViewMode('gantt')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  viewMode === 'gantt'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <CalendarRange className="w-3.5 h-3.5 text-amber-600" />
+                <span>Chế độ Biểu đồ Gantt (Kéo thả)</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                viewMode === 'table'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Table2 className="w-3.5 h-3.5 text-slate-600" />
-              <span>Bảng đầu việc &amp; Đối soát (%)</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  viewMode === 'table'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5 text-slate-600" />
+                <span>Bảng đầu việc &amp; Đối soát (%)</span>
+              </button>
+            </div>
+
+            {myScheduleActionItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="schedule-filter-my-actions"
+                onClick={() => {
+                  setOnlyMyActions((prev) => {
+                    const next = !prev;
+                    if (next) setViewMode('table');
+                    return next;
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                  onlyMyActions
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                    : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                }`}
+              >
+                <span>🔴 Cần bạn xử lý ({myScheduleActionItems.length})</span>
+              </button>
+            )}
           </div>
 
           <span className="text-xs text-slate-500">
@@ -419,7 +481,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
       {/* VIEW MODE 1: INTERACTIVE GANTT CHART */}
       {viewMode === 'gantt' && (
         <InteractiveGanttChart
-          tasks={project.scheduleTasks}
+          tasks={displayedTasks}
           projectStart={project.startDate}
           projectEnd={project.endDate}
           todayStr={todayStr}
@@ -490,28 +552,44 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {project.scheduleTasks.length === 0 ? (
+                  {displayedTasks.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="py-10 text-center text-slate-500">
-                        Chưa có tệp tiến độ. Hãy tải lên tệp .xlsx, .csv hoặc .xml (MS Project) ở nút phía trên.
+                        {onlyMyActions
+                          ? 'Không có đầu việc chậm tiến độ nào cần bạn xử lý.'
+                          : 'Chưa có tệp tiến độ. Hãy tải lên tệp .xlsx, .csv hoặc .xml (MS Project) ở nút phía trên.'}
                       </td>
                     </tr>
                   ) : (
-                    project.scheduleTasks.map((task) => {
+                    displayedTasks.map((task) => {
                       const evaluation = evaluateScheduleTaskProgress(task, todayStr);
-                      const isDelayed = evaluation.isDelayed;
+                      const myTaskReason = scheduleActionReasonByTaskId[task.id];
 
                       return (
                         <tr
                           key={task.id}
                           id={`alert-target-gantt-${task.id}`}
-                          className={isDelayed ? 'bg-red-50/60' : 'hover:bg-slate-50'}
+                          className={
+                            myTaskReason
+                              ? 'border-l-4 border-l-rose-500 bg-rose-50/30'
+                              : 'hover:bg-slate-50'
+                          }
                         >
                           <td className="py-3 px-3 font-mono-tabular font-semibold text-slate-700">
                             {task.wbs}
                           </td>
                           <td className="py-3 px-3">
-                            <p className="font-semibold text-slate-900">{task.name}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-slate-900">{task.name}</p>
+                              {myTaskReason && (
+                                <span
+                                  data-testid={`schedule-my-action-badge-${task.id}`}
+                                  className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                                >
+                                  🔴 Việc của bạn: {myTaskReason}
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-slate-500">{task.assigneeRole}</p>
                           </td>
                           <td className="py-3 px-3">

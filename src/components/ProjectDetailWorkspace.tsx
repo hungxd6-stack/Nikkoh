@@ -123,7 +123,8 @@ import {
   type SubmitSiteAdvanceSettlementPayload,
 } from '../utils/siteSupervisorWorkflow';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
-import { evaluateWorkspaceTabPendingCounts } from '../utils/projectAlerts';
+import { evaluateRoleScopedTabActionItems } from '../utils/projectAlerts';
+import { scrollToAndHighlightDomId } from './TabAlertBanner';
 import type { NotificationDeepLinkRequest } from '../utils/notificationNavigation';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
 import { isPoFullyPaid } from '../utils/poAddendumWorkflow';
@@ -1105,9 +1106,23 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     () => computeDefectStats(project.defectItems ?? []),
     [project.defectItems]
   );
-  const tabPendingCounts = useMemo(
+  const roleActionMap = useMemo(
     () =>
       isExternalClient
+        ? null
+        : evaluateRoleScopedTabActionItems(
+            project,
+            currentUser,
+            acceptanceRecords,
+            undefined,
+            users
+          ),
+    [project, currentUser, acceptanceRecords, isExternalClient, users]
+  );
+
+  const tabPendingCounts = useMemo(
+    () =>
+      isExternalClient || !roleActionMap
         ? {
             overview: 0,
             purchaseOrders: 0,
@@ -1118,9 +1133,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             handover: defectStats.pendingReview,
             warranty: 0,
           }
-        : evaluateWorkspaceTabPendingCounts(project, currentUser, acceptanceRecords, undefined, users),
-    [project, currentUser, acceptanceRecords, isExternalClient, defectStats.pendingReview, users]
+        : {
+            overview: roleActionMap.overview.length,
+            purchaseOrders: roleActionMap.purchaseOrders.length,
+            expenses: roleActionMap.expenses.length,
+            materials: roleActionMap.materials.length,
+            schedule: roleActionMap.schedule.length,
+            handover: roleActionMap.handover.length,
+            warranty: roleActionMap.warranty.length,
+          },
+    [isExternalClient, roleActionMap, defectStats.pendingReview]
   );
+
+  const overviewActions = roleActionMap?.overview ?? [];
+  const payment70MyActionReason = overviewActions.find(
+    (a) => a.entityKind === 'PAYMENT_70'
+  )?.reason;
+  const bonusPayoutMyActionReason = overviewActions.find(
+    (a) => a.entityKind === 'BONUS_PAYOUT'
+  )?.reason;
   const accountantPoDelegation = useMemo(
     () => getAccountantPoDelegationInfo(project, users),
     [project, users]
@@ -1613,17 +1644,60 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
       {activeTab === 'overview' && !isPartner && (
         <div className="space-y-5">
+          {/* Quick-jump strip for role-scoped Overview actions */}
+          {overviewActions.length > 0 && (
+            <div
+              data-testid="overview-my-actions-strip"
+              className="rounded-xl border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+            >
+              <span className="inline-flex items-center gap-1.5 font-extrabold text-rose-800">
+                <span>🔴 Cần bạn xử lý ({overviewActions.length})</span>
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {overviewActions.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`overview-my-action-chip-${item.id}`}
+                    onClick={() => {
+                      if (item.targetDomId) {
+                        scrollToAndHighlightDomId(item.targetDomId);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-white hover:bg-rose-100 px-3 py-1 text-[11px] font-bold text-rose-900 transition-colors cursor-pointer"
+                  >
+                    <span>{item.reason}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* 70% Payment Workflow Card inside Overview (hidden for SITE_SUPERVISOR & PURCHASING) */}
           {canSeeClientPaymentBlock && payment70.isUrgentOpen && (
             <div
               id="alert-target-payment70"
-              className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
+              className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                payment70MyActionReason
+                  ? 'border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30'
+                  : 'border-slate-200 bg-slate-50/80'
+              }`}
             >
-              <div className="text-xs text-rose-900">
-                <p className="font-bold">
-                  Hồ sơ Thanh toán 70% ({formatVND(payment70.payment70ValueVnd)})
-                </p>
-                <p className="mt-0.5 text-rose-800">
+              <div className={`text-xs ${payment70MyActionReason ? 'text-rose-900' : 'text-slate-800'}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-bold">
+                    Hồ sơ Thanh toán 70% ({formatVND(payment70.payment70ValueVnd)})
+                  </p>
+                  {payment70MyActionReason && (
+                    <span
+                      data-testid="overview-payment70-my-action-badge"
+                      className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                    >
+                      🔴 Việc của bạn: {payment70MyActionReason}
+                    </span>
+                  )}
+                </div>
+                <p className={`mt-0.5 ${payment70MyActionReason ? 'text-rose-800' : 'text-slate-600'}`}>
                   {payment70.triggerReasons.join(' · ')}
                 </p>
               </div>
@@ -2775,19 +2849,38 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           </div>
 
           {isBonusSettled && canSeeFullTeamBonus && resolvedBonusSettlement && (
-            <BonusSettlementPayoutCard
-              project={project}
-              settlement={resolvedBonusSettlement}
-              currentUser={currentUser}
-              companyLogoUrl={companyLogoUrl}
-              compact
-              onConfirmPaid={onConfirmBonusPaid}
-              onRecalculateSettlement={onRecalculateBonusSettlement}
-              onUpdateMemberBank={onUpdateBonusMemberBank}
-              onUpdateMemberTncn={onUpdateBonusMemberTncn}
-              onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
-              onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
-            />
+            <div
+              id="alert-target-bonus-payout"
+              className={
+                bonusPayoutMyActionReason
+                  ? 'rounded-xl border-l-4 border-l-rose-500 bg-rose-50/30 p-2 space-y-2'
+                  : undefined
+              }
+            >
+              {bonusPayoutMyActionReason && (
+                <div className="px-2 pt-1">
+                  <span
+                    data-testid="overview-bonus-my-action-badge"
+                    className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-2 py-0.5 text-[11px] font-extrabold text-rose-900"
+                  >
+                    🔴 Việc của bạn: {bonusPayoutMyActionReason}
+                  </span>
+                </div>
+              )}
+              <BonusSettlementPayoutCard
+                project={project}
+                settlement={resolvedBonusSettlement}
+                currentUser={currentUser}
+                companyLogoUrl={companyLogoUrl}
+                compact
+                onConfirmPaid={onConfirmBonusPaid}
+                onRecalculateSettlement={onRecalculateBonusSettlement}
+                onUpdateMemberBank={onUpdateBonusMemberBank}
+                onUpdateMemberTncn={onUpdateBonusMemberTncn}
+                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+              />
+            </div>
           )}
 
           {/* PHẦN 1: QUẢN LÝ TÀI KHOẢN KHÁCH HÀNG & ĐỐI TÁC DỰ ÁN (SUPER_ADMIN, GĐDA & Người tạo) */}

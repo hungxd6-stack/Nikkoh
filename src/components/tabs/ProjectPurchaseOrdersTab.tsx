@@ -110,6 +110,7 @@ import {
 } from '../PoMissingInfoModal';
 import { QuickOtherExpenseModal } from '../QuickOtherExpenseModal';
 import { SmartPoProposalModal } from '../SmartPoProposalModal';
+import { evaluateRoleScopedTabActionItems } from '../../utils/projectAlerts';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
 
@@ -437,6 +438,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
 
   const [activeFilter, setActiveFilter] = useState<PoUnifiedFilterId>('ALL');
+  const [onlyMyActions, setOnlyMyActions] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceSessionId, setWorkspaceSessionId] = useState(0);
@@ -525,7 +527,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   // Reset filter safely when switching role view
   useEffect(() => {
     setActiveFilter('ALL');
-  }, [roleGroup, project.id]);
+    setOnlyMyActions(false);
+  }, [roleGroup, project.id, currentUser.id]);
 
   // Respond to external deep-links (Overview contractor "Lập PO" or KT-02 "[PO: ...]")
   useEffect(() => {
@@ -648,10 +651,65 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     [allRows, roleGroup]
   );
 
-  const filteredRows = useMemo(
-    () => filterUnifiedPoRows(allRows, roleGroup, activeFilter, searchQuery),
-    [allRows, roleGroup, activeFilter, searchQuery]
+  const myPoActionItems = useMemo(
+    () =>
+      evaluateRoleScopedTabActionItems(project, currentUser, [], undefined, users)
+        .purchaseOrders,
+    [project, currentUser, users]
   );
+
+  useEffect(() => {
+    if (onlyMyActions && myPoActionItems.length === 0) {
+      setOnlyMyActions(false);
+    }
+  }, [onlyMyActions, myPoActionItems.length]);
+
+  const getRowMyActionReasons = (row: UnifiedPoRow): string[] => {
+    const reasons: string[] = [];
+    for (const item of myPoActionItems) {
+      if (
+        row.kind === 'PO' &&
+        row.po &&
+        ((item.entityKind === 'PO' && item.entityId === row.po.id) ||
+          (item.entityKind === 'DNTT' && item.poId === row.po.id))
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      } else if (
+        row.kind === 'FIELD_PROPOSAL' &&
+        row.proposal &&
+        item.entityKind === 'FIELD_PROPOSAL' &&
+        item.entityId === row.proposal.id
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      } else if (
+        row.kind === 'UNLINKED_CONTRACTOR' &&
+        row.contractor &&
+        item.entityKind === 'CONTRACTOR' &&
+        item.entityId === row.contractor.id
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      } else if (
+        row.kind === 'OTHER_EXPENSE' &&
+        row.expense &&
+        item.entityKind === 'OTHER_EXPENSE' &&
+        item.entityId === row.expense.id
+      ) {
+        if (!reasons.includes(item.reason)) reasons.push(item.reason);
+      }
+    }
+    return reasons;
+  };
+
+  const filteredRows = useMemo(() => {
+    const base = filterUnifiedPoRows(
+      allRows,
+      roleGroup,
+      onlyMyActions ? 'ALL' : activeFilter,
+      searchQuery
+    );
+    if (!onlyMyActions) return base;
+    return base.filter((r) => getRowMyActionReasons(r).length > 0);
+  }, [allRows, roleGroup, activeFilter, searchQuery, onlyMyActions, myPoActionItems]);
 
   const filterTabs = useMemo(() => {
     if (roleGroup === 'ACCOUNTANT') {
@@ -1222,7 +1280,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         </div>
       )}
 
-      {pendingAuditPos.length > 0 && (
+      {pendingAuditPos.length > 0 &&
+        (currentUser.role === 'PURCHASING' ||
+          (currentUser.role === 'ACCOUNTANT' &&
+            accountantDelegationInfo.isDelegated)) && (
         <div
           data-testid="po-pending-audit-banner"
           className="rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-xs text-orange-950 flex flex-wrap items-center justify-between gap-2.5"
@@ -1312,14 +1373,37 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         {/* Filter Pill Bar & Search Input */}
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
+            {myPoActionItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="po-filter-my-actions"
+                onClick={() => {
+                  setOnlyMyActions((prev) => {
+                    const next = !prev;
+                    if (next) setActiveFilter('ALL');
+                    return next;
+                  });
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+                  onlyMyActions
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                    : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                }`}
+              >
+                <span>🔴 Cần bạn xử lý ({myPoActionItems.length})</span>
+              </button>
+            )}
             {filterTabs.map((tab) => {
-              const isActive = activeFilter === tab.id;
+              const isActive = !onlyMyActions && activeFilter === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   data-testid={`po-filter-${tab.id}`}
-                  onClick={() => setActiveFilter(tab.id)}
+                  onClick={() => {
+                    setOnlyMyActions(false);
+                    setActiveFilter(tab.id);
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     isActive
                       ? 'bg-slate-900 text-white'
@@ -1504,6 +1588,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         canSuperAdminDeleteDuplicatePaidPo(currentUser, po, row.isPaid)
                     );
 
+                    const myReasons = getRowMyActionReasons(row);
+                    const isMyActionRow = !isCancelledRow && myReasons.length > 0;
+
                     return (
                       <tr
                         key={row.id}
@@ -1513,16 +1600,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         className={`group align-middle transition-colors cursor-pointer ${
                           isCancelledRow
                             ? 'bg-slate-50/90 opacity-65 hover:opacity-90'
-                            : isNeedsInfo || isPropNeedsSupp
-                            ? 'bg-orange-50/75 hover:bg-orange-100/75'
-                            : isPropPmRevision
-                            ? 'bg-rose-50/70 hover:bg-rose-100/70'
-                            : isReadyForPo || isPropApprovedWaitingPo
-                            ? 'bg-emerald-50/45 hover:bg-emerald-50/80'
-                            : isDraftProposal || isPropWaitingPm
-                            ? 'bg-amber-50/45 hover:bg-amber-50/85'
-                            : row.hasWarningHighlight
-                            ? 'bg-amber-50/30 hover:bg-amber-50/65'
+                            : isMyActionRow
+                            ? 'border-l-4 border-l-rose-500 bg-rose-50/30 hover:bg-rose-50/60'
                             : 'hover:bg-blue-50/40'
                         }`}
                       >
@@ -1542,6 +1621,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             <span className="text-[11px] font-medium text-slate-500">
                               · {row.categoryLabel}
                             </span>
+                            {isMyActionRow && (
+                              <span
+                                data-testid={`po-my-action-badge-${row.id}`}
+                                title={myReasons.join(' • ')}
+                                className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                              >
+                                🔴 Việc của bạn: {myReasons[0]}
+                                {myReasons.length > 1 ? ` (+${myReasons.length - 1})` : ''}
+                              </span>
+                            )}
                             {isCancelledRow && (
                               <span
                                 data-testid={`row-cancelled-badge-${row.id}`}
@@ -2033,6 +2122,9 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     canSuperAdminDeleteDuplicatePaidPo(currentUser, po, row.isPaid)
                 );
 
+                const myReasons = getRowMyActionReasons(row);
+                const isMyActionRow = !isCancelledRow && myReasons.length > 0;
+
                 return (
                   <div
                     key={row.id}
@@ -2041,14 +2133,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     className={`p-3.5 space-y-2 text-xs cursor-pointer transition-colors ${
                       isCancelledRow
                         ? 'bg-slate-50 opacity-70'
-                        : isNeedsInfo || isPropNeedsSupp
-                        ? 'bg-orange-50/70 active:bg-orange-100/70'
-                        : isPropPmRevision
-                        ? 'bg-rose-50/70 active:bg-rose-100/70'
-                        : isReadyForPo || isPropApprovedWaitingPo
-                        ? 'bg-emerald-50/45 active:bg-emerald-100/60'
-                        : isDraftProposal || isPropWaitingPm
-                        ? 'bg-amber-50/40 active:bg-amber-100/60'
+                        : isMyActionRow
+                        ? 'border-l-4 border-l-rose-500 bg-rose-50/30 active:bg-rose-50/60'
                         : 'bg-white active:bg-blue-50/40'
                     }`}
                   >
@@ -2064,6 +2150,15 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                           >
                             {row.partnerName}
                           </span>
+                          {isMyActionRow && (
+                            <span
+                              title={myReasons.join(' • ')}
+                              className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                            >
+                              🔴 Việc của bạn: {myReasons[0]}
+                              {myReasons.length > 1 ? ` (+${myReasons.length - 1})` : ''}
+                            </span>
+                          )}
                           {isCancelledRow && (
                             <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-800">
                               ĐÃ HỦY BỎ
