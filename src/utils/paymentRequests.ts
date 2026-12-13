@@ -16,11 +16,13 @@ import {
 import {
   computePoFinancials,
   formatPoDisplayNumber,
+  getLaborTncnRate,
+  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   needsFormalContract,
-  resolveLaborTncnRateForPo,
   suggestContractNumber,
   syncPurchaseOrderToKt02,
 } from './purchaseOrders';
+import { canOpenOrSubmitDnttForPo } from './documentApprovals';
 
 export function isDnttSubmittedUnpaid(
   req: Pick<PaymentRequest, 'status'> | null | undefined
@@ -30,16 +32,17 @@ export function isDnttSubmittedUnpaid(
 
 export function isDnttReadyForAccountantPayment(
   req:
-    | Pick<PaymentRequest, 'status' | 'directorApproval' | 'requesterSignature'>
+    | Pick<
+        PaymentRequest,
+        'status' | 'directorApproval' | 'requesterSignature' | 'accountantApproval'
+      >
     | null
     | undefined
 ): boolean {
   if (!req || req.status === 'PAID' || req.status === 'DRAFT') return false;
-  if (req.status === 'APPROVED_WAITING_PAYMENT' || Boolean(req.directorApproval)) {
-    return true;
-  }
-  // Legacy backward-compatibility: pre-signature COMPLETED requests without requesterSignature
-  return req.status === 'COMPLETED' && !req.requesterSignature;
+  return Boolean(
+    req.requesterSignature && req.accountantApproval && req.directorApproval
+  );
 }
 
 export interface UpsertPaymentRequestPayload {
@@ -159,7 +162,19 @@ export function computeLaborInstallmentPaymentBreakdown(
         ? Math.round(po.laborTotalNet)
         : Math.round((po.laborTotalNet * gross) / finTotalGross);
   } else {
-    const tncnRate = resolveLaborTncnRateForPo(po);
+    const defaultRate =
+      gross < LABOR_TNCN_EXEMPT_THRESHOLD_VND ? 0 : 10;
+    const tncnRate = Math.max(
+      0,
+      Math.min(
+        50,
+        Number(
+          po.hdgktgData?.liquidationTncnRate !== undefined
+            ? po.hdgktgData.liquidationTncnRate
+            : defaultRate
+        )
+      )
+    );
     net = Math.round((gross * (100 - tncnRate)) / 100);
   }
   const tncn = Math.max(0, gross - net);
@@ -314,13 +329,15 @@ export function syncPaymentRequestsWithPurchaseOrders(
     }
   }
 
-  const validPoIds = new Set(pos.map((p) => p.id));
+  const validPoIds = new Set(
+    pos.filter((p) => p.status !== 'CANCELLED').map((p) => p.id)
+  );
   const validPairKeys = new Set<string>();
   const nextRequests: PaymentRequest[] = [];
 
   const nextPosBeforeDnttList: PurchaseOrder[] = pos.map((po) => {
-    // Trường hợp A: PO đã chi bằng nguồn Tạm ứng công trường -> khóa & không tạo ĐNTT
-    if (po.isPaidFromAdvance) {
+    // PO đã hủy bỏ hoặc đã chi bằng nguồn Tạm ứng công trường -> khóa & không tạo ĐNTT
+    if (po.status === 'CANCELLED' || po.isPaidFromAdvance) {
       let poChanged = false;
       const clearedInstallments = po.installments.map((inst) => {
         if (inst.linkedPaymentRequestId) {
@@ -778,6 +795,19 @@ export function completePaymentRequest(
     return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
   }
   const linkedPo = purchaseOrders?.find((p) => p.id === existing.poId);
+  if (linkedPo?.status === 'CANCELLED') {
+    return {
+      ok: false,
+      error: 'Đơn đặt hàng (PO) này đã bị hủy bỏ — không thể lập hoặc gửi ĐNTT.',
+    };
+  }
+  if (linkedPo && !canOpenOrSubmitDnttForPo(linkedPo)) {
+    return {
+      ok: false,
+      error:
+        '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+    };
+  }
   if (linkedPo?.isPaidFromAdvance) {
     return {
       ok: false,
@@ -933,6 +963,26 @@ export function confirmPaymentRequestPaid(
   if (!targetPo) {
     return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO) liên kết với phiếu ĐNTT.' };
   }
+  if (targetPo.status === 'CANCELLED') {
+    return { ok: false, error: 'Đơn đặt hàng (PO) này đã bị hủy bỏ.' };
+  }
+  if (!targetPo.directorApproval) {
+    return {
+      ok: false,
+      error: '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi đi tiền ĐNTT.',
+    };
+  }
+  if (
+    !targetReq.requesterSignature ||
+    !targetReq.accountantApproval ||
+    !targetReq.directorApproval
+  ) {
+    return {
+      ok: false,
+      error:
+        '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) và đủ chữ ký Purchasing, Kế toán mới được đi tiền.',
+    };
+  }
   if (targetPo.isPaidFromAdvance) {
     return {
       ok: false,
@@ -1024,24 +1074,33 @@ export function confirmPaymentRequestPaid(
     }
 
     const instOriginalGross = Math.max(0, Math.round(Number(inst.amount) || 0));
-    const poTncnRate = resolveLaborTncnRateForPo(targetPo);
-    const poNetToGrossRatio = Math.max(0.5, (100 - poTncnRate) / 100);
+    const effectiveLaborRate =
+      targetPo.partnerType === 'LABOR'
+        ? targetPo.hdgktgData?.liquidationTncnRate !== undefined
+          ? Math.max(0, Math.min(50, Number(targetPo.hdgktgData.liquidationTncnRate)))
+          : getLaborTncnRate(
+              typeof targetPo.laborTotalNet === 'number'
+                ? targetPo.laborTotalNet
+                : maxAllowed
+            )
+        : 0;
+    const effectiveLaborRatio = (100 - effectiveLaborRate) / 100 || 1;
     const settledGrossForInst =
       targetPo.partnerType === 'LABOR'
         ? remainingAmount === 0
           ? instOriginalGross > 0
             ? instOriginalGross
-            : Math.round(paidAmount / poNetToGrossRatio)
+            : Math.round(paidAmount / effectiveLaborRatio)
           : maxAllowed > 0
           ? Math.min(
-              instOriginalGross || Math.round(paidAmount / poNetToGrossRatio),
+              instOriginalGross || Math.round(paidAmount / effectiveLaborRatio),
               Math.round(
-                ((instOriginalGross || Math.round(maxAllowed / poNetToGrossRatio)) *
+                ((instOriginalGross || Math.round(maxAllowed / effectiveLaborRatio)) *
                   paidAmount) /
                   maxAllowed
               )
             )
-          : Math.round(paidAmount / poNetToGrossRatio)
+          : Math.round(paidAmount / effectiveLaborRatio)
         : paidAmount;
     const remGrossForInst =
       targetPo.partnerType === 'LABOR'
@@ -1390,7 +1449,16 @@ export function computeFinalSettlementDnttBreakdown(
       );
       if (inst.isPaid || matchedPaidPr) {
         const isPkgLabor = pkgPo.partnerType === 'LABOR';
-        const pkgRatio = Math.max(0.5, (100 - resolveLaborTncnRateForPo(pkgPo)) / 100);
+        const pkgRate = isPkgLabor
+          ? pkgPo.hdgktgData?.liquidationTncnRate !== undefined
+            ? Math.max(0, Math.min(50, Number(pkgPo.hdgktgData.liquidationTncnRate)))
+            : getLaborTncnRate(
+                typeof pkgPo.laborTotalNet === 'number'
+                  ? pkgPo.laborTotalNet
+                  : matchedPaidPr?.actualPaymentAmount || 0
+              )
+          : 0;
+        const pkgRatio = (100 - pkgRate) / 100 || 1;
         const paidAmt = isPkgLabor
           ? Math.max(
               0,
@@ -1452,6 +1520,16 @@ export function computeFinalSettlementDnttBreakdown(
 
   const isLabor = Boolean(paymentRequest.isLaborTncnContract || po.partnerType === 'LABOR');
   const currentInstFin = currentInstIdx >= 0 ? computePoFinancials(currentPo).installments[currentInstIdx] : undefined;
+  const poLaborRate = isLabor
+    ? po.hdgktgData?.liquidationTncnRate !== undefined
+      ? Math.max(0, Math.min(50, Number(po.hdgktgData.liquidationTncnRate)))
+      : getLaborTncnRate(
+          typeof po.laborTotalNet === 'number'
+            ? po.laborTotalNet
+            : paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0
+        )
+    : 0;
+  const poLaborRatio = (100 - poLaborRate) / 100 || 1;
   const currentEquivalentGross =
     typeof override?.currentInstallmentAmountOverride === 'number' &&
     Number.isFinite(override.currentInstallmentAmountOverride) &&
@@ -1465,7 +1543,7 @@ export function computeFinalSettlementDnttBreakdown(
               currentInstFin?.computedAmount ||
               Math.round(
                 (paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount || 0) /
-                  Math.max(0.5, (100 - resolveLaborTncnRateForPo(po)) / 100)
+                  poLaborRatio
               )
           )
         )
@@ -1543,8 +1621,21 @@ export function computePoDnttRemainingSummary(
   const allReqs = paymentRequestsOverride ?? project.paymentRequests ?? [];
   const fin = computePoFinancials(po);
   const isLabor = po.partnerType === 'LABOR';
-  const tncnRate = resolveLaborTncnRateForPo(po);
-  const netToGrossRatio = Math.max(0.5, (100 - tncnRate) / 100);
+  const defaultLaborRate = getLaborTncnRate(
+    typeof po.laborTotalNet === 'number' ? po.laborTotalNet : fin.totalAmount
+  );
+  const tncnRate = Math.max(
+    0,
+    Math.min(
+      50,
+      Number(
+        po.hdgktgData?.liquidationTncnRate !== undefined
+          ? po.hdgktgData.liquidationTncnRate
+          : defaultLaborRate
+      )
+    )
+  );
+  const tncnRatio = (100 - tncnRate) / 100 || 1;
 
   const contractTargetGross =
     fin.hasFinalSettlement && typeof fin.finalSettlementAmount === 'number'
@@ -1576,7 +1667,7 @@ export function computePoDnttRemainingSummary(
               instGross > 0
                 ? instGross
                 : matchedReq?.laborGrossAmount ||
-                    Math.round((matchedReq?.actualPaymentAmount || 0) / netToGrossRatio)
+                    Math.round((matchedReq?.actualPaymentAmount || 0) / tncnRatio)
             )
           )
         : Math.max(
@@ -1615,7 +1706,7 @@ export function computePoDnttRemainingSummary(
                 instGross ||
                 Math.round(
                   (matchedReq.actualPaymentAmount || matchedReq.requestedAmount || 0) /
-                    netToGrossRatio
+                    tncnRatio
                 )
             )
           )

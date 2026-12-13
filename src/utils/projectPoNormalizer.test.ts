@@ -354,8 +354,23 @@ test('Contract & ĐNTT Accountant return-to-purchasing and print-approval lifecy
   assert.equal(retCtr.purchaseOrder!.contractApprovedForPrint, false);
   assert.equal(retCtr.purchaseOrder!.contractReturnedReason, 'Sai số tài khoản ngân hàng Bên B');
 
+  // Director approves PO (Stage 1 -> Stage 2 unlock) before ĐNTT submission
+  const approvedPos = (retCtr.purchaseOrders ?? []).map((p) =>
+    p.id === completedPo.purchaseOrder!.id
+      ? {
+          ...p,
+          directorApproval: {
+            userId: uAdmin.id,
+            userName: uAdmin.name,
+            roleLabel: 'Giám đốc',
+            signedAt: '2026-03-04T12:00:00.000Z',
+          },
+        }
+      : p
+  );
+
   // ĐNTT sync, submit, PO change resync, return & approve
-  const project = makeBaseProject({ purchaseOrders: retCtr.purchaseOrders! });
+  const project = makeBaseProject({ purchaseOrders: approvedPos });
   const synced1 = syncPaymentRequestsWithPurchaseOrders(project, uPur);
   const firstPr = synced1.paymentRequests[0];
   assert.ok(firstPr);

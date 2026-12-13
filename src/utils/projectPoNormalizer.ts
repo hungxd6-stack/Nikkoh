@@ -175,18 +175,14 @@ export function normalizeProjectPOAndContracts(project: Project): Project {
           ? Number(po.warrantyMonths)
           : 12,
         status:
-          po.status === 'COMPLETED'
-            ? 'COMPLETED'
-            : po.status === 'CANCELLED'
+          po.status === 'CANCELLED'
             ? 'CANCELLED'
+            : po.status === 'COMPLETED'
+            ? 'COMPLETED'
             : 'DRAFT',
         postCompletionEditedFields: Array.isArray(po.postCompletionEditedFields)
           ? po.postCompletionEditedFields
           : [],
-        poRevisions: Array.isArray(po.poRevisions) ? po.poRevisions : undefined,
-        lastAdjustedFields: Array.isArray(po.lastAdjustedFields)
-          ? po.lastAdjustedFields
-          : undefined,
         contractStatus,
         contractPostCompletionEditedFields: Array.isArray(po.contractPostCompletionEditedFields)
           ? po.contractPostCompletionEditedFields
@@ -196,6 +192,7 @@ export function normalizeProjectPOAndContracts(project: Project): Project {
         purchasingSentAt,
         accountantSentAt,
         editHistory: Array.isArray(po.editHistory) ? po.editHistory : [],
+        poRevisions: Array.isArray(po.poRevisions) ? po.poRevisions : undefined,
         missingFields:
           Array.isArray(po.missingFields) && po.missingFields.length > 0
             ? po.missingFields

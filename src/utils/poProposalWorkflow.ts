@@ -12,6 +12,7 @@ import {
   computePoFinancials,
   getEffectiveContractReviewStatus,
   LaborWorkItemInput,
+  resolveLaborTotalsFromNet,
   suggestContractNumber,
   suggestPartnerCode,
   suggestPoNumber,
@@ -389,14 +390,13 @@ export function buildDraftPoPayloadFromSmartProposal(
     isLabor && input.laborItems.length > 0
       ? calculateLaborNetToGross(input.laborItems)
       : null;
+  const fallbackLaborTotals =
+    isLabor && !laborSummary
+      ? resolveLaborTotalsFromNet(Number(input.preTaxAmount) || 0)
+      : null;
 
-  const rawLaborNetFallback = Math.max(0, Math.round(Number(input.preTaxAmount) || 0));
-  const fallbackLaborGross =
-    rawLaborNetFallback < 5_000_000
-      ? rawLaborNetFallback
-      : Math.round(rawLaborNetFallback / 0.9);
   const effectivePreTax = isLabor
-    ? laborSummary?.totalGross ?? fallbackLaborGross
+    ? laborSummary?.totalGross ?? fallbackLaborTotals?.totalGross ?? 0
     : Math.max(0, Math.round(Number(input.preTaxAmount) || 0));
   const effectiveVat = isLabor ? 0 : Math.max(0, Number(input.vatPercent) || 0);
   const effectiveTotal = isLabor
@@ -441,9 +441,15 @@ export function buildDraftPoPayloadFromSmartProposal(
     refAttachmentName: input.quotationFileName || undefined,
     workScope: scopeSummary || 'Hạng mục theo đề xuất',
     laborWorkItems: isLabor ? input.laborItems : undefined,
-    laborTotalNet: isLabor ? laborSummary?.totalNet : undefined,
-    laborTncnTax: isLabor ? laborSummary?.tncnTax : undefined,
-    laborTotalGross: isLabor ? laborSummary?.totalGross : undefined,
+    laborTotalNet: isLabor
+      ? laborSummary?.totalNet ?? fallbackLaborTotals?.totalNet
+      : undefined,
+    laborTncnTax: isLabor
+      ? laborSummary?.tncnTax ?? fallbackLaborTotals?.tncnTax
+      : undefined,
+    laborTotalGross: isLabor
+      ? laborSummary?.totalGross ?? fallbackLaborTotals?.totalGross
+      : undefined,
     preTaxAmount: effectivePreTax,
     vatPercent: effectiveVat,
     contractNumber,
@@ -512,6 +518,16 @@ export function resolveThreeStepProgress(
       contractLabel: 'HĐ',
       dnttState: 'pending',
       statusText: 'Chưa lập PO',
+      statusTone: 'slate',
+    };
+  }
+  if (po.status === 'CANCELLED') {
+    return {
+      poState: 'na',
+      contractState: 'na',
+      contractLabel: po.partnerType === 'LABOR' ? 'HĐGKTG' : 'HĐTC',
+      dnttState: 'na',
+      statusText: 'Đã hủy bỏ',
       statusTone: 'slate',
     };
   }

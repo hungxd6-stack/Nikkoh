@@ -74,20 +74,7 @@ function makeFixture() {
         openedAt: '2026-01-01T00:00:00.000Z',
       },
     ],
-    expenses: [
-      {
-        id: 'exp-base-3b',
-        category: 'Thầu phụ thi công',
-        description: 'Chi phí thi công dự án',
-        preTaxAmount: 3_000_000_000,
-        vatPercent: 0,
-        tncnPercent: 0,
-        enteredBy: 'Kế toán',
-        enteredByRole: 'ACCOUNTANT',
-        attachmentName: 'cp-3b.pdf',
-        date: '2026-02-01',
-      },
-    ],
+    expenses: [],
     contractVariations: [],
     materials: [],
     sampleHeader: {

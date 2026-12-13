@@ -86,14 +86,9 @@ export interface UnifiedPoRow {
   isAccountantDocCheck: boolean;
   isPaid: boolean;
   isWaitingPurchasing: boolean;
+  isCancelled?: boolean;
   needsAttention: boolean;
   hasWarningHighlight: boolean;
-  isCancelled?: boolean;
-  cancelMeta?: {
-    byName: string;
-    at?: string;
-    reason: string;
-  };
   sortTimestamp: number;
   searchHaystack: string;
   po?: PurchaseOrder;
@@ -268,7 +263,9 @@ export function buildUnifiedPoTableRows(
       po.purchasingSentAt || po.createdAt,
       nowRef
     );
+    const isPoCancelled = po.status === 'CANCELLED';
     const purDone =
+      !isPoCancelled &&
       po.status === 'COMPLETED' &&
       (!fin.needsContract ||
         contractRevStatus === 'PENDING_ACCOUNTANT' ||
@@ -281,40 +278,61 @@ export function buildUnifiedPoTableRows(
       nowRef
     );
 
-    const steps: UnifiedChecklistStep[] = [
-      {
-        label: 'PO',
-        state: po.status === 'COMPLETED' ? 'done' : 'waiting',
-      },
-      {
-        label: fin.needsContract ? 'Hợp đồng' : '≤5tr',
-        state: !fin.needsContract
-          ? 'na'
-          : contractRevStatus === 'APPROVED_FOR_PRINT' ||
-            contractRevStatus === 'PENDING_ACCOUNTANT'
-          ? 'done'
-          : contractRevStatus === 'RETURNED_TO_PURCHASING'
-          ? 'returned'
-          : 'waiting',
-      },
-      {
-        label: po.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT',
-        state: po.isPaidFromAdvance
-          ? 'done'
-          : sentOrPaidDntt
-          ? 'done'
-          : 'waiting',
-      },
-    ];
+    const steps: UnifiedChecklistStep[] = isPoCancelled
+      ? [
+          { label: 'PO', state: 'na' },
+          { label: fin.needsContract ? 'Hợp đồng' : '≤5tr', state: 'na' },
+          { label: po.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT', state: 'na' },
+        ]
+      : [
+          {
+            label: 'PO',
+            state: po.directorApproval
+              ? 'done'
+              : po.status === 'COMPLETED'
+              ? 'waiting'
+              : 'waiting',
+          },
+          {
+            label: fin.needsContract ? 'Hợp đồng' : '≤5tr',
+            state: !fin.needsContract
+              ? 'na'
+              : contractRevStatus === 'APPROVED_FOR_PRINT' ||
+                contractRevStatus === 'PENDING_ACCOUNTANT'
+              ? 'done'
+              : contractRevStatus === 'RETURNED_TO_PURCHASING'
+              ? 'returned'
+              : 'waiting',
+          },
+          {
+            label: po.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT',
+            state: po.isPaidFromAdvance
+              ? 'done'
+              : sentOrPaidDntt &&
+                (sentOrPaidDntt.status === 'PAID' ||
+                  Boolean(
+                    sentOrPaidDntt.requesterSignature &&
+                      sentOrPaidDntt.accountantApproval &&
+                      sentOrPaidDntt.directorApproval
+                  ))
+              ? 'done'
+              : 'waiting',
+          },
+        ];
 
-    const poNeedsSupplement = isPoNeedsSupplement(po);
-    const poReadyForPo = isPoSupplementedReadyForPo(po) && po.status === 'DRAFT';
+    const poNeedsSupplement = !isPoCancelled && isPoNeedsSupplement(po);
+    const poReadyForPo =
+      !isPoCancelled && isPoSupplementedReadyForPo(po) && po.status === 'DRAFT';
     const poMissingCount = getPoMissingFields(po).length;
 
-    const purchasingStatusText = poNeedsSupplement
+    const purchasingStatusText = isPoCancelled
+      ? 'ĐÃ HỦY BỎ'
+      : poNeedsSupplement
       ? `Purchasing yêu cầu bổ sung (${poMissingCount} mục)`
       : poReadyForPo
       ? 'Đã bổ sung — Chờ Purchasing'
+      : po.status === 'COMPLETED' && !po.directorApproval
+      ? 'PO đã gửi — Chờ Giám đốc APPROVED'
       : purDone
       ? `Purchasing xong${purDoneInfo ? `: ${purDoneInfo.shortDate}` : ''}`
       : contractRevStatus === 'RETURNED_TO_PURCHASING'
@@ -342,7 +360,17 @@ export function buildUnifiedPoTableRows(
     let accountantSubText: string | undefined;
     let accountantTone: UnifiedPoRow['accountantStep']['tone'] = 'slate';
 
-    if (po.isPaidFromAdvance) {
+    if (isPoCancelled) {
+      accountantStatusText = 'ĐÃ HỦY BỎ';
+      accountantSubText = [
+        po.cancelledByName || 'Hệ thống',
+        po.cancelledAt ? formatDateVN(po.cancelledAt.slice(0, 10)) : '',
+        po.cancelReason || '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      accountantTone = 'slate';
+    } else if (po.isPaidFromAdvance) {
       accountantStatusText = 'Đối trừ Tạm ứng (Không lập ĐNTT)';
       accountantTone = 'sky';
     } else if (allInstallmentsPaid) {
@@ -353,6 +381,13 @@ export function buildUnifiedPoTableRows(
         paidDateInfo ? ` (${paidDateInfo.shortDate}${voucher})` : voucher
       }`;
       accountantTone = 'emerald';
+    } else if (!po.directorApproval) {
+      accountantStatusText =
+        po.status === 'COMPLETED' || Boolean(po.requesterSignature)
+          ? 'Chờ Giám đốc duyệt PO (APPROVED)'
+          : 'Chờ Purchasing chốt PO';
+      accountantSubText = 'Hoàn tất duyệt PO trước khi mở Phiếu ĐNTT';
+      accountantTone = 'amber';
     } else if (contractRevStatus === 'RETURNED_TO_PURCHASING') {
       accountantStatusText = `Kế toán trả lại${
         returnedInfo ? ` (${returnedInfo.shortDate})` : ''
@@ -360,25 +395,32 @@ export function buildUnifiedPoTableRows(
       accountantSubText = po.contractReturnedReason || 'Yêu cầu Purchasing bổ sung hồ sơ';
       accountantTone = 'rose';
     } else if (pendingDntt) {
-      const isPendingDnttDirectorApproved =
-        pendingDntt.status === 'APPROVED_WAITING_PAYMENT' ||
-        Boolean(pendingDntt.directorApproval) ||
-        !pendingDntt.requesterSignature;
-      accountantStatusText = isPendingDnttDirectorApproved
-        ? `Giám đốc APPROVED — Chờ Kế toán${
-            acctSentInfo ? `: ${acctSentInfo.shortDate}` : ''
-          }`
-        : `Chờ Giám đốc duyệt ĐNTT${
-            acctSentInfo
-              ? `: ${acctSentInfo.shortDate} (${acctSentInfo.relativeText})`
-              : ''
-          }`;
-      accountantSubText = isPendingDnttDirectorApproved
-        ? contractRevStatus === 'PENDING_ACCOUNTANT'
-          ? 'Chờ duyệt in HĐ & xác nhận đi tiền'
-          : 'Đủ PO & ĐNTT (APPROVED) — Chờ Kế toán đi tiền'
-        : 'ĐNTT đã chốt — Chờ Giám đốc phê duyệt (APPROVED)';
-      accountantTone = isPendingDnttDirectorApproved ? 'amber' : 'sky';
+      const hasReqSig = Boolean(pendingDntt.requesterSignature);
+      const hasAcctSig = Boolean(pendingDntt.accountantApproval);
+      const hasDirSig = Boolean(pendingDntt.directorApproval);
+      if (hasReqSig && hasAcctSig && hasDirSig) {
+        accountantStatusText = `Giám đốc APPROVED ĐNTT — Chờ Kế toán${
+          acctSentInfo ? `: ${acctSentInfo.shortDate}` : ''
+        }`;
+        accountantSubText = 'Đủ 3 chữ ký PO & ĐNTT (APPROVED) — Sẵn sàng đi tiền';
+        accountantTone = 'amber';
+      } else if (hasReqSig && hasAcctSig) {
+        accountantStatusText = `Chờ Giám đốc duyệt ĐNTT (APPROVED)${
+          acctSentInfo ? `: ${acctSentInfo.shortDate}` : ''
+        }`;
+        accountantSubText = 'Purchasing & Kế toán đã ký ĐNTT — Chờ Giám đốc APPROVED';
+        accountantTone = 'sky';
+      } else if (hasReqSig) {
+        accountantStatusText = `Chờ Kế toán ký xác nhận ĐNTT${
+          acctSentInfo ? `: ${acctSentInfo.shortDate}` : ''
+        }`;
+        accountantSubText = 'Purchasing đã ký — Chờ Kế toán kiểm tra & ký ĐNTT';
+        accountantTone = 'amber';
+      } else {
+        accountantStatusText = `Chờ Purchasing ký & gửi Kế toán ĐNTT`;
+        accountantSubText = 'PO đã APPROVED — Purchasing ký xác nhận ĐNTT';
+        accountantTone = 'amber';
+      }
     } else if (contractRevStatus === 'PENDING_ACCOUNTANT') {
       accountantStatusText = `Chờ Kế toán duyệt in ${contractLabel}${
         acctSentInfo ? ` (${acctSentInfo.shortDate})` : ''
@@ -395,36 +437,35 @@ export function buildUnifiedPoTableRows(
       accountantTone = 'sky';
     }
 
-    const pendingPayAmount = poDntts
-      .filter((r) => r.status === 'APPROVED_WAITING_PAYMENT' || r.status === 'COMPLETED')
-      .reduce((s, r) => s + (r.actualPaymentAmount || r.requestedAmount || 0), 0);
+    const pendingPayAmount = isPoCancelled
+      ? 0
+      : poDntts
+          .filter((r) => r.status === 'APPROVED_WAITING_PAYMENT' || r.status === 'COMPLETED')
+          .reduce((s, r) => s + (r.actualPaymentAmount || r.requestedAmount || 0), 0);
 
-    const isCancelledPo = po.status === 'CANCELLED';
     const isWaitingAccountantPay =
-      !isCancelledPo &&
+      !isPoCancelled &&
       Boolean(pendingDntt) &&
       !po.isPaidFromAdvance &&
-      (pendingDntt!.status === 'APPROVED_WAITING_PAYMENT' ||
-        Boolean(pendingDntt!.directorApproval) ||
-        !pendingDntt!.requesterSignature);
+      Boolean(
+        pendingDntt!.requesterSignature &&
+          pendingDntt!.accountantApproval &&
+          pendingDntt!.directorApproval
+      );
     const isAccountantDocCheck =
-      !isCancelledPo &&
-      fin.needsContract &&
-      contractRevStatus === 'PENDING_ACCOUNTANT';
-    const effectivePoTotal =
-      fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
-        ? fin.finalSettlementAmount!
-        : fin.totalAmount;
+      !isPoCancelled &&
+      ((fin.needsContract && contractRevStatus === 'PENDING_ACCOUNTANT') ||
+        (Boolean(pendingDntt) &&
+          !po.isPaidFromAdvance &&
+          Boolean(pendingDntt!.requesterSignature) &&
+          !pendingDntt!.accountantApproval));
     const isPaid =
-      !isCancelledPo &&
-      (allInstallmentsPaid ||
-        (po.isPaidFromAdvance && po.status === 'COMPLETED') ||
-        (effectivePoTotal > 0 && fin.paidTotal >= effectivePoTotal));
-    const isWaitingPurchasing = !isCancelledPo && !purDone;
+      !isPoCancelled &&
+      (allInstallmentsPaid || (po.isPaidFromAdvance && po.status === 'COMPLETED'));
+    const isWaitingPurchasing = !isPoCancelled && !purDone;
     const hasWarningHighlight =
-      !isCancelledPo &&
-      (Boolean(po.needsPurchasingAudit) ||
-        poNeedsSupplement ||
+      !isPoCancelled &&
+      (poNeedsSupplement ||
         po.postCompletionEditedFields.length > 0 ||
         po.contractPostCompletionEditedFields.length > 0 ||
         contractRevStatus === 'RETURNED_TO_PURCHASING');
@@ -448,11 +489,11 @@ export function buildUnifiedPoTableRows(
         ? Math.round(linkedContractor.initialQuotedAmount)
         : 0;
     const quoteDelta =
-      canSeeQuoteComparison && effectiveClientQuote > 0 && !isCancelledPo
+      !isPoCancelled && canSeeQuoteComparison && effectiveClientQuote > 0
         ? {
             clientQuotedAmount: effectiveClientQuote,
-            diffAmount: effectiveClientQuote - effectivePoTotal,
-            isProfit: effectiveClientQuote >= effectivePoTotal,
+            diffAmount: effectiveClientQuote - fin.totalAmount,
+            isProfit: effectiveClientQuote >= fin.totalAmount,
           }
         : undefined;
 
@@ -465,46 +506,42 @@ export function buildUnifiedPoTableRows(
       contactLine,
       codeLine,
       scopeText: po.workScope || '—',
-      totalAmount: effectivePoTotal,
-      paidAmount: isCancelledPo ? 0 : fin.paidTotal,
-      pendingPayAmount: isCancelledPo ? 0 : pendingPayAmount,
-      paymentConditionText: isCancelledPo
-        ? `Đã hủy bỏ${po.cancelReason ? ` — ${po.cancelReason}` : ''}`
-        : buildPoPaymentConditionText(po, fin, pendingDntt, draftDntt),
+      totalAmount: isPoCancelled ? 0 : fin.totalAmount,
+      paidAmount: isPoCancelled ? 0 : fin.paidTotal,
+      pendingPayAmount,
+      paymentConditionText: isPoCancelled
+        ? `Đã hủy bỏ (${formatVND(fin.totalAmount)})`
+        : buildPoPaymentConditionText(
+            po,
+            fin,
+            pendingDntt,
+            draftDntt
+          ),
       quoteDelta,
       purchasingStep: {
-        statusText: isCancelledPo ? 'ĐÃ HỦY BỎ' : purchasingStatusText,
-        tone: isCancelledPo
+        statusText: purchasingStatusText,
+        tone: isPoCancelled
           ? 'slate'
           : poNeedsSupplement || contractRevStatus === 'RETURNED_TO_PURCHASING'
           ? 'rose'
           : purDone
           ? 'emerald'
           : 'amber',
-        steps: isCancelledPo ? undefined : steps,
+        steps,
       },
       accountantStep: {
-        statusText: isCancelledPo
-          ? `Hủy bởi ${po.cancelledByName || 'Quản lý'}`
-          : accountantStatusText,
-        subText: isCancelledPo ? po.cancelReason : accountantSubText,
-        tone: isCancelledPo ? 'slate' : accountantTone,
+        statusText: accountantStatusText,
+        subText: accountantSubText,
+        tone: accountantTone,
       },
       filterCategory: po.partnerType,
       isWaitingAccountantPay,
       isAccountantDocCheck,
       isPaid: Boolean(isPaid),
       isWaitingPurchasing,
-      needsAttention: !isCancelledPo && (isWaitingPurchasing || hasWarningHighlight),
+      isCancelled: isPoCancelled,
+      needsAttention: !isPoCancelled && (isWaitingPurchasing || hasWarningHighlight),
       hasWarningHighlight,
-      isCancelled: isCancelledPo,
-      cancelMeta: isCancelledPo
-        ? {
-            byName: po.cancelledByName || 'Quản lý',
-            at: po.cancelledAt,
-            reason: po.cancelReason || 'Không ghi lý do',
-          }
-        : undefined,
       sortTimestamp: Math.max(
         safeTimestamp(po.updatedAt),
         safeTimestamp(po.createdAt),
@@ -541,7 +578,6 @@ export function buildUnifiedPoTableRows(
       (c) => c.name.trim() && !linkedContractorIds.has(c.id)
     );
     for (const ctr of unlinked) {
-      const isCancelledCtr = ctr.status === 'Đã hủy bỏ';
       const sentInfo = formatShortDayMonthRelative(
         ctr.sentToPurchasingAt || ctr.sentToAccountantAt,
         nowRef
@@ -556,10 +592,7 @@ export function buildUnifiedPoTableRows(
           ? Math.round(ctr.initialQuotedAmount)
           : 0;
       const ctrQuoteDelta =
-        !isCancelledCtr &&
-        canSeeQuoteComparison &&
-        ctrClientQuote > 0 &&
-        (ctr.quotedAmount || 0) > 0
+        canSeeQuoteComparison && ctrClientQuote > 0 && (ctr.quotedAmount || 0) > 0
           ? {
               clientQuotedAmount: ctrClientQuote,
               diffAmount: ctrClientQuote - Math.round(ctr.quotedAmount || 0),
@@ -578,52 +611,31 @@ export function buildUnifiedPoTableRows(
         totalAmount: ctr.quotedAmount || 0,
         paidAmount: 0,
         pendingPayAmount: 0,
-        paymentConditionText: isCancelledCtr
-          ? `Đã hủy bỏ${ctr.cancelReason ? ` — ${ctr.cancelReason}` : ''}`
-          : paymentReq || 'Chờ lập điều kiện thanh toán',
+        paymentConditionText: paymentReq || 'Chờ lập điều kiện thanh toán',
         quoteDelta: ctrQuoteDelta,
-        purchasingStep: isCancelledCtr
-          ? {
-              statusText: 'ĐÃ HỦY BỎ',
-              tone: 'slate',
-            }
-          : {
-              statusText: `Gửi Purchasing${
-                sentInfo ? `: ${sentInfo.shortDate} (${sentInfo.relativeText})` : ''
-              }`,
-              tone: 'amber',
-              steps: [
-                { label: 'PO', state: 'waiting' },
-                { label: 'Hợp đồng', state: 'waiting' },
-                { label: 'ĐNTT', state: 'waiting' },
-              ],
-            },
-        accountantStep: isCancelledCtr
-          ? {
-              statusText: `Hủy bởi ${ctr.cancelledByName || 'Quản lý'}`,
-              subText: ctr.cancelReason,
-              tone: 'slate',
-            }
-          : {
-              statusText: 'Chưa chuyển Kế toán',
-              subText: 'Chờ Purchasing lập PO & ĐNTT',
-              tone: 'slate',
-            },
+        purchasingStep: {
+          statusText: `Gửi Purchasing${
+            sentInfo ? `: ${sentInfo.shortDate} (${sentInfo.relativeText})` : ''
+          }`,
+          tone: 'amber',
+          steps: [
+            { label: 'PO', state: 'waiting' },
+            { label: 'Hợp đồng', state: 'waiting' },
+            { label: 'ĐNTT', state: 'waiting' },
+          ],
+        },
+        accountantStep: {
+          statusText: 'Chưa chuyển Kế toán',
+          subText: 'Chờ Purchasing lập PO & ĐNTT',
+          tone: 'slate',
+        },
         filterCategory: 'SUBCONTRACTOR',
         isWaitingAccountantPay: false,
         isAccountantDocCheck: false,
         isPaid: false,
-        isWaitingPurchasing: !isCancelledCtr,
-        needsAttention: !isCancelledCtr,
+        isWaitingPurchasing: true,
+        needsAttention: true,
         hasWarningHighlight: false,
-        isCancelled: isCancelledCtr,
-        cancelMeta: isCancelledCtr
-          ? {
-              byName: ctr.cancelledByName || 'Quản lý',
-              at: ctr.cancelledAt,
-              reason: ctr.cancelReason || 'Không ghi lý do',
-            }
-          : undefined,
         sortTimestamp: safeTimestamp(ctr.sentToPurchasingAt || ctr.sentToAccountantAt) || 1,
         searchHaystack: normalizeSearchToken(
           [ctr.name, ctr.trade, ctr.contactPerson, ctr.contactPhone, 'nha thau phu']
@@ -636,12 +648,8 @@ export function buildUnifiedPoTableRows(
   }
 
   // 3. Pending / Returned / Rejected / Cancelled Field PO Proposals from Site Supervisor (not yet converted to PO)
-  const linkedProposalIdsInPos = new Set(
-    pos.map((p) => p.linkedFieldProposalId).filter(Boolean)
-  );
   for (const prop of visibleProposals) {
     if (prop.status === 'PO_CREATED') continue; // Already represented by its PO row above
-    if (prop.status === 'CANCELLED' && linkedProposalIdsInPos.has(prop.id)) continue;
     const sentInfo = formatShortDayMonthRelative(prop.createdAt, nowRef);
     const partnerType: PoPartnerType = prop.targetType === 'LABOR' ? 'LABOR' : 'SUPPLIER';
     const categoryLabel =
@@ -661,7 +669,7 @@ export function buildUnifiedPoTableRows(
       prop.isPaidFromAdvance === true;
 
     const paymentConditionText = isCancelledProp
-      ? `Đã hủy bỏ${prop.cancelReason ? ` — ${prop.cancelReason}` : ''}`
+      ? `Đã hủy bỏ (${formatVND(prop.amount || 0)})`
       : isWaitingPmApproval
       ? prop.isPaidFromAdvance
         ? 'Chi từ Tạm ứng — Chờ PM phê duyệt trừ tạm ứng'
@@ -693,7 +701,7 @@ export function buildUnifiedPoTableRows(
       contactLine: prop.phone?.trim() ? `SĐT: ${prop.phone.trim()}` : undefined,
       codeLine: `Đề xuất công trường · ${prop.createdByName}`,
       scopeText: prop.workScope || '—',
-      totalAmount: prop.amount || 0,
+      totalAmount: isCancelledProp ? 0 : prop.amount || 0,
       paidAmount: 0,
       pendingPayAmount: 0,
       paymentConditionText,
@@ -725,11 +733,7 @@ export function buildUnifiedPoTableRows(
           ? 'amber'
           : 'amber',
         steps:
-          isCancelledProp ||
-          isRejected ||
-          isPmRevision ||
-          isNeedsSupplement ||
-          isWaitingPmApproval
+          isCancelledProp || isRejected || isPmRevision || isNeedsSupplement || isWaitingPmApproval
             ? undefined
             : [
                 { label: 'PM duyệt', state: 'done' },
@@ -752,7 +756,7 @@ export function buildUnifiedPoTableRows(
       },
       accountantStep: {
         statusText: isCancelledProp
-          ? `Hủy bởi ${prop.cancelledByName || 'Quản lý'}`
+          ? 'ĐÃ HỦY BỎ'
           : isRejected
           ? 'Đề xuất bị từ chối'
           : isPmRevision
@@ -765,7 +769,13 @@ export function buildUnifiedPoTableRows(
           ? 'Đã trừ quỹ Tạm ứng (Không lập ĐNTT)'
           : 'Chờ Purchasing / Kế toán lập PO & ĐNTT',
         subText: isCancelledProp
-          ? prop.cancelReason
+          ? [
+              prop.cancelledByName || 'Hệ thống',
+              prop.cancelledAt ? formatDateVN(prop.cancelledAt.slice(0, 10)) : '',
+              prop.cancelReason || '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
           : isRejected
           ? prop.rejectionReason
           : isPmRevision
@@ -794,28 +804,14 @@ export function buildUnifiedPoTableRows(
       isAccountantDocCheck: false,
       isPaid: false,
       isWaitingPurchasing: !isCancelledProp && prop.status === 'PENDING_PURCHASING',
+      isCancelled: isCancelledProp,
       needsAttention: !isCancelledProp,
       hasWarningHighlight:
         !isCancelledProp &&
         (isRejected || isPmRevision || isNeedsSupplement || isWaitingPmApproval),
-      isCancelled: isCancelledProp,
-      cancelMeta: isCancelledProp
-        ? {
-            byName: prop.cancelledByName || 'Quản lý',
-            at: prop.cancelledAt,
-            reason: prop.cancelReason || 'Không ghi lý do',
-          }
-        : undefined,
       sortTimestamp: safeTimestamp(prop.updatedAt || prop.createdAt),
       searchHaystack: normalizeSearchToken(
-        [
-          prop.partnerName,
-          prop.workScope,
-          prop.createdByName,
-          prop.phone,
-          categoryLabel,
-          prop.cancelReason,
-        ]
+        [prop.partnerName, prop.workScope, prop.createdByName, prop.phone, categoryLabel]
           .filter(Boolean)
           .join(' ')
       ),
@@ -972,13 +968,13 @@ export function buildUnifiedPoTableRows(
     });
   }
 
-  // Sort: active urgent/pending items first, cancelled rows always at bottom
+  // Sort: NEEDS_SUPPLEMENT & urgent/pending items first, cancelled rows at the very bottom
   return rows.sort((a, b) => {
     if (Boolean(a.isCancelled) !== Boolean(b.isCancelled)) {
       return a.isCancelled ? 1 : -1;
     }
-    const aNeedsSupp = a.po && !a.isCancelled && isPoNeedsSupplement(a.po) ? 6 : 0;
-    const bNeedsSupp = b.po && !b.isCancelled && isPoNeedsSupplement(b.po) ? 6 : 0;
+    const aNeedsSupp = a.po && isPoNeedsSupplement(a.po) ? 6 : 0;
+    const bNeedsSupp = b.po && isPoNeedsSupplement(b.po) ? 6 : 0;
     const aPriority =
       aNeedsSupp +
       (a.isWaitingAccountantPay ? 4 : 0) +
@@ -1048,7 +1044,7 @@ export function computeUnifiedPoTabKpis(
         id: 'acct-total',
         label: 'Tổng giá trị PO & ĐNTT',
         valueText: formatVND(totalValue),
-        subText: `${activeRows.length} hồ sơ hiệu lực`,
+        subText: `${activeRows.length} hồ sơ`,
         valueTone: 'slate',
       },
       {
@@ -1062,7 +1058,7 @@ export function computeUnifiedPoTabKpis(
         id: 'acct-paid',
         label: 'Đã giải ngân thực tế',
         valueText: formatVND(totalPaid),
-        subText: `${activeRows.filter((r) => r.isPaid).length} hồ sơ hoàn tất`,
+        subText: `${rows.filter((r) => r.isPaid).length} hồ sơ hoàn tất`,
         valueTone: 'emerald',
       },
       {
@@ -1120,7 +1116,7 @@ export function computeUnifiedPoTabKpis(
       id: 'mgmt-total',
       label: 'Tổng giá trị PO & Chi phí ngoài',
       valueText: formatVND(totalValue),
-      subText: `${activeRows.length} hồ sơ hiệu lực`,
+      subText: `${activeRows.length} hồ sơ`,
       valueTone: 'slate',
     },
     {

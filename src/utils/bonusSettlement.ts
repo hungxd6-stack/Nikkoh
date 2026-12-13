@@ -6,7 +6,11 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { calculateBonusDistribution } from './calculations';
-import { isRawGhostIdLabel } from './projectTeamSanitizer';
+import {
+  getActiveUserMap,
+  getEligibleBonusMemberIds,
+  isRawGhostIdLabel,
+} from './projectTeamSanitizer';
 
 /**
  * Xác định dự án đã Hoàn thành & Bàn giao hoặc đã chốt quyết toán để mở khóa
@@ -70,61 +74,46 @@ export function buildProjectBonusSettlement(
   const existing = project.bonusSettlement;
   const summary = calculateBonusDistribution(project, users);
   const existingBySlot = new Map<string, BonusSettlementMemberRow>();
-  const existingByUserId = new Map<string, BonusSettlementMemberRow>();
   for (const row of existing?.rows ?? []) {
     existingBySlot.set(row.slotKey, row);
-    if (row.userId && !existingByUserId.has(row.userId)) {
-      existingByUserId.set(row.userId, row);
-    }
   }
 
-  const allUserIds = new Set(users.map((u) => u.id));
-
-  const rows: BonusSettlementMemberRow[] = summary.rows
-    .filter((r) => {
-      if (r.isDeparted || r.slotKey === 'RESERVE') return true;
-      if (isRawGhostIdLabel(r.userName)) return false;
-      if (users.length > 0 && r.userId && !allUserIds.has(r.userId)) return false;
-      return true;
-    })
-    .map((r) => {
-      const userRec = r.userId ? users.find((u) => u.id === r.userId) : undefined;
-      const prevRow =
-        existingBySlot.get(r.slotKey) ??
-        (r.userId ? existingByUserId.get(r.userId) : undefined);
-      const grossBonus = Math.max(0, Math.round(r.grossBonus));
-      const penaltyTotal = Math.max(
-        0,
-        Math.round(r.schedulePenalty + r.budgetPenalty + r.settlementPenalty)
-      );
-      const tncnPercent =
-        typeof prevRow?.tncnPercent === 'number' && Number.isFinite(prevRow.tncnPercent)
-          ? Math.min(100, Math.max(0, Math.round(prevRow.tncnPercent * 100) / 100))
-          : 0;
-      const tncnAmount = Math.round(grossBonus * (tncnPercent / 100));
-      const netBonus = Math.max(0, grossBonus - tncnAmount - penaltyTotal);
-      return {
-        slotKey: r.slotKey,
-        userId: r.userId ?? undefined,
-        userName: r.userName,
-        roleLabel: r.roleLabel,
-        sharePercent: r.sharePercentOfPool,
-        grossBonus,
-        penaltyTotal,
-        tncnPercent,
-        tncnAmount,
-        netBonus,
-        bankAccountNumber:
-          prevRow?.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
-        bankName: prevRow?.bankName?.trim() || userRec?.bankName?.trim() || '',
-        isDeparted: Boolean(r.isDeparted),
-        departedNote: r.isDeparted
-          ? `${r.departedReason ?? ''}${
-              r.departedReplacementName ? ` · Bàn giao → ${r.departedReplacementName}` : ''
-            }`.trim()
-          : undefined,
-      };
-    });
+  const rows: BonusSettlementMemberRow[] = summary.rows.map((r) => {
+    const userRec = r.userId ? users.find((u) => u.id === r.userId) : undefined;
+    const prevRow = existingBySlot.get(r.slotKey);
+    const grossBonus = Math.max(0, Math.round(r.grossBonus));
+    const penaltyTotal = Math.max(
+      0,
+      Math.round(r.schedulePenalty + r.budgetPenalty + r.settlementPenalty)
+    );
+    const tncnPercent =
+      typeof prevRow?.tncnPercent === 'number' && Number.isFinite(prevRow.tncnPercent)
+        ? Math.min(100, Math.max(0, Math.round(prevRow.tncnPercent * 100) / 100))
+        : 0;
+    const tncnAmount = Math.round(grossBonus * (tncnPercent / 100));
+    const netBonus = Math.max(0, grossBonus - tncnAmount - penaltyTotal);
+    return {
+      slotKey: r.slotKey,
+      userId: r.userId ?? undefined,
+      userName: r.userName,
+      roleLabel: r.roleLabel,
+      sharePercent: r.sharePercentOfPool,
+      grossBonus,
+      penaltyTotal,
+      tncnPercent,
+      tncnAmount,
+      netBonus,
+      bankAccountNumber:
+        prevRow?.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
+      bankName: prevRow?.bankName?.trim() || userRec?.bankName?.trim() || '',
+      isDeparted: Boolean(r.isDeparted),
+      departedNote: r.isDeparted
+        ? `${r.departedReason ?? ''}${
+            r.departedReplacementName ? ` · Bàn giao → ${r.departedReplacementName}` : ''
+          }`.trim()
+        : undefined,
+    };
+  });
 
   const totalNetPayable = rows.reduce((sum, r) => sum + r.netBonus, 0);
 
@@ -134,29 +123,16 @@ export function buildProjectBonusSettlement(
     projectCode: project.code,
     projectName: project.name,
     status: existing?.status === 'PAID' ? 'PAID' : 'PENDING_PAYOUT',
-    generatedAt: existing?.status === 'PAID' ? existing.generatedAt : existing?.generatedAt || nowIso,
-    generatedById: existing?.status === 'PAID' ? existing.generatedById : existing?.generatedById || actor.id,
-    generatedByName: existing?.status === 'PAID' ? existing.generatedByName : existing?.generatedByName || actor.name,
+    generatedAt: existing?.status === 'PAID' ? existing.generatedAt : nowIso,
+    generatedById: existing?.status === 'PAID' ? existing.generatedById : actor.id,
+    generatedByName: existing?.status === 'PAID' ? existing.generatedByName : actor.name,
     effectiveContractValue: Math.round(summary.effectiveContractValue),
     actualTotalCost: Math.round(summary.projectedTotalCost),
-    actualNetProfit: Math.round(summary.rawNetProfit),
+    actualNetProfit: Math.round(summary.netProfit),
     actualNetProfitMargin: summary.netProfitMargin,
-    clientVatRatePercent: summary.clientVatRatePercent,
-    netRevenue: Math.round(summary.netRevenue),
-    netTotalCost: Math.round(summary.netEffectiveTotalCost),
-    profitBeforeTax: Math.round(summary.profitBeforeTax),
-    corporateTaxRate: summary.corporateTaxRate,
-    corporateTaxAmount: Math.round(summary.corporateTaxAmount),
     bonusPoolRate: summary.bonusPoolRate,
     totalBonusPoolAmount: Math.round(summary.bonusPoolAmount),
     totalNetPayable: Math.round(totalNetPayable),
-    bonusMode: summary.isRevenueBonusOverride ? 'REVENUE_OVERRIDE' : 'PROFIT',
-    revenueBonusPercent: summary.isRevenueBonusOverride ? summary.revenueBonusPercent : undefined,
-    revenueBonusBasis: summary.isRevenueBonusOverride ? summary.revenueBonusBasis : undefined,
-    revenueBonusVatRate: summary.isRevenueBonusOverride ? summary.revenueBonusVatRate : undefined,
-    revenueBonusBaseAmount: summary.isRevenueBonusOverride
-      ? Math.round(summary.revenueBonusBaseAmount)
-      : undefined,
     rows,
     sentToAccountantAt: existing?.sentToAccountantAt || nowIso,
     paidAt: existing?.paidAt,
@@ -169,62 +145,96 @@ export function buildProjectBonusSettlement(
 }
 
 /**
- * Lấy bản quyết toán chi thưởng để hiển thị:
- * LUÔN tính động trực tiếp từ `calculateProjectFinancials` / `calculateBonusDistribution` (Lợi nhuận Ròng Sau Thuế
- * sau loại trừ VAT đầu ra/đầu vào & Thuế TNDN mặc định 17%) cho TẤT CẢ các dự án — BAO GỒM CẢ dự án đã
- * Hoàn thành (`COMPLETED`) và Đã chi thưởng (`PAID`), đồng thời giữ nguyên 100% `% Thuế TNCN`, STK ngân hàng
- * và lịch sử giải ngân (`paidDate`, `voucherNumber`, `paidByName`) đã lưu trước đó.
+ * Lấy bản quyết toán chi thưởng để hiển thị (ưu tiên bản đã chốt lưu trong dự án,
+ * nếu dự án cũ đã hoàn thành trước tính năng này thì tự động tổng hợp live không mất dữ liệu).
  */
 export function resolveBonusSettlementForDisplay(
   project: Project,
   users: UserAccount[]
 ): ProjectBonusSettlement {
-  const existing = project.bonusSettlement;
+  if (project.bonusSettlement) {
+    const activeMap = getActiveUserMap(users);
+    const allUserIds = new Set(users.map((u) => u.id));
+    const eligibleIds = getEligibleBonusMemberIds(project, users);
+
+    // Nếu chưa chi thưởng: kiểm tra có dòng ID rác / nhân sự đã xóa / không thuộc dự án không.
+    // Nếu phát hiện dòng rác -> tự động tính lại sạch hoàn toàn từ calculateBonusDistribution (vẫn giữ % TNCN & STK của người hợp lệ).
+    if (project.bonusSettlement.status !== 'PAID') {
+      const hasInvalidRow =
+        users.length > 0 &&
+        project.bonusSettlement.rows.some((row) => {
+          if (row.isDeparted || row.slotKey === 'RESERVE') return false;
+          if (isRawGhostIdLabel(row.userName)) return true;
+          if (row.userId && !activeMap.has(row.userId)) return true;
+          if (row.userId && eligibleIds.size > 0 && !eligibleIds.has(row.userId)) return true;
+          return false;
+        });
+
+      if (hasInvalidRow) {
+        return buildProjectBonusSettlement(
+          project,
+          users,
+          { id: 'system', name: 'Hệ thống tự động' },
+          project.bonusSettlement.generatedAt || new Date().toISOString()
+        );
+      }
+
+      const normalizedRows = project.bonusSettlement.rows.map((row) => {
+        const userRec = row.userId ? activeMap.get(row.userId) : undefined;
+        const hasExplicitPct =
+          typeof row.tncnPercent === 'number' && Number.isFinite(row.tncnPercent);
+        const tncnPercent = hasExplicitPct
+          ? Math.min(100, Math.max(0, Math.round(row.tncnPercent! * 100) / 100))
+          : 0;
+        const tncnAmount = Math.round(row.grossBonus * (tncnPercent / 100));
+        const netBonus = Math.max(0, row.grossBonus - tncnAmount - row.penaltyTotal);
+        return {
+          ...row,
+          tncnPercent,
+          tncnAmount,
+          netBonus,
+          bankAccountNumber:
+            row.bankAccountNumber?.trim() || userRec?.bankAccountNumber?.trim() || '',
+          bankName: row.bankName?.trim() || userRec?.bankName?.trim() || '',
+        };
+      });
+      const totalNetPayable = normalizedRows.reduce((sum, r) => sum + r.netBonus, 0);
+      return {
+        ...project.bonusSettlement,
+        rows: normalizedRows,
+        totalNetPayable: Math.round(totalNetPayable),
+      };
+    }
+
+    // Ngay cả khi đã PAID, không bao giờ hiển thị chuỗi ID rác (u-...) đã bị xóa hoàn toàn
+    if (users.length > 0) {
+      const cleanedPaidRows = project.bonusSettlement.rows.filter((row) => {
+        if (row.isDeparted || row.slotKey === 'RESERVE') return true;
+        if (isRawGhostIdLabel(row.userName)) return false;
+        if (row.userId && !allUserIds.has(row.userId)) return false;
+        return true;
+      });
+      if (cleanedPaidRows.length !== project.bonusSettlement.rows.length) {
+        return {
+          ...project.bonusSettlement,
+          rows: cleanedPaidRows,
+          totalNetPayable: Math.round(
+            cleanedPaidRows.reduce((sum, r) => sum + (Number(r.netBonus) || 0), 0)
+          ),
+        };
+      }
+    }
+
+    return project.bonusSettlement;
+  }
   return buildProjectBonusSettlement(
     project,
     users,
-    {
-      id: existing?.generatedById || 'system',
-      name: existing?.generatedByName || 'Hệ thống tự động',
-    },
-    existing?.generatedAt ||
-      (project.completedDate
-        ? `${project.completedDate}T09:00:00.000Z`
-        : new Date().toISOString())
+    { id: 'system', name: 'Hệ thống tự động' },
+    project.completedDate
+      ? `${project.completedDate}T09:00:00.000Z`
+      : new Date().toISOString()
   );
-}
-
-/**
- * Đồng bộ & cập nhật lại `bonusSettlement` theo công thức Lợi nhuận Ròng Sau Thuế mới nhất
- * cho toàn bộ các dự án đã Hoàn thành / đã chốt quyết toán (kể cả dự án đã `PAID`),
- * bảo toàn 100% `% Thuế TNCN`, thông tin ngân hàng và chứng từ chi thưởng đã lưu.
- */
-export function syncSettledProjectsBonusSettlements(
-  projects: Project[],
-  users: UserAccount[],
-  actor: Pick<UserAccount, 'id' | 'name'>,
-  nowIso = new Date().toISOString()
-): { updatedProjects: Project[]; changedProjects: Project[] } {
-  const changedProjects: Project[] = [];
-  const updatedProjects = projects.map((project) => {
-    if (!isProjectBonusSettled(project)) {
-      return project;
-    }
-    const rebuilt = buildProjectBonusSettlement(
-      project,
-      users,
-      actor,
-      project.bonusSettlement?.generatedAt || nowIso
-    );
-    const updatedProject: Project = {
-      ...project,
-      bonusSettlement: rebuilt,
-    };
-    changedProjects.push(updatedProject);
-    return updatedProject;
-  });
-
-  return { updatedProjects, changedProjects };
 }
 
 /**
@@ -306,39 +316,19 @@ export function exportBonusSettlementToExcel(settlement: ProjectBonusSettlement)
       (settlement.generatedAt || '').slice(0, 10),
     ],
     [
-      'Giá trị HĐ / Quyết toán CĐT (Đã gồm VAT):',
+      'Giá trị HĐ / Quyết toán CĐT (VNĐ):',
       settlement.effectiveContractValue,
-      'Tổng chi phí thực tế (Đã gồm VAT):',
+      'Tổng chi phí thực tế (VNĐ):',
       settlement.actualTotalCost,
     ],
-    ...(typeof settlement.netRevenue === 'number'
-      ? [
-          [
-            `Doanh thu thuần (Chưa VAT ${settlement.clientVatRatePercent ?? 8}%):`,
-            settlement.netRevenue,
-            'Tổng chi phí thuần (Chưa VAT đầu vào):',
-            settlement.netTotalCost ?? settlement.actualTotalCost,
-          ],
-          [
-            'Lợi nhuận thuần trước thuế (EBT):',
-            settlement.profitBeforeTax ?? settlement.actualNetProfit,
-            `Thuế TNDN tạm tính (${settlement.corporateTaxRate ?? 17}%):`,
-            settlement.corporateTaxAmount ?? 0,
-          ],
-        ]
-      : []),
     [
-      'Lợi nhuận Ròng Sau Thuế (VNĐ):',
+      'Lợi nhuận thực tế (VNĐ):',
       settlement.actualNetProfit,
-      'Tỷ suất LN Ròng / DT thuần (%):',
+      'Tỷ suất LN (%):',
       `${settlement.actualNetProfitMargin}%`,
     ],
     [
-      settlement.bonusMode === 'REVENUE_OVERRIDE'
-        ? `Tổng quỹ thưởng Team (${settlement.revenueBonusPercent ?? 0}% Doanh thu ${
-            settlement.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'
-          }):`
-        : `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%):`,
+      `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%):`,
       settlement.totalBonusPoolAmount,
       'Tổng thực nhận Net (VNĐ):',
       settlement.totalNetPayable,

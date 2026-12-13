@@ -13,6 +13,7 @@ import {
   calculateLaborNetToGross,
   computePoFinancials,
   formatPoDisplayNumber,
+  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   UpsertPurchaseOrderPayload,
 } from './purchaseOrders';
 
@@ -68,6 +69,8 @@ export function resolveUnifiedPoHeader(
     const laborNet =
       typeof po.laborTotalNet === 'number' && po.laborTotalNet >= 0
         ? po.laborTotalNet
+        : fin.totalAmount < LABOR_TNCN_EXEMPT_THRESHOLD_VND
+        ? fin.totalAmount
         : Math.round(fin.totalAmount * 0.9);
     const laborGross =
       typeof po.laborTotalGross === 'number' && po.laborTotalGross >= 0
@@ -206,6 +209,15 @@ export function buildLivePurchaseOrderFromPayload(
     contractPostCompletionEditedFields:
       existingPo?.contractPostCompletionEditedFields ?? [],
     editHistory: existingPo?.editHistory ?? [],
+    poRevisions: existingPo?.poRevisions,
+    requesterSignature: existingPo?.requesterSignature,
+    pmApproval: existingPo?.pmApproval,
+    directorApproval: existingPo?.directorApproval,
+    cancelledById: existingPo?.cancelledById,
+    cancelledByName: existingPo?.cancelledByName,
+    cancelledByRole: existingPo?.cancelledByRole,
+    cancelledAt: existingPo?.cancelledAt,
+    cancelReason: existingPo?.cancelReason,
     createdById: existingPo?.createdById ?? actor.id,
     createdByName: existingPo?.createdByName ?? actor.name,
     createdByRole: existingPo?.createdByRole ?? actor.role ?? 'PURCHASING',

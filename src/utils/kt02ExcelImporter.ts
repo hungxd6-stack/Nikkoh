@@ -94,8 +94,6 @@ export interface Kt02ImportedRowItem {
   paymentStatus: Kt02ImportPaymentStatus;
   /** Tổng giá trị hợp đồng / quyết toán từ file (với LABOR là giá trị GROSS) */
   contractTotal: number;
-  /** Giá trị Quyết toán cuối cùng (nếu cột Giá trị quyết toán trong file Excel có nhập > 0) */
-  finalSettlementAmount?: number;
   /** Giá trị phát sinh (nếu cột riêng có số) */
   variationAmount: number;
   /** Giá trị Tạm ứng Lần 1 đọc tham chiếu từ Cột J (row[9]) — không cộng đúp vào Đã TT */
@@ -1305,14 +1303,20 @@ export function parseKt02SheetRows(
       continue;
     }
 
-    // Xử lý Tổ thợ - Nhân công (TNCN 10%): gross = contractVal, net = Math.round(gross * 0.9), taxTncn = gross - net
+    // Xử lý Tổ thợ - Nhân công: Net < 5.000.000 đ miễn thuế TNCN 0%; >= 5.000.000 đ khấu trừ TNCN 10%
+    const effectiveTncn =
+      classification === 'LABOR' && isTncn10 && contractVal >= 5_000_000;
     const laborNetAmount =
-      classification === 'LABOR' && isTncn10
-        ? Math.round(contractVal * 0.9)
+      classification === 'LABOR'
+        ? effectiveTncn
+          ? Math.round(contractVal * 0.9)
+          : contractVal
         : 0;
     const laborTncnTax =
-      classification === 'LABOR' && isTncn10
-        ? Math.max(0, contractVal - laborNetAmount)
+      classification === 'LABOR'
+        ? effectiveTncn
+          ? Math.max(0, contractVal - laborNetAmount)
+          : 0
         : 0;
 
     // Xử lý trạng thái thanh toán & tự sửa lỗi CHƯA TT có số gõ nhầm ở Cột U
@@ -1503,11 +1507,12 @@ export function parseKt02Workbook(arrayBuffer: ArrayBuffer) {
       if (upperNote.includes('CHƯA TT')) {
         paidValue = 0; // Sửa lỗi Excel gõ nhầm cột đã thanh toán khi ghi chú là CHƯA TT
       }
-      const rawColSettlement = toNum(row[colSettlement]);
-      const settlementValue = rawColSettlement || contractValue;
+      const settlementValue = toNum(row[colSettlement]) || contractValue;
 
       const isLabor = upperNote.includes('TNCN 10%') || name.toUpperCase().includes('NHÂN CÔNG');
       const isAdvance = upperNote.includes('CHƯA HOÀN ỨNG') || upperNote.includes('TẠM ỨNG');
+      const applyTncn10 = isLabor && contractValue >= 5_000_000;
+      const netValue = applyTncn10 ? Math.round(contractValue * 0.9) : contractValue;
 
       items.push({
         id: `kt02-row-${items.length + 1}-${Date.now()}`,
@@ -1517,12 +1522,11 @@ export function parseKt02Workbook(arrayBuffer: ArrayBuffer) {
         contractValue,
         paidValue,
         settlementValue,
-        explicitSettlementValue: rawColSettlement > 0 ? rawColSettlement : undefined,
         remainingValue: Math.max(0, settlementValue - paidValue),
         note,
         hasVat: !upperNote.includes('KHÔNG BAO GỒM VAT') && !isLabor && !isAdvance,
-        netValue: isLabor ? Math.round(contractValue * 0.9) : contractValue,
-        taxTncn: isLabor ? contractValue - Math.round(contractValue * 0.9) : 0,
+        netValue,
+        taxTncn: applyTncn10 ? contractValue - netValue : 0,
       });
     }
   }
@@ -1612,34 +1616,20 @@ export function buildKt02ParseResultFromWorkbook(
     }
 
     const paidAmount = Math.max(0, Math.round(rawItem.paidValue || 0));
-    const rawExplicitSettlement =
-      typeof (rawItem as Kt02RawWorkbookItem & { explicitSettlementValue?: number })
-        .explicitSettlementValue === 'number'
-        ? Math.max(
-            0,
-            Math.round(
-              (rawItem as Kt02RawWorkbookItem & { explicitSettlementValue?: number })
-                .explicitSettlementValue!
-            )
-          )
-        : rawItem.settlementValue > 0 && rawItem.settlementValue !== contractTotal
-        ? Math.round(rawItem.settlementValue)
-        : 0;
-    const effectiveTotal = rawExplicitSettlement > 0 ? rawExplicitSettlement : contractTotal;
     const isMarkedUnpaid =
       upperNote.includes('CHƯA TT') || asciiNote.includes('CHUA TT');
 
     let paymentStatus: Kt02ImportPaymentStatus;
     if (isMarkedUnpaid || paidAmount <= 0) {
       paymentStatus = 'UNPAID';
-    } else if (paidAmount >= effectiveTotal) {
+    } else if (paidAmount >= contractTotal) {
       paymentStatus = 'PAID_100';
     } else {
       paymentStatus = 'PARTIAL_PAID';
     }
 
     const remainingAmount =
-      paymentStatus === 'PAID_100' ? 0 : Math.max(0, effectiveTotal - paidAmount);
+      paymentStatus === 'PAID_100' ? 0 : Math.max(0, contractTotal - paidAmount);
 
     const isLabor = classification === 'LABOR';
     const explicitVatMatch = asciiNote.match(/VAT\s*(\d{1,2})\s*%/);
@@ -1666,7 +1656,6 @@ export function buildKt02ParseResultFromWorkbook(
       classification,
       paymentStatus,
       contractTotal,
-      finalSettlementAmount: rawExplicitSettlement > 0 ? rawExplicitSettlement : undefined,
       variationAmount: 0,
       paidAmount,
       rawPaidAmount: paidAmount,
@@ -1674,7 +1663,7 @@ export function buildKt02ParseResultFromWorkbook(
       rawNote: rawItem.note || '',
       vatPercent,
       includesVat,
-      isTncn10: isLabor,
+      isTncn10: isLabor && contractTotal >= 5_000_000,
       laborNetAmount: isLabor ? rawItem.netValue : 0,
       laborTncnTax: isLabor ? rawItem.taxTncn : 0,
       advanceDisbursed: 0,
@@ -2004,26 +1993,28 @@ export function applyKt02ExcelImportToProject(
 
     const category = mapClassificationToKt02Category(item.classification);
     const totalAmount = Math.max(0, Math.round(item.contractTotal));
-    const explicitSettlement =
-      typeof item.finalSettlementAmount === 'number' && item.finalSettlementAmount > 0
-        ? Math.round(item.finalSettlementAmount)
-        : 0;
-    const effectiveFinalTotal = explicitSettlement > 0 ? explicitSettlement : totalAmount;
     const isLabor = item.classification === 'LABOR';
     const vatPct = isLabor ? 0 : item.includesVat ? item.vatPercent : 0;
     const preTaxAmount = isLabor
       ? totalAmount
       : computePreTaxFromTotal(totalAmount, vatPct, item.includesVat);
 
-    const laborNet = isLabor && item.isTncn10
-      ? Math.round(totalAmount * 0.9)
+    const applyLaborTncn = isLabor && item.isTncn10 && totalAmount >= 5_000_000;
+    const laborNet = isLabor
+      ? applyLaborTncn
+        ? Math.round(totalAmount * 0.9)
+        : totalAmount
       : item.laborNetAmount;
-    const laborTax = isLabor && item.isTncn10
-      ? Math.max(0, totalAmount - laborNet)
+    const laborTax = isLabor
+      ? applyLaborTncn
+        ? Math.max(0, totalAmount - laborNet)
+        : 0
       : item.laborTncnTax;
 
-    const taxSummaryNote = isLabor && item.isTncn10
-      ? `Tổ thợ TNCN 10%: Net ${laborNet.toLocaleString('vi-VN')} đ + TNCN ${laborTax.toLocaleString('vi-VN')} đ = Gross ${totalAmount.toLocaleString('vi-VN')} đ`
+    const taxSummaryNote = isLabor
+      ? applyLaborTncn
+        ? `Tổ thợ TNCN 10%: Net ${laborNet.toLocaleString('vi-VN')} đ + TNCN ${laborTax.toLocaleString('vi-VN')} đ = Gross ${totalAmount.toLocaleString('vi-VN')} đ`
+        : `Tổ thợ miễn thuế TNCN (< 5 triệu): Net = Gross ${totalAmount.toLocaleString('vi-VN')} đ`
       : item.includesVat && vatPct > 0
       ? `Bao gồm VAT ${vatPct}%`
       : 'Không bao gồm VAT';
@@ -2036,7 +2027,7 @@ export function applyKt02ExcelImportToProject(
       const paidInst: Kt02Installment = {
         id: `kt02-inst-${uniqueKey}`,
         label: 'Đã thanh toán 100% (Import Form KT-02)',
-        amount: effectiveFinalTotal,
+        amount: totalAmount,
         date: importDate,
         note: item.rawNote || 'ĐÃ THANH TOÁN — Nhập từ Form KT-02 Excel',
         approved: true,
@@ -2058,7 +2049,7 @@ export function applyKt02ExcelImportToProject(
         requestedAdvanceAmount: 0,
         installments: [paidInst],
         isSettled: true,
-        settledAmount: effectiveFinalTotal,
+        settledAmount: totalAmount,
         hasWarrantyRetention: false,
         warrantyPercent: 0,
         status: 'Đã quyết toán',
@@ -2081,14 +2072,13 @@ export function applyKt02ExcelImportToProject(
       nextKt02Entries.push(entry);
       createdKt02Ids.push(kt02Id);
       paidCount += 1;
-      totalImportedContractValue += effectiveFinalTotal;
-      totalImportedPaid += effectiveFinalTotal;
+      totalImportedContractValue += totalAmount;
+      totalImportedPaid += totalAmount;
       return;
     }
 
     // =========================================================================
     // LUỒNG 2: CHƯA TT / ĐÃ TT LẦN 1 -> Lưu KT-02 + Tự động tạo PO (DRAFT)
-    // (Không tự động gộp đè khi trùng tên nhà thầu — gắn cảnh báo trực quan & luồng kiểm tra Purchasing)
     // =========================================================================
     const kt02Id = `kt02-${uniqueKey}`;
     const poId = `po-kt02-${uniqueKey}`;
@@ -2123,19 +2113,19 @@ export function applyKt02ExcelImportToProject(
       partnerCode,
       assignedSeq
     );
-    const needsContract = needsFormalContract(effectiveFinalTotal, partnerType);
+    const needsContract = needsFormalContract(totalAmount, partnerType);
 
     const paidAmt = Math.min(
       Math.max(0, Math.round(item.paidAmount)),
-      effectiveFinalTotal
+      totalAmount
     );
-    const remainingAmt = Math.max(0, effectiveFinalTotal - paidAmt);
+    const remainingAmt = Math.max(0, totalAmount - paidAmt);
 
     const poInstallments: PoPaymentInstallment[] = [];
     const kt02Installments: Kt02Installment[] = [];
 
     if (paidAmt > 0 && remainingAmt > 0) {
-      const paidPct = Math.round((paidAmt / effectiveFinalTotal) * 1000) / 10;
+      const paidPct = Math.round((paidAmt / totalAmount) * 1000) / 10;
       const remPct = Math.max(0, Math.round((100 - paidPct) * 10) / 10);
       const inst1Id = `po-inst-1-${uniqueKey}`;
       poInstallments.push({
@@ -2173,7 +2163,7 @@ export function applyKt02ExcelImportToProject(
         id: `po-inst-1-${uniqueKey}`,
         label: 'Đợt 1 (Thanh toán công nợ theo KT-02)',
         percent: 100,
-        amount: effectiveFinalTotal,
+        amount: totalAmount,
         dueCondition: 'Thanh toán toàn bộ công nợ sau khi hoàn thiện PO / Hợp đồng / ĐNTT',
         isPaid: false,
       });
@@ -2198,7 +2188,6 @@ export function applyKt02ExcelImportToProject(
       vatPercent: vatPct,
       contractNumber,
       installments: poInstallments,
-      finalSettlementAmount: explicitSettlement > 0 ? explicitSettlement : undefined,
       bankAccountNumber: '',
       bankAccountHolder: '',
       bankName: '',
@@ -2248,8 +2237,8 @@ export function applyKt02ExcelImportToProject(
       advancePercent: 0,
       requestedAdvanceAmount: 0,
       installments: kt02Installments,
-      isSettled: explicitSettlement > 0,
-      settledAmount: explicitSettlement > 0 ? explicitSettlement : 0,
+      isSettled: false,
+      settledAmount: 0,
       hasWarrantyRetention: false,
       warrantyPercent: 0,
       status:
@@ -2282,7 +2271,7 @@ export function applyKt02ExcelImportToProject(
     createdPoIds.push(poId);
     createdKt02Ids.push(kt02Id);
     pendingPoCount += 1;
-    totalImportedContractValue += effectiveFinalTotal;
+    totalImportedContractValue += totalAmount;
     totalImportedPaid += paidAmt;
     totalImportedRemaining += remainingAmt;
   });

@@ -133,9 +133,9 @@ test('buildDraftPoPayloadFromSmartProposal generates DRAFT_FROM_PROPOSAL with Ne
   assert.equal(payload.proposalOrigin, 'DRAFT_FROM_PROPOSAL');
   assert.equal(payload.proposalStatus, 'PENDING_PURCHASING');
   assert.equal(payload.laborTotalNet, 4000000);
-  assert.equal(payload.laborTotalGross, 4444444);
-  assert.equal(payload.laborTncnTax, 444444);
-  assert.equal(payload.preTaxAmount, 4444444);
+  assert.equal(payload.laborTotalGross, 4000000);
+  assert.equal(payload.laborTncnTax, 0);
+  assert.equal(payload.preTaxAmount, 4000000);
   assert.equal(payload.partnerTaxCode, '001088001234');
 });
 

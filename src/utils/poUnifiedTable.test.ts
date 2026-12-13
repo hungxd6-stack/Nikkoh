@@ -135,6 +135,12 @@ const sampleProject: Project = normalizeProjectPOAndContracts({
       contractApprovedForPrint: true,
       contractPostCompletionEditedFields: [],
       editHistory: [],
+      directorApproval: {
+        userId: uAdmin.id,
+        userName: uAdmin.name,
+        roleLabel: 'Giám đốc',
+        signedAt: '2026-12-01T09:30:00Z',
+      },
       createdById: uPur.id,
       createdByName: uPur.name,
       createdByRole: 'PURCHASING',
@@ -228,8 +234,26 @@ const hydratedProject: Project = {
     if (pr.poId === 'po-sub-1' && pr.installmentId === 'inst-1') {
       return {
         ...pr,
-        status: 'COMPLETED',
+        status: 'APPROVED_WAITING_PAYMENT',
         accountantSentAt: '2026-12-01T10:00:00Z',
+        requesterSignature: {
+          userId: uPur.id,
+          userName: uPur.name,
+          roleLabel: 'Purchasing',
+          signedAt: '2026-12-01T10:00:00Z',
+        },
+        accountantApproval: {
+          userId: uAcct.id,
+          userName: uAcct.name,
+          roleLabel: 'Kế toán',
+          signedAt: '2026-12-01T10:15:00Z',
+        },
+        directorApproval: {
+          userId: uAdmin.id,
+          userName: uAdmin.name,
+          roleLabel: 'Giám đốc',
+          signedAt: '2026-12-01T10:30:00Z',
+        },
       };
     }
     if (pr.poId === 'po-lab-1' && pr.installmentId === 'inst-l1') {
