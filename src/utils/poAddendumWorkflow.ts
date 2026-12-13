@@ -91,6 +91,41 @@ export function isPoFullyPaid(
   return false;
 }
 
+/**
+ * Nguồn sự thật duy nhất: Kiểm tra 1 PO đã thanh toán xong 100% (`isPaid` / `remainingAmount <= 0`)
+ * HOẶC đã hủy bỏ (`CANCELLED`) hay chưa.
+ * Dùng để loại bỏ hoàn toàn cảnh báo ảo ở mọi vai trò và tự động coi quy trình PO/ĐNTT là đã hoàn tất.
+ */
+export function isPoSettledOrCancelled(
+  po: PurchaseOrder | null | undefined,
+  paymentRequests: PaymentRequest[] = []
+): boolean {
+  if (!po) return true;
+  if (po.status === 'CANCELLED') return true;
+  if (isPoFullyPaid(po, paymentRequests)) return true;
+
+  const fin = computePoFinancials(po);
+  const targetTotal =
+    fin.hasFinalSettlement &&
+    typeof fin.finalSettlementAmount === 'number' &&
+    fin.finalSettlementAmount > 0
+      ? fin.finalSettlementAmount
+      : fin.totalAmount;
+
+  const remainingAmount = Math.max(0, targetTotal - fin.paidTotal);
+  if (targetTotal > 0 && remainingAmount <= 0) return true;
+
+  if (
+    fin.installments.length > 0 &&
+    fin.installments.every((i) => i.isPaid) &&
+    fin.finalSettlementRemainingPayable <= 0
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function buildAddendumPoNumber(
   rootPoNumber: string,
   addendumIndex: number

@@ -27,6 +27,7 @@ import {
   isPoNeedsSupplement,
   isPoSupplementedReadyForPo,
 } from './poProposalWorkflow';
+import { isPoSettledOrCancelled } from './poAddendumWorkflow';
 import { formatContractorPaymentRequirement } from './subcontractors';
 
 export type PoTabRoleGroup = 'MANAGEMENT' | 'ACCOUNTANT' | 'SUPERVISOR';
@@ -264,16 +265,29 @@ export function buildUnifiedPoTableRows(
     const contractLabel =
       getContractTemplateType(po.partnerType) === 'HDGKTG' ? 'HĐGKTG' : 'HĐTC';
 
+    const isCancelledPo = po.status === 'CANCELLED';
+    const effectivePoTotal =
+      fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
+        ? fin.finalSettlementAmount!
+        : fin.totalAmount;
+    const isFullyPaidPo =
+      !isCancelledPo &&
+      (isPoSettledOrCancelled(po, paymentRequests) ||
+        allInstallmentsPaid ||
+        (po.isPaidFromAdvance && po.status === 'COMPLETED') ||
+        (effectivePoTotal > 0 && fin.paidTotal >= effectivePoTotal));
+
     const purSentInfo = formatShortDayMonthRelative(
       po.purchasingSentAt || po.createdAt,
       nowRef
     );
     const purDone =
-      po.status === 'COMPLETED' &&
-      (!fin.needsContract ||
-        contractRevStatus === 'PENDING_ACCOUNTANT' ||
-        contractRevStatus === 'APPROVED_FOR_PRINT') &&
-      (po.isPaidFromAdvance || Boolean(sentOrPaidDntt));
+      isFullyPaidPo ||
+      (po.status === 'COMPLETED' &&
+        (!fin.needsContract ||
+          contractRevStatus === 'PENDING_ACCOUNTANT' ||
+          contractRevStatus === 'APPROVED_FOR_PRINT') &&
+        (po.isPaidFromAdvance || Boolean(sentOrPaidDntt)));
     const purDoneInfo = formatShortDayMonthRelative(
       sentOrPaidDntt?.accountantSentAt ||
         po.contractSubmittedToAccountantAt ||
@@ -284,13 +298,14 @@ export function buildUnifiedPoTableRows(
     const steps: UnifiedChecklistStep[] = [
       {
         label: 'PO',
-        state: po.status === 'COMPLETED' ? 'done' : 'waiting',
+        state: isFullyPaidPo || po.status === 'COMPLETED' ? 'done' : 'waiting',
       },
       {
         label: fin.needsContract ? 'Hợp đồng' : '≤5tr',
         state: !fin.needsContract
           ? 'na'
-          : contractRevStatus === 'APPROVED_FOR_PRINT' ||
+          : isFullyPaidPo ||
+            contractRevStatus === 'APPROVED_FOR_PRINT' ||
             contractRevStatus === 'PENDING_ACCOUNTANT'
           ? 'done'
           : contractRevStatus === 'RETURNED_TO_PURCHASING'
@@ -299,19 +314,23 @@ export function buildUnifiedPoTableRows(
       },
       {
         label: po.isPaidFromAdvance ? 'Tạm ứng' : 'ĐNTT',
-        state: po.isPaidFromAdvance
-          ? 'done'
-          : sentOrPaidDntt
-          ? 'done'
-          : 'waiting',
+        state:
+          isFullyPaidPo || po.isPaidFromAdvance
+            ? 'done'
+            : sentOrPaidDntt
+            ? 'done'
+            : 'waiting',
       },
     ];
 
-    const poNeedsSupplement = isPoNeedsSupplement(po);
-    const poReadyForPo = isPoSupplementedReadyForPo(po) && po.status === 'DRAFT';
+    const poNeedsSupplement = !isFullyPaidPo && isPoNeedsSupplement(po);
+    const poReadyForPo =
+      !isFullyPaidPo && isPoSupplementedReadyForPo(po) && po.status === 'DRAFT';
     const poMissingCount = getPoMissingFields(po).length;
 
-    const purchasingStatusText = poNeedsSupplement
+    const purchasingStatusText = isFullyPaidPo
+      ? 'Đã hoàn tất (Thanh toán 100%)'
+      : poNeedsSupplement
       ? `Purchasing yêu cầu bổ sung (${poMissingCount} mục)`
       : poReadyForPo
       ? 'Đã bổ sung — Chờ Purchasing'
@@ -345,7 +364,7 @@ export function buildUnifiedPoTableRows(
     if (po.isPaidFromAdvance) {
       accountantStatusText = 'Đối trừ Tạm ứng (Không lập ĐNTT)';
       accountantTone = 'sky';
-    } else if (allInstallmentsPaid) {
+    } else if (isFullyPaidPo || allInstallmentsPaid) {
       const voucher = latestPaidDntt?.voucherNumber
         ? ` - ${latestPaidDntt.voucherNumber}`
         : '';
@@ -399,9 +418,9 @@ export function buildUnifiedPoTableRows(
       .filter((r) => r.status === 'APPROVED_WAITING_PAYMENT' || r.status === 'COMPLETED')
       .reduce((s, r) => s + (r.actualPaymentAmount || r.requestedAmount || 0), 0);
 
-    const isCancelledPo = po.status === 'CANCELLED';
     const isWaitingAccountantPay =
       !isCancelledPo &&
+      !isFullyPaidPo &&
       Boolean(pendingDntt) &&
       !po.isPaidFromAdvance &&
       (pendingDntt!.status === 'APPROVED_WAITING_PAYMENT' ||
@@ -409,25 +428,19 @@ export function buildUnifiedPoTableRows(
         !pendingDntt!.requesterSignature);
     const isAccountantDocCheck =
       !isCancelledPo &&
+      !isFullyPaidPo &&
       fin.needsContract &&
       contractRevStatus === 'PENDING_ACCOUNTANT';
-    const effectivePoTotal =
-      fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
-        ? fin.finalSettlementAmount!
-        : fin.totalAmount;
-    const isPaid =
-      !isCancelledPo &&
-      (allInstallmentsPaid ||
-        (po.isPaidFromAdvance && po.status === 'COMPLETED') ||
-        (effectivePoTotal > 0 && fin.paidTotal >= effectivePoTotal));
-    const isWaitingPurchasing = !isCancelledPo && !purDone;
+    const isPaid = isFullyPaidPo;
+    const isWaitingPurchasing = !isCancelledPo && !isFullyPaidPo && !purDone;
     const hasWarningHighlight =
       !isCancelledPo &&
       (Boolean(po.needsPurchasingAudit) ||
-        poNeedsSupplement ||
-        po.postCompletionEditedFields.length > 0 ||
-        po.contractPostCompletionEditedFields.length > 0 ||
-        contractRevStatus === 'RETURNED_TO_PURCHASING');
+        (!isFullyPaidPo &&
+          (poNeedsSupplement ||
+            po.postCompletionEditedFields.length > 0 ||
+            po.contractPostCompletionEditedFields.length > 0 ||
+            contractRevStatus === 'RETURNED_TO_PURCHASING')));
 
     const categoryLabel = getPartnerTypeLabel(po.partnerType);
     const codeLine = `PO: ${poDisplay}`;

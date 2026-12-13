@@ -41,8 +41,11 @@ import {
   canAccountantSignDnttNow,
   canDirectorApproveDnttNow,
   canDirectorApprovePoNow,
+  canSubmitDocumentForApproval,
+  isPoSubmittedForApproval,
   isPoUnlockedForDntt,
 } from './documentApprovals';
+import { isPoSettledOrCancelled } from './poAddendumWorkflow';
 import type { NotificationDeepLinkRequest } from './notificationNavigation';
 import { isProjectBonusSettled } from './bonusSettlement';
 
@@ -350,10 +353,13 @@ export function evaluatePurchaseOrdersTabAlerts(
     });
   }
 
-  const pos = (project.purchaseOrders ?? []).filter((p) => p.status !== 'CANCELLED');
-  const cancelledPoIds = new Set(
+  const allProjectDntts = project.paymentRequests ?? [];
+  const pos = (project.purchaseOrders ?? []).filter(
+    (p) => !isPoSettledOrCancelled(p, allProjectDntts)
+  );
+  const settledOrCancelledPoIds = new Set(
     (project.purchaseOrders ?? [])
-      .filter((p) => p.status === 'CANCELLED')
+      .filter((p) => isPoSettledOrCancelled(p, allProjectDntts))
       .map((p) => p.id)
   );
 
@@ -434,9 +440,9 @@ export function evaluatePurchaseOrdersTabAlerts(
     }
   }
 
-  for (const pr of project.paymentRequests ?? []) {
-    if (cancelledPoIds.has(pr.poId)) continue;
-    if (pr.postCompletionEditedFields.length > 0 && pr.status !== 'PAID') {
+  for (const pr of allProjectDntts) {
+    if (settledOrCancelledPoIds.has(pr.poId) || pr.status === 'PAID') continue;
+    if (pr.postCompletionEditedFields.length > 0) {
       alerts.push({
         id: `dntt-edited-${pr.id}`,
         severity: 'warning',
@@ -445,7 +451,6 @@ export function evaluatePurchaseOrdersTabAlerts(
         targetDomId: `alert-target-dntt-${pr.id}`,
       });
     } else if (
-      pr.status !== 'PAID' &&
       pr.status !== 'DRAFT' &&
       Boolean(pr.accountantApproval) &&
       Boolean(pr.directorApproval)
@@ -458,7 +463,6 @@ export function evaluatePurchaseOrdersTabAlerts(
         targetDomId: `alert-target-dntt-${pr.id}`,
       });
     } else if (
-      pr.status !== 'PAID' &&
       pr.status !== 'DRAFT' &&
       Boolean(pr.accountantApproval) &&
       !pr.directorApproval
@@ -470,7 +474,7 @@ export function evaluatePurchaseOrdersTabAlerts(
         detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền đề nghị: ${formatVND(pr.actualPaymentAmount)}.`,
         targetDomId: `alert-target-dntt-${pr.id}`,
       });
-    } else if (pr.status !== 'PAID' && pr.status !== 'DRAFT' && !pr.accountantApproval) {
+    } else if (pr.status !== 'DRAFT' && !pr.accountantApproval) {
       alerts.push({
         id: `dntt-pending-acct-sign-${pr.id}`,
         severity: 'danger',
@@ -1121,12 +1125,15 @@ export function evaluateRoleScopedTabActionItems(
 ): WorkspaceRoleActionMap {
   const role = viewer.role;
   const pos = project.purchaseOrders ?? [];
+  const allProjectDntts = project.paymentRequests ?? [];
   const activePos = pos.filter((p) => p.status !== 'CANCELLED');
-  const cancelledPoIds = new Set(
-    pos.filter((p) => p.status === 'CANCELLED').map((p) => p.id)
+  const settledOrCancelledPoIds = new Set(
+    pos
+      .filter((p) => isPoSettledOrCancelled(p, allProjectDntts))
+      .map((p) => p.id)
   );
-  const dntts = (project.paymentRequests ?? []).filter(
-    (r) => !cancelledPoIds.has(r.poId)
+  const dntts = allProjectDntts.filter(
+    (r) => !settledOrCancelledPoIds.has(r.poId) && r.status !== 'PAID'
   );
   const proposals = project.fieldPoProposals ?? [];
   const contractors = project.contractors ?? [];
@@ -1326,12 +1333,23 @@ export function evaluateRoleScopedTabActionItems(
         continue;
       }
 
+      // Bỏ qua HOÀN TOÀN mọi cảnh báo quy trình duyệt PO / HĐ / ĐNTT nếu PO đã thanh toán 100% (remainingAmount <= 0) hoặc đã hủy
+      if (settledOrCancelledPoIds.has(po.id)) {
+        continue;
+      }
+
       // Nếu PO đang chờ PM / Giám sát bổ sung thông tin thì việc đang nằm ở PM/GS, không tính cho Purchasing
       if (isPoNeedsSupplement(po)) {
         continue;
       }
 
-      if (po.status === 'DRAFT') {
+      // CHỈ sinh cảnh báo "Hoàn thiện & gửi duyệt PO" khi bên trong thực sự có nút [✓ Chốt & Gửi duyệt PO] cho tài khoản hiện tại
+      if (
+        po.status === 'DRAFT' &&
+        !po.directorApproval &&
+        !isPoSubmittedForApproval(po) &&
+        canSubmitDocumentForApproval(viewer, project, users)
+      ) {
         result.purchaseOrders.push({
           id: `pur-draft-${po.id}`,
           tab: 'purchaseOrders',
@@ -1370,11 +1388,11 @@ export function evaluateRoleScopedTabActionItems(
     }
 
     // 2D. Phiếu ĐNTT bản nháp hoặc bị Kế toán trả về chờ Purchasing ký & gửi lại
-    // CHỈ đếm khi PO cha đã được Giám đốc APPROVED (isPoUnlockedForDntt) để tránh báo sớm khi thẻ ĐNTT đang bị khóa!
+    // CHỈ đếm khi PO cha chưa tất toán 100%, chưa hủy và đã được Giám đốc APPROVED (isPoUnlockedForDntt)!
     for (const r of dntts) {
-      if (r.status === 'PAID') continue;
+      if (r.status === 'PAID' || settledOrCancelledPoIds.has(r.poId)) continue;
       const parentPo = activePos.find((p) => p.id === r.poId);
-      if (parentPo && !isPoUnlockedForDntt(parentPo)) continue;
+      if (!parentPo || !isPoUnlockedForDntt(parentPo)) continue;
       if (r.status === 'DRAFT' || (Boolean(r.returnedReason) && !r.accountantApproval)) {
         result.purchaseOrders.push({
           id: `pur-dntt-${r.id}`,
@@ -1428,6 +1446,7 @@ export function evaluateRoleScopedTabActionItems(
       }
     }
     for (const po of activePos) {
+      if (settledOrCancelledPoIds.has(po.id)) continue;
       if (po.partnerType === 'SUBCONTRACTOR') continue;
       if (!canPmOrSupervisorSupplementPo(viewer, po, isPoPaidLocked(po), project)) {
         continue;
@@ -1506,6 +1525,7 @@ export function evaluateRoleScopedTabActionItems(
       }
     }
     for (const po of activePos) {
+      if (settledOrCancelledPoIds.has(po.id)) continue;
       if (!canPmOrSupervisorSupplementPo(viewer, po, isPoPaidLocked(po), project)) {
         continue;
       }
@@ -1537,8 +1557,9 @@ export function evaluateRoleScopedTabActionItems(
   } else if (role === 'PURCHASING') {
     collectPurchasingPoActions();
   } else if (role === 'ACCOUNTANT') {
-    // 1. Hợp đồng chờ Kế toán kiểm tra
+    // 1. Hợp đồng chờ Kế toán kiểm tra (bỏ qua PO đã thanh toán 100% hoặc đã hủy)
     for (const po of activePos) {
+      if (settledOrCancelledPoIds.has(po.id)) continue;
       const fin = computePoFinancials(po);
       if (
         needsFormalContract(fin.totalAmount, po.partnerType) &&
@@ -1599,10 +1620,10 @@ export function evaluateRoleScopedTabActionItems(
       collectPurchasingPoActions();
     }
   } else if (role === 'SUPER_ADMIN') {
-    // GIÁM ĐỐC: TUYỆT ĐỐI CHỈ đếm các PO đã gửi duyệt chờ Giám đốc ký APPROVED
-    // và các ĐNTT đã đủ chữ ký Purchasing + Kế toán chờ Giám đốc ký APPROVED!
+    // GIÁM ĐỐC: TUYỆT ĐỐI CHỈ đếm các PO chưa tất toán 100% & đã gửi duyệt chờ Giám đốc ký APPROVED
+    // và các ĐNTT chưa tất toán đã đủ chữ ký Purchasing + Kế toán chờ Giám đốc ký APPROVED!
     for (const po of activePos) {
-      if (isLegacyFullyPaidRev0Po(po)) continue;
+      if (settledOrCancelledPoIds.has(po.id) || isLegacyFullyPaidRev0Po(po)) continue;
       if (canDirectorApprovePoNow(po, viewer)) {
         const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
         result.purchaseOrders.push({
@@ -1625,7 +1646,7 @@ export function evaluateRoleScopedTabActionItems(
     }
 
     for (const r of dntts) {
-      if (r.status === 'PAID') continue;
+      if (r.status === 'PAID' || settledOrCancelledPoIds.has(r.poId)) continue;
       if (canDirectorApproveDnttNow(r, viewer)) {
         result.purchaseOrders.push({
           id: `dir-dntt-approve-${r.id}`,
@@ -1803,9 +1824,12 @@ export function evaluateRoleScopedTabActionItems(
       }
     }
   } else if (role === 'ACCOUNTANT') {
-    // 3A. Dòng KT-02 đã có ĐNTT được Giám đốc APPROVED chờ Kế toán chi tiền
+    // 3A. Dòng KT-02 đã có ĐNTT được Giám đốc APPROVED chờ Kế toán chi tiền (bỏ qua PO đã thanh toán 100% hoặc đã hủy)
     for (const row of kt02) {
       const pipeline = resolveKt02PipelineState(row, project);
+      if (pipeline.linkedPo && settledOrCancelledPoIds.has(pipeline.linkedPo.id)) {
+        continue;
+      }
       if (pipeline.stage === 'READY_FOR_ACCOUNTANT') {
         const pendingAmt = pipeline.pendingAccountantDntts.reduce(
           (s, pr) => s + (pr.actualPaymentAmount || pr.requestedAmount),
