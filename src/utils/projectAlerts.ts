@@ -41,7 +41,9 @@ import {
   canAccountantSignDnttNow,
   canDirectorApproveDnttNow,
   canDirectorApprovePoNow,
+  isPoUnlockedForDntt,
 } from './documentApprovals';
+import type { NotificationDeepLinkRequest } from './notificationNavigation';
 import { isProjectBonusSettled } from './bonusSettlement';
 
 export type WorkspaceTabKey =
@@ -1069,6 +1071,14 @@ export interface RoleActionAlertItem {
   entityId: string;
   /** Linked PO id when entityKind is DNTT or KT02 so unified PO rows highlight accurately */
   poId?: string;
+  /** ID của chính cá nhân đang phải xử lý bước hiện tại */
+  assigneeUserId?: string;
+  /** Danh sách ID nhân sự có thẩm quyền xử lý bước hiện tại (lọc đúng currentUser.id) */
+  assigneeUserIds?: string[];
+  /** Thẻ con cần mở sẵn bên trong UnifiedPoWorkspaceModal */
+  targetSubTab?: 'PO' | 'CONTRACT' | 'DNTT';
+  /** Đường dẫn vị trí cụ thể: `Tab ... → Hồ sơ "..." → Nút [...]` */
+  locationPath?: string;
   targetDomId: string;
   /** Specific actionable reason rendered as `🔴 Việc của bạn: [reason]` */
   reason: string;
@@ -1360,8 +1370,11 @@ export function evaluateRoleScopedTabActionItems(
     }
 
     // 2D. Phiếu ĐNTT bản nháp hoặc bị Kế toán trả về chờ Purchasing ký & gửi lại
+    // CHỈ đếm khi PO cha đã được Giám đốc APPROVED (isPoUnlockedForDntt) để tránh báo sớm khi thẻ ĐNTT đang bị khóa!
     for (const r of dntts) {
       if (r.status === 'PAID') continue;
+      const parentPo = activePos.find((p) => p.id === r.poId);
+      if (parentPo && !isPoUnlockedForDntt(parentPo)) continue;
       if (r.status === 'DRAFT' || (Boolean(r.returnedReason) && !r.accountantApproval)) {
         result.purchaseOrders.push({
           id: `pur-dntt-${r.id}`,
@@ -1369,11 +1382,13 @@ export function evaluateRoleScopedTabActionItems(
           entityKind: 'DNTT',
           entityId: r.id,
           poId: r.poId,
+          targetSubTab: 'DNTT',
           targetDomId: `alert-target-po-${r.poId}`,
           reason: r.returnedReason
             ? `ĐNTT (${r.installmentLabel}) bị trả về — Chờ chỉnh sửa & gửi lại`
-            : `ĐNTT (${r.installmentLabel}) bản nháp — Chờ Purchasing ký & gửi Kế toán`,
-          title: `Hoàn thiện ĐNTT ${r.partnerName} (${r.installmentLabel})`,
+            : `PO đã APPROVED — Chờ Purchasing ký & gửi Kế toán ĐNTT (${r.installmentLabel})`,
+          title: `Lập & gửi ĐNTT ${r.partnerName} (${r.installmentLabel})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${r.partnerName}" → Thẻ ③ Phiếu ĐNTT → Nút [✓ Purchasing Ký & Gửi Kế toán]`,
           severity: r.returnedReason ? 'danger' : 'warning',
         });
       }
@@ -1536,15 +1551,17 @@ export function evaluateRoleScopedTabActionItems(
           entityKind: 'PO',
           entityId: po.id,
           poId: po.id,
+          targetSubTab: 'CONTRACT',
           targetDomId: `alert-target-po-${po.id}`,
           reason: 'Hợp đồng (>5 triệu) chờ Kế toán kiểm tra',
           title: `Kiểm tra HĐ của PO ${poDisplay} (${po.partnerName})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${po.partnerName}" → Thẻ ② Hợp đồng → Nút [Duyệt in Hợp đồng]`,
           severity: 'warning',
         });
       }
     }
 
-    // 2. Phiếu ĐNTT chờ Kế toán ký xác nhận HOẶC đã Giám đốc APPROVED chờ Kế toán chi tiền
+    // 2. Phiếu ĐNTT chờ Kế toán ký duyệt HOẶC đã Giám đốc APPROVED chờ Kế toán chi tiền
     for (const r of dntts) {
       if (canAccountantConfirmDnttPaidNow(r, viewer, project)) {
         result.purchaseOrders.push({
@@ -1553,9 +1570,11 @@ export function evaluateRoleScopedTabActionItems(
           entityKind: 'DNTT',
           entityId: r.id,
           poId: r.poId,
+          targetSubTab: 'DNTT',
           targetDomId: `alert-target-po-${r.poId}`,
           reason: `Giám đốc đã APPROVED ĐNTT (${r.installmentLabel}) — Chờ Kế toán chi tiền`,
           title: `Chi tiền ĐNTT ${r.partnerName} (${formatVND(r.actualPaymentAmount || r.requestedAmount)})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${r.partnerName}" → Thẻ ③ Phiếu ĐNTT → Nút [✓ Xác nhận Đã Thanh Toán]`,
           severity: 'danger',
         });
       } else if (canAccountantSignDnttNow(r, viewer)) {
@@ -1565,9 +1584,11 @@ export function evaluateRoleScopedTabActionItems(
           entityKind: 'DNTT',
           entityId: r.id,
           poId: r.poId,
+          targetSubTab: 'DNTT',
           targetDomId: `alert-target-po-${r.poId}`,
-          reason: `ĐNTT mới gửi (${r.installmentLabel}) — Chờ Kế toán ký xác nhận`,
-          title: `Ký xác nhận ĐNTT ${r.partnerName} (${r.installmentLabel})`,
+          reason: `ĐNTT mới gửi (${r.installmentLabel}) — Chờ Kế toán ký duyệt`,
+          title: `Ký duyệt ĐNTT ${r.partnerName} (${r.installmentLabel})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${r.partnerName}" → Thẻ ③ Phiếu ĐNTT → Nút [✓ Kế toán Ký duyệt ĐNTT]`,
           severity: 'danger',
         });
       }
@@ -1590,12 +1611,14 @@ export function evaluateRoleScopedTabActionItems(
           entityKind: 'PO',
           entityId: po.id,
           poId: po.id,
+          targetSubTab: 'PO',
           targetDomId: `alert-target-po-${po.id}`,
           reason:
             (po.revision ?? 0) > 0
               ? `PO điều chỉnh (${poDisplay}) chờ Giám đốc ký APPROVED`
               : 'PO đã gửi duyệt — Chờ Giám đốc ký APPROVED',
           title: `Phê duyệt PO ${poDisplay} (${po.partnerName})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${po.partnerName}" → Nút [✓ Giám đốc Duyệt PO (APPROVED)]`,
           severity: 'danger',
         });
       }
@@ -1610,9 +1633,11 @@ export function evaluateRoleScopedTabActionItems(
           entityKind: 'DNTT',
           entityId: r.id,
           poId: r.poId,
+          targetSubTab: 'DNTT',
           targetDomId: `alert-target-po-${r.poId}`,
           reason: `ĐNTT (${r.installmentLabel}) đủ chữ ký Pur + KT — Chờ Giám đốc ký APPROVED`,
           title: `Phê duyệt ĐNTT ${r.partnerName} (${formatVND(r.actualPaymentAmount || r.requestedAmount)})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${r.partnerName}" → Thẻ ③ Phiếu ĐNTT → Nút [✓ Giám đốc Duyệt ĐNTT (APPROVED)]`,
           severity: 'danger',
         });
       }
@@ -2071,13 +2096,238 @@ export function evaluateRoleScopedTabActionItems(
     }
   }
 
+  // Gắn định danh cá nhân `assigneeUserId`, `assigneeUserIds`, `targetSubTab` và `locationPath`
+  // cho 100% đầu việc để đảm bảo lọc đúng cá nhân và dẫn 1 click tới đúng vị trí xử lý.
+  const tabLabelMap: Record<WorkspaceTabKey, string> = {
+    overview: 'Tab Tổng quan',
+    purchaseOrders: 'Tab Đặt hàng (PO)',
+    expenses: 'Tab Chi phí (KT-02)',
+    materials: 'Tab Vật tư & Mẫu',
+    schedule: 'Tab Tiến độ thi công',
+    handover: 'Tab Nghiệm thu & Bàn giao',
+    warranty: 'Tab Bảo hành',
+  };
+
+  const enrichActionItem = (item: RoleActionAlertItem): RoleActionAlertItem => {
+    const assigneeId = item.assigneeUserId || viewer.id;
+    const assigneeIds =
+      item.assigneeUserIds && item.assigneeUserIds.length > 0
+        ? item.assigneeUserIds
+        : [assigneeId];
+
+    let targetSubTab = item.targetSubTab;
+    if (!targetSubTab && item.tab === 'purchaseOrders') {
+      if (item.entityKind === 'DNTT') {
+        targetSubTab = 'DNTT';
+      } else if (
+        item.id.includes('-ctr-doc-') ||
+        item.id.startsWith('acct-ctr-')
+      ) {
+        targetSubTab = 'CONTRACT';
+      } else if (item.entityKind === 'PO') {
+        targetSubTab = 'PO';
+      }
+    }
+
+    let locationPath = item.locationPath;
+    if (!locationPath) {
+      const tabLabel = tabLabelMap[item.tab];
+      if (item.entityKind === 'FIELD_PROPOSAL') {
+        const prop = proposals.find((p) => p.id === item.entityId);
+        const name = prop?.partnerName || item.title;
+        if (role === 'PM' || role === 'PROJECT_DIRECTOR') {
+          locationPath = `${tabLabel} → Đề xuất "${name}" → Nút [Duyệt đề xuất]`;
+        } else if (role === 'PURCHASING' || acctDelegated) {
+          locationPath = `${tabLabel} → Đề xuất "${name}" → Nút [Lập PO & ĐNTT]`;
+        } else {
+          locationPath = `${tabLabel} → Đề xuất "${name}" → Chỉnh sửa / Bổ sung hồ sơ`;
+        }
+      } else if (item.entityKind === 'CONTRACTOR') {
+        const ctr = contractors.find((c) => c.id === item.entityId);
+        locationPath = `${tabLabel} → Nhà thầu "${ctr?.name || item.title}" → Nút [Lập PO ngay]`;
+      } else if (item.entityKind === 'PO') {
+        const po = activePos.find((p) => p.id === item.entityId);
+        const name = po?.partnerName || item.title;
+        if (item.id.startsWith('pur-audit-')) {
+          locationPath = `${tabLabel} → Hồ sơ "${name}" → Kiểm tra bất thường / trùng lặp PO`;
+        } else if (item.id.startsWith('pur-draft-')) {
+          locationPath = `${tabLabel} → Hồ sơ "${name}" → Nút [✓ Chốt & Gửi duyệt PO]`;
+        } else if (targetSubTab === 'CONTRACT') {
+          locationPath = `${tabLabel} → Hồ sơ "${name}" → Thẻ ② Hợp đồng`;
+        } else if (item.id.includes('-supp-')) {
+          locationPath = `${tabLabel} → Hồ sơ "${name}" → Nút [Gửi bổ sung cho Purchasing]`;
+        } else {
+          locationPath = `${tabLabel} → Hồ sơ "${name}"`;
+        }
+      } else if (item.entityKind === 'SITE_ADVANCE') {
+        const adv = siteAdvances.find((a) => a.id === item.entityId);
+        const holder = adv?.holderName || adv?.createdByName || adv?.description || item.title;
+        locationPath = `${tabLabel} → Hồ sơ tạm ứng / hoàn ứng "${holder}"`;
+      } else if (item.entityKind === 'OTHER_EXPENSE') {
+        const exp = activeExpenses.find((e) => e.id === item.entityId);
+        locationPath = `${tabLabel} → Khoản chi "${exp?.description || item.title}"`;
+      } else if (item.entityKind === 'KT02') {
+        const row = kt02.find((k) => k.id === item.entityId);
+        locationPath = `${tabLabel} → Dòng công nợ "${row?.vendorName || item.title}"`;
+      } else if (item.entityKind === 'SCHEDULE_TASK') {
+        locationPath = `${tabLabel} → Đầu việc "${item.title}"`;
+      } else if (item.entityKind === 'BONUS_PAYOUT') {
+        locationPath = `${tabLabel} → Bảng quyết toán & chi thưởng dự án ${project.code}`;
+      } else if (item.entityKind === 'PAYMENT_70') {
+        locationPath = `${tabLabel} → Khối Hồ sơ Thanh toán 70%`;
+      } else {
+        locationPath = `${tabLabel} → ${item.title}`;
+      }
+    }
+
+    return {
+      ...item,
+      assigneeUserId: assigneeId,
+      assigneeUserIds: assigneeIds,
+      targetSubTab,
+      locationPath,
+    };
+  };
+
+  (Object.keys(result) as WorkspaceTabKey[]).forEach((k) => {
+    result[k] = result[k]
+      .map(enrichActionItem)
+      .filter((it) => !it.assigneeUserIds || it.assigneeUserIds.includes(viewer.id));
+  });
+
   return result;
+}
+
+/**
+ * Trả về danh sách phẳng toàn bộ việc cần xử lý của ĐÚNG cá nhân `viewer.id` trên 1 dự án
+ * (sắp xếp mức ưu tiên `danger` trước `warning`), dùng chung cho Thẻ dự án (`ProjectListView`)
+ * và Hộp thoại cảnh báo đầu trang dự án (`ProjectDetailWorkspace`).
+ */
+export function getFlatRoleActionItemsForProject(
+  project: Project,
+  viewer: UserAccount,
+  acceptanceRecords: AcceptanceRecord[] = [],
+  todayStr = getLocalDateStr(),
+  users?: UserAccount[]
+): RoleActionAlertItem[] {
+  const map = evaluateRoleScopedTabActionItems(
+    project,
+    viewer,
+    acceptanceRecords,
+    todayStr,
+    users
+  );
+  const orderedTabs: WorkspaceTabKey[] = [
+    'purchaseOrders',
+    'expenses',
+    'overview',
+    'schedule',
+    'materials',
+    'handover',
+    'warranty',
+  ];
+  const all: RoleActionAlertItem[] = [];
+  for (const t of orderedTabs) {
+    all.push(...map[t]);
+  }
+  return all.sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'danger' ? -1 : 1;
+    return 0;
+  });
+}
+
+/**
+ * Chuyển 1 `RoleActionAlertItem` thành `NotificationDeepLinkRequest` để bấm 1 click
+ * `👉 Đi tới vị trí xử lý ngay` sẽ mở đúng dự án, chuyển đúng Tab, cuộn mượt tới dòng
+ * và mở sẵn Popup/Thẻ cần thao tác.
+ */
+export function buildDeepLinkFromRoleAction(
+  projectId: string,
+  item: RoleActionAlertItem
+): NotificationDeepLinkRequest {
+  const nonce = Date.now() + Math.floor(Math.random() * 1000);
+  if (item.entityKind === 'PO' || item.entityKind === 'DNTT') {
+    return {
+      nonce,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: item.entityId,
+      targetSubTab:
+        item.targetSubTab ?? (item.entityKind === 'DNTT' ? 'DNTT' : 'PO'),
+      actionKind: 'OPEN_PO_WORKSPACE',
+    };
+  }
+  if (item.entityKind === 'FIELD_PROPOSAL') {
+    return {
+      nonce,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: item.entityId,
+      targetSubTab: 'PO',
+      actionKind: 'OPEN_FIELD_PROPOSAL',
+    };
+  }
+  if (item.entityKind === 'OTHER_EXPENSE') {
+    return {
+      nonce,
+      projectId,
+      targetTab: item.tab,
+      targetEntityId: item.entityId,
+      actionKind:
+        item.tab === 'purchaseOrders'
+          ? 'OPEN_OTHER_EXPENSE'
+          : 'HIGHLIGHT_EXPENSE',
+    };
+  }
+  if (item.entityKind === 'KT02' || item.entityKind === 'SITE_ADVANCE') {
+    return {
+      nonce,
+      projectId,
+      targetTab: 'expenses',
+      targetEntityId: item.entityId,
+      actionKind: 'HIGHLIGHT_EXPENSE',
+    };
+  }
+  if (item.entityKind === 'MATERIAL' || item.entityKind === 'SAMPLE') {
+    return {
+      nonce,
+      projectId,
+      targetTab: 'materials',
+      targetEntityId: item.entityId,
+      actionKind: 'HIGHLIGHT_MATERIAL',
+    };
+  }
+  if (item.entityKind === 'ACCEPTANCE') {
+    return {
+      nonce,
+      projectId,
+      targetTab: 'handover',
+      targetEntityId: item.entityId,
+      actionKind: 'OPEN_ACCEPTANCE',
+    };
+  }
+  if (item.entityKind === 'WARRANTY') {
+    return {
+      nonce,
+      projectId,
+      targetTab: 'warranty',
+      targetEntityId: item.entityId,
+      actionKind: 'OPEN_WARRANTY',
+    };
+  }
+  return {
+    nonce,
+    projectId,
+    targetTab: item.tab,
+    targetEntityId: item.targetDomId || item.entityId,
+    actionKind: 'TAB_ONLY',
+  };
 }
 
 /**
  * Tính số lượng đầu việc đang chờ xử lý của CHÍNH VAI TRÒ đang đăng nhập trên từng tab của dự án
  * để hiển thị huy hiệu hình tròn màu đỏ trên thanh điều hướng tab.
- * Dùng CHUNG 1 nguồn dữ liệu duy nhất với danh sách tô sáng & nút lọc `🔴 Cần bạn xử lý (N)`.
+ * Dùng CHUNG 1 nguồn dữ liệu duy nhất với danh sách tô sáng & nút lọc `🔴 Việc của tôi cần xử lý (N)`.
  */
 export function evaluateWorkspaceTabPendingCounts(
   project: Project,

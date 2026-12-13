@@ -107,9 +107,10 @@ export function isPoSubmittedForApproval(
 
 /**
  * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt PO (APPROVED)` trên PO:
- * - Khóa hoàn toàn khi PO chưa lưu (`isUnsavedDraft`), đã hủy (`CANCELLED`), hoặc còn là Bản nháp mới chưa gửi duyệt.
- * - LUÔN mở cho Giám đốc (`SUPER_ADMIN`) bất cứ khi nào `po.directorApproval` chưa có (`isDirectorApproved !== true`),
- *   KỂ CẢ khi PO đã ở trạng thái `Đã thanh toán 100%` hoặc vừa điều chỉnh phiên bản (`Rev.01`, `Rev.02`).
+ * - Khóa TUYỆT ĐỐI khi PO chưa lưu (`isUnsavedDraft`), đã hủy (`CANCELLED`),
+ *   hoặc đang ở trạng thái Bản nháp (`status === 'DRAFT'` — Purchasing chưa bấm Chốt & Gửi duyệt).
+ * - Chỉ mở cho Giám đốc (`SUPER_ADMIN`) khi PO đã được Purchasing chốt & gửi duyệt (`isPoSubmittedForApproval(po) === true`)
+ *   và chưa có `po.directorApproval` (bao gồm cả PO đã điều chỉnh `Rev.01`, `Rev.02` hoặc PO đã chốt trước đó chưa có dấu APPROVED).
  */
 export function canDirectorApprovePoNow(
   po:
@@ -124,12 +125,9 @@ export function canDirectorApprovePoNow(
 ): boolean {
   if (isUnsavedDraft || !po || !user) return false;
   if (!canApproveAsDirector(user)) return false;
-  if (po.status === 'CANCELLED') return false;
+  if (po.status === 'DRAFT' || po.status === 'CANCELLED') return false;
   if (po.directorApproval) return false;
-  const hasAnyPaid =
-    Array.isArray(po.installments) && po.installments.some((inst) => inst.isPaid);
-  const isRevised = (po.revision ?? 0) > 0;
-  if (!isPoSubmittedForApproval(po) && !hasAnyPaid && !isRevised) return false;
+  if (!isPoSubmittedForApproval(po)) return false;
   return true;
 }
 
@@ -216,6 +214,7 @@ export function canDirectorApproveDnttNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user) return false;
   if (!canApproveAsDirector(user)) return false;
+  if (req.status === 'DRAFT') return false;
   if (isDnttDirectorApproved(req)) return false;
   if (req.status === 'PAID') return true;
   return isDnttPurchasingSigned(req) && isDnttAccountantSigned(req);
