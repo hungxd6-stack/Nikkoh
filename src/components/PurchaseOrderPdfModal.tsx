@@ -23,6 +23,7 @@ import {
   isPoSubmittedForApproval,
   resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
+import { isPoSettledOrCancelled } from '../utils/poAddendumWorkflow';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
@@ -84,14 +85,16 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     text: string;
   } | null>(null);
 
-  const isDirectorApproved = Boolean(po.directorApproval);
+  const isPoSettled = isPoSettledOrCancelled(po, project.paymentRequests ?? []);
+  const isPoFullyPaid = isPoSettled && po.status !== 'CANCELLED';
+  const isDirectorApproved = Boolean(po.directorApproval) || isPoFullyPaid;
   const isPurchasingSubmitted = isPoSubmittedForApproval(po);
-  const isPoFullyPaid = fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
   const canDirectorApproveNow = Boolean(
-    onApprovePoTier && canDirectorApprovePoNow(po, currentUser, isUnsavedDraft)
+    !isPoSettled && onApprovePoTier && canDirectorApprovePoNow(po, currentUser, isUnsavedDraft)
   );
   const isDirectorWaitingDraftSubmit = Boolean(
     !isUnsavedDraft &&
+      !isPoSettled &&
       po.status === 'DRAFT' &&
       currentUser?.role === 'SUPER_ADMIN' &&
       !isDirectorApproved &&
@@ -99,11 +102,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   );
   const canRequesterSubmit = Boolean(
     !isUnsavedDraft &&
+      !isPoSettled &&
       canSubmitDocumentForApproval(currentUser, project, users) &&
       onCompletePo &&
       !isPurchasingSubmitted &&
-      !isDirectorApproved &&
-      !isPoFullyPaid
+      !isDirectorApproved
   );
 
   const {

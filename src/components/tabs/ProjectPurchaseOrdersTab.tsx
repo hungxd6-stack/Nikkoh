@@ -81,8 +81,10 @@ import {
   canDirectorApproveDnttNow,
   canDirectorApprovePoNow,
   canSubmitDocumentForApproval,
+  isPoSubmittedForApproval,
   isPoUnlockedForDntt,
 } from '../../utils/documentApprovals';
+import { isPoSettledOrCancelled } from '../../utils/poAddendumWorkflow';
 import {
   canAdjustExistingPo,
   canCancelProposalOrPo,
@@ -993,6 +995,10 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     // PO row
     if (row.kind === 'PO' && row.po) {
       const po = row.po;
+      // Bỏ qua hoàn toàn mọi nút duyệt / hoàn tất quy trình nếu PO đã thanh toán 100% (remainingAmount <= 0) hoặc đã hủy
+      if (row.isCancelled || row.isPaid || isPoSettledOrCancelled(po, paymentRequests)) {
+        return null;
+      }
       const fin = computePoFinancials(po);
       const contractRevStatus = getEffectiveContractReviewStatus(po);
 
@@ -1057,7 +1063,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
       // Purchasing (hoặc Kế toán được ủy quyền): 1) Chốt PO, 2) Hoàn tất Hợp đồng, 3) Lập & Gửi ĐNTT (chỉ sau khi PO đã APPROVED)
       if (canSubmitDocumentForApproval(currentUser, project, users)) {
-        if (po.status === 'DRAFT' && !po.directorApproval) {
+        if (
+          po.status === 'DRAFT' &&
+          !po.directorApproval &&
+          !isPoSubmittedForApproval(po) &&
+          !isPoNeedsSupplement(po)
+        ) {
           return {
             label: 'Hoàn tất PO / Hợp đồng',
             tone: 'amber',

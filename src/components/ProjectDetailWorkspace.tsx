@@ -132,7 +132,7 @@ import {
 import { scrollToAndHighlightDomId } from './TabAlertBanner';
 import type { NotificationDeepLinkRequest } from '../utils/notificationNavigation';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
-import { isPoFullyPaid } from '../utils/poAddendumWorkflow';
+import { isPoFullyPaid, isPoSettledOrCancelled } from '../utils/poAddendumWorkflow';
 import {
   CompleteWarrantyIncidentPayload,
   ConfirmWarrantyRecoveryPayload,
@@ -1205,27 +1205,30 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   const purchasingOverviewStats = useMemo(() => {
     const pos = project.purchaseOrders ?? [];
+    const prs = project.paymentRequests ?? [];
+    const openPos = pos.filter((p) => !isPoSettledOrCancelled(p, prs));
+    const openPoIdSet = new Set(openPos.map((p) => p.id));
     const linkedContractorIds = new Set(
-      pos.map((p) => p.linkedContractorId).filter(Boolean)
+      pos.filter((p) => p.status !== 'CANCELLED').map((p) => p.linkedContractorId).filter(Boolean)
     );
     const unlinkedContractorsCount = (project.contractors ?? []).filter(
-      (c) => c.name.trim() && !linkedContractorIds.has(c.id)
+      (c) => c.status !== 'Đã hủy bỏ' && c.name.trim() && !linkedContractorIds.has(c.id)
     ).length;
     const pendingFieldProposalsCount = (project.fieldPoProposals ?? []).filter(
       (p) => p.status === 'PENDING_PURCHASING'
     ).length;
-    const draftPosCount = pos.filter((p) => p.status === 'DRAFT').length;
-    const contractsNeedActionCount = pos.filter((p) => {
+    const draftPosCount = openPos.filter((p) => p.status === 'DRAFT').length;
+    const contractsNeedActionCount = openPos.filter((p) => {
       const fin = computePoFinancials(p);
       if (!fin.needsContract) return false;
       const rev = getEffectiveContractReviewStatus(p);
       return rev === 'DRAFT' || rev === 'RETURNED_TO_PURCHASING';
     }).length;
-    const draftDnttsCount = (project.paymentRequests ?? []).filter(
-      (r) => r.status === 'DRAFT'
+    const draftDnttsCount = prs.filter(
+      (r) => r.status === 'DRAFT' && openPoIdSet.has(r.poId)
     ).length;
     return {
-      totalPos: pos.length,
+      totalPos: pos.filter((p) => p.status !== 'CANCELLED').length,
       waitingCreatePoCount: unlinkedContractorsCount + pendingFieldProposalsCount,
       draftPosCount,
       contractsNeedActionCount,
