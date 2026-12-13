@@ -374,7 +374,7 @@ test('Flow 1 & Case A vs Case B: Field PO proposal enforces CCCD, Case A locks �
     linkedAdvanceId: advId,
   });
   assert.equal(caseAProp.ok, true);
-  assert.equal(caseAProp.proposal!.status, 'PENDING_PM_APPROVAL');
+  assert.equal(caseAProp.proposal!.status, 'PENDING_PM_ADVANCE_APPROVAL');
   project = { ...project, fieldPoProposals: caseAProp.proposals! };
 
   // Before PM approves deduction from advance, advance reconciliation has not deducted yet
@@ -822,8 +822,8 @@ test('Auto-syncs existing construction advance ("Tạm ứng chi phí thi công"
   assert.equal(synced[0].holderName, 'Trần Tăng Cường');
   assert.equal(synced[0].status, 'DISBURSED_OPEN');
 
-  // 2. Open advance is excluded from actual settled expenses to prevent double-counting
-  assert.equal(getTotalExpensesAfterTax(projectWithLegacyAdvance), 3_300_000);
+  // 2. Open disbursed advance (20M) is counted ONCE in Group 2 + normal expense (3.3M) = 23.3M (zero double-counting)
+  assert.equal(getTotalExpensesAfterTax(projectWithLegacyAdvance), 23_300_000);
 
   // 3. Supervisor sees the auto-synced 20M advance in dropdown and submits proposal
   const openList = getDisbursedOpenAdvancesForProject(projectWithLegacyAdvance, supervisor.id);
@@ -842,7 +842,7 @@ test('Auto-syncs existing construction advance ("Tạm ứng chi phí thi công"
     linkedAdvanceId: openList[0].id,
   });
   assert.equal(propRes.ok, true);
-  assert.equal(propRes.proposal!.status, 'PENDING_PM_APPROVAL');
+  assert.equal(propRes.proposal!.status, 'PENDING_PM_ADVANCE_APPROVAL');
 
   const projPendingPm: Project = {
     ...projectWithLegacyAdvance,

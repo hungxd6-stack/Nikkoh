@@ -5,23 +5,18 @@ import {
   applyDnttTierApproval,
   applyPoTierApproval,
   canAccountantConfirmDnttPaidNow,
-  canAccountantSignDnttNow,
   canApproveAsDirector,
   canApproveDnttAsAccountant,
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
-  canCancelProposalOrPo,
   canDirectorApproveDnttNow,
   canDirectorApprovePoNow,
   canEditUserSignature,
-  canOpenOrSubmitDnttForPo,
-  canPurchasingSignDnttNow,
   canSubmitDocumentForApproval,
   isDnttSubmittedForApproval,
   isPoSubmittedForApproval,
   resolveAutoPmApprovalStamp,
   resolveDnttFooterSignatures,
-  resolvePoFooterSignatures,
   resolveSignatureImageUrl,
 } from './documentApprovals';
 import {
@@ -360,9 +355,8 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
       editHistory: [],
     } as unknown as PaymentRequest;
 
-    // Step 2A: Purchasing submits ĐNTT (after PO is Director-approved) -> COMPLETED with requesterSignature (waiting for Accountant)
-    const approvedPo = { ...poObj, directorApproval: { userId: director.id, userName: director.name, roleLabel: 'Giám đốc', signedAt: '2026-06-05T08:30:00Z' } };
-    const completedRes = completePaymentRequest([draftReq], purchasing, 'pr-3step', '2026-06-05T09:00:00Z', [approvedPo]);
+    // Step 1: Purchasing submits ĐNTT -> COMPLETED with requesterSignature (waiting for Director)
+    const completedRes = completePaymentRequest([draftReq], purchasing, 'pr-3step', '2026-06-05T09:00:00Z', [poObj]);
     assert.equal(completedRes.ok, true);
     const step1Req = applyDnttTierApproval(completedRes.paymentRequest!, 'REQUESTER', purchasing, '2026-06-05T09:00:00Z');
     const projStep1 = {
@@ -379,28 +373,26 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
       documents: [],
       tasks: [],
       milestones: [],
-      purchaseOrders: [approvedPo],
+      purchaseOrders: [{ ...poObj, directorApproval: { userId: director.id, userName: director.name, roleLabel: 'Giám đốc', signedAt: '2026-06-05T08:30:00Z' } }],
       paymentRequests: [step1Req],
     } as Project;
 
-    // Step 2A: Purchasing signed -> Accountant badge = 1 (Step 2B: sign ĐNTT), Director badge remains 0
-    assert.equal(evaluateWorkspaceTabPendingCounts(projStep1, director, [], '2026-06-05', users).purchaseOrders, 0);
-    assert.equal(evaluateWorkspaceTabPendingCounts(projStep1, accountant, [], '2026-06-05', users).purchaseOrders, 1);
+    // Director badge should light up; Accountant badge MUST remain 0 before Director APPROVED
+    const dirCountsStep1 = evaluateWorkspaceTabPendingCounts(projStep1, director, [], '2026-06-05', users);
+    const acctCountsStep1 = evaluateWorkspaceTabPendingCounts(projStep1, accountant, [], '2026-06-05', users);
+    assert.equal(dirCountsStep1.purchaseOrders, 1);
+    assert.equal(acctCountsStep1.purchaseOrders, 0);
 
-    // Step 2B: Accountant signs ĐNTT -> Director badge lights up! Accountant payment badge stays 0 until Director APPROVED
-    const step1bReq = applyDnttTierApproval(step1Req, 'ACCOUNTANT', accountant, '2026-06-05T09:30:00Z');
-    const projStep1b = { ...projStep1, paymentRequests: [step1bReq] } as Project;
-    assert.equal(evaluateWorkspaceTabPendingCounts(projStep1b, director, [], '2026-06-05', users).purchaseOrders, 1);
-    assert.equal(evaluateWorkspaceTabPendingCounts(projStep1b, accountant, [], '2026-06-05', users).purchaseOrders, 0);
-
-    // Step 2C: Director approves (APPROVED) -> APPROVED_WAITING_PAYMENT, Accountant payment badge lights up!
-    const step2Req = applyDnttTierApproval(step1bReq, 'DIRECTOR', director, '2026-06-05T10:00:00Z');
+    // Step 2: Director approves (APPROVED) -> APPROVED_WAITING_PAYMENT, Accountant badge lights up!
+    const step2Req = applyDnttTierApproval(step1Req, 'DIRECTOR', director, '2026-06-05T10:00:00Z');
     assert.equal(step2Req.status, 'APPROVED_WAITING_PAYMENT');
-    const projStep2 = { ...projStep1b, paymentRequests: [step2Req] } as Project;
-    assert.equal(evaluateWorkspaceTabPendingCounts(projStep2, director, [], '2026-06-05', users).purchaseOrders, 0);
-    assert.equal(evaluateWorkspaceTabPendingCounts(projStep2, accountant, [], '2026-06-05', users).purchaseOrders, 1);
+    const projStep2 = { ...projStep1, paymentRequests: [step2Req] } as Project;
+    const dirCountsStep2 = evaluateWorkspaceTabPendingCounts(projStep2, director, [], '2026-06-05', users);
+    const acctCountsStep2 = evaluateWorkspaceTabPendingCounts(projStep2, accountant, [], '2026-06-05', users);
+    assert.equal(dirCountsStep2.purchaseOrders, 0);
+    assert.equal(acctCountsStep2.purchaseOrders, 1);
 
-    // Step 3: Accountant confirms payment -> PAID
+    // Step 3: Accountant confirms payment -> PAID + auto-stamps accountantApproval
     const paidRes = confirmPaymentRequestPaid(
       projStep2,
       accountant,
@@ -449,17 +441,11 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(canDirectorApprovePoNow(submittedPo, director, true), false); // unsaved draft still locked
     assert.equal(canDirectorApprovePoNow(submittedPo, accountant), false);
 
-    // 3b. Stage 1 -> Stage 2 lock: ĐNTT locked while PO lacks Director approval, unlocks once PO is APPROVED
-    const approvedPo = applyPoTierApproval(
-      submittedPo,
-      'DIRECTOR',
-      director,
-      '2026-06-01T10:00:00Z'
-    );
-    assert.equal(canOpenOrSubmitDnttForPo(submittedPo), false);
-    assert.equal(canOpenOrSubmitDnttForPo(approvedPo), true);
+    // 3. PO after Director APPROVED: Director button hides again
+    const approvedPo = applyPoTierApproval(submittedPo, 'DIRECTOR', director, '2026-06-01T10:00:00Z');
+    assert.equal(canDirectorApprovePoNow(approvedPo, director), false);
 
-    // 4. ĐNTT DRAFT: Purchasing sign allowed only when PO is Director APPROVED; Accountant & Director & Paid locked
+    // 4. ĐNTT DRAFT: BOTH Director Approve AND Accountant Paid MUST be locked
     const draftDntt = {
       id: 'pr-draft-lock',
       poId: 'po-draft-lock',
@@ -470,12 +456,9 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
       editHistory: [],
     } as unknown as PaymentRequest;
 
-    assert.equal(canPurchasingSignDnttNow(draftDntt, purchasing, project, submittedPo), false);
-    assert.equal(canPurchasingSignDnttNow(draftDntt, purchasing, project, approvedPo), true);
     assert.equal(isDnttSubmittedForApproval(draftDntt), false);
-    assert.equal(canAccountantSignDnttNow(draftDntt, accountant), false);
     assert.equal(canDirectorApproveDnttNow(draftDntt, director), false);
-    assert.equal(canAccountantConfirmDnttPaidNow(draftDntt, accountant, project, false, approvedPo), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(draftDntt, accountant, project), false);
 
     // Confirming payment on DRAFT ĐNTT must fail in pure business logic as well
     const draftPayAttempt = confirmPaymentRequestPaid(
@@ -490,8 +473,8 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     );
     assert.equal(draftPayAttempt.ok, false);
 
-    // 5A. ĐNTT Step 2A — Purchasing signs & sends to Accountant:
-    //     Accountant sign unlocks; Director & Paid MUST STILL stay locked until Accountant signs!
+    // 5. ĐNTT after Purchasing clicks "✓ Chốt & Gửi duyệt" (COMPLETED + requesterSignature):
+    //    Director Approve unlocks; Accountant Paid MUST STILL be locked until Director APPROVED!
     const submittedDntt = applyDnttTierApproval(
       { ...draftDntt, status: 'COMPLETED' } as PaymentRequest,
       'REQUESTER',
@@ -499,28 +482,16 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
       '2026-06-02T08:00:00Z'
     );
     assert.equal(isDnttSubmittedForApproval(submittedDntt), true);
-    assert.equal(canAccountantSignDnttNow(submittedDntt, accountant), true);
-    assert.equal(canDirectorApproveDnttNow(submittedDntt, director), false);
-    assert.equal(canAccountantConfirmDnttPaidNow(submittedDntt, accountant, project, false, approvedPo), false);
+    assert.equal(canDirectorApproveDnttNow(submittedDntt, director), true);
+    assert.equal(canDirectorApproveDnttNow(submittedDntt, director, true), false); // unsaved draft locked
+    assert.equal(canDirectorApproveDnttNow(submittedDntt, accountant), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(submittedDntt, accountant, project), false);
 
-    // 5B. ĐNTT Step 2B — Accountant signs ĐNTT -> Director APPROVED unlocks; Paid STILL locked!
-    const acctSignedDntt = applyDnttTierApproval(
-      submittedDntt,
-      'ACCOUNTANT',
-      accountant,
-      '2026-06-02T08:30:00Z'
-    );
-    assert.equal(canAccountantSignDnttNow(acctSignedDntt, accountant), false);
-    assert.equal(canDirectorApproveDnttNow(acctSignedDntt, director), true);
-    assert.equal(canDirectorApproveDnttNow(acctSignedDntt, director, true), false);
-    assert.equal(canDirectorApproveDnttNow(acctSignedDntt, accountant), false);
-    assert.equal(canAccountantConfirmDnttPaidNow(acctSignedDntt, accountant, project, false, approvedPo), false);
-
-    // 6. Returning ĐNTT to DRAFT clears requesterSignature & accountantApproval and re-locks Director & Accountant Paid buttons
+    // 6. Returning ĐNTT to DRAFT clears requesterSignature and re-locks Director & Accountant buttons
     const returnedRes = accountantReturnPaymentRequestToPurchasing(
-      [acctSignedDntt],
+      [submittedDntt],
       accountant,
-      acctSignedDntt.id,
+      submittedDntt.id,
       'Bổ sung hóa đơn GTGT',
       '2026-06-02T09:00:00Z'
     );
@@ -529,82 +500,25 @@ describe('documentApprovals multi-tier signing (PO & ĐNTT only)', () => {
     assert.equal(returnedRes.paymentRequest?.requesterSignature, undefined);
     assert.equal(isDnttSubmittedForApproval(returnedRes.paymentRequest), false);
     assert.equal(canDirectorApproveDnttNow(returnedRes.paymentRequest, director), false);
-    assert.equal(canAccountantConfirmDnttPaidNow(returnedRes.paymentRequest, accountant, project, false, approvedPo), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(returnedRes.paymentRequest, accountant, project), false);
 
-    // 7. ĐNTT Step 2C — Director clicks "✓ Giám đốc Duyệt ĐNTT (APPROVED)" (APPROVED_WAITING_PAYMENT):
+    // 7. ĐNTT after Director clicks "✓ Giám đốc Phê duyệt (APPROVED)" (APPROVED_WAITING_PAYMENT):
     //    Director button hides; Accountant Paid button unlocks!
     const approvedDntt = applyDnttTierApproval(
-      acctSignedDntt,
+      submittedDntt,
       'DIRECTOR',
       director,
       '2026-06-02T10:00:00Z'
     );
     assert.equal(approvedDntt.status, 'APPROVED_WAITING_PAYMENT');
     assert.equal(canDirectorApproveDnttNow(approvedDntt, director), false);
-    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, accountant, project, false, approvedPo), true);
-    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, accountant, project, true, approvedPo), false);
-    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, purchasing, project, false, approvedPo), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, accountant, project), true);
+    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, accountant, project, true), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(approvedDntt, purchasing, project), false);
 
-    // 8. ĐNTT after PAID: Accountant Paid button hides; if Rev.02 cleared directorApproval, Director re-approval button re-opens!
+    // 8. ĐNTT after PAID: Accountant Paid button hides again
     const paidDntt = { ...approvedDntt, status: 'PAID' } as PaymentRequest;
-    assert.equal(canAccountantConfirmDnttPaidNow(paidDntt, accountant, project, false, approvedPo), false);
-    assert.equal(canDirectorApproveDnttNow(paidDntt, director), false);
-    const paidRevPendingDirector = { ...paidDntt, directorApproval: undefined } as PaymentRequest;
-    assert.equal(canDirectorApproveDnttNow(paidRevPendingDirector, director), true);
-  });
-
-  it('allows Director re-approval on PAID Rev.02 PO/ĐNTT, auto-resolves PO signatures from users, and guards cancellation permissions', () => {
-    const users = [director, accountant, pm, gdda, purchasing, supervisor];
-    const paidRevPo = {
-      id: 'po-rev2',
-      poNumber: '2026.12.01 - TH - NIKKOH - NK-01 - 00',
-      revision: 2,
-      poDate: '2026-12-01',
-      status: 'COMPLETED',
-      createdById: purchasing.id,
-      createdByName: purchasing.name,
-      installments: [{ id: 'i-1', label: 'Đợt 1', percent: 100, amount: 2_400_000, isPaid: true }],
-      poRevisions: [
-        {
-          id: 'rev-1',
-          revisionNo: 2,
-          actorId: accountant.id,
-          actorName: accountant.name,
-          actorRole: 'ACCOUNTANT',
-          timestamp: '2026-12-10T08:00:00Z',
-          reason: 'Cập nhật miễn thuế TNCN < 5 triệu',
-          changes: [],
-        },
-      ],
-    } as unknown as PurchaseOrder;
-
-    // Director can re-approve PAID Rev.02 when directorApproval was reset by revision adjustment
-    assert.equal(canDirectorApprovePoNow(paidRevPo, director), true);
-
-    // Footer auto-lookup resolves Purchasing signature from users & hides Director APPROVED stamp until Rev.02 re-approved
-    const sigsBeforeReapprove = resolvePoFooterSignatures(paidRevPo, users, project);
-    assert.equal(sigsBeforeReapprove.requesterSigUrl, 'https://cdn/sig-pur.png');
-    assert.equal(sigsBeforeReapprove.showDirectorApprovedStamp, false);
-
-    const reapprovedPo = applyPoTierApproval(paidRevPo, 'DIRECTOR', director, '2026-12-11T09:00:00Z');
-    const sigsAfterReapprove = resolvePoFooterSignatures(reapprovedPo, users, project);
-    assert.equal(sigsAfterReapprove.dirSigUrl, 'https://cdn/sig-dir.png');
-    assert.equal(sigsAfterReapprove.showDirectorApprovedStamp, true);
-
-    // Cancellation allowed for lead PM, Purchasing, Director on unapproved unpaid PO; blocked for Accountant/Supervisor & approved/paid POs
-    const draftPo = {
-      id: 'po-draft-cancel',
-      status: 'DRAFT',
-      installments: [{ id: 'i-1', isPaid: false }],
-    } as unknown as PurchaseOrder;
-    assert.equal(canCancelProposalOrPo(pm, project, { kind: 'PO', po: draftPo }), true);
-    assert.equal(canCancelProposalOrPo(otherPm, project, { kind: 'PO', po: draftPo }), false);
-    assert.equal(canCancelProposalOrPo(purchasing, project, { kind: 'PO', po: draftPo }), true);
-    assert.equal(canCancelProposalOrPo(director, project, { kind: 'PO', po: draftPo }), true);
-    assert.equal(canCancelProposalOrPo(accountant, project, { kind: 'PO', po: draftPo }), false);
-    assert.equal(canCancelProposalOrPo(supervisor, project, { kind: 'PO', po: draftPo }), false);
-    assert.equal(canCancelProposalOrPo(director, project, { kind: 'PO', po: reapprovedPo }), false);
-    assert.equal(canCancelProposalOrPo(director, project, { kind: 'PO', po: paidRevPo }), false);
+    assert.equal(canAccountantConfirmDnttPaidNow(paidDntt, accountant, project), false);
   });
 });
 

@@ -12,8 +12,11 @@ import {
   applyUpdateClientPaymentTerms,
   calculateClientPaymentSchedule,
   canConfirmClientPayment,
+  canEditClientPaymentTerms,
   canRevokeClientPayment,
   evaluateClientPaymentTimelineBar,
+  evaluateClientSettlementHandoverReminder,
+  isClientSettlementLocked,
   validateClientPaymentTerms,
 } from './clientPayments';
 
@@ -527,27 +530,33 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     assert.equal(updated.ok, true);
     if (!updated.ok) return;
 
-    // 1. Effective contract value, profit, and bonus pool automatically reflect 1,756,367,280
-    assert.equal(getEffectiveContractValue(updated.project), 1_756_367_280);
+    // 1. Legacy deduction (117.7M) is auto-mapped as a negative addendum (-117.7M) with ZERO double-subtraction:
+    // Effective contract value = 1,756,367,280 - 117,700,000 = 1,638,667,280
+    assert.equal(getEffectiveContractValue(updated.project), 1_638_667_280);
     const bonusSummary = calculateBonusDistribution(updated.project, [director, accountant], '2026-06-01');
-    assert.equal(bonusSummary.effectiveContractValue, 1_756_367_280);
-    assert.equal(bonusSummary.netProfit, 1_756_367_280 - 1_200_000_000);
+    assert.equal(bonusSummary.effectiveContractValue, 1_638_667_280);
+    const expectedNetRev1 = Math.round(1_638_667_280 / 1.08);
+    const expectedEbt1 = expectedNetRev1 - 1_200_000_000;
+    const expectedCit1 = Math.round(expectedEbt1 * 0.17);
+    assert.equal(bonusSummary.netProfit, expectedEbt1 - expectedCit1);
     assert.ok(bonusSummary.bonusPoolAmount > 0);
 
-    // 2. Schedule reconciliation & settlement deduction math:
-    // 1,756,367,280 - 540,000,000 - 720,000,000 - 117,700,000 - 0 (bank guarantee) = 378,667,280
+    // 2. Schedule reconciliation:
+    // 1,638,667,280 - 540,000,000 - 720,000,000 - 0 (bank guarantee) = 378,667,280
     const sched = calculateClientPaymentSchedule(updated.project, '2026-06-01');
     assert.equal(sched.originalContractValue, 1_800_000_000);
-    assert.equal(sched.effectiveContractValue, 1_756_367_280);
+    assert.equal(sched.actualOriginalContractValue, 1_756_367_280);
+    assert.equal(sched.totalAddendaAmount, -117_700_000);
+    assert.equal(sched.effectiveContractValue, 1_638_667_280);
     assert.equal(sched.hasActualSettlementOverride, true);
-    assert.equal(sched.settlementVariance, -43_632_720);
+    assert.equal(sched.settlementVariance, 1_638_667_280 - 1_800_000_000);
     assert.equal(sched.settlementAddendumNumber, 'PLHĐ số 01/2026');
-    assert.equal(sched.totalSettlementDeductions, 117_700_000);
+    assert.equal(sched.totalSettlementDeductions, 0);
     assert.equal(sched.stages[2].expectedAmount, 378_667_280);
     assert.equal(sched.totalReceivedFromClient, 1_260_000_000);
     assert.equal(sched.totalRemainingFromClient, 378_667_280);
 
-    // 3. Preserved through applyProjectInfoBudgetUpdate without wiping confirmed stages
+    // 3. Preserved through applyProjectInfoBudgetUpdate without wiping confirmed stages or double-subtracting
     const edited = applyProjectInfoBudgetUpdate(updated.project, {
       name: updated.project.name,
       client: updated.project.client,
@@ -566,8 +575,9 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
       settlementDeductions: updated.project.clientPaymentTracking?.settlementDeductions,
     });
     const afterEditSched = calculateClientPaymentSchedule(edited, '2026-06-01');
-    assert.equal(afterEditSched.effectiveContractValue, 1_756_367_280);
-    assert.equal(afterEditSched.totalSettlementDeductions, 117_700_000);
+    assert.equal(afterEditSched.effectiveContractValue, 1_638_667_280);
+    assert.equal(afterEditSched.totalAddendaAmount, -117_700_000);
+    assert.equal(afterEditSched.totalSettlementDeductions, 0);
     assert.equal(afterEditSched.stages[0].received, true);
     assert.equal(afterEditSched.stages[1].received, true);
     assert.equal(afterEditSched.stages[2].expectedAmount, 378_667_280);
@@ -639,23 +649,29 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     if (!updated.ok) return;
 
     // Verify BEFORE Stage 1 & Stage 2 are marked received
+    // Unified addenda = +156,367,280 (Appendix 01) + (-117,700,000 legacy deduction) = +38,667,280
+    // Effective contract value = 1,600,000,000 + 38,667,280 = 1,638,667,280
     const schedBefore = calculateClientPaymentSchedule(updated.project, '2026-06-01');
     assert.equal(schedBefore.originalContractValue, 2_021_485_680);
     assert.equal(schedBefore.actualOriginalContractValue, 1_600_000_000);
     assert.equal(schedBefore.originalContractVariance, -421_485_680);
-    assert.equal(schedBefore.totalAddendaAmount, 156_367_280);
-    assert.equal(schedBefore.effectiveContractValue, 1_756_367_280);
+    assert.equal(schedBefore.totalAddendaAmount, 156_367_280 - 117_700_000);
+    assert.equal(schedBefore.effectiveContractValue, 1_638_667_280);
+    assert.equal(schedBefore.totalSettlementDeductions, 0);
     // Stage 1 & Stage 2 strictly 30% * 2,021,485,680 = 606,445,704 each
     assert.equal(schedBefore.stages[0].expectedAmount, 606_445_704);
     assert.equal(schedBefore.stages[1].expectedAmount, 606_445_704);
-    // Settlement = 1,756,367,280 - 606,445,704 - 606,445,704 - 0 - 117,700,000 = 425,775,872
+    // Settlement = 1,638,667,280 - 606,445,704 - 606,445,704 - 0 = 425,775,872
     assert.equal(schedBefore.stages[2].expectedAmount, 425_775_872);
 
-    // Profit & Bonus pool follow (4) = 1,756,367,280
-    assert.equal(getEffectiveContractValue(updated.project), 1_756_367_280);
+    // Profit & Bonus pool follow effectiveContractValue (1,638,667,280) with Ex-VAT 8% + CIT 17%
+    assert.equal(getEffectiveContractValue(updated.project), 1_638_667_280);
     const bonus = calculateBonusDistribution(updated.project, [director, accountant], '2026-06-01');
-    assert.equal(bonus.effectiveContractValue, 1_756_367_280);
-    assert.equal(bonus.netProfit, 1_756_367_280 - 1_300_000_000);
+    const dgNetRev = Math.round(1_638_667_280 / 1.08);
+    const dgEbt = dgNetRev - 1_300_000_000;
+    const dgCit = Math.round(dgEbt * 0.17);
+    assert.equal(bonus.effectiveContractValue, 1_638_667_280);
+    assert.equal(bonus.netProfit, dgEbt - dgCit);
 
     // Confirm Stage 1 & Stage 2 at 606,445,704 each -> Settlement & remaining both = 425,775,872
     const after1 = applyConfirmClientPaymentStage(updated.project, accountant, {
@@ -778,6 +794,128 @@ describe('Client Payment Terms & Cashflow Tracking', () => {
     assert.equal(finalSched.totalReceivedFromClient, 1_212_891_408);
     assert.equal(finalSched.totalRemainingFromClient, 425_775_872);
   });
+
+  it('supports unified Increase/Decrease contract addenda CRUD, RBAC auto-lock after settlement with SUPER_ADMIN override, and 100% handover reminder', () => {
+    const admin = makeUser({ id: 'u-admin', name: 'Giám đốc', role: 'SUPER_ADMIN' });
+    const accountant = makeUser({ id: 'u-acc', name: 'Kế toán', role: 'ACCOUNTANT' });
+    const pm = makeUser({ id: 'u-pm', name: 'PM', role: 'PM' });
+    const director = makeUser({ id: 'u-gdda', name: 'GĐDA', role: 'PROJECT_DIRECTOR' });
+    const siteSup = makeUser({ id: 'u-gs', name: 'Giám sát', role: 'SITE_SUPERVISOR' });
+
+    const proj = makeProject({
+      contractValue: 1_000_000_000,
+      stage: 'IN_EXECUTION',
+      handoverAccepted: false,
+      scheduleTasks: [
+        {
+          id: 't-1',
+          wbs: '1.1',
+          name: 'Thi công hoàn thiện',
+          plannedStart: '2026-01-01',
+          plannedEnd: '2026-03-01',
+          plannedProgress: 100,
+          actualProgress: 100,
+          assigneeRole: 'PM',
+        },
+      ],
+      clientPaymentTerms: {
+        advance1Percent: 30,
+        payment2Percent: 40,
+        warrantyMode: 'BANK_GUARANTEE',
+      },
+    });
+
+    // 1. RBAC before settlement: ACCOUNTANT, PM, PROJECT_DIRECTOR, SUPER_ADMIN allowed; SITE_SUPERVISOR denied
+    assert.equal(isClientSettlementLocked(proj), false);
+    assert.equal(canEditClientPaymentTerms(accountant, proj), true);
+    assert.equal(canEditClientPaymentTerms(pm, proj), true);
+    assert.equal(canEditClientPaymentTerms(director, proj), true);
+    assert.equal(canEditClientPaymentTerms(admin, proj), true);
+    assert.equal(canEditClientPaymentTerms(siteSup, proj), false);
+
+    // 2. 100% handover/schedule progress with unpaid SETTLEMENT triggers auto-reminder
+    const reminderBefore = evaluateClientSettlementHandoverReminder(proj);
+    assert.equal(reminderBefore.isHandoverComplete, true);
+    assert.equal(reminderBefore.shouldShowReminder, true);
+    assert.equal(reminderBefore.shouldDispatchNotification, true);
+
+    // 3. PM adds +120M Increase addendum & -50M Decrease addendum -> net +70M -> effective = 1,070,000,000
+    const withAddenda = applyUpdateClientPaymentTerms(proj, pm, {
+      terms: {
+        advance1Percent: 30,
+        payment2Percent: 40,
+        warrantyMode: 'BANK_GUARANTEE',
+        settlementAddenda: [
+          {
+            id: 'pl-1',
+            addendumNumber: 'PLHĐ 01',
+            description: 'Phát sinh hệ đèn trang trí',
+            adjustmentType: 'INCREASE',
+            amount: 120_000_000,
+          },
+          {
+            id: 'pl-2',
+            addendumNumber: 'PLHĐ 02',
+            description: 'Giảm trừ hạng mục vách kính',
+            adjustmentType: 'DECREASE',
+            amount: -50_000_000,
+          },
+        ],
+      },
+    });
+    assert.equal(withAddenda.ok, true);
+    if (!withAddenda.ok) return;
+
+    const sched1 = calculateClientPaymentSchedule(withAddenda.project, '2026-04-01');
+    assert.equal(sched1.totalAddendaAmount, 70_000_000);
+    assert.equal(sched1.effectiveContractValue, 1_070_000_000);
+    // Stage 1 = 300M, Stage 2 = 400M, Settlement = 1,070M - 300M - 400M = 370M
+    assert.equal(sched1.stages[2].expectedAmount, 370_000_000);
+
+    // 4. Accountant confirms SETTLEMENT received -> project auto-locks for PM/ACCOUNTANT/GĐDA, clears reminder, but SUPER_ADMIN retains override!
+    const settled = applyConfirmClientPaymentStage(withAddenda.project, accountant, {
+      stage: 'SETTLEMENT',
+      actualAmount: 370_000_000,
+      receivedDate: '2026-04-10',
+    });
+    assert.equal(settled.ok, true);
+    if (!settled.ok) return;
+
+    assert.equal(isClientSettlementLocked(settled.project), true);
+    assert.equal(canEditClientPaymentTerms(pm, settled.project), false);
+    assert.equal(canEditClientPaymentTerms(accountant, settled.project), false);
+    assert.equal(canEditClientPaymentTerms(director, settled.project), false);
+    assert.equal(canEditClientPaymentTerms(admin, settled.project), true);
+
+    const pmBlocked = applyUpdateClientPaymentTerms(settled.project, pm, {
+      terms: { ...settled.project.clientPaymentTerms!, settlementAddenda: [] },
+    });
+    assert.equal(pmBlocked.ok, false);
+
+    const adminOverride = applyUpdateClientPaymentTerms(settled.project, admin, {
+      terms: {
+        ...settled.project.clientPaymentTerms!,
+        settlementAddenda: [
+          {
+            id: 'pl-1',
+            addendumNumber: 'PLHĐ 01',
+            description: 'Phát sinh hệ đèn trang trí',
+            adjustmentType: 'INCREASE',
+            amount: 120_000_000,
+          },
+        ],
+      },
+    });
+    assert.equal(adminOverride.ok, true);
+    if (adminOverride.ok) {
+      assert.equal(getEffectiveContractValue(adminOverride.project), 1_120_000_000);
+    }
+
+    const reminderAfter = evaluateClientSettlementHandoverReminder(settled.project);
+    assert.equal(reminderAfter.shouldShowReminder, false);
+    assert.equal(reminderAfter.shouldDispatchNotification, false);
+  });
 });
+
 
 

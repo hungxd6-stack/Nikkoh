@@ -22,14 +22,39 @@ import {
   canDirectAssignQuestAfter24h,
   canManageProjectContractors,
 } from './permissions';
-import { getKt02EffectiveCostTotal } from './kt02';
+import {
+  calculateExpectedCostBudget,
+  calculateExpenseAfterTax,
+  calculateProjectFinancials,
+  classifyCostAccountingBucket,
+  ClientSettlementBreakdown,
+  computeClientSettlementBreakdown,
+  computeRevenueBonusPool,
+  CostAccountingBucket,
+  DEFAULT_CLIENT_VAT_RATE_PERCENT,
+  DEFAULT_CORPORATE_TAX_RATE_PERCENT,
+  getEffectiveContractValue,
+  getInitialBudgetTotal,
+  getOriginalContractValue,
+  getProjectClientVatRatePercent,
+  getProjectCorporateTaxRatePercent,
+  getUnifiedSettlementAddenda,
+  isExpenseActiveRecord,
+  isExpenseApproved,
+  isExpensePaidFromSiteAdvance,
+  isOutOfPocketOrLegacySettledAdvanceExpense,
+  isTaxOrInvoiceFeeExpense,
+  ProjectFinancialsSummary,
+  RevenueBonusPoolResult,
+  sanitizeSettlementAddenda,
+  stripInputVatFromGross,
+} from './projectFinancials';
 import {
   diffContractorEdits,
   validateContractorForHandover,
 } from './subcontractors';
 import {
   getOpenAdvanceExpenseIds,
-  getOpenAdvanceKt02Ids,
 } from './siteSupervisorWorkflow';
 import {
   getActiveUserMap,
@@ -38,117 +63,40 @@ import {
   sanitizeBonusShareItems,
 } from './projectTeamSanitizer';
 
+export {
+  calculateExpectedCostBudget,
+  calculateExpenseAfterTax,
+  calculateProjectFinancials,
+  classifyCostAccountingBucket,
+  computeClientSettlementBreakdown,
+  computeRevenueBonusPool,
+  DEFAULT_CLIENT_VAT_RATE_PERCENT,
+  DEFAULT_CORPORATE_TAX_RATE_PERCENT,
+  getEffectiveContractValue,
+  getInitialBudgetTotal,
+  getOriginalContractValue,
+  getProjectClientVatRatePercent,
+  getProjectCorporateTaxRatePercent,
+  getUnifiedSettlementAddenda,
+  isExpenseActiveRecord,
+  isExpenseApproved,
+  isExpensePaidFromSiteAdvance,
+  isOutOfPocketOrLegacySettledAdvanceExpense,
+  isTaxOrInvoiceFeeExpense,
+  sanitizeSettlementAddenda,
+  stripInputVatFromGross,
+};
+export type {
+  ClientSettlementBreakdown,
+  CostAccountingBucket,
+  ProjectFinancialsSummary,
+  RevenueBonusPoolResult,
+};
+
 export const SMALL_PROJECT_THRESHOLD_VND = 1_000_000_000;
 
 export function isAutoSmallProject(contractValue: number): boolean {
   return contractValue > 0 && contractValue < SMALL_PROJECT_THRESHOLD_VND;
-}
-
-export function calculateExpenseAfterTax(item: Pick<ExpenseItem, 'preTaxAmount' | 'vatPercent' | 'tncnPercent'>): number {
-  const vatAmount = item.preTaxAmount * (item.vatPercent / 100);
-  const tncnAmount = item.preTaxAmount * (item.tncnPercent / 100);
-  return Math.round(item.preTaxAmount + vatAmount + tncnAmount);
-}
-
-export function sanitizeSettlementAddenda(
-  items?: ClientSettlementAddendum[] | null
-): ClientSettlementAddendum[] {
-  if (!Array.isArray(items) || items.length === 0) return [];
-  return items
-    .map((item, idx) => ({
-      id: item.id?.trim() || `csa-${idx + 1}`,
-      addendumNumber: (item.addendumNumber ?? '').trim(),
-      amount: Number.isFinite(Number(item.amount)) ? Math.round(Number(item.amount)) : 0,
-      note: item.note?.trim() || undefined,
-    }))
-    .filter((item) => item.addendumNumber.length > 0 || item.amount !== 0);
-}
-
-export interface ClientSettlementBreakdown {
-  /** (1) Giá trị Hợp đồng gốc đã ký (Đã gồm VAT + contractVariations nếu có) */
-  originalContractValue: number;
-  /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (VNĐ) */
-  actualOriginalContractValue: number;
-  /** Chênh lệch Tăng/Giảm (2) - (1) */
-  originalContractVariance: number;
-  /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) */
-  settlementAddenda: ClientSettlementAddendum[];
-  /** Tổng giá trị các Phụ lục Hợp đồng (3) */
-  totalAddendaAmount: number;
-  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) */
-  finalSettlementValue: number;
-  /** Tổng chênh lệch (4) - (1) */
-  totalVariance: number;
-  /** True nếu có điều chỉnh nghiệm thu (2) khác (1) hoặc có Phụ lục (3) */
-  hasSettlementAdjustment: boolean;
-}
-
-export function computeClientSettlementBreakdown(
-  originalContractValueRaw: number,
-  terms?: Pick<
-    ClientPaymentTerms,
-    'actualOriginalContractValue' | 'settlementAddenda' | 'actualSettlementValue'
-  > | null
-): ClientSettlementBreakdown {
-  const originalContractValue = Math.max(0, Math.round(Number(originalContractValueRaw) || 0));
-  const settlementAddenda = sanitizeSettlementAddenda(terms?.settlementAddenda);
-  const totalAddendaAmount = settlementAddenda.reduce(
-    (sum, item) => sum + Math.round(item.amount || 0),
-    0
-  );
-
-  let actualOriginalContractValue = originalContractValue;
-  if (
-    typeof terms?.actualOriginalContractValue === 'number' &&
-    Number.isFinite(terms.actualOriginalContractValue) &&
-    terms.actualOriginalContractValue >= 0
-  ) {
-    actualOriginalContractValue = Math.round(terms.actualOriginalContractValue);
-  } else if (
-    settlementAddenda.length === 0 &&
-    typeof terms?.actualSettlementValue === 'number' &&
-    Number.isFinite(terms.actualSettlementValue) &&
-    terms.actualSettlementValue > 0
-  ) {
-    // Tương thích ngược với dữ liệu đã lưu chỉ có actualSettlementValue
-    actualOriginalContractValue = Math.round(terms.actualSettlementValue);
-  }
-
-  const finalSettlementValue = Math.max(0, actualOriginalContractValue + totalAddendaAmount);
-  const originalContractVariance = actualOriginalContractValue - originalContractValue;
-  const totalVariance = finalSettlementValue - originalContractValue;
-  const hasSettlementAdjustment =
-    actualOriginalContractValue !== originalContractValue || settlementAddenda.length > 0;
-
-  return {
-    originalContractValue,
-    actualOriginalContractValue,
-    originalContractVariance,
-    settlementAddenda,
-    totalAddendaAmount,
-    finalSettlementValue,
-    totalVariance,
-    hasSettlementAdjustment,
-  };
-}
-
-export function getOriginalContractValue(project: Pick<Project, 'contractValue' | 'contractVariations'>): number {
-  const variationsTotal = (project.contractVariations ?? []).reduce((sum, v) => sum + v.amount, 0);
-  return project.contractValue + variationsTotal;
-}
-
-export function getEffectiveContractValue(project: Project): number {
-  const original = getOriginalContractValue(project);
-  return computeClientSettlementBreakdown(original, project.clientPaymentTerms).finalSettlementValue;
-}
-
-export function calculateExpectedCostBudget(
-  contractValue: number,
-  expectedProfitMargin: number
-): number {
-  const safeContract = normalizeNonNegativeVnd(contractValue);
-  const safeMargin = normalizePercentage(expectedProfitMargin, 0, 100);
-  return Math.round(safeContract * (1 - safeMargin / 100));
 }
 
 export function calculateTotalContractorQuotes(
@@ -158,21 +106,6 @@ export function calculateTotalContractorQuotes(
   return contractors.reduce(
     (sum, c) => sum + normalizeNonNegativeVnd(c.quotedAmount),
     0
-  );
-}
-
-export function getInitialBudgetTotal(project: Project): number {
-  if (project.budgetMode === 'PROFIT_TARGET') {
-    return calculateExpectedCostBudget(
-      project.contractValue,
-      project.expectedProfitMargin
-    );
-  }
-  return (
-    project.estimatedSubcontractorCost +
-    project.estimatedMaterialCost +
-    project.managementCost +
-    project.diplomaticCost
   );
 }
 
@@ -259,19 +192,57 @@ export function applyProjectInfoBudgetUpdate(
       ? sanitizeSettlementAddenda(updates.clientPaymentTerms.settlementAddenda)
       : undefined;
 
+  const sanitizedDeductions = Array.isArray(updates.settlementDeductions)
+    ? updates.settlementDeductions
+        .map((d) => ({
+          ...d,
+          id: d.id?.trim() || `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: (d.title ?? '').trim(),
+          amount: Number.isFinite(Number(d.amount)) ? Math.max(0, Math.round(Number(d.amount))) : 0,
+          date: d.date?.trim() || undefined,
+          note: d.note?.trim() || undefined,
+        }))
+        .filter((d) => d.title.length > 0 && d.amount > 0)
+    : undefined;
+
+  const legacyDeductionsForBreakdown =
+    sanitizedDeductions !== undefined
+      ? sanitizedDeductions
+      : cleanedAddenda !== undefined
+        ? []
+        : project.clientPaymentTracking?.settlementDeductions;
+
   const rawActualSettlement =
     updates.clientPaymentTerms?.actualSettlementValue ?? updates.actualSettlementValue;
-  const fallbackBreakdown = computeClientSettlementBreakdown(updatedOriginalContract, {
-    actualOriginalContractValue: cleanedActualOriginal,
-    settlementAddenda: cleanedAddenda,
-    actualSettlementValue: rawActualSettlement,
-  });
+  const fallbackBreakdown = computeClientSettlementBreakdown(
+    updatedOriginalContract,
+    {
+      actualOriginalContractValue: cleanedActualOriginal,
+      settlementAddenda: cleanedAddenda,
+      actualSettlementValue: rawActualSettlement,
+    },
+    legacyDeductionsForBreakdown
+  );
+  const persistedActualOriginal =
+    cleanedActualOriginal !== undefined
+      ? cleanedActualOriginal
+      : fallbackBreakdown.actualOriginalContractValue !== updatedOriginalContract
+        ? fallbackBreakdown.actualOriginalContractValue
+        : undefined;
+  const unifiedAddenda = fallbackBreakdown.settlementAddenda;
   const cleanedActualSettlement = fallbackBreakdown.hasSettlementAdjustment
     ? fallbackBreakdown.finalSettlementValue
     : undefined;
   const cleanedAddendumNumber =
     (updates.clientPaymentTerms?.settlementAddendumNumber ?? updates.settlementAddendumNumber)
       ?.trim() || undefined;
+
+  const cleanedClientVatRate =
+    typeof updates.clientPaymentTerms?.clientVatRatePercent === 'number' &&
+    Number.isFinite(updates.clientPaymentTerms.clientVatRatePercent) &&
+    updates.clientPaymentTerms.clientVatRatePercent >= 0
+      ? Math.round(Math.min(50, updates.clientPaymentTerms.clientVatRatePercent) * 10) / 10
+      : project.clientPaymentTerms?.clientVatRatePercent ?? project.clientVatRatePercent;
 
   const nextClientPaymentTerms = updates.clientPaymentTerms
     ? {
@@ -292,10 +263,11 @@ export function applyProjectInfoBudgetUpdate(
           updates.clientPaymentTerms.expectedPayment2Date?.trim() || undefined,
         expectedSettlementDate:
           updates.clientPaymentTerms.expectedSettlementDate?.trim() || undefined,
-        actualOriginalContractValue: cleanedActualOriginal,
-        settlementAddenda: cleanedAddenda && cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
+        actualOriginalContractValue: persistedActualOriginal,
+        settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
         actualSettlementValue: cleanedActualSettlement,
         settlementAddendumNumber: cleanedAddendumNumber,
+        clientVatRatePercent: cleanedClientVatRate,
       }
     : cleanedActualSettlement !== undefined || cleanedAddendumNumber !== undefined
       ? {
@@ -307,10 +279,11 @@ export function applyProjectInfoBudgetUpdate(
           expectedAdvance1Date: project.clientPaymentTerms?.expectedAdvance1Date,
           expectedPayment2Date: project.clientPaymentTerms?.expectedPayment2Date,
           expectedSettlementDate: project.clientPaymentTerms?.expectedSettlementDate,
-          actualOriginalContractValue: cleanedActualOriginal,
-          settlementAddenda: cleanedAddenda && cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
+          actualOriginalContractValue: persistedActualOriginal,
+          settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
           actualSettlementValue: cleanedActualSettlement,
           settlementAddendumNumber: cleanedAddendumNumber,
+          clientVatRatePercent: cleanedClientVatRate,
         }
       : project.clientPaymentTerms;
 
@@ -320,19 +293,6 @@ export function applyProjectInfoBudgetUpdate(
       project.clientPaymentTerms?.warrantyGuaranteeEndDate !==
         nextClientPaymentTerms?.warrantyGuaranteeEndDate);
 
-  const sanitizedDeductions = Array.isArray(updates.settlementDeductions)
-    ? updates.settlementDeductions
-        .map((d) => ({
-          ...d,
-          id: d.id?.trim() || `csd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          title: (d.title ?? '').trim(),
-          amount: Number.isFinite(Number(d.amount)) ? Math.max(0, Math.round(Number(d.amount))) : 0,
-          date: d.date?.trim() || undefined,
-          note: d.note?.trim() || undefined,
-        }))
-        .filter((d) => d.title.length > 0 && d.amount > 0)
-    : undefined;
-
   let nextClientPaymentTracking = project.clientPaymentTracking;
   if (guaranteeDateChanged && nextClientPaymentTracking) {
     nextClientPaymentTracking = {
@@ -341,18 +301,13 @@ export function applyProjectInfoBudgetUpdate(
       warrantyGuaranteeExpiryAlertSentAt: undefined,
     };
   }
-  if (sanitizedDeductions !== undefined) {
-    const baseTracking = nextClientPaymentTracking ?? {
-      stages: {
-        ADVANCE_1: { stage: 'ADVANCE_1' as const, received: false, actualAmount: 0 },
-        PAYMENT_2: { stage: 'PAYMENT_2' as const, received: false, actualAmount: 0 },
-        SETTLEMENT: { stage: 'SETTLEMENT' as const, received: false, actualAmount: 0 },
-      },
-      revocationHistory: [],
-    };
+  if (
+    nextClientPaymentTracking &&
+    (sanitizedDeductions !== undefined || cleanedAddenda !== undefined)
+  ) {
     nextClientPaymentTracking = {
-      ...baseTracking,
-      settlementDeductions: sanitizedDeductions,
+      ...nextClientPaymentTracking,
+      settlementDeductions: [],
     };
   }
 
@@ -377,39 +332,13 @@ export function applyProjectInfoBudgetUpdate(
     warrantyRetentionPercent,
     clientPaymentTerms: nextClientPaymentTerms,
     clientPaymentTracking: nextClientPaymentTracking,
+    clientVatRatePercent: cleanedClientVatRate ?? project.clientVatRatePercent,
     isAutoSmallProject: isAutoSmallProject(contractValue),
   };
 }
 
-export function isExpenseActiveRecord(
-  item: Pick<ExpenseItem, 'recordState'>
-): boolean {
-  return item.recordState !== 'DELETED' && item.recordState !== 'TRANSFERRED_OUT';
-}
-
-export function isExpenseApproved(
-  item: Pick<ExpenseItem, 'approvalStatus' | 'workflowStatus' | 'recordState'>
-): boolean {
-  if (!isExpenseActiveRecord(item)) {
-    return false;
-  }
-  if (item.workflowStatus && item.workflowStatus !== 'COMPLETED') {
-    return false;
-  }
-  return item.approvalStatus !== 'Chờ duyệt' && item.approvalStatus !== 'Từ chối';
-}
-
 export function getTotalExpensesAfterTax(project: Project): number {
-  const openAdvanceExpenseIds = getOpenAdvanceExpenseIds(project);
-  const openAdvanceKt02Ids = getOpenAdvanceKt02Ids(project);
-  const legacyTotal = project.expenses
-    .filter((e) => isExpenseApproved(e) && !openAdvanceExpenseIds.has(e.id))
-    .reduce((sum, e) => sum + calculateExpenseAfterTax(e), 0);
-  const filteredKt02 = (project.kt02Entries ?? []).filter(
-    (entry) => !openAdvanceKt02Ids.has(entry.id)
-  );
-  const kt02Total = getKt02EffectiveCostTotal(filteredKt02);
-  return legacyTotal + kt02Total;
+  return calculateProjectFinancials(project).totalActualSpent;
 }
 
 export function getTotalExpensesPreTax(project: Project): number {
@@ -605,6 +534,33 @@ export interface ProjectBonusSummary {
   initialBudget: number;
   actualCost: number;
   projectedTotalCost: number;
+  /** Thuế suất VAT đầu ra HĐ CĐT (%) */
+  clientVatRatePercent: number;
+  /** Doanh thu thuần chưa VAT đầu ra */
+  netRevenue: number;
+  /** VAT đầu ra đã loại trừ */
+  outputVatAmount: number;
+  /** (1) Giá vốn thi công trực tiếp (Chưa VAT đầu vào) */
+  netDirectConstructionCost: number;
+  /** (2) Chi phí tài chính — Lãi vay / Phí NH (Chưa VAT đầu vào) */
+  netFinancialCost: number;
+  /** (3) Chi phí quản lý & bán hàng phân bổ (Chưa VAT đầu vào) */
+  netManagementAndSalesCost: number;
+  /** Tổng Chi phí thuần áp dụng tính Lợi nhuận (Chưa VAT đầu vào) */
+  netEffectiveTotalCost: number;
+  /** Tổng VAT đầu vào đã loại trừ */
+  inputVatDeducted: number;
+  /** Lợi nhuận gộp = Doanh thu thuần - Giá vốn thi công trực tiếp */
+  grossProfit: number;
+  /** Lợi nhuận thuần trước thuế (EBT) */
+  profitBeforeTax: number;
+  /** Thuế suất TNDN (%, mặc định 17%) */
+  corporateTaxRate: number;
+  /** Thuế TNDN tạm tính */
+  corporateTaxAmount: number;
+  /** Lợi nhuận ròng sau thuế có dấu (âm nếu dự án lỗ) */
+  rawNetProfit: number;
+  /** Lợi nhuận ròng sau thuế không âm (floor 0) */
   netProfit: number;
   netProfitMargin: number;
   standardProfit25: number;
@@ -616,6 +572,12 @@ export interface ProjectBonusSummary {
   excessTeamBonusPool: number;
   companyExcessShare: number;
   bonusPoolAmount: number;
+  /** True khi Giám đốc (SUPER_ADMIN) bật cơ chế thưởng khuyến khích theo % Doanh thu */
+  isRevenueBonusOverride: boolean;
+  revenueBonusPercent: number;
+  revenueBonusBasis: 'POST_VAT' | 'PRE_VAT';
+  revenueBonusVatRate: number;
+  revenueBonusBaseAmount: number;
   /** Tổng phần thưởng chốt cố định cho nhân sự đã rời dự án (Phương án A) */
   totalDepartedFixedBonus: number;
   /** Quỹ thưởng còn lại chia cho đội ngũ đang tham gia theo tỷ lệ % */
@@ -672,33 +634,56 @@ export function calculateBonusDistribution(
   users: UserAccount[],
   referenceDate?: string
 ): ProjectBonusSummary {
-  const effectiveContractValue = getEffectiveContractValue(project);
-  const initialBudget = getInitialBudgetTotal(project);
-  const actualCost = getTotalExpensesAfterTax(project);
-  const isCompleted = project.stage === 'COMPLETED' || project.handoverAccepted;
-  const projectedTotalCost = isCompleted ? actualCost : Math.max(initialBudget, actualCost);
-  const netProfit = Math.max(0, effectiveContractValue - projectedTotalCost);
-  const netProfitMargin =
-    effectiveContractValue > 0
-      ? Math.round((netProfit / effectiveContractValue) * 1000) / 10
-      : 0;
+  const financials = calculateProjectFinancials(project);
+  const effectiveContractValue = financials.effectiveContractValue;
+  const initialBudget = financials.initialBudget;
+  const actualCost = financials.totalActualSpent;
+  const isCompleted = financials.isCompleted;
+  const projectedTotalCost = financials.effectiveTotalCost;
+  const rawNetProfit = financials.rawNetProfit;
+  const netProfit = financials.netProfit;
+  const netProfitMargin = financials.netProfitMargin;
 
-  const standardProfit25 = Math.round(effectiveContractValue * 0.25);
-  const isExceedingStandard = netProfit > standardProfit25;
-  const excessProfitAmount = Math.max(0, netProfit - standardProfit25);
-  const excessProfitPercent =
-    effectiveContractValue > 0
-      ? Math.round((excessProfitAmount / effectiveContractValue) * 1000) / 10
-      : 0;
+  const revenueBonus = computeRevenueBonusPool(project, effectiveContractValue);
+  const isRevenueBonusOverride = revenueBonus.enabled;
 
-  const baseTeamBonusPool = isExceedingStandard
-    ? Math.round(standardProfit25 * (project.bonusPoolRate / 100))
-    : Math.round(netProfit * (project.bonusPoolRate / 100));
-  const excessTeamBonusPool = isExceedingStandard ? Math.round(excessProfitAmount * 0.3) : 0;
-  const companyExcessShare = isExceedingStandard
-    ? Math.max(0, excessProfitAmount - excessTeamBonusPool)
+  const standardProfit25 = Math.round(financials.netRevenue * 0.25);
+  const isExceedingStandard = !isRevenueBonusOverride && rawNetProfit > standardProfit25;
+  const excessProfitAmount = isExceedingStandard
+    ? Math.max(0, netProfit - standardProfit25)
     : 0;
-  const bonusPoolAmount = baseTeamBonusPool + excessTeamBonusPool;
+  const excessProfitPercent =
+    financials.netRevenue > 0 && isExceedingStandard
+      ? Math.round((excessProfitAmount / financials.netRevenue) * 1000) / 10
+      : 0;
+
+  let baseTeamBonusPool = 0;
+  let excessTeamBonusPool = 0;
+  let companyExcessShare = 0;
+  let bonusPoolAmount = 0;
+
+  if (isRevenueBonusOverride) {
+    // Cơ chế thưởng khuyến khích theo % Doanh thu do Giám đốc (SUPER_ADMIN) phê duyệt
+    baseTeamBonusPool = revenueBonus.bonusPoolAmount;
+    excessTeamBonusPool = 0;
+    companyExcessShare = 0;
+    bonusPoolAmount = revenueBonus.bonusPoolAmount;
+  } else if (rawNetProfit <= 0) {
+    // Quy tắc mặc định khi Lợi nhuận <= 0: Tổng Quỹ Thưởng Team = 0 đ (tuyệt đối không âm)
+    baseTeamBonusPool = 0;
+    excessTeamBonusPool = 0;
+    companyExcessShare = 0;
+    bonusPoolAmount = 0;
+  } else {
+    baseTeamBonusPool = isExceedingStandard
+      ? Math.round(standardProfit25 * (project.bonusPoolRate / 100))
+      : Math.round(netProfit * (project.bonusPoolRate / 100));
+    excessTeamBonusPool = isExceedingStandard ? Math.round(excessProfitAmount * 0.3) : 0;
+    companyExcessShare = isExceedingStandard
+      ? Math.max(0, excessProfitAmount - excessTeamBonusPool)
+      : 0;
+    bonusPoolAmount = Math.max(0, baseTeamBonusPool + excessTeamBonusPool);
+  }
 
   // Step 2 metrics
   const taskEnds = project.scheduleTasks
@@ -742,13 +727,17 @@ export function calculateBonusDistribution(
   const overrideValue = project.penaltyAdjustment?.approvedAmount;
   const isPenaltyOverridden =
     typeof overrideValue === 'number' && Number.isFinite(overrideValue);
+  // Khi Giám đốc bật cơ chế thưởng khuyến khích theo % Doanh thu (dành cho dự án LN <= 0 / vượt dự toán),
+  // mặc định không áp dụng phạt vượt dự toán tự động để tránh trừ về 0 đ (trừ khi Giám đốc chủ động chốt phạt tay).
   const effectiveTotalPenalty = isPenaltyOverridden
     ? normalizeNonNegativeVnd(overrideValue)
+    : isRevenueBonusOverride
+    ? 0
     : autoTotalPenalty;
 
-  let totalSchedulePenalty = autoSchedulePenalty;
-  let totalBudgetPenalty = autoBudgetPenalty;
-  let totalSettlementPenalty = autoSettlementPenalty;
+  let totalSchedulePenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoSchedulePenalty;
+  let totalBudgetPenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoBudgetPenalty;
+  let totalSettlementPenalty = isRevenueBonusOverride && !isPenaltyOverridden ? 0 : autoSettlementPenalty;
 
   if (isPenaltyOverridden) {
     if (effectiveTotalPenalty === 0) {
@@ -1166,6 +1155,19 @@ export function calculateBonusDistribution(
     initialBudget,
     actualCost,
     projectedTotalCost,
+    clientVatRatePercent: financials.clientVatRatePercent,
+    netRevenue: financials.netRevenue,
+    outputVatAmount: financials.outputVatAmount,
+    netDirectConstructionCost: financials.netDirectConstructionCost,
+    netFinancialCost: financials.netFinancialCost,
+    netManagementAndSalesCost: financials.netManagementAndSalesCost,
+    netEffectiveTotalCost: financials.netEffectiveTotalCost,
+    inputVatDeducted: financials.inputVatDeducted,
+    grossProfit: financials.grossProfit,
+    profitBeforeTax: financials.profitBeforeTax,
+    corporateTaxRate: financials.corporateTaxRate,
+    corporateTaxAmount: financials.corporateTaxAmount,
+    rawNetProfit,
     netProfit,
     netProfitMargin,
     standardProfit25,
@@ -1177,6 +1179,11 @@ export function calculateBonusDistribution(
     excessTeamBonusPool,
     companyExcessShare,
     bonusPoolAmount,
+    isRevenueBonusOverride,
+    revenueBonusPercent: revenueBonus.percent,
+    revenueBonusBasis: revenueBonus.basis,
+    revenueBonusVatRate: revenueBonus.vatRatePercent,
+    revenueBonusBaseAmount: revenueBonus.revenueBaseAmount,
     totalDepartedFixedBonus,
     activeDistributablePool,
     isDirectPMMode,
@@ -1908,6 +1915,95 @@ export interface Payment70MilestoneEvaluation {
   contractTimeProgressPercent: number;
   budgetUtilizationPercent: number;
   payment70ValueVnd: number;
+  hasIntermediatePayment2: boolean;
+  stage2Percent: number;
+  cumulativeStage2TargetVnd: number;
+  totalReceivedFromClient: number;
+  totalRemainingFromClient: number;
+}
+
+export interface TwoStageSettlementReminder {
+  shouldRemind: boolean;
+  isTwoStageContract: boolean;
+  scheduleProgressPercent: number;
+  remainingAmount: number;
+  reason: string;
+}
+
+function computeClientPaymentSnapshotForAlert(project: Project) {
+  const rawTerms = project.clientPaymentTerms;
+  const advance1Percent =
+    typeof rawTerms?.advance1Percent === 'number' && Number.isFinite(rawTerms.advance1Percent)
+      ? Math.round(Math.min(100, Math.max(0, rawTerms.advance1Percent)) * 10) / 10
+      : 30;
+  const payment2Percent =
+    typeof rawTerms?.payment2Percent === 'number' && Number.isFinite(rawTerms.payment2Percent)
+      ? Math.round(Math.min(100, Math.max(0, rawTerms.payment2Percent)) * 10) / 10
+      : 40;
+  const isBankGuarantee = rawTerms?.warrantyMode === 'BANK_GUARANTEE';
+
+  const breakdown = computeClientSettlementBreakdown(
+    getOriginalContractValue(project),
+    rawTerms,
+    project.clientPaymentTracking?.settlementDeductions
+  );
+  const originalContractValue = breakdown.originalContractValue;
+  const effectiveContractValue = breakdown.finalSettlementValue;
+
+  const warrantyRetentionPercent =
+    typeof project.warrantyRetentionPercent === 'number' &&
+    Number.isFinite(project.warrantyRetentionPercent)
+      ? Math.round(Math.min(50, Math.max(0, project.warrantyRetentionPercent)) * 10) / 10
+      : 5;
+  const warrantyRetentionExpected = isBankGuarantee
+    ? 0
+    : Math.round((effectiveContractValue * warrantyRetentionPercent) / 100);
+
+  const stages = project.clientPaymentTracking?.stages;
+  const s1 = stages?.ADVANCE_1;
+  const s2 = stages?.PAYMENT_2;
+  const s3 = stages?.SETTLEMENT;
+
+  const isPayment2Received = Boolean(s2?.received);
+  const isSettlementReceived = Boolean(s3?.received);
+
+  const receivedFromStages =
+    (s1?.received ? Math.max(0, Math.round(Number(s1.actualAmount) || 0)) : 0) +
+    (s2?.received ? Math.max(0, Math.round(Number(s2.actualAmount) || 0)) : 0) +
+    (s3?.received ? Math.max(0, Math.round(Number(s3.actualAmount) || 0)) : 0);
+
+  const recovered = !isBankGuarantee && Boolean(project.warrantyRecovery?.recovered);
+  const recoveredAmount = recovered
+    ? Math.max(
+        0,
+        Math.round(project.warrantyRecovery?.recoveredAmount ?? warrantyRetentionExpected)
+      )
+    : 0;
+
+  const totalReceivedFromClient = receivedFromStages + recoveredAmount;
+  // Lưu ý: Các khoản bù trừ cũ (`settlementDeductions`) đã được hợp nhất thành Phụ lục giảm trừ vào `effectiveContractValue`,
+  // do đó tuyệt đối không trừ lặp lại một lần nữa.
+  const totalRemainingFromClient = Math.max(
+    0,
+    effectiveContractValue - totalReceivedFromClient
+  );
+
+  const advance1Expected = Math.round((originalContractValue * Math.max(0, advance1Percent)) / 100);
+  const payment2Expected = Math.round((originalContractValue * Math.max(0, payment2Percent)) / 100);
+  const cumulativeStage2TargetVnd = advance1Expected + payment2Expected;
+
+  return {
+    advance1Percent,
+    payment2Percent,
+    hasIntermediatePayment2: payment2Percent > 0,
+    originalContractValue,
+    effectiveContractValue,
+    isPayment2Received,
+    isSettlementReceived,
+    totalReceivedFromClient,
+    totalRemainingFromClient,
+    cumulativeStage2TargetVnd,
+  };
 }
 
 export function evaluatePayment70Milestone(
@@ -1918,6 +2014,7 @@ export function evaluatePayment70Milestone(
   const payment70ValueVnd = Math.round(effectiveContract * 0.7);
   const sched = evaluateScheduleVariance(project.scheduleTasks, referenceDate);
   const budget = evaluateBudgetAlerts(project);
+  const clientSnap = computeClientPaymentSnapshotForAlert(project);
 
   let contractTimeProgressPercent = 0;
   if (project.startDate && project.endDate) {
@@ -1931,30 +2028,61 @@ export function evaluatePayment70Milestone(
     }
   }
 
-  const isStartedProject =
-    project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED' || project.handoverAccepted;
+  const workflow = project.payment70Workflow;
+  const status: Payment70Status = workflow?.status ?? 'ALERT_OPEN';
 
-  const triggerReasons: string[] = [];
-  if (isStartedProject) {
-    if (sched.totalTasks > 0 && sched.avgActualProgress >= 70) {
-      triggerReasons.push(`Tiến độ thi công đạt ${sched.avgActualProgress}% (≥ 70%)`);
-    }
-    if (contractTimeProgressPercent >= 70) {
-      triggerReasons.push(`Mốc thời gian hợp đồng đạt ${contractTimeProgressPercent}% (≥ 70%)`);
-    }
-    if (budget.utilizationPercent >= 70) {
-      triggerReasons.push(`Chi phí giải ngân đạt ${budget.utilizationPercent}% dự toán (≥ 70%)`);
-    }
-    if (project.stage === 'COMPLETED' || project.handoverAccepted) {
-      if (triggerReasons.length === 0) {
-        triggerReasons.push('Dự án đã nghiệm thu / hoàn thành thi công');
-      }
-    }
+  // Rule 1 & Rule 2 suppression gates (loại bỏ hoàn toàn cảnh báo ảo):
+  // - Dự án đã hoàn thành (COMPLETED / đã nghiệm thu bàn giao) hoặc chưa vào thi công
+  // - Số tiền CĐT còn lại phải thanh toán <= 0 (đã thu đủ 100% giá trị HĐ / quyết toán)
+  // - Đợt Thanh toán lần 2 hoặc Thanh toán Quyết toán đã được đánh dấu Đã nhận tiền
+  // - Dự án chỉ có 2 đợt (payment2Percent <= 0, không có đợt thanh toán trung gian lần 2)
+  // - Tổng tiền đã thu từ CĐT đã đạt hoặc vượt mốc lũy kế đợt 2
+  const isCompletedProject = project.stage === 'COMPLETED' || Boolean(project.handoverAccepted);
+  const isFullyPaidByClient =
+    clientSnap.effectiveContractValue <= 0 || clientSnap.totalRemainingFromClient <= 0;
+  const hasCollectedCumulativeStage2 =
+    clientSnap.cumulativeStage2TargetVnd > 0 &&
+    clientSnap.totalReceivedFromClient >= clientSnap.cumulativeStage2TargetVnd;
+
+  const isSuppressed =
+    project.stage !== 'IN_EXECUTION' ||
+    isCompletedProject ||
+    isFullyPaidByClient ||
+    clientSnap.isPayment2Received ||
+    clientSnap.isSettlementReceived ||
+    !clientSnap.hasIntermediatePayment2 ||
+    hasCollectedCumulativeStage2;
+
+  if (isSuppressed) {
+    return {
+      isMilestoneReached: false,
+      isUrgentOpen: false,
+      status: status === 'CLOSED' ? 'CLOSED' : 'ALERT_OPEN',
+      triggerReasons: [],
+      scheduleProgressPercent: sched.avgActualProgress,
+      contractTimeProgressPercent,
+      budgetUtilizationPercent: budget.utilizationPercent,
+      payment70ValueVnd,
+      hasIntermediatePayment2: clientSnap.hasIntermediatePayment2,
+      stage2Percent: clientSnap.payment2Percent,
+      cumulativeStage2TargetVnd: clientSnap.cumulativeStage2TargetVnd,
+      totalReceivedFromClient: clientSnap.totalReceivedFromClient,
+      totalRemainingFromClient: clientSnap.totalRemainingFromClient,
+    };
   }
 
-  const workflow = project.payment70Workflow;
+  const triggerReasons: string[] = [];
+  if (sched.totalTasks > 0 && sched.avgActualProgress >= 70) {
+    triggerReasons.push(`Tiến độ thi công đạt ${sched.avgActualProgress}% (≥ 70%)`);
+  }
+  if (contractTimeProgressPercent >= 70) {
+    triggerReasons.push(`Mốc thời gian hợp đồng đạt ${contractTimeProgressPercent}% (≥ 70%)`);
+  }
+  if (budget.utilizationPercent >= 70) {
+    triggerReasons.push(`Chi phí giải ngân đạt ${budget.utilizationPercent}% dự toán (≥ 70%)`);
+  }
+
   const isMilestoneReached = triggerReasons.length > 0 || Boolean(workflow);
-  const status: Payment70Status = workflow?.status ?? 'ALERT_OPEN';
   const isUrgentOpen = isMilestoneReached && status !== 'CLOSED';
 
   return {
@@ -1966,6 +2094,61 @@ export function evaluatePayment70Milestone(
     contractTimeProgressPercent,
     budgetUtilizationPercent: budget.utilizationPercent,
     payment70ValueVnd,
+    hasIntermediatePayment2: clientSnap.hasIntermediatePayment2,
+    stage2Percent: clientSnap.payment2Percent,
+    cumulativeStage2TargetVnd: clientSnap.cumulativeStage2TargetVnd,
+    totalReceivedFromClient: clientSnap.totalReceivedFromClient,
+    totalRemainingFromClient: clientSnap.totalRemainingFromClient,
+  };
+}
+
+/**
+ * Dành cho dự án hợp đồng 2 đợt (không có Thanh toán lần 2 trung gian, tức payment2Percent === 0):
+ * Tuyệt đối không cảnh báo thanh toán 70% khi đang thi công; chỉ nhắc lập hồ sơ Quyết toán
+ * khi tiến độ thi công đạt 100% hoặc đã nghiệm thu bàn giao (và CĐT chưa thanh toán quyết toán).
+ */
+export function evaluateTwoStageSettlementReminder(
+  project: Project,
+  referenceDate = new Date().toISOString().slice(0, 10)
+): TwoStageSettlementReminder {
+  const clientSnap = computeClientPaymentSnapshotForAlert(project);
+  const sched = evaluateScheduleVariance(project.scheduleTasks, referenceDate);
+  const isTwoStageContract = !clientSnap.hasIntermediatePayment2;
+
+  if (
+    !isTwoStageContract ||
+    (project.stage !== 'IN_EXECUTION' &&
+      project.stage !== 'COMPLETED' &&
+      !project.handoverAccepted) ||
+    clientSnap.isSettlementReceived ||
+    clientSnap.totalRemainingFromClient <= 0 ||
+    Boolean(project.settlementCompletedDate)
+  ) {
+    return {
+      shouldRemind: false,
+      isTwoStageContract,
+      scheduleProgressPercent: sched.avgActualProgress,
+      remainingAmount: clientSnap.totalRemainingFromClient,
+      reason: '',
+    };
+  }
+
+  const reachedFullProgress = sched.totalTasks > 0 && sched.avgActualProgress >= 100;
+  const isHandedOver = Boolean(project.handoverAccepted) || project.stage === 'COMPLETED';
+  const shouldRemind = reachedFullProgress || isHandedOver;
+
+  const reason = isHandedOver
+    ? 'Dự án đã nghiệm thu bàn giao — Cần lập hồ sơ Quyết toán với Chủ đầu tư.'
+    : reachedFullProgress
+    ? 'Tiến độ thi công đã đạt 100% — Cần lập hồ sơ Quyết toán với Chủ đầu tư.'
+    : '';
+
+  return {
+    shouldRemind,
+    isTwoStageContract,
+    scheduleProgressPercent: sched.avgActualProgress,
+    remainingAmount: clientSnap.totalRemainingFromClient,
+    reason,
   };
 }
 

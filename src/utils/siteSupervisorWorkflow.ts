@@ -163,6 +163,16 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     return false;
   }
 
+  // Khoản chi lẻ lấy TỪ nguồn tạm ứng công trường -> đã nằm trong khoản tạm ứng gốc, tuyệt đối không tạo thêm tạm ứng mới
+  if (
+    combined.includes('chi tu nguon tam ung') ||
+    combined.includes('chi tu tam ung') ||
+    combined.includes('nguon tam ung cong truong') ||
+    combined.includes('tu nguon tam ung')
+  ) {
+    return false;
+  }
+
   // Chỉ đồng bộ khoản đã được duyệt / giải ngân (không lấy nháp chờ duyệt)
   const isApprovedOrCompleted =
     exp.workflowStatus === 'COMPLETED' ||
@@ -175,6 +185,8 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     combined.includes('tam ung thi cong') ||
     combined.includes('tam ung chi phi thi cong') ||
     combined.includes('tam ung cong truong') ||
+    combined.includes('tam ung cong trinh') ||
+    combined.includes('tam ung chi phi cong trinh') ||
     combined.includes('[tam ung cong truong]')
   ) {
     return true;
@@ -185,6 +197,7 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     descNorm.startsWith('tam ung') &&
     (combined.includes('thi cong') ||
       combined.includes('cong truong') ||
+      combined.includes('cong trinh') ||
       combined.includes('chi phi') ||
       combined.includes('vat tu') ||
       combined.includes('nhan cong'))
@@ -196,7 +209,7 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
 }
 
 /**
- * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường" đã chi tiền.
+ * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường / Tạm ứng công trình" đã chi tiền.
  */
 export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
@@ -208,17 +221,28 @@ export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   const combined = normalizeVnToken(
     `${entry.vendorName} ${entry.workScope} ${entry.note}`
   );
-  if (combined.includes('da hoan ung')) return false;
+  if (
+    combined.includes('da hoan ung') ||
+    combined.includes('chi tu nguon tam ung') ||
+    combined.includes('chi tu tam ung') ||
+    combined.includes('nguon tam ung cong truong') ||
+    combined.includes('tu nguon tam ung')
+  ) {
+    return false;
+  }
   return (
     combined.includes('tam ung thi cong') ||
     combined.includes('tam ung chi phi thi cong') ||
-    combined.includes('tam ung cong truong')
+    combined.includes('tam ung cong truong') ||
+    combined.includes('tam ung cong trinh') ||
+    combined.includes('tam ung chi phi cong trinh')
   );
 }
 
 /**
  * Tự động quét và đồng bộ mọi khoản "Tạm ứng thi công / Tạm ứng công trường" hiện có
- * (từ `project.expenses` & `project.kt02Entries`) vào `SiteAdvanceRequest[]` một cách idempotent.
+ * (từ `project.expenses` & `project.kt02Entries`) vào `SiteAdvanceRequest[]` một cách idempotent,
+ * chống cộng đúp nếu cùng 1 khoản tạm ứng đã tồn tại song song ở `siteAdvances` và `kt02Entries`/`expenses`.
  */
 export function syncConstructionAdvancesToSiteAdvances(
   project: Project
@@ -227,12 +251,17 @@ export function syncConstructionAdvancesToSiteAdvances(
   const linkedExpenseIds = new Set<string>();
   const linkedKt02Ids = new Set<string>();
   const existingIds = new Set<string>();
+  const activeExistingAmounts = new Set<number>();
 
   for (const adv of existing) {
     existingIds.add(adv.id);
     if (adv.linkedExpenseId) linkedExpenseIds.add(adv.linkedExpenseId);
     if (adv.sourceExpenseId) linkedExpenseIds.add(adv.sourceExpenseId);
     if (adv.sourceKt02EntryId) linkedKt02Ids.add(adv.sourceKt02EntryId);
+    if (adv.status !== 'REJECTED_BY_PM') {
+      const amt = Math.round(Number(adv.disbursedAmount || adv.requestedAmount) || 0);
+      if (amt > 0) activeExistingAmounts.add(amt);
+    }
   }
 
   const syncedExtras: SiteAdvanceRequest[] = [];
@@ -296,6 +325,7 @@ export function syncConstructionAdvancesToSiteAdvances(
     });
     linkedExpenseIds.add(exp.id);
     existingIds.add(syncId);
+    activeExistingAmounts.add(grossAmount);
   }
 
   for (const entry of project.kt02Entries ?? []) {
@@ -315,6 +345,12 @@ export function syncConstructionAdvancesToSiteAdvances(
         : entry.preTaxAmount
     );
     if (amount <= 0) continue;
+
+    // Nếu khoản tạm ứng cùng số tiền đã có trong siteAdvances (hoặc vừa đồng bộ từ project.expenses) -> không nhân đôi!
+    if (activeExistingAmounts.has(amount)) {
+      linkedKt02Ids.add(entry.id);
+      continue;
+    }
 
     seq += 1;
     const holderName = (entry.vendorName || entry.createdByName || 'Nhân sự dự án').trim();
@@ -344,6 +380,7 @@ export function syncConstructionAdvancesToSiteAdvances(
     });
     linkedKt02Ids.add(entry.id);
     existingIds.add(syncId);
+    activeExistingAmounts.add(amount);
   }
 
   return [...existing, ...syncedExtras];
@@ -1135,92 +1172,6 @@ export function rejectFieldPoProposal(
     proposals: (project.fieldPoProposals ?? []).map((p) =>
       p.id === proposalId ? updated : p
     ),
-  };
-}
-
-export function cancelFieldPoProposal(
-  project: Project,
-  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
-  proposalId: string,
-  reason: string,
-  nowIso = new Date().toISOString()
-): FieldPoProposalMutationResult {
-  const canCancel =
-    actor.role === 'SUPER_ADMIN' ||
-    actor.role === 'PURCHASING' ||
-    (actor.role === 'PM' && (!project.leadPmId || project.leadPmId === actor.id));
-  if (!canCancel) {
-    return {
-      ok: false,
-      error:
-        'Chỉ PM phụ trách dự án, Purchasing hoặc Giám đốc mới được hủy bỏ đề xuất này.',
-    };
-  }
-  const cleanReason = reason.trim();
-  if (cleanReason.length < 3) {
-    return { ok: false, error: 'Vui lòng nhập lý do hủy bỏ (tối thiểu 3 ký tự).' };
-  }
-  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
-  if (!existing) {
-    return { ok: false, error: 'Không tìm thấy đề xuất cần hủy bỏ.' };
-  }
-  if (existing.status === 'PO_CREATED') {
-    return { ok: false, error: 'Đề xuất này đã được lập PO, không thể hủy ở bước đề xuất.' };
-  }
-  if (existing.status === 'CANCELLED') {
-    return { ok: false, error: 'Đề xuất này đã được hủy bỏ trước đó.' };
-  }
-
-  const prevHistory = existing.history ?? [];
-  const updated: FieldPoProposal = {
-    ...existing,
-    status: 'CANCELLED',
-    cancelledById: actor.id,
-    cancelledByName: actor.name,
-    cancelledByRole: actor.role,
-    cancelledAt: nowIso,
-    cancelReason: cleanReason,
-    history: [
-      ...prevHistory,
-      {
-        at: nowIso,
-        actorId: actor.id,
-        actorName: actor.name,
-        actorRole: actor.role,
-        action: 'CANCELLED',
-        note: `Đã hủy bỏ đề xuất — Lý do: ${cleanReason}`,
-      },
-    ],
-    updatedAt: nowIso,
-  };
-
-  return {
-    ok: true,
-    proposal: updated,
-    proposals: (project.fieldPoProposals ?? []).map((p) =>
-      p.id === proposalId ? updated : p
-    ),
-  };
-}
-
-export function hardDeleteCancelledFieldProposal(
-  project: Project,
-  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
-  proposalId: string
-): FieldPoProposalMutationResult {
-  if (actor.role !== 'SUPER_ADMIN') {
-    return { ok: false, error: 'Chỉ Giám đốc mới được xóa hẳn dòng đã hủy khỏi bảng.' };
-  }
-  const existing = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
-  if (!existing) {
-    return { ok: false, error: 'Không tìm thấy đề xuất cần xóa.' };
-  }
-  if (existing.status !== 'CANCELLED') {
-    return { ok: false, error: 'Chỉ có thể xóa hẳn đề xuất đã ở trạng thái ĐÃ HỦY BỎ.' };
-  }
-  return {
-    ok: true,
-    proposals: (project.fieldPoProposals ?? []).filter((p) => p.id !== proposalId),
   };
 }
 

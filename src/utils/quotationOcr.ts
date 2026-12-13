@@ -1,4 +1,4 @@
-import { PoPartnerType } from '../types/nikkoh';
+import type { PoPartnerType } from '../types/nikkoh.ts';
 
 export interface QuotationExtractedItem {
   id: string;

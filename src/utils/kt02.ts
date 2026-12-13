@@ -37,13 +37,33 @@ export interface Kt02RowMetrics {
   paidTotal: number;
   pendingInstallmentsTotal: number;
   paidPercent: number;
+  hasFinalSettlement: boolean;
+  finalSettlementAmount: number;
   effectiveBaseline: number;
   warrantyRetentionAmount: number;
   remainingTotal: number;
   remainingPayableNow: number;
 }
 
-export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
+export function resolveLinkedPoForKt02Entry(
+  entry: Pick<Kt02Entry, 'id' | 'purchaseOrderId' | 'contractorId'>,
+  project?: Pick<Project, 'purchaseOrders'>
+): PurchaseOrder | undefined {
+  const pos = project?.purchaseOrders ?? [];
+  if (pos.length === 0) return undefined;
+  return pos.find(
+    (po) =>
+      po.status !== 'CANCELLED' &&
+      !po.isPaidFromAdvance &&
+      ((entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
+        (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id))
+  );
+}
+
+export function computeKt02RowMetrics(
+  entry: Kt02Entry,
+  linkedPo?: Pick<PurchaseOrder, 'finalSettlementAmount'> | null
+): Kt02RowMetrics {
   const preTax = normalizeVnd(entry.preTaxAmount);
   const variation = Number.isFinite(entry.variationAmount)
     ? Math.round(entry.variationAmount)
@@ -67,9 +87,36 @@ export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
     .filter((inst) => !inst.approved)
     .reduce((sum, inst) => sum + normalizeVnd(inst.amount), 0);
 
-  const effectiveBaseline = entry.isSettled
-    ? normalizeVnd(entry.settledAmount)
-    : contractValueAfterTax;
+  // Ưu tiên tuyệt đối Giá trị Quyết toán cuối cùng (finalSettlementAmount > 0 từ PO hoặc settledAmount > 0 trên KT-02)
+  const poFinalSettlement =
+    linkedPo &&
+    typeof linkedPo.finalSettlementAmount === 'number' &&
+    Number.isFinite(linkedPo.finalSettlementAmount) &&
+    linkedPo.finalSettlementAmount > 0
+      ? Math.round(linkedPo.finalSettlementAmount)
+      : 0;
+  const entryFinalSettlement =
+    Number.isFinite(entry.settledAmount) && entry.settledAmount > 0
+      ? normalizeVnd(entry.settledAmount)
+      : 0;
+
+  const finalSettlementAmount =
+    poFinalSettlement > 0
+      ? poFinalSettlement
+      : entryFinalSettlement > 0
+      ? entryFinalSettlement
+      : entry.isSettled
+      ? normalizeVnd(entry.settledAmount)
+      : 0;
+
+  const hasFinalSettlement =
+    poFinalSettlement > 0 || entryFinalSettlement > 0 || Boolean(entry.isSettled);
+
+  const effectiveBaseline = hasFinalSettlement
+    ? finalSettlementAmount
+    : contractValueAfterTax > 0
+    ? contractValueAfterTax
+    : paidTotal;
 
   const paidPercent =
     effectiveBaseline > 0
@@ -97,6 +144,8 @@ export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
     paidTotal,
     pendingInstallmentsTotal,
     paidPercent,
+    hasFinalSettlement,
+    finalSettlementAmount,
     effectiveBaseline,
     warrantyRetentionAmount,
     remainingTotal,
@@ -105,9 +154,200 @@ export function computeKt02RowMetrics(entry: Kt02Entry): Kt02RowMetrics {
 }
 
 export function isKt02EntryActive(
-  entry: Pick<Kt02Entry, 'recordState'>
+  entry: Pick<Kt02Entry, 'recordState' | 'status'>
 ): boolean {
-  return entry.recordState !== 'DELETED' && entry.recordState !== 'TRANSFERRED_OUT';
+  if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
+    return false;
+  }
+  const rawStatus = String(entry.status ?? '').trim().toUpperCase();
+  if (rawStatus === 'CANCELLED' || rawStatus === 'ĐÃ HỦY BỎ' || rawStatus === 'DA HUY BO') {
+    return false;
+  }
+  return true;
+}
+
+function normalizeTextForAdvanceCheck(input: string | undefined): string {
+  return (input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
+export function isKt02EntryPaidFromSiteAdvance(
+  entry: Kt02Entry,
+  project?: Pick<Project, 'purchaseOrders'>
+): boolean {
+  const pos = project?.purchaseOrders ?? [];
+  const matchedPo = pos.find(
+    (po) =>
+      (entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
+      (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id)
+  );
+  if (matchedPo?.isPaidFromAdvance) {
+    return true;
+  }
+  const text = normalizeTextForAdvanceCheck(
+    `${entry.vendorName} ${entry.workScope} ${entry.note} ${entry.category}`
+  );
+  if (
+    text.includes('chi tu nguon tam ung cong truong') ||
+    text.includes('chi tu tam ung cong truong') ||
+    text.includes('nguon tam ung cong truong') ||
+    text.includes('tu nguon tam ung')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Lọc và chống trùng lặp các dòng KT-02 đang hoạt động:
+ * 1. Loại bỏ dòng đã xóa, điều chuyển, hoặc đã hủy (entry / PO / contractor bị CANCELLED hoặc Đã hủy bỏ).
+ * 2. Loại bỏ dòng liên kết PO đã chi từ nguồn Tạm ứng công trường (`isPaidFromAdvance`).
+ * 3. Chống cộng đúp giữa dòng Đề xuất / Nhà thầu dự kiến chưa lập PO (`!purchaseOrderId`) với dòng PO chính thức cùng `contractorId`.
+ * 4. Chống trùng lặp nhiều dòng KT-02 trỏ cùng một `purchaseOrderId` hoặc dòng PO phụ lục đã cộng vào PO gốc.
+ */
+export function getActiveDeduplicatedKt02Entries(
+  entries: Kt02Entry[],
+  project?: Pick<Project, 'purchaseOrders' | 'contractors'>
+): Kt02Entry[] {
+  const allPos = project?.purchaseOrders ?? [];
+  const allContractors = project?.contractors ?? [];
+
+  const poById = new Map<string, PurchaseOrder>();
+  const poByKt02Id = new Map<string, PurchaseOrder>();
+  const activePoByContractorId = new Map<string, PurchaseOrder[]>();
+
+  for (const po of allPos) {
+    poById.set(po.id, po);
+    if (po.linkedKt02EntryId) {
+      poByKt02Id.set(po.linkedKt02EntryId, po);
+    }
+    if (po.status !== 'CANCELLED' && !po.isPaidFromAdvance && po.linkedContractorId) {
+      const list = activePoByContractorId.get(po.linkedContractorId) ?? [];
+      list.push(po);
+      activePoByContractorId.set(po.linkedContractorId, list);
+    }
+  }
+
+  const contractorById = new Map<string, ProjectContractor>();
+  for (const c of allContractors) {
+    contractorById.set(c.id, c);
+  }
+
+  // Bước 1: Loại bỏ dòng không hoạt động, đã hủy hoặc chi từ nguồn tạm ứng công trường
+  const preliminaries: Kt02Entry[] = [];
+  for (const entry of entries) {
+    if (!isKt02EntryActive(entry)) continue;
+
+    const linkedPo =
+      (entry.purchaseOrderId ? poById.get(entry.purchaseOrderId) : undefined) ??
+      poByKt02Id.get(entry.id);
+
+    if (linkedPo) {
+      if (linkedPo.status === 'CANCELLED') continue;
+      if (linkedPo.isPaidFromAdvance) continue;
+    } else if (isKt02EntryPaidFromSiteAdvance(entry, project)) {
+      continue;
+    }
+
+    if (!linkedPo && entry.contractorId) {
+      const ctr = contractorById.get(entry.contractorId);
+      if (ctr && ctr.status === 'Đã hủy bỏ') continue;
+    }
+
+    preliminaries.push(entry);
+  }
+
+  // Bước 2: Chống trùng nhiều dòng KT-02 cùng purchaseOrderId (ưu tiên dòng được linkedKt02EntryId trỏ tới / có paidTotal lớn hơn / updatedAt mới hơn)
+  const bestByPoId = new Map<string, Kt02Entry>();
+  for (const entry of preliminaries) {
+    const linkedPo =
+      (entry.purchaseOrderId ? poById.get(entry.purchaseOrderId) : undefined) ??
+      poByKt02Id.get(entry.id);
+    if (!linkedPo) continue;
+
+    const existing = bestByPoId.get(linkedPo.id);
+    if (!existing) {
+      bestByPoId.set(linkedPo.id, entry);
+      continue;
+    }
+    const existingIsPrimary = linkedPo.linkedKt02EntryId === existing.id;
+    const candidateIsPrimary = linkedPo.linkedKt02EntryId === entry.id;
+    if (candidateIsPrimary && !existingIsPrimary) {
+      bestByPoId.set(linkedPo.id, entry);
+      continue;
+    }
+    if (!candidateIsPrimary && existingIsPrimary) {
+      continue;
+    }
+    const existingPaid = computeKt02RowMetrics(existing).paidTotal;
+    const candidatePaid = computeKt02RowMetrics(entry).paidTotal;
+    if (candidatePaid > existingPaid) {
+      bestByPoId.set(linkedPo.id, entry);
+      continue;
+    }
+    if (candidatePaid === existingPaid && (entry.updatedAt || '') > (existing.updatedAt || '')) {
+      bestByPoId.set(linkedPo.id, entry);
+    }
+  }
+
+  const keptPoEntryIds = new Set<string>(
+    Array.from(bestByPoId.values()).map((e) => e.id)
+  );
+  const keptPoIds = new Set<string>(Array.from(bestByPoId.keys()));
+
+  // Tập contractorId đã có dòng KT-02 gắn PO chính thức đang hoạt động
+  const contractorsCoveredByPoEntry = new Set<string>();
+  for (const [poId, entry] of bestByPoId.entries()) {
+    const po = poById.get(poId);
+    if (po?.linkedContractorId) {
+      contractorsCoveredByPoEntry.add(po.linkedContractorId);
+    }
+    if (entry.contractorId) {
+      contractorsCoveredByPoEntry.add(entry.contractorId);
+    }
+  }
+
+  // Bước 3: Lọc bỏ dòng đề xuất dư thừa khi đã có PO chính thức và bỏ dòng PO phụ lục đã gộp vào PO cha
+  const result: Kt02Entry[] = [];
+  for (const entry of preliminaries) {
+    const linkedPo =
+      (entry.purchaseOrderId ? poById.get(entry.purchaseOrderId) : undefined) ??
+      poByKt02Id.get(entry.id);
+
+    if (linkedPo) {
+      if (!keptPoEntryIds.has(entry.id)) continue;
+      // Nếu là PO phụ lục đã có PO cha trong bảng KT-02 (giá trị đã cộng vào variationAmount của PO cha) -> không cộng trùng
+      if (linkedPo.isAddendum && linkedPo.parentPoId && keptPoIds.has(linkedPo.parentPoId)) {
+        continue;
+      }
+      result.push(entry);
+      continue;
+    }
+
+    // Dòng dự kiến / chưa gắn PO: nếu contractorId đã có PO chính thức trên bảng KT-02 -> bỏ dòng đề xuất dự kiến để chống cộng đúp
+    if (entry.contractorId && contractorsCoveredByPoEntry.has(entry.contractorId)) {
+      continue;
+    }
+    // Trường hợp contractorId có PO chính thức đang hiệu lực nhưng PO đó paidFromAdvance -> bỏ luôn dòng dự kiến trùng
+    if (entry.contractorId) {
+      const anyPaidFromAdvancePo = allPos.some(
+        (po) =>
+          po.linkedContractorId === entry.contractorId &&
+          po.status !== 'CANCELLED' &&
+          po.isPaidFromAdvance
+      );
+      if (anyPaidFromAdvancePo) continue;
+    }
+
+    result.push(entry);
+  }
+
+  return result;
 }
 
 export type Kt02PipelineStage =
@@ -145,14 +385,16 @@ export function resolveKt02PipelineState(
   entry: Kt02Entry,
   project?: Pick<Project, 'purchaseOrders' | 'paymentRequests'>
 ): Kt02PipelineState {
-  const m = computeKt02RowMetrics(entry);
-  const pos = (project?.purchaseOrders ?? []).filter((po) => !po.isPaidFromAdvance);
+  const pos = (project?.purchaseOrders ?? []).filter(
+    (po) => !po.isPaidFromAdvance && po.status !== 'CANCELLED'
+  );
   const linkedPo = pos.find(
     (po) =>
       (entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
       (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id) ||
       (entry.contractorId && po.linkedContractorId === entry.contractorId)
   );
+  const m = computeKt02RowMetrics(entry, linkedPo);
 
   const linkedPaymentRequests = linkedPo
     ? (project?.paymentRequests ?? []).filter((pr) => pr.poId === linkedPo.id)
@@ -304,6 +546,7 @@ export interface Kt02ProjectSummary {
   deletedCount: number;
   transferredOutCount: number;
   totalContractValue: number;
+  totalEffectiveBaseline: number;
   totalPaid: number;
   totalSettled: number;
   settledRowCount: number;
@@ -323,14 +566,18 @@ export interface Kt02ProjectSummary {
   projectedGrossMarginPercent: number;
 }
 
-export function getKt02EffectiveCostTotal(entries?: Kt02Entry[]): number {
+export function getKt02EffectiveCostTotal(
+  entries?: Kt02Entry[],
+  project?: Pick<Project, 'purchaseOrders'>
+): number {
   if (!entries || entries.length === 0) return 0;
   return entries.reduce((sum, entry) => {
     if (!isKt02EntryActive(entry)) return sum;
-    if (entry.isSettled) {
-      return sum + normalizeVnd(entry.settledAmount);
+    const linkedPo = resolveLinkedPoForKt02Entry(entry, project);
+    const m = computeKt02RowMetrics(entry, linkedPo);
+    if (m.hasFinalSettlement) {
+      return sum + m.effectiveBaseline;
     }
-    const m = computeKt02RowMetrics(entry);
     // Include paid amounts for approved/active entries so budget tracking reflects real cash outflow
     if (entry.status === 'Đã duyệt chi' || entry.status === 'Đã quyết toán') {
       return sum + m.paidTotal;
@@ -347,42 +594,42 @@ export function computeKt02ProjectTotals(
   entries: Kt02Entry[],
   project: Project
 ): Kt02ProjectSummary {
-  let activeRowCount = 0;
   let deletedCount = 0;
   let transferredOutCount = 0;
+  for (const entry of entries) {
+    if (entry.recordState === 'DELETED') {
+      deletedCount += 1;
+    } else if (entry.recordState === 'TRANSFERRED_OUT') {
+      transferredOutCount += 1;
+    }
+  }
+
+  const activeEntries = getActiveDeduplicatedKt02Entries(entries, project);
+  let activeRowCount = 0;
   let totalContractValue = 0;
+  let totalEffectiveBaseline = 0;
   let totalPaid = 0;
   let totalSettled = 0;
   let settledRowCount = 0;
   let totalWarrantyRetention = 0;
-  let totalRemaining = 0;
-  let totalRemainingPayableNow = 0;
   let pendingPurchasingPoCount = 0;
   let pendingPurchasingDnttCount = 0;
   let pendingAccountantCount = 0;
   let pendingApprovalCount = 0;
   let editWarningCount = 0;
 
-  for (const entry of entries) {
-    if (entry.recordState === 'DELETED') {
-      deletedCount += 1;
-      continue;
-    }
-    if (entry.recordState === 'TRANSFERRED_OUT') {
-      transferredOutCount += 1;
-      continue;
-    }
+  for (const entry of activeEntries) {
     activeRowCount += 1;
-    const m = computeKt02RowMetrics(entry);
+    const linkedPo = resolveLinkedPoForKt02Entry(entry, project);
+    const m = computeKt02RowMetrics(entry, linkedPo);
     totalContractValue += m.contractValueAfterTax;
+    totalEffectiveBaseline += m.effectiveBaseline;
     totalPaid += m.paidTotal;
-    if (entry.isSettled) {
-      totalSettled += normalizeVnd(entry.settledAmount);
+    if (m.hasFinalSettlement) {
+      totalSettled += m.effectiveBaseline;
       settledRowCount += 1;
     }
     totalWarrantyRetention += m.warrantyRetentionAmount;
-    totalRemaining += m.remainingTotal;
-    totalRemainingPayableNow += m.remainingPayableNow;
 
     const pipeline = resolveKt02PipelineState(entry, project);
     if (pipeline.stage === 'WAITING_PURCHASING_PO') pendingPurchasingPoCount += 1;
@@ -392,14 +639,28 @@ export function computeKt02ProjectTotals(
     if (entry.hasEditWarning) editWarningCount += 1;
   }
 
-  const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(entries);
-  const clientVariationsTotal = project.contractVariations.reduce(
+  totalContractValue = Math.max(0, Math.round(totalContractValue));
+  totalEffectiveBaseline = Math.max(0, Math.round(totalEffectiveBaseline));
+  totalPaid = Math.max(0, Math.round(totalPaid));
+  totalSettled = Math.max(0, Math.round(totalSettled));
+  totalWarrantyRetention = Math.max(0, Math.round(totalWarrantyRetention));
+
+  // Dự chi (Công nợ còn phải trả) tính trực tiếp từ hiệu Tổng Cam Kết Chi - Thực chi
+  // để luôn đảm bảo Thực chi + Dự chi === 100% Tổng Cam Kết Chi
+  const totalRemaining = Math.max(0, totalEffectiveBaseline - totalPaid);
+  const totalRemainingPayableNow = Math.max(
+    0,
+    totalEffectiveBaseline - totalWarrantyRetention - totalPaid
+  );
+
+  const totalEffectiveCostForBudget = getKt02EffectiveCostTotal(activeEntries, project);
+  const clientVariationsTotal = (project.contractVariations ?? []).reduce(
     (sum, v) => sum + v.amount,
     0
   );
   const clientEffectiveContractValue =
     project.contractValue + clientVariationsTotal;
-  const baselineCost = Math.max(totalContractValue, totalEffectiveCostForBudget);
+  const baselineCost = Math.max(totalEffectiveBaseline, totalEffectiveCostForBudget);
   const projectedGrossMarginValue = clientEffectiveContractValue - baselineCost;
   const projectedGrossMarginPercent =
     clientEffectiveContractValue > 0
@@ -413,6 +674,7 @@ export function computeKt02ProjectTotals(
     deletedCount,
     transferredOutCount,
     totalContractValue,
+    totalEffectiveBaseline,
     totalPaid,
     totalSettled,
     settledRowCount,
@@ -441,7 +703,8 @@ export function syncContractorsToKt02Entries(
   contractors: ProjectContractor[] | undefined,
   existingEntries: Kt02Entry[] | undefined,
   creator: Pick<UserAccount, 'id' | 'name' | 'role'>,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  purchaseOrders?: PurchaseOrder[]
 ): Kt02Entry[] {
   const current = existingEntries ? [...existingEntries] : [];
   if (!contractors || contractors.length === 0) return current;
@@ -453,8 +716,55 @@ export function syncContractorsToKt02Entries(
     }
   });
 
+  // Các contractor đã có PO chính thức (có dòng KT-02 hoặc chi từ tạm ứng công trường) -> không tạo lại dòng dự kiến trùng lặp
+  const contractorIdsCoveredByPo = new Set<string>();
+  if (Array.isArray(purchaseOrders) && purchaseOrders.length > 0) {
+    const activePoIdsInKt02 = new Set(
+      current
+        .filter((e) => isKt02EntryActive(e) && e.purchaseOrderId)
+        .map((e) => e.purchaseOrderId as string)
+    );
+    const activeKt02Ids = new Set(
+      current.filter((e) => isKt02EntryActive(e)).map((e) => e.id)
+    );
+    for (const po of purchaseOrders) {
+      if (po.status === 'CANCELLED' || !po.linkedContractorId) continue;
+      if (
+        po.isPaidFromAdvance ||
+        activePoIdsInKt02.has(po.id) ||
+        (po.linkedKt02EntryId && activeKt02Ids.has(po.linkedKt02EntryId))
+      ) {
+        contractorIdsCoveredByPo.add(po.linkedContractorId);
+      }
+    }
+  }
+
   for (const c of contractors) {
     if (!c.name.trim()) continue;
+    if (c.status === 'Đã hủy bỏ') {
+      const existingIdx = existingByContractorId.get(c.id);
+      if (existingIdx !== undefined) {
+        const target = current[existingIdx];
+        if (
+          isKt02EntryActive(target) &&
+          !target.purchaseOrderId &&
+          computeKt02RowMetrics(target).paidTotal === 0
+        ) {
+          current[existingIdx] = {
+            ...target,
+            recordState: 'DELETED',
+            deletedAt: c.cancelledAt || nowIso,
+            deletedById: c.cancelledById || creator.id,
+            deletedByName: c.cancelledByName || creator.name,
+            deleteReason: c.cancelReason || 'Đã hủy bỏ mục dự kiến',
+          };
+        }
+      }
+      continue;
+    }
+    if (contractorIdsCoveredByPo.has(c.id)) {
+      continue;
+    }
     const hasAdv = c.paymentMethod === 'INSTALLMENT_ADVANCE';
     const advPct = hasAdv
       ? Math.round(Math.min(100, Math.max(0, Number(c.advancePercent) || 0)) * 10) / 10

@@ -25,7 +25,6 @@ import {
   completePaymentRequest,
   confirmPaymentRequestPaid,
 } from './paymentRequests';
-import { applyDnttTierApproval } from './documentApprovals';
 import { evaluateExpensesTabAlerts } from './projectAlerts';
 
 const makeUser = (id: string, role: UserAccount['role'], name: string): UserAccount => ({
@@ -262,7 +261,7 @@ test('Accountant edit triggers Yellow Warning Triangle + edit history log, Leade
   const totals = computeKt02ProjectTotals(settled.entries!, projWithKt02);
   assert.equal(totals.totalSettled, 600_000_000);
   assert.equal(totals.totalPaid, 350_000_000);
-  assert.equal(getTotalExpensesAfterTax(projWithKt02), 600_000_000);
+  assert.equal(getTotalExpensesAfterTax(projWithKt02), 350_000_000);
 
   // Accountant delete works, non-accountant blocked
   assert.equal(accountantDeleteKt02Entry(settled.entries!, supervisor, target.id).ok, false);
@@ -364,12 +363,6 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   const linkedPoObj = {
     ...poRes.purchaseOrder!,
     linkedKt02EntryId: entry.id,
-    directorApproval: {
-      userId: superAdmin.id,
-      userName: superAdmin.name,
-      roleLabel: 'Giám đốc',
-      signedAt: '2026-04-01T10:00:00.000Z',
-    },
   };
   const linkedPos = [linkedPoObj];
   const syncedKt02Stage2 = syncPurchaseOrderToKt02(
@@ -413,7 +406,7 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   const stage2AccAlerts = evaluateExpensesTabAlerts(projectStage2, accountant);
   assert.equal(stage2AccAlerts.some((a) => a.id.includes('exp-kt02-acct-')), false);
 
-  // 3. Stage 3: Purchasing completes ĐNTT #1 -> Accountant signs -> Director APPROVED
+  // 3. Stage 3: Purchasing completes & sends ĐNTT #1 to Accountant
   const dntt1 = projectStage2.paymentRequests![0];
   const compDntt = completePaymentRequest(
     projectStage2.paymentRequests!,
@@ -423,28 +416,16 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
     projectStage2.purchaseOrders
   );
   assert.equal(compDntt.ok, true);
-  const dntt1Ready = applyDnttTierApproval(
-    applyDnttTierApproval(
-      applyDnttTierApproval(compDntt.paymentRequest!, 'REQUESTER', purchasing, '2026-04-02T08:00:00Z'),
-      'ACCOUNTANT',
-      accountant,
-      '2026-04-02T09:00:00Z'
-    ),
-    'DIRECTOR',
-    superAdmin,
-    '2026-04-02T10:00:00Z'
-  );
-  const stage3Reqs = compDntt.paymentRequests!.map((r) => (r.id === dntt1.id ? dntt1Ready : r));
   const syncedKt02Stage3 = syncPurchaseOrderToKt02(
     projectStage2.purchaseOrders![0],
     projectStage2.kt02Entries!,
     purchasing,
     undefined,
-    stage3Reqs
+    compDntt.paymentRequests!
   );
   const projectStage3: Project = {
     ...projectStage2,
-    paymentRequests: stage3Reqs,
+    paymentRequests: compDntt.paymentRequests!,
     kt02Entries: syncedKt02Stage3.entries,
   };
   const stage3Entry = projectStage3.kt02Entries![0];
@@ -476,7 +457,7 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   assert.equal(stage4aState.label, 'Đã tạm ứng 30%');
   assert.equal(stage4aState.paidPercent, 30);
 
-  // 4b: Purchasing sends ĐNTT #2 (70%) -> Accountant + Director approve -> Accountant pays -> Đã thanh toán
+  // 4b: Purchasing sends ĐNTT #2 (70%) -> Stage 3 again -> Accountant pays -> Đã thanh toán
   const dntt2 = projectStage4a.paymentRequests!.find((r) => r.installmentId === 'inst-2')!;
   const compDntt2 = completePaymentRequest(
     projectStage4a.paymentRequests!,
@@ -486,20 +467,9 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
     projectStage4a.purchaseOrders
   );
   assert.equal(compDntt2.ok, true);
-  const dntt2Ready = applyDnttTierApproval(
-    applyDnttTierApproval(
-      applyDnttTierApproval(compDntt2.paymentRequest!, 'REQUESTER', purchasing, '2026-04-28T08:00:00Z'),
-      'ACCOUNTANT',
-      accountant,
-      '2026-04-28T09:00:00Z'
-    ),
-    'DIRECTOR',
-    superAdmin,
-    '2026-04-28T10:00:00Z'
-  );
   const projectStage3Again: Project = {
     ...projectStage4a,
-    paymentRequests: compDntt2.paymentRequests!.map((r) => (r.id === dntt2.id ? dntt2Ready : r)),
+    paymentRequests: compDntt2.paymentRequests!,
   };
   assert.equal(
     resolveKt02PipelineState(projectStage3Again.kt02Entries![0], projectStage3Again).stage,

@@ -106,7 +106,7 @@ export function sanitizeSettlementDeductions(
 }
 
 export function normalizeClientPaymentTerms(
-  project?: Pick<Project, 'clientPaymentTerms' | 'warrantyRetentionPercent'> | null
+  project?: Pick<Project, 'clientPaymentTerms' | 'warrantyRetentionPercent' | 'clientVatRatePercent'> | null
 ): ClientPaymentTerms {
   const raw = project?.clientPaymentTerms;
   const warrantyMode: WarrantyGuaranteeMode =
@@ -132,6 +132,11 @@ export function normalizeClientPaymentTerms(
     raw.actualSettlementValue > 0
       ? Math.round(raw.actualSettlementValue)
       : undefined;
+  const rawClientVat = raw?.clientVatRatePercent ?? project?.clientVatRatePercent;
+  const clientVatRatePercent =
+    typeof rawClientVat === 'number' && Number.isFinite(rawClientVat) && rawClientVat >= 0
+      ? Math.round(Math.min(50, rawClientVat) * 10) / 10
+      : undefined;
 
   return {
     advance1Percent,
@@ -146,6 +151,7 @@ export function normalizeClientPaymentTerms(
     settlementAddenda: settlementAddenda.length > 0 ? settlementAddenda : undefined,
     actualSettlementValue,
     settlementAddendumNumber: raw?.settlementAddendumNumber?.trim() || undefined,
+    clientVatRatePercent,
   };
 }
 
@@ -184,6 +190,7 @@ export function normalizeClientPaymentTracking(
     warrantyGuaranteePreExpiryAlertSentAt:
       raw.warrantyGuaranteePreExpiryAlertSentAt || undefined,
     warrantyGuaranteeExpiryAlertSentAt: raw.warrantyGuaranteeExpiryAlertSentAt || undefined,
+    settlementReminderSentAt: raw.settlementReminderSentAt || undefined,
   };
 }
 
@@ -356,7 +363,12 @@ export function calculateClientPaymentSchedule(
 ): ClientPaymentScheduleSummary {
   const terms = normalizeClientPaymentTerms(project);
   const tracking = normalizeClientPaymentTracking(project);
-  const breakdown = computeClientSettlementBreakdown(getOriginalContractValue(project), terms);
+  // Hợp nhất tự động mọi khoản Khấu trừ / Bù trừ cũ vào danh sách Phụ lục Hợp đồng giảm trừ (không mất dữ liệu, không trừ đúp)
+  const breakdown = computeClientSettlementBreakdown(
+    getOriginalContractValue(project),
+    terms,
+    tracking.settlementDeductions
+  );
 
   const originalContractValue = breakdown.originalContractValue;
   const actualOriginalContractValue = breakdown.actualOriginalContractValue;
@@ -367,11 +379,10 @@ export function calculateClientPaymentSchedule(
   const hasActualSettlementOverride = breakdown.hasSettlementAdjustment;
   const settlementVariance = breakdown.totalVariance;
 
-  const settlementDeductions = tracking.settlementDeductions ?? [];
-  const totalSettlementDeductions = settlementDeductions.reduce(
-    (sum, item) => sum + Math.max(0, Math.round(item.amount || 0)),
-    0
-  );
+  // Các khoản bù trừ cũ đã được ánh xạ vào `settlementAddenda` và phản ánh trực tiếp vào `effectiveContractValue`,
+  // nên đặt `totalSettlementDeductions = 0` để tránh trừ đúp ở Thanh toán Quyết toán, Công nợ còn lại và Biểu đồ thực thu.
+  const settlementDeductions: ClientSettlementDeduction[] = [];
+  const totalSettlementDeductions = 0;
 
   const warrantyDurationMonths = normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
   const warrantyRetentionPercent = normalizeWarrantyRetentionPercent(project.warrantyRetentionPercent);
@@ -393,24 +404,23 @@ export function calculateClientPaymentSchedule(
     ? 0
     : Math.round((effectiveContractValue * validation.warrantyRetentionAppliedPercent) / 100);
 
-  // Thanh toán Quyết toán (Dự kiến) = (4) Tổng Giá trị Quyết toán CĐT cuối cùng - Dự kiến Tạm ứng lần 1 - Dự kiến Thanh toán lần 2 - Giữ lại Bảo hành - Tổng Khấu trừ/Bù trừ
-  // Tuyệt đối không lấy cột Thực nhận (actualAmount) làm giảm trừ làm lệch Giá trị dự kiến của đợt Quyết toán.
+  // Thanh toán Quyết toán (Dự kiến) = (4) Tổng Giá trị HĐ hiệu lực (đã gồm Phụ lục Tăng/Giảm) - Tạm ứng lần 1 - Thanh toán lần 2 - Giữ lại Bảo hành
   const settlementExpected = Math.max(
     0,
     effectiveContractValue -
       advance1Expected -
       payment2Expected -
-      warrantyRetentionExpected -
-      totalSettlementDeductions
+      warrantyRetentionExpected
   );
 
   const settlementNotes: string[] = [];
   if (isBankGuarantee && validation.mergedWarrantyPercent > 0) {
     settlementNotes.push(`Đã gộp ${validation.mergedWarrantyPercent}% Bảo lãnh bảo hành`);
   }
-  if (totalSettlementDeductions > 0) {
+  if (settlementAddenda.length > 0 && totalAddendaAmount !== 0) {
+    const sign = totalAddendaAmount > 0 ? '+' : '-';
     settlementNotes.push(
-      `Đã trừ ${settlementDeductions.length} khoản khấu trừ / bù trừ (${new Intl.NumberFormat('vi-VN').format(totalSettlementDeductions)} đ)`
+      `Đã tính ${settlementAddenda.length} Phụ lục HĐ (${sign}${new Intl.NumberFormat('vi-VN').format(Math.abs(totalAddendaAmount))} đ)`
     );
   }
 
@@ -515,12 +525,12 @@ export function calculateClientPaymentSchedule(
         !tracking.warrantyGuaranteePreExpiryAlertSentAt &&
         !tracking.warrantyGuaranteeExpiryAlertSentAt));
 
-  // Cashflow reconciliation totals
+  // Cashflow reconciliation totals (khấu trừ/bù trừ cũ đã hợp nhất vào effectiveContractValue qua Phụ lục giảm trừ)
   const receivedFromStages = stages.reduce((sum, row) => sum + (row.received ? row.actualAmount : 0), 0);
   const totalReceivedFromClient = receivedFromStages + recoveredAmount;
   const totalRemainingFromClient = Math.max(
     0,
-    effectiveContractValue - totalReceivedFromClient - totalSettlementDeductions
+    effectiveContractValue - totalReceivedFromClient
   );
 
   const legacyApprovedPaid = (project.expenses ?? [])
@@ -573,7 +583,7 @@ export function calculateClientPaymentSchedule(
 }
 
 // ============================================================
-// PERMISSIONS
+// PERMISSIONS & HANDOVER REMINDER
 // ============================================================
 
 export function canConfirmClientPayment(user: Pick<UserAccount, 'role'>): boolean {
@@ -584,19 +594,103 @@ export function canRevokeClientPayment(user: Pick<UserAccount, 'role'>): boolean
   return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
 
-export function canEditClientPaymentTerms(
-  user: Pick<UserAccount, 'id' | 'role'>,
-  project: Pick<Project, 'createdById' | 'directorId'>
+/**
+ * Tự động khóa chỉnh sửa Phụ lục & Quyết toán khi dự án đã tất toán quyết toán với Chủ đầu tư
+ * (Đợt Thanh toán Quyết toán đã nhận tiền HOẶC dự án đã Hoàn thành & có ngày hoàn tất quyết toán).
+ * Lưu ý: Giám đốc (SUPER_ADMIN) LUÔN giữ quyền mở khóa / điều chỉnh ngoại lệ.
+ */
+export function isClientSettlementLocked(
+  project: Pick<Project, 'stage' | 'settlementCompletedDate' | 'clientPaymentTracking'>
 ): boolean {
+  if (project.clientPaymentTracking?.stages?.SETTLEMENT?.received) {
+    return true;
+  }
   if (
-    user.role === 'SUPER_ADMIN' ||
-    user.role === 'ACCOUNTANT' ||
-    user.role === 'PROJECT_DIRECTOR'
+    project.stage === 'COMPLETED' &&
+    Boolean(project.settlementCompletedDate && project.settlementCompletedDate.trim())
   ) {
     return true;
   }
-  if (project.createdById === user.id) return true;
   return false;
+}
+
+/**
+ * Quyền Thêm / Sửa / Xóa Phụ lục Hợp đồng & Cập nhật Giá trị Quyết toán CĐT:
+ * - Mở cho: Kế toán (ACCOUNTANT), Quản lý dự án (PM), Giám đốc dự án (PROJECT_DIRECTOR), Giám đốc (SUPER_ADMIN) và người tạo dự án.
+ * - Tự động khóa khi dự án đã tất toán quyết toán CĐT, riêng Giám đốc (SUPER_ADMIN) luôn có quyền ghi đè.
+ */
+export function canEditClientPaymentTerms(
+  user: Pick<UserAccount, 'id' | 'role'>,
+  project: Pick<
+    Project,
+    'createdById' | 'directorId' | 'leadPmId' | 'stage' | 'settlementCompletedDate' | 'clientPaymentTracking'
+  >
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (isClientSettlementLocked(project)) return false;
+  if (
+    user.role === 'ACCOUNTANT' ||
+    user.role === 'PROJECT_DIRECTOR' ||
+    user.role === 'PM'
+  ) {
+    return true;
+  }
+  if (project.createdById === user.id || project.leadPmId === user.id) return true;
+  return false;
+}
+
+export const canEditClientSettlementAndAddenda = canEditClientPaymentTerms;
+
+export interface ClientSettlementHandoverReminder {
+  progressPercent: number;
+  isHandoverComplete: boolean;
+  isSettlementReceived: boolean;
+  shouldShowReminder: boolean;
+  shouldDispatchNotification: boolean;
+  message: string;
+}
+
+/**
+ * Tự động nhắc nhở Kế toán & PM khi dự án đạt 100% bàn giao / nghiệm thu
+ * nhưng đợt Thanh toán Quyết toán với Chủ đầu tư vẫn ở trạng thái Chưa nhận.
+ */
+export function evaluateClientSettlementHandoverReminder(
+  project: Pick<
+    Project,
+    'name' | 'code' | 'stage' | 'handoverAccepted' | 'scheduleTasks' | 'clientPaymentTracking'
+  >
+): ClientSettlementHandoverReminder {
+  const tracking = normalizeClientPaymentTracking(project);
+  const isSettlementReceived = Boolean(tracking.stages.SETTLEMENT?.received);
+
+  let progressPercent = 0;
+  if (project.handoverAccepted || project.stage === 'COMPLETED') {
+    progressPercent = 100;
+  } else if (Array.isArray(project.scheduleTasks) && project.scheduleTasks.length > 0) {
+    const sum = project.scheduleTasks.reduce(
+      (acc, t) => acc + Math.min(100, Math.max(0, Number(t.actualProgress) || 0)),
+      0
+    );
+    progressPercent = Math.round(sum / project.scheduleTasks.length);
+  }
+
+  const isHandoverComplete = progressPercent >= 100;
+  const shouldShowReminder = isHandoverComplete && !isSettlementReceived;
+  const shouldDispatchNotification =
+    shouldShowReminder && !tracking.settlementReminderSentAt;
+
+  const message = shouldShowReminder
+    ? `Dự án ${project.name} (${project.code}) đã đạt 100% bàn giao / nghiệm thu nhưng đợt Thanh toán Quyết toán CĐT vẫn Chưa nhận. Đề nghị Kế toán và PM rà soát Phụ lục Hợp đồng, chốt Giá trị Quyết toán và đôn đốc Chủ đầu tư thanh toán.`
+    : '';
+
+  return {
+    progressPercent,
+    isHandoverComplete,
+    isSettlementReceived,
+    shouldShowReminder,
+    shouldDispatchNotification,
+    message,
+  };
 }
 
 // ============================================================
@@ -618,7 +712,9 @@ export function applyUpdateClientPaymentTerms(
   if (!canEditClientPaymentTerms(actor, project)) {
     return {
       ok: false,
-      error: 'Bạn không có quyền điều chỉnh điều khoản thanh toán hợp đồng của dự án này.',
+      error: isClientSettlementLocked(project)
+        ? 'Dự án đã tất toán quyết toán với Chủ đầu tư nên hệ thống tự động khóa chỉnh sửa Phụ lục & Quyết toán (chỉ Giám đốc mới có quyền điều chỉnh ngoại lệ).'
+        : 'Bạn không có quyền điều chỉnh điều khoản thanh toán & Phụ lục hợp đồng của dự án này.',
     };
   }
 
@@ -641,15 +737,44 @@ export function applyUpdateClientPaymentTerms(
     rawActualOriginal >= 0
       ? Math.round(rawActualOriginal)
       : undefined;
+
+  const existingTracking = normalizeClientPaymentTracking(project);
+  const callerPassedAddenda = payload.terms.settlementAddenda !== undefined;
+  const callerPassedLegacyDeductions = payload.settlementDeductions !== undefined;
+
   const cleanedAddenda = sanitizeSettlementAddenda(payload.terms.settlementAddenda);
-  const computedBreakdown = computeClientSettlementBreakdown(getOriginalContractValue(project), {
-    actualOriginalContractValue: cleanedActualOriginal,
-    settlementAddenda: cleanedAddenda,
-    actualSettlementValue: payload.terms.actualSettlementValue,
-  });
+  const nextDeductions = callerPassedLegacyDeductions
+    ? sanitizeSettlementDeductions(payload.settlementDeductions)
+    : callerPassedAddenda
+      ? []
+      : existingTracking.settlementDeductions ?? [];
+
+  const originalContractVal = getOriginalContractValue(project);
+  const computedBreakdown = computeClientSettlementBreakdown(
+    originalContractVal,
+    {
+      actualOriginalContractValue: cleanedActualOriginal,
+      settlementAddenda: cleanedAddenda,
+      actualSettlementValue: payload.terms.actualSettlementValue,
+    },
+    nextDeductions
+  );
+  const persistedActualOriginal =
+    cleanedActualOriginal !== undefined
+      ? cleanedActualOriginal
+      : computedBreakdown.actualOriginalContractValue !== originalContractVal
+        ? computedBreakdown.actualOriginalContractValue
+        : undefined;
+  const unifiedAddenda = computedBreakdown.settlementAddenda;
   const cleanedActualSettlement = computedBreakdown.hasSettlementAdjustment
     ? computedBreakdown.finalSettlementValue
     : undefined;
+
+  const rawVat = payload.terms.clientVatRatePercent;
+  const cleanedClientVatRate =
+    typeof rawVat === 'number' && Number.isFinite(rawVat) && rawVat >= 0
+      ? Math.round(Math.min(50, rawVat) * 10) / 10
+      : project.clientPaymentTerms?.clientVatRatePercent ?? project.clientVatRatePercent;
 
   const cleanedTerms: ClientPaymentTerms = {
     advance1Percent: clampPercent(payload.terms.advance1Percent),
@@ -667,10 +792,11 @@ export function applyUpdateClientPaymentTerms(
     expectedAdvance1Date: payload.terms.expectedAdvance1Date?.trim() || undefined,
     expectedPayment2Date: payload.terms.expectedPayment2Date?.trim() || undefined,
     expectedSettlementDate: payload.terms.expectedSettlementDate?.trim() || undefined,
-    actualOriginalContractValue: cleanedActualOriginal,
-    settlementAddenda: cleanedAddenda.length > 0 ? cleanedAddenda : undefined,
+    actualOriginalContractValue: persistedActualOriginal,
+    settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
     actualSettlementValue: cleanedActualSettlement,
     settlementAddendumNumber: payload.terms.settlementAddendumNumber?.trim() || undefined,
+    clientVatRatePercent: cleanedClientVatRate,
   };
 
   const validation = validateClientPaymentTerms(cleanedTerms, nextRetention);
@@ -678,19 +804,14 @@ export function applyUpdateClientPaymentTerms(
     return { ok: false, error: validation.error || 'Tỷ lệ thanh toán hợp đồng không hợp lệ.' };
   }
 
-  const existingTracking = normalizeClientPaymentTracking(project);
   const guaranteeDateChanged =
     project.clientPaymentTerms?.warrantyMode !== cleanedTerms.warrantyMode ||
     project.clientPaymentTerms?.warrantyGuaranteeEndDate !== cleanedTerms.warrantyGuaranteeEndDate;
 
-  const nextDeductions =
-    payload.settlementDeductions !== undefined
-      ? sanitizeSettlementDeductions(payload.settlementDeductions)
-      : existingTracking.settlementDeductions ?? [];
-
   const updatedTracking: ClientPaymentTracking = {
     ...existingTracking,
-    settlementDeductions: nextDeductions,
+    // Toàn bộ khấu trừ / bù trừ cũ đã được ánh xạ an toàn thành Phụ lục giảm trừ âm trong settlementAddenda
+    settlementDeductions: [],
     warrantyGuaranteePreExpiryAlertSentAt: guaranteeDateChanged
       ? undefined
       : existingTracking.warrantyGuaranteePreExpiryAlertSentAt,
@@ -705,6 +826,7 @@ export function applyUpdateClientPaymentTerms(
       ...project,
       warrantyDurationMonths: nextDuration,
       warrantyRetentionPercent: nextRetention,
+      clientVatRatePercent: cleanedClientVatRate ?? project.clientVatRatePercent,
       clientPaymentTerms: cleanedTerms,
       clientPaymentTracking: updatedTracking,
     },

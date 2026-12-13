@@ -1,14 +1,14 @@
 import * as XLSX from 'xlsx';
 import {
   countExtractedCccdFields,
-  ExtractedCccdData,
+  type ExtractedCccdData,
   sanitizeExtractedCccdData,
-} from './cccdOcr';
+} from './cccdOcr.ts';
 import {
   countExtractedQuotationFields,
-  ExtractedQuotationData,
+  type ExtractedQuotationData,
   sanitizeExtractedQuotationData,
-} from './quotationOcr';
+} from './quotationOcr.ts';
 
 export const GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-3.5-flash';
