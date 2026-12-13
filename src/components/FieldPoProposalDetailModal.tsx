@@ -17,11 +17,12 @@ import {
   Phone,
   RotateCcw,
   Send,
-  Trash2,
   User,
   Wallet,
   X,
 } from 'lucide-react';
+import { CancelReasonModal } from './CancelReasonModal';
+import { canCancelProposalOrPo } from '../utils/documentApprovals';
 import {
   FieldPoProposal,
   Project,
@@ -41,10 +42,6 @@ import {
   type PmFieldProposalReviewDecision,
   syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
-import {
-  canCancelProposalOrPo,
-  canHardDeleteUnlinkedOrProposedItem,
-} from '../utils/poCancellationAndAdjustment';
 
 const PROPOSAL_SUPPLEMENT_FIELD_OPTIONS = [
   'Ảnh CCCD 2 mặt rõ nét',
@@ -76,9 +73,9 @@ interface FieldPoProposalDetailModalProps {
   onCreatePoFromProposal?: (proposal: FieldPoProposal) => void;
   onEditAndResubmit?: (proposal: FieldPoProposal) => void;
   onOpenLinkedPo?: (po: PurchaseOrder) => void;
-  onCancelProposal?: (proposal: FieldPoProposal) => void;
-  onHardDeleteProposal?: (
-    proposal: FieldPoProposal
+  onCancelProposal?: (
+    proposalId: string,
+    reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
@@ -139,7 +136,7 @@ function getProposalStatusMeta(proposal: FieldPoProposal, isAcctDelegated: boole
     case 'CANCELLED':
       return {
         label: 'ĐÃ HỦY BỎ',
-        badgeClass: 'bg-rose-50 text-rose-800 border-rose-300',
+        badgeClass: 'bg-slate-200 text-slate-700 border-slate-400',
       };
     default:
       return {
@@ -162,11 +159,9 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
   onEditAndResubmit,
   onOpenLinkedPo,
   onCancelProposal,
-  onHardDeleteProposal,
 }) => {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [confirmHardDelete, setConfirmHardDelete] = useState(false);
   const [showRevisionForm, setShowRevisionForm] = useState(false);
   const [revisionReason, setRevisionReason] = useState('');
   const [showSupplementForm, setShowSupplementForm] = useState(false);
@@ -175,6 +170,18 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
   );
   const [supplementNote, setSupplementNote] = useState(proposal.supplementNote ?? '');
   const [zoomedImage, setZoomedImage] = useState<{ url: string; title: string } | null>(null);
+  const [showCancelModal, setShowCancelModal] = useState(false);
+
+  const isLaborTncnExempt =
+    proposal.targetType === 'LABOR' &&
+    ((proposal.laborTncnTax ?? 0) === 0 || (proposal.laborTotalNet ?? proposal.amount) < 5_000_000);
+  const canCancelThisProposal = Boolean(
+    onCancelProposal &&
+      canCancelProposalOrPo(currentUser, project, {
+        kind: 'FIELD_PROPOSAL',
+        proposal,
+      })
+  );
 
   const delegationInfo = useMemo(
     () => getAccountantPoDelegationInfo(project, users),
@@ -211,22 +218,6 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
       project.leadPmId === currentUser.id ||
       currentUser.role === 'SUPER_ADMIN' ||
       currentUser.role === 'PROJECT_DIRECTOR');
-
-  const canCancelThisProposal = Boolean(
-    onCancelProposal &&
-      canCancelProposalOrPo(currentUser, project, {
-        kind: 'PROPOSAL',
-        proposal,
-      })
-  );
-
-  const canHardDeleteThisProposal = Boolean(
-    onHardDeleteProposal &&
-      canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
-        kind: 'PROPOSAL',
-        proposal,
-      })
-  );
 
   const linkedAdvance = useMemo(() => {
     if (!proposal.isPaidFromAdvance || !proposal.linkedAdvanceId) return null;
@@ -458,24 +449,6 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-          {proposal.status === 'CANCELLED' && (
-            <div
-              data-testid="proposal-cancelled-banner"
-              className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-rose-950 space-y-1"
-            >
-              <div className="flex items-center gap-2 font-bold text-rose-800">
-                <Ban className="w-4 h-4 shrink-0" />
-                <span>
-                  Đề xuất ĐÃ HỦY BỎ — Người hủy: {proposal.cancelledByName || 'Quản lý'}
-                  {proposal.cancelledAt ? ` · ${formatDateTimeVn(proposal.cancelledAt)}` : ''}
-                </span>
-              </div>
-              <p className="text-xs text-rose-900 pl-6">
-                Lý do hủy bỏ: <strong>{proposal.cancelReason || 'Không ghi rõ lý do'}</strong>
-              </p>
-            </div>
-          )}
-
           {/* Alert Banner if PM Revision / Purchasing Supplement / Rejected */}
           {proposal.status === 'PM_REVISION_REQUESTED' && (
             <div
@@ -541,6 +514,26 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
               <p className="text-xs text-rose-900 pl-6">
                 Lý do: <strong>{proposal.rejectionReason || 'Không có ghi chú'}</strong>
               </p>
+            </div>
+          )}
+
+          {proposal.status === 'CANCELLED' && (
+            <div
+              data-testid="proposal-cancelled-banner"
+              className="rounded-xl border border-slate-300 bg-slate-100 px-4 py-3 text-slate-900 space-y-1"
+            >
+              <div className="flex items-center gap-2 font-bold text-rose-800">
+                <Ban className="w-4 h-4 shrink-0" />
+                <span>
+                  ĐÃ HỦY BỎ bởi {proposal.cancelledByName || 'Quản lý'}
+                  {proposal.cancelledAt ? ` · ${formatDateTimeVn(proposal.cancelledAt)}` : ''}
+                </span>
+              </div>
+              {proposal.cancelReason && (
+                <p className="text-xs text-slate-700 pl-6">
+                  Lý do: <strong>{proposal.cancelReason}</strong>
+                </p>
+              )}
             </div>
           )}
 
@@ -641,7 +634,9 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
                   <span className="text-slate-400 block text-[11px]">Hóa đơn VAT</span>
                   <span className="font-semibold text-slate-800 block mt-0.5">
                     {proposal.targetType === 'LABOR'
-                      ? 'Nhân công cá nhân (Khấu trừ 10% TNCN)'
+                      ? isLaborTncnExempt
+                        ? 'Nhân công cá nhân (Miễn TNCN 0% — Dưới 5 triệu)'
+                        : 'Nhân công cá nhân (Khấu trừ 10% TNCN)'
                       : proposal.hasInvoice
                       ? 'Có hóa đơn VAT'
                       : 'Không hóa đơn VAT'}
@@ -746,7 +741,9 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
                         <th className="py-2 px-2.5 text-right">SL</th>
                         <th className="py-2 px-2.5">ĐVT</th>
                         <th className="py-2 px-2.5 text-right">Thực nhận (Net)</th>
-                        <th className="py-2 px-2.5 text-right">Tổng Gross (gồm 10% TNCN)</th>
+                        <th className="border py-2 px-2.5 text-right">
+                          {isLaborTncnExempt ? 'Tổng Gross (Net = Gross)' : 'Tổng Gross (gồm 10% TNCN)'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -783,7 +780,9 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
                     </span>
                   </div>
                   <div className="rounded-lg bg-amber-50/70 px-3 py-2">
-                    <span className="text-[11px] text-amber-800 block">Thuế TNCN 10% (Gross-up)</span>
+                    <span className="text-[11px] text-amber-800 block">
+                      {isLaborTncnExempt ? 'Thuế TNCN (Miễn < 5 triệu — 0%)' : 'Thuế TNCN 10% (Gross-up)'}
+                    </span>
                     <span className="font-mono-tabular font-bold text-amber-900">
                       {formatVND(proposal.laborTncnTax ?? 0)}
                     </span>
@@ -1072,63 +1071,20 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
             >
               Đóng
             </button>
-            {canCancelThisProposal && onCancelProposal && (
+            {canCancelThisProposal && (
               <button
                 type="button"
-                data-testid="proposal-detail-cancel-btn"
-                onClick={() => onCancelProposal(proposal)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer"
+                data-testid="field-proposal-cancel-btn"
+                disabled={submitting}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setShowCancelModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 <Ban className="w-3.5 h-3.5" />
-                <span>✕ Hủy bỏ</span>
+                <span>✕ Hủy bỏ Đề xuất</span>
               </button>
-            )}
-            {canHardDeleteThisProposal && onHardDeleteProposal && (
-              confirmHardDelete ? (
-                <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400 bg-rose-50 px-2.5 py-1.5">
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => setConfirmHardDelete(false)}
-                    className="px-2 py-0.5 rounded bg-white border border-slate-300 text-[11px] font-semibold text-slate-700 cursor-pointer"
-                  >
-                    Thôi
-                  </button>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    data-testid="proposal-detail-hard-delete-confirm-btn"
-                    onClick={async () => {
-                      setErrorMsg(null);
-                      setSubmitting(true);
-                      try {
-                        const res = await onHardDeleteProposal(proposal);
-                        if (!res.ok) {
-                          setErrorMsg(res.error || 'Không thể xóa hẳn đề xuất.');
-                          setConfirmHardDelete(false);
-                        } else {
-                          onClose();
-                        }
-                      } finally {
-                        setSubmitting(false);
-                      }
-                    }}
-                    className="px-2.5 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    Xác nhận xóa hẳn
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="proposal-detail-hard-delete-btn"
-                  onClick={() => setConfirmHardDelete(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Xóa hẳn</span>
-                </button>
-              )
             )}
           </div>
 
@@ -1251,13 +1207,11 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
       {zoomedImage && (
         <div
           className="fixed inset-0 z-[95] bg-slate-950/85 flex flex-col items-center justify-center p-4"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setZoomedImage(null);
-          }}
+          onClick={() => setZoomedImage(null)}
         >
           <div
             className="max-w-3xl w-full space-y-3"
-            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between text-white">
               <span className="text-sm font-bold">{zoomedImage.title}</span>
@@ -1276,6 +1230,31 @@ export const FieldPoProposalDetailModal: React.FC<FieldPoProposalDetailModalProp
             />
           </div>
         </div>
+      )}
+
+      {showCancelModal && onCancelProposal && (
+        <CancelReasonModal
+          target={{
+            kind: 'FIELD_PROPOSAL',
+            id: proposal.id,
+            title:
+              proposal.targetType === 'LABOR'
+                ? 'Đề xuất Nhân công / Tổ thợ'
+                : 'Đề xuất Vật tư ngoài',
+            partnerName: proposal.partnerName,
+            workScope: proposal.workScope,
+            amount: proposal.amount,
+          }}
+          onClose={() => setShowCancelModal(false)}
+          onConfirm={async (reason) => {
+            const res = await onCancelProposal(proposal.id, reason);
+            if (res.ok) {
+              setShowCancelModal(false);
+              onClose();
+            }
+            return res;
+          }}
+        />
       )}
     </div>
   );

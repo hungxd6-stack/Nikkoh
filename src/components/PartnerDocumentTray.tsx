@@ -404,33 +404,42 @@ export const PartnerDocumentTray: React.FC<PartnerDocumentTrayProps> = ({
       <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5">
         <div className="grid grid-cols-1 gap-x-6 gap-y-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
           {isLabor && mainPo ? (
-            <div className="sm:col-span-2">
-              <div className="text-[11px] text-slate-500">
-                Nhân công (Net / Thuế TNCN 10% / Gross)
-              </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold text-slate-900">
-                <span className="whitespace-nowrap">
-                  Net:{' '}
-                  <strong className="text-slate-900">
-                    {fmtVnd(mainPo.laborTotalNet ?? Math.round((mainFin?.totalAmount ?? 0) * 0.9))}
-                  </strong>
-                </span>
-                <span className="text-slate-300">|</span>
-                <span className="whitespace-nowrap">
-                  TNCN:{' '}
-                  <strong className="text-amber-700">
-                    {fmtVnd(mainPo.laborTncnTax ?? Math.round((mainFin?.totalAmount ?? 0) * 0.1))}
-                  </strong>
-                </span>
-                <span className="text-slate-300">|</span>
-                <span className="whitespace-nowrap">
-                  Gross:{' '}
-                  <strong className="text-emerald-700">
-                    {fmtVnd(mainPo.laborTotalGross ?? totalValue)}
-                  </strong>
-                </span>
-              </div>
-            </div>
+            (() => {
+              const grossVal = mainPo.laborTotalGross ?? mainFin?.totalAmount ?? totalValue;
+              const isExempt =
+                grossVal < 5_000_000 ||
+                (typeof mainPo.laborTncnTax === 'number' && mainPo.laborTncnTax === 0);
+              const netVal =
+                mainPo.laborTotalNet ??
+                (isExempt ? grossVal : Math.round(grossVal * 0.9));
+              const taxVal =
+                mainPo.laborTncnTax ?? (isExempt ? 0 : Math.max(0, grossVal - netVal));
+              return (
+                <div className="sm:col-span-2">
+                  <div className="text-[11px] text-slate-500">
+                    {isExempt
+                      ? 'Nhân công (Miễn TNCN < 5 triệu — 0%)'
+                      : 'Nhân công (Net / Thuế TNCN 10% / Gross)'}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-semibold text-slate-900">
+                    <span className="whitespace-nowrap">
+                      Net:{' '}
+                      <strong className="text-slate-900">{fmtVnd(netVal)}</strong>
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <span className="whitespace-nowrap">
+                      TNCN:{' '}
+                      <strong className="text-amber-700">{fmtVnd(taxVal)}</strong>
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <span className="whitespace-nowrap">
+                      Gross:{' '}
+                      <strong className="text-emerald-700">{fmtVnd(grossVal)}</strong>
+                    </span>
+                  </div>
+                </div>
+              );
+            })()
           ) : (
             <div>
               <div className="text-[11px] text-slate-500">Tổng giá trị PO / HĐ</div>

@@ -443,15 +443,12 @@ export const SignatureEditorModal: React.FC<SignatureEditorModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label={`Mẫu chữ ký điện tử của ${targetUser.name}`}
-      onMouseDown={(e) => {
+      onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
       className="fixed inset-0 z-[95] bg-slate-900/65 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
     >
-      <div
-        onMouseDown={(e) => e.stopPropagation()}
-        className="bg-white rounded-xl w-full max-w-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]"
-      >
+      <div className="bg-white rounded-xl w-full max-w-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
         {/* Header */}
         <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

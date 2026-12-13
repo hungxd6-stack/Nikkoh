@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   BookUser,
@@ -22,7 +22,6 @@ import {
   ExpenseItem,
   HdgktgContractData,
   HdtcContractData,
-  MaterialApprovalDecision,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
@@ -34,7 +33,6 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
-  ProjectRevenueBonusConfig,
   ProjectTabStatus,
   PurchaseOrder,
   RoleId,
@@ -82,19 +80,13 @@ import {
   sanitizeProjectTeamAndBonus,
 } from './utils/projectTeamSanitizer';
 import {
-  applyMaterialApprovalDecision,
-  resolveSampleDecision,
-} from './utils/materialsApproval';
-import {
   applyConfirmBonusSettlementPaid,
   applyUpdateBonusMemberTncn,
   buildProjectBonusSettlement,
   canConfirmBonusSettlementPayout,
   ConfirmBonusPayoutPayload,
   getPendingBonusSettlementCount,
-  isProjectBonusSettled,
   resolveBonusSettlementForDisplay,
-  syncSettledProjectsBonusSettlements,
 } from './utils/bonusSettlement';
 import {
   applyMemberRemovalAndHandover,
@@ -106,9 +98,7 @@ import {
   applyRevokeClientPaymentStage,
   applyUpdateClientPaymentTerms,
   calculateClientPaymentSchedule,
-  canEditClientPaymentTerms,
   ConfirmClientPaymentStagePayload,
-  evaluateClientSettlementHandoverReminder,
   getClientPaymentStageLabel,
   normalizeClientPaymentTracking,
   RevokeClientPaymentStagePayload,
@@ -150,20 +140,6 @@ import {
   MissingInfoFieldKey,
   resolvePoSupplementRecipients,
 } from './utils/poProposalWorkflow';
-import {
-  applyCancelContractor,
-  applyCancelFieldProposal,
-  applyCancelPurchaseOrder,
-  applyHardDeleteCancelledItem,
-  applyPoAdjustmentWithRevision,
-  type PoAdjustmentPayload,
-} from './utils/poCancellationAndAdjustment';
-import {
-  applyCancelDuplicatePoAudit,
-  applyConfirmPoAuditValid,
-  applyRequestPurchasingAudit,
-  applySuperAdminDeleteDuplicatePo,
-} from './utils/poDuplicateAudit';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
 import {
   softDeleteKt02Entry,
@@ -236,6 +212,8 @@ import {
   UpsertPurchaseOrderPayload,
   accountantApproveContractForPrint,
   accountantReturnContractToPurchasing,
+  adjustPurchaseOrderWithRevision,
+  cancelPurchaseOrder,
   completeLinkedContract,
   completePurchaseOrder,
   computePoFinancials,
@@ -252,14 +230,17 @@ import {
   type PmFieldProposalReviewDecision,
   type SubmitSiteAdvanceSettlementPayload,
   accountantDisburseSiteAdvance,
+  cancelFieldPoProposal,
   computeAdvanceReconciliation,
   createFieldPoProposal,
   createSiteAdvanceRequest,
+  hardDeleteCancelledFieldProposal,
   markFieldPoProposalLinkedToPo,
   reconcileSiteAdvanceDifference,
   rejectFieldPoProposal,
   requestFieldPoProposalSupplement,
   resubmitFieldPoProposal,
+  reviewFieldPoProposalAdvanceByPm,
   reviewFieldPoProposalByPm,
   reviewSiteAdvanceByPm,
   submitSiteAdvanceSettlement,
@@ -356,7 +337,9 @@ import {
   canApproveDnttAsAccountant,
   canApproveDnttAsTechnical,
   canApprovePoAsPm,
+  canDirectorApproveDnttNow,
   canEditUserSignature,
+  canOpenOrSubmitDnttForPo,
   canSubmitDocumentForApproval,
   isDnttSubmittedForApproval,
   isPoSubmittedForApproval,
@@ -424,7 +407,6 @@ export default function App() {
   const lastProjectsRefreshMsRef = useRef(0);
   const autoWarrantyAlertedIdsRef = useRef<Set<string>>(new Set());
   const autoGuaranteeAlertedIdsRef = useRef<Set<string>>(new Set());
-  const autoSettlementReminderIdsRef = useRef<Set<string>>(new Set());
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
   const currentUserRef = useRef<UserAccount | null>(null);
@@ -830,58 +812,6 @@ export default function App() {
           type: 'danger',
           targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
           projectId: p.id,
-          createdAt: nowIso,
-          read: false,
-        },
-        state.users
-      );
-    });
-  }, [isHydrating, currentUser?.id, state.projects]);
-
-  // Automatic 100% handover / acceptance -> unpaid Client Settlement reminder to ACCOUNTANT & Project PM
-  useEffect(() => {
-    if (isHydrating || !currentUser) return;
-    const dueProjects = state.projects.filter((p) => {
-      const evalRes = evaluateClientSettlementHandoverReminder(p);
-      if (!evalRes.shouldDispatchNotification) return false;
-      return !autoSettlementReminderIdsRef.current.has(p.id);
-    });
-    if (dueProjects.length === 0) return;
-
-    const nowIso = new Date().toISOString();
-    const accountantIds = state.users
-      .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
-      .map((u) => u.id);
-
-    dueProjects.forEach((p) => {
-      const evalRes = evaluateClientSettlementHandoverReminder(p);
-      autoSettlementReminderIdsRef.current.add(p.id);
-      const tracking = normalizeClientPaymentTracking(p);
-      const updatedProj: Project = {
-        ...p,
-        clientPaymentTracking: {
-          ...tracking,
-          settlementReminderSentAt: nowIso,
-        },
-      };
-      void updateDuAnDirect(updatedProj);
-      setState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((item) => (item.id === p.id ? updatedProj : item)),
-      }));
-      const targetUserIds = Array.from(
-        new Set([...accountantIds, ...(p.leadPmId ? [p.leadPmId] : [])])
-      );
-      dispatchAppNotification(
-        {
-          id: `n-settle-remind-${p.id}`,
-          title: `Nhắc chốt Quyết toán CĐT — ${p.code}`,
-          message: evalRes.message,
-          type: 'warning',
-          targetRoles: ['ACCOUNTANT', 'PM'],
-          targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
-          projectId: p.id,
-          targetTab: 'expenses',
           createdAt: nowIso,
           read: false,
         },
@@ -2380,113 +2310,17 @@ export default function App() {
     if (!existing) {
       return { ok: false, error: 'Không tìm thấy dự án.' };
     }
+    if (existing.bonusSettlement?.status === 'PAID') {
+      return { ok: false, error: 'Bảng thưởng đã xác nhận Đã chi, không thể tính lại.' };
+    }
     const refreshed = buildProjectBonusSettlement(
       existing,
       state.users,
-      { id: currentUser.id, name: currentUser.name },
-      existing.bonusSettlement?.generatedAt || new Date().toISOString()
+      { id: currentUser.id, name: currentUser.name }
     );
     const updatedProject: Project = {
       ...existing,
       bonusSettlement: refreshed,
-    };
-    const dbRes = await updateDuAnDirect(updatedProject);
-    if (!dbRes.ok) {
-      return { ok: false, error: dbRes.error || 'Không thể lưu số liệu quyết toán lên Supabase.' };
-    }
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
-    }));
-    return { ok: true };
-  };
-
-  const handleSyncAllBonusSettlementsToSupabase = async (): Promise<{
-    ok: boolean;
-    syncedCount?: number;
-    error?: string;
-  }> => {
-    if (!currentUser || !canConfirmBonusSettlementPayout(currentUser)) {
-      return {
-        ok: false,
-        error: 'Chỉ Giám đốc (SUPER_ADMIN) hoặc Kế toán mới có quyền đồng bộ quyết toán lên Supabase.',
-      };
-    }
-    const { updatedProjects, changedProjects } = syncSettledProjectsBonusSettlements(
-      state.projects,
-      state.users,
-      { id: currentUser.id, name: currentUser.name }
-    );
-    if (changedProjects.length === 0) {
-      return { ok: true, syncedCount: 0 };
-    }
-    const dbResults = await Promise.all(
-      changedProjects.map((proj) => updateDuAnDirect(proj))
-    );
-    const failed = dbResults.find((r) => !r.ok);
-    updateState((prev) => {
-      const updatedById = new Map(updatedProjects.map((p) => [p.id, p]));
-      return {
-        ...prev,
-        projects: prev.projects.map((p) => updatedById.get(p.id) ?? p),
-      };
-    });
-    if (failed) {
-      return {
-        ok: false,
-        error: failed.error || 'Một số dự án chưa thể lưu lên Supabase. Vui lòng thử lại.',
-      };
-    }
-    return { ok: true, syncedCount: changedProjects.length };
-  };
-
-  const handleUpdateRevenueBonusConfig = async (
-    projectId: string,
-    config: ProjectRevenueBonusConfig
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser || currentUser.role !== 'SUPER_ADMIN') {
-      return {
-        ok: false,
-        error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền cấu hình thưởng theo % Doanh thu.',
-      };
-    }
-    const existing = state.projects.find((p) => p.id === projectId);
-    if (!existing) {
-      return { ok: false, error: 'Không tìm thấy dự án.' };
-    }
-    if (existing.bonusSettlement?.status === 'PAID') {
-      return {
-        ok: false,
-        error: 'Dự án đã xác nhận Đã chi thưởng, không thể thay đổi cơ chế thưởng.',
-      };
-    }
-    const normalizedConfig: ProjectRevenueBonusConfig = {
-      enabled: Boolean(config.enabled),
-      percent: Math.min(100, Math.max(0, Math.round((Number(config.percent) || 0) * 100) / 100)),
-      basis: config.basis === 'PRE_VAT' ? 'PRE_VAT' : 'POST_VAT',
-      vatRatePercent:
-        typeof config.vatRatePercent === 'number' && Number.isFinite(config.vatRatePercent)
-          ? Math.min(100, Math.max(0, Math.round(config.vatRatePercent * 10) / 10))
-          : 10,
-      updatedById: currentUser.id,
-      updatedByName: currentUser.name,
-      updatedAt: new Date().toISOString(),
-    };
-    const nextBase: Project = {
-      ...existing,
-      revenueBonusConfig: normalizedConfig,
-    };
-    const nextSettlement = existing.bonusSettlement
-      ? buildProjectBonusSettlement(
-          nextBase,
-          state.users,
-          { id: currentUser.id, name: currentUser.name },
-          existing.bonusSettlement.generatedAt || new Date().toISOString()
-        )
-      : undefined;
-    const updatedProject: Project = {
-      ...nextBase,
-      ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
     };
     void updateDuAnDirect(updatedProject);
     updateState((prev) => ({
@@ -4111,59 +3945,11 @@ export default function App() {
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
-    return { ok: true };
-  };
-
-  const handleCancelFieldProposal = async (
-    projectId: string,
-    proposalId: string,
-    reason: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applyCancelFieldProposal(project, proposalId, currentUser, reason);
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-
-    const targetIds = Array.from(
-      new Set(
-        [
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'PURCHASING' || u.role === 'SUPER_ADMIN')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
-    dispatchAppNotification({
-      id: `n-cancel-prop-${proposalId}-${Date.now()}`,
-      title: `Hủy bỏ đề xuất — ${project.code}`,
-      message: res.notificationMessage || `${currentUser.name} đã hủy bỏ đề xuất tại dự án ${project.name}.`,
-      type: 'warning',
-      targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
-      targetUserIds: targetIds,
-      projectId,
-      targetTab: 'purchaseOrders',
-      targetEntityId: proposalId,
-      targetSubTab: 'PO',
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
     return { ok: true };
   };
 
@@ -4173,39 +3959,51 @@ export default function App() {
     reason: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
-    const res = applyCancelPurchaseOrder(project, poId, currentUser, reason);
-    if (!res.ok || !res.project) {
+    const res = cancelPurchaseOrder(project, currentUser, poId, reason);
+    if (!res.ok || !res.purchaseOrder || !res.purchaseOrders) {
       return { ok: false, error: res.error };
     }
 
-    const dbRes = await updateDuAnDirect(res.project);
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+      paymentRequests: res.paymentRequests ?? project.paymentRequests,
+      kt02Entries: res.kt02Entries ?? project.kt02Entries,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
 
-    const targetIds = Array.from(
-      new Set(
-        [
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'PURCHASING' || u.role === 'SUPER_ADMIN')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
+    const itemName = `${res.purchaseOrder.partnerName}${
+      res.purchaseOrder.workScope ? ` (${res.purchaseOrder.workScope})` : ''
+    }`;
+    const trimmedReason = res.purchaseOrder.cancelReason || reason.trim();
     dispatchAppNotification({
-      id: `n-cancel-po-${poId}-${Date.now()}`,
-      title: `Hủy bỏ PO — ${project.code}`,
-      message: res.notificationMessage || `${currentUser.name} đã hủy bỏ PO tại dự án ${project.name}.`,
+      id: `n-po-cancel-${poId}-${Date.now()}`,
+      title: `Đã hủy bỏ đề xuất/PO ${res.purchaseOrder.partnerName} — ${project.code}`,
+      message: `${currentUser.name} đã hủy bỏ đề xuất/PO ${itemName} tại dự án ${project.name} — Lý do: ${trimmedReason}.`,
       type: 'warning',
       targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
-      targetUserIds: targetIds,
+      targetUserIds: Array.from(
+        new Set(
+          [
+            project.leadPmId ?? '',
+            project.directorId ?? '',
+            res.purchaseOrder.createdById,
+            res.purchaseOrder.proposalSubmittedById ?? '',
+          ].filter(Boolean)
+        )
+      ),
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: poId,
@@ -4216,355 +4014,116 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleCancelContractor = async (
+  const handleHardDeleteCancelledPo = async (
     projectId: string,
-    contractorId: string,
+    poId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    if (currentUser.role !== 'SUPER_ADMIN') {
+      return { ok: false, error: 'Chỉ Giám đốc mới được xóa hẳn dòng đã hủy khỏi bảng.' };
+    }
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!targetPo) return { ok: false, error: 'Không tìm thấy dòng cần xóa.' };
+    if (targetPo.status !== 'CANCELLED') {
+      return { ok: false, error: 'Chỉ được xóa hẳn dòng đã ở trạng thái ĐÃ HỦY BỎ.' };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: (project.purchaseOrders ?? []).filter((p) => p.id !== poId),
+      paymentRequests: (project.paymentRequests ?? []).filter((r) => r.poId !== poId),
+      kt02Entries: (project.kt02Entries ?? []).filter(
+        (e) =>
+          e.purchaseOrderId !== poId &&
+          (!targetPo.linkedKt02EntryId || e.id !== targetPo.linkedKt02EntryId)
+      ),
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleAdjustPurchaseOrderWithRevision = async (
+    projectId: string,
+    payload: UpsertPurchaseOrderPayload,
     reason: string
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
-    const res = applyCancelContractor(project, contractorId, currentUser, reason);
-    if (!res.ok || !res.project) {
+    const res = adjustPurchaseOrderWithRevision(project, currentUser, payload, reason);
+    if (!res.ok || !res.purchaseOrder || !res.purchaseOrders) {
       return { ok: false, error: res.error };
     }
 
-    const dbRes = await updateDuAnDirect(res.project);
+    const baseUpdatedProj: Project = {
+      ...project,
+      purchaseOrders: syncDnttListOntoPurchaseOrders(
+        res.purchaseOrders,
+        res.paymentRequests ?? project.paymentRequests ?? []
+      ),
+      paymentRequests: res.paymentRequests ?? project.paymentRequests,
+      kt02Entries: res.kt02Entries ?? project.kt02Entries,
+    };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
+
+    const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
+    const finalSavedPo =
+      (updatedProj.purchaseOrders ?? []).find((p) => p.id === res.purchaseOrder!.id) ??
+      res.purchaseOrder;
 
-    const targetIds = Array.from(
-      new Set(
-        [
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'PURCHASING' || u.role === 'SUPER_ADMIN')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => {
+      const nextDirectory = syncPartnerFromPurchaseOrder(
+        prev.partnerDirectory ?? [],
+        currentUser,
+        finalSavedPo,
+        project.code || project.name
+      );
+      saveLocalPartnerDirectory(nextDirectory);
+      return {
+        ...prev,
+        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+        partnerDirectory: nextDirectory,
+      };
+    });
+
+    const poDisplay = formatPoDisplayNumber(finalSavedPo.poNumber, finalSavedPo.revision);
     dispatchAppNotification({
-      id: `n-cancel-ctr-${contractorId}-${Date.now()}`,
-      title: `Hủy bỏ mục dự kiến — ${project.code}`,
-      message:
-        res.notificationMessage ||
-        `${currentUser.name} đã hủy bỏ mục nhà thầu dự kiến tại dự án ${project.name}.`,
+      id: `n-po-rev-${finalSavedPo.id}-${Date.now()}`,
+      title: `Điều chỉnh PO ${poDisplay} (${finalSavedPo.partnerName}) — ${project.code}`,
+      message: `${currentUser.name} đã điều chỉnh PO "${finalSavedPo.partnerName}" (${formatVND(res.oldTotalAmount ?? 0)} → ${formatVND(res.newTotalAmount ?? 0)}). Lý do: ${reason.trim()}.${
+        res.moneyChanged ? ' Đã chuyển trạng thái chờ Giám đốc duyệt lại (APPROVED) bản Rev mới.' : ''
+      }`,
       type: 'warning',
-      targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
-      targetUserIds: targetIds,
+      targetRoles: ['SUPER_ADMIN', 'PM', 'PROJECT_DIRECTOR', 'ACCOUNTANT', 'PURCHASING'],
+      targetUserIds: Array.from(
+        new Set([project.createdById, project.leadPmId ?? '', project.directorId ?? ''].filter(Boolean))
+      ),
       projectId,
       targetTab: 'purchaseOrders',
-      targetEntityId: contractorId,
+      targetEntityId: finalSavedPo.id,
       targetSubTab: 'PO',
       createdAt: new Date().toISOString(),
       read: false,
     });
-    return { ok: true };
-  };
-
-  const handleHardDeleteCancelledItem = async (
-    projectId: string,
-    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
-    id: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applyHardDeleteCancelledItem(project, kind, id, currentUser);
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-    return { ok: true };
-  };
-
-  const handleRequestPurchasingAudit = async (
-    projectId: string,
-    poId: string,
-    auditNote: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applyRequestPurchasingAudit(project, poId, currentUser, auditNote);
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-
-    const purchasingUserIds = state.users
-      .filter((u) => u.role === 'PURCHASING')
-      .map((u) => u.id);
-    const fallbackAccountantIds =
-      purchasingUserIds.length === 0
-        ? state.users.filter((u) => u.role === 'ACCOUNTANT').map((u) => u.id)
-        : [];
-    const targetIds = Array.from(
-      new Set([...purchasingUserIds, ...fallbackAccountantIds].filter(Boolean))
-    );
-
-    dispatchAppNotification({
-      id: `n-po-audit-req-${poId}-${Date.now()}`,
-      title: res.notificationTitle || `Yêu cầu kiểm tra PO — ${project.code}`,
-      message:
-        res.notificationMessage ||
-        `${currentUser.name} yêu cầu Purchasing kiểm tra bất thường PO tại dự án ${project.name}.`,
-      type: 'warning',
-      targetRoles: purchasingUserIds.length > 0 ? ['PURCHASING'] : ['PURCHASING', 'ACCOUNTANT'],
-      targetUserIds: targetIds,
-      projectId,
-      targetTab: 'purchaseOrders',
-      targetEntityId: poId,
-      targetSubTab: 'PO',
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-
-    return { ok: true };
-  };
-
-  const handleConfirmPoAuditValid = async (
-    projectId: string,
-    poId: string,
-    resolutionNote: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applyConfirmPoAuditValid(
-      project,
-      poId,
-      currentUser,
-      resolutionNote,
-      new Date().toISOString(),
-      state.users
-    );
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-
-    const targetIds = Array.from(
-      new Set(
-        [
-          res.requesterUserId,
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'ACCOUNTANT')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
-
-    dispatchAppNotification({
-      id: `n-po-audit-valid-${poId}-${Date.now()}`,
-      title: res.notificationTitle || `Purchasing xác nhận PO hợp lệ — ${project.code}`,
-      message:
-        res.notificationMessage ||
-        `Purchasing ${currentUser.name} đã xác nhận PO hợp lệ tại dự án ${project.name}.`,
-      type: 'success',
-      targetRoles: ['SUPER_ADMIN', 'PM', 'ACCOUNTANT'],
-      targetUserIds: targetIds,
-      projectId,
-      targetTab: 'purchaseOrders',
-      targetEntityId: poId,
-      targetSubTab: 'PO',
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-
-    return { ok: true };
-  };
-
-  const handleCancelDuplicatePoAudit = async (
-    projectId: string,
-    poId: string,
-    reason: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applyCancelDuplicatePoAudit(
-      project,
-      poId,
-      currentUser,
-      reason,
-      new Date().toISOString(),
-      state.users
-    );
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-
-    const targetIds = Array.from(
-      new Set(
-        [
-          res.requesterUserId,
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'ACCOUNTANT')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
-
-    dispatchAppNotification({
-      id: `n-po-audit-cancel-${poId}-${Date.now()}`,
-      title: res.notificationTitle || `Đã hủy bỏ PO trùng lặp — ${project.code}`,
-      message:
-        res.notificationMessage ||
-        `Purchasing ${currentUser.name} đã hủy bỏ PO trùng lặp tại dự án ${project.name}.`,
-      type: 'warning',
-      targetRoles: ['SUPER_ADMIN', 'PM', 'ACCOUNTANT'],
-      targetUserIds: targetIds,
-      projectId,
-      targetTab: 'expenses',
-      targetEntityId: poId,
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-
-    return { ok: true };
-  };
-
-  const handleSuperAdminDeleteDuplicatePo = async (
-    projectId: string,
-    poId: string,
-    reason: string
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applySuperAdminDeleteDuplicatePo(project, poId, currentUser, reason);
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-
-    const targetIds = Array.from(
-      new Set(
-        [
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'PURCHASING' || u.role === 'ACCOUNTANT')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
-
-    dispatchAppNotification({
-      id: `n-po-del-dup-${poId}-${Date.now()}`,
-      title: res.notificationTitle || `Xóa dòng PO trùng — ${project.code}`,
-      message:
-        res.notificationMessage ||
-        `Giám đốc ${currentUser.name} đã xóa dòng PO trùng lặp tại dự án ${project.name}.`,
-      type: 'warning',
-      targetRoles: ['PURCHASING', 'ACCOUNTANT', 'PM'],
-      targetUserIds: targetIds,
-      projectId,
-      targetTab: 'purchaseOrders',
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-
-    return { ok: true };
-  };
-
-  const handleAdjustPurchaseOrder = async (
-    projectId: string,
-    poId: string,
-    payload: PoAdjustmentPayload
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
-    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const res = applyPoAdjustmentWithRevision(project, poId, currentUser, payload);
-    if (!res.ok || !res.project) {
-      return { ok: false, error: res.error };
-    }
-
-    const dbRes = await updateDuAnDirect(res.project);
-    if (!dbRes.ok) return { ok: false, error: dbRes.error };
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
-    }));
-
-    const targetIds = Array.from(
-      new Set(
-        [
-          project.leadPmId,
-          ...state.users
-            .filter((u) => u.role === 'SUPER_ADMIN')
-            .map((u) => u.id),
-        ].filter(Boolean) as string[]
-      )
-    );
-    dispatchAppNotification({
-      id: `n-adjust-po-${poId}-${Date.now()}`,
-      title: `Điều chỉnh PO ${res.updatedPo?.poNumber ?? ''} — ${project.code}`,
-      message:
-        res.notificationMessage ||
-        `${currentUser.name} đã điều chỉnh PO tại dự án ${project.name}.`,
-      type: 'info',
-      targetRoles: ['SUPER_ADMIN', 'PM'],
-      targetUserIds: targetIds,
-      projectId,
-      targetTab: 'purchaseOrders',
-      targetEntityId: poId,
-      targetSubTab: 'PO',
-      createdAt: new Date().toISOString(),
-      read: false,
-    });
-    return { ok: true };
+    return { ok: true, purchaseOrder: finalSavedPo };
   };
 
   const handleMarkPoInstallmentPaid = async (
@@ -4575,12 +4134,37 @@ export default function App() {
     voucherNumber?: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     if (!canMarkPoInstallmentPaid(currentUser, project)) {
       return {
         ok: false,
         error: 'Chỉ Kế toán hoặc Ban Giám đốc mới được xác nhận đã thanh toán đợt chi PO.',
+      };
+    }
+
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!targetPo || targetPo.status === 'CANCELLED') {
+      return { ok: false, error: 'Đơn đặt hàng (PO) không hợp lệ hoặc đã bị hủy bỏ.' };
+    }
+    if (!targetPo.directorApproval) {
+      return {
+        ok: false,
+        error: '🔒 PO chưa được Giám đốc phê duyệt (APPROVED), không thể xác nhận thanh toán.',
+      };
+    }
+    const linkedPr = (project.paymentRequests ?? []).find(
+      (r) => r.poId === poId && r.installmentId === installmentId
+    );
+    if (
+      !linkedPr ||
+      !canAccountantConfirmDnttPaidNow(linkedPr, currentUser, project, false, targetPo)
+    ) {
+      return {
+        ok: false,
+        error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
       };
     }
 
@@ -4885,6 +4469,17 @@ export default function App() {
         error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa.',
       };
     }
+    const existingLinkedPo = existingPr
+      ? synced.purchaseOrders.find((p) => p.id === existingPr.poId)
+      : undefined;
+    if (existingLinkedPo && !canOpenOrSubmitDnttForPo(existingLinkedPo)) {
+      return {
+        ok: false,
+        error:
+          '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập và ký gửi Phiếu ĐNTT.',
+      };
+    }
+
     const res = completePaymentRequest(
       synced.paymentRequests,
       currentUser,
@@ -4938,10 +4533,10 @@ export default function App() {
     const pr = stampedPr;
     dispatchAppNotification({
       id: `n-dntt-done-${requestId}-${Date.now()}`,
-      title: `Chờ Giám đốc duyệt (APPROVED) ĐNTT ${pr.requestNumber} — ${project.code}`,
-      message: `${currentUser.name} đã chốt & gửi duyệt ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}.`,
-      type: 'danger',
-      targetRoles: ['SUPER_ADMIN'],
+      title: `Kế toán ký xác nhận ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message: `${currentUser.name} đã ký & gửi ĐNTT ${pr.requestNumber} (${pr.installmentLabel}) cho "${pr.partnerName}" · Giá trị: ${formatVND(pr.actualPaymentAmount || pr.requestedAmount)}. Vui lòng Kế toán kiểm tra & ký xác nhận trước khi trình Giám đốc.`,
+      type: 'warning',
+      targetRoles: ['ACCOUNTANT'],
       targetUserIds: [],
       projectId,
       targetTab: 'purchaseOrders',
@@ -4976,23 +4571,32 @@ export default function App() {
 
     const existingPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
     if (!existingPr) return { ok: false, error: 'Không tìm thấy Phiếu ĐNTT.' };
-    if (existingPr.directorApproval || existingPr.status === 'PAID') {
+    const linkedPo = (project.purchaseOrders ?? []).find((p) => p.id === existingPr.poId);
+    if (linkedPo && !canOpenOrSubmitDnttForPo(linkedPo) && existingPr.status !== 'PAID') {
       return {
         ok: false,
-        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) hoặc đã thanh toán.',
+        error: '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi duyệt Phiếu ĐNTT.',
       };
     }
-    if (tier === 'DIRECTOR' && !isDnttSubmittedForApproval(existingPr)) {
+    if (existingPr.directorApproval) {
       return {
         ok: false,
-        error:
-          'Phiếu ĐNTT đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Giám đốc phê duyệt.',
+        error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED).',
       };
     }
-    if (tier === 'ACCOUNTANT' && !isDnttSubmittedForApproval(existingPr)) {
+    if (
+      tier === 'ACCOUNTANT' &&
+      (!isDnttSubmittedForApproval(existingPr) || !existingPr.requesterSignature)
+    ) {
       return {
         ok: false,
-        error: 'Purchasing cần bấm "✓ Chốt & Gửi duyệt" trước khi Kế toán duyệt ĐNTT.',
+        error: 'Purchasing cần bấm "✓ Purchasing Ký & Gửi Kế toán" trước khi Kế toán ký xác nhận ĐNTT.',
+      };
+    }
+    if (tier === 'DIRECTOR' && !canDirectorApproveDnttNow(existingPr, currentUser)) {
+      return {
+        ok: false,
+        error: '⏳ Đang chờ Purchasing & Kế toán ký xác nhận ĐNTT trước khi trình Giám đốc.',
       };
     }
 
@@ -5028,17 +4632,23 @@ export default function App() {
       id: `n-dntt-approve-${tier.toLowerCase()}-${requestId}-${Date.now()}`,
       title:
         tier === 'DIRECTOR'
-          ? `APPROVED — Chờ Kế toán đi tiền ĐNTT ${nextPr.requestNumber} (${project.code})`
+          ? nextPr.status === 'PAID'
+            ? `APPROVED — Giám đốc đã đóng dấu bổ sung ĐNTT ${nextPr.requestNumber} (${project.code})`
+            : `APPROVED — Chờ Kế toán đi tiền ĐNTT ${nextPr.requestNumber} (${project.code})`
+          : tier === 'ACCOUNTANT'
+          ? `Chờ Giám đốc duyệt ĐNTT (APPROVED) ${nextPr.requestNumber} (${project.code})`
           : `${tierLabel} đã duyệt ĐNTT ${nextPr.requestNumber} (${project.code})`,
       message:
         tier === 'DIRECTOR'
-          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}). Đã mở khóa Kế toán giải ngân.`
-          : `${currentUser.name} đã ký duyệt cấp ${tierLabel} cho ĐNTT "${nextPr.partnerName}".`,
-      type: tier === 'DIRECTOR' ? 'danger' : 'success',
+          ? nextPr.status === 'PAID'
+            ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}).`
+            : `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho ĐNTT "${nextPr.partnerName}" (${formatVND(nextPr.actualPaymentAmount || nextPr.requestedAmount)}). Đã mở khóa Kế toán giải ngân.`
+          : `${currentUser.name} đã ký xác nhận cấp ${tierLabel} cho ĐNTT "${nextPr.partnerName}". Chờ Giám đốc phê duyệt (APPROVED).`,
+      type: tier === 'DIRECTOR' ? 'danger' : 'info',
       targetRoles:
         tier === 'DIRECTOR'
           ? ['ACCOUNTANT', 'PURCHASING', 'PROJECT_DIRECTOR', 'PM']
-          : ['SUPER_ADMIN', 'ACCOUNTANT', 'PURCHASING'],
+          : ['SUPER_ADMIN', 'PURCHASING'],
       targetUserIds: [existingPr.createdById].filter(Boolean),
       projectId,
       targetTab: 'purchaseOrders',
@@ -5066,11 +4676,16 @@ export default function App() {
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const targetPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
-    if (targetPr && !canAccountantConfirmDnttPaidNow(targetPr, currentUser, project)) {
+    const linkedPo = targetPr
+      ? (project.purchaseOrders ?? []).find((p) => p.id === targetPr.poId)
+      : undefined;
+    if (
+      targetPr &&
+      !canAccountantConfirmDnttPaidNow(targetPr, currentUser, project, false, linkedPo)
+    ) {
       return {
         ok: false,
-        error:
-          'Phiếu ĐNTT phải được chốt gửi duyệt và được Giám đốc phê duyệt (APPROVED) trước khi xác nhận đã thanh toán.',
+        error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
       };
     }
 
@@ -5149,12 +4764,35 @@ export default function App() {
     requestId: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
     if (!canAccountantApproveContractPrint(currentUser, project)) {
       return {
         ok: false,
-        error: 'Chỉ Kế toán hoặc Giám đốc công ty mới có quyền duyệt cho phép in PDF ĐNTT.',
+        error: 'Chỉ Kế toán hoặc Giám đốc công ty mới có quyền ký xác nhận ĐNTT.',
+      };
+    }
+
+    const existingPr = (project.paymentRequests ?? []).find((r) => r.id === requestId);
+    if (!existingPr) return { ok: false, error: 'Không tìm thấy Phiếu ĐNTT.' };
+    if (
+      currentUser.role === 'ACCOUNTANT' &&
+      (!isDnttSubmittedForApproval(existingPr) || !existingPr.requesterSignature)
+    ) {
+      return {
+        ok: false,
+        error: 'Purchasing cần bấm "✓ Purchasing Ký & Gửi Kế toán" trước khi Kế toán ký xác nhận ĐNTT.',
+      };
+    }
+    if (
+      currentUser.role === 'SUPER_ADMIN' &&
+      !canDirectorApproveDnttNow(existingPr, currentUser)
+    ) {
+      return {
+        ok: false,
+        error: '⏳ Đang chờ Purchasing & Kế toán ký xác nhận ĐNTT trước khi trình Giám đốc.',
       };
     }
 
@@ -5197,10 +4835,19 @@ export default function App() {
     const pr = res.paymentRequest;
     dispatchAppNotification({
       id: `n-dntt-print-ok-${requestId}-${Date.now()}`,
-      title: `Kế toán đã duyệt in PDF ĐNTT ${pr.requestNumber} — ${project.code}`,
-      message: `${currentUser.name} đã kiểm tra & xác nhận ĐNTT "${pr.partnerName}" (${pr.installmentLabel}). Đã mở khóa xuất file PDF sạch.`,
-      type: 'success',
-      targetRoles: ['PURCHASING', 'SUPER_ADMIN'],
+      title:
+        currentUser.role === 'ACCOUNTANT'
+          ? `Kế toán đã ký xác nhận — Chờ Giám đốc duyệt ĐNTT ${pr.requestNumber} (${project.code})`
+          : `Giám đốc đã phê duyệt ĐNTT ${pr.requestNumber} — ${project.code}`,
+      message:
+        currentUser.role === 'ACCOUNTANT'
+          ? `${currentUser.name} đã kiểm tra & ký xác nhận ĐNTT "${pr.partnerName}" (${pr.installmentLabel}). Đã chuyển Giám đốc phê duyệt (APPROVED).`
+          : `${currentUser.name} đã phê duyệt ĐNTT "${pr.partnerName}" (${pr.installmentLabel}).`,
+      type: currentUser.role === 'ACCOUNTANT' ? 'info' : 'success',
+      targetRoles:
+        currentUser.role === 'ACCOUNTANT'
+          ? ['SUPER_ADMIN', 'PURCHASING']
+          : ['ACCOUNTANT', 'PURCHASING'],
       targetUserIds: [project.createdById, project.leadPmId ?? ''].filter(Boolean),
       projectId,
       targetTab: 'purchaseOrders',
@@ -5427,6 +5074,94 @@ export default function App() {
       createdAt: new Date().toISOString(),
       read: false,
     });
+    return { ok: true };
+  };
+
+  const handleCancelFieldPoProposal = async (
+    projectId: string,
+    proposalId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = cancelFieldPoProposal(project, currentUser, proposalId, reason);
+    if (!res.ok || !res.proposal || !res.proposals) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      fieldPoProposals: res.proposals,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    const itemName = `${res.proposal.partnerName}${
+      res.proposal.workScope ? ` (${res.proposal.workScope})` : ''
+    }`;
+    const trimmedReason = res.proposal.cancelReason || reason.trim();
+    dispatchAppNotification({
+      id: `n-field-po-cancel-${proposalId}-${Date.now()}`,
+      title: `Đã hủy bỏ đề xuất ${res.proposal.partnerName} — ${project.code}`,
+      message: `${currentUser.name} đã hủy bỏ đề xuất/PO ${itemName} tại dự án ${project.name} — Lý do: ${trimmedReason}.`,
+      type: 'warning',
+      targetRoles: ['PM', 'PURCHASING', 'SUPER_ADMIN'],
+      targetUserIds: Array.from(
+        new Set(
+          [
+            project.leadPmId ?? '',
+            project.directorId ?? '',
+            res.proposal.createdById,
+          ].filter(Boolean)
+        )
+      ),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: proposalId,
+      targetSubTab: 'PO',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleHardDeleteCancelledFieldProposal = async (
+    projectId: string,
+    proposalId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = hardDeleteCancelledFieldProposal(project, currentUser, proposalId);
+    if (!res.ok || !res.proposals) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      fieldPoProposals: res.proposals,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
     return { ok: true };
   };
 
@@ -7081,119 +6816,10 @@ export default function App() {
 
   // Materials & Samples Handlers
   const handleAddMaterial = (projectId: string, item: MaterialItem) => {
-    const targetProject = state.projects.find((p) => p.id === projectId);
-    if (targetProject) {
-      const updatedProj: Project = {
-        ...targetProject,
-        materials: [...targetProject.materials, item],
-      };
-      void updateDuAnDirect(updatedProj);
-      updateState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-      }));
-      return;
-    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
         p.id === projectId ? { ...p, materials: [...p.materials, item] } : p
-      ),
-    }));
-  };
-
-  const handleUpdateMaterial = (projectId: string, updatedItem: MaterialItem) => {
-    const targetProject = state.projects.find((p) => p.id === projectId);
-    if (targetProject) {
-      const updatedProj: Project = {
-        ...targetProject,
-        materials: targetProject.materials.map((m) =>
-          m.id === updatedItem.id ? updatedItem : m
-        ),
-      };
-      void updateDuAnDirect(updatedProj);
-      updateState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-      }));
-      return;
-    }
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === projectId
-          ? {
-              ...p,
-              materials: p.materials.map((m) =>
-                m.id === updatedItem.id ? updatedItem : m
-              ),
-            }
-          : p
-      ),
-    }));
-  };
-
-  const handleUpdateMaterialApproval = (
-    projectId: string,
-    materialId: string,
-    decision: MaterialApprovalDecision | undefined
-  ) => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const actorName = currentUser?.name || 'Người duyệt';
-    const targetProject = state.projects.find((p) => p.id === projectId);
-
-    if (targetProject) {
-      const updatedProj: Project = {
-        ...targetProject,
-        materials: targetProject.materials.map((m) =>
-          m.id === materialId
-            ? applyMaterialApprovalDecision(m, decision, actorName, todayStr)
-            : m
-        ),
-      };
-      void updateDuAnDirect(updatedProj);
-      updateState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-      }));
-
-      if (currentUser && isExternalPartner(currentUser) && decision) {
-        const materialItem = targetProject.materials.find((m) => m.id === materialId);
-        dispatchAppNotification(
-          {
-            id: `n-mat-approval-${materialId}-${Date.now()}`,
-            title: `Phê duyệt vật liệu (${decision}) — ${targetProject.code}`,
-            message: `${currentUser.name} (${getRoleLabel(currentUser.role)}) đã chọn "${decision}" cho vật liệu "${materialItem?.nameAndSpec ?? materialId}".`,
-            type: decision === 'YES' ? 'success' : 'warning',
-            targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR'],
-            targetUserIds: [
-              targetProject.leadPmId,
-              targetProject.directorId,
-              ...(targetProject.teamMemberIds ?? []),
-            ].filter((id): id is string => Boolean(id)),
-            projectId,
-            createdAt: new Date().toISOString(),
-            read: false,
-          },
-          state.users
-        );
-      }
-      return;
-    }
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === projectId
-          ? {
-              ...p,
-              materials: p.materials.map((m) =>
-                m.id === materialId
-                  ? applyMaterialApprovalDecision(m, decision, actorName, todayStr)
-                  : m
-              ),
-            }
-          : p
       ),
     }));
   };
@@ -7203,21 +6829,6 @@ export default function App() {
     materialId: string,
     status: MaterialOrderStatus
   ) => {
-    const targetProject = state.projects.find((p) => p.id === projectId);
-    if (targetProject) {
-      const updatedProj: Project = {
-        ...targetProject,
-        materials: targetProject.materials.map((m) =>
-          m.id === materialId ? { ...m, status } : m
-        ),
-      };
-      void updateDuAnDirect(updatedProj);
-      updateState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-      }));
-      return;
-    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -7234,19 +6845,6 @@ export default function App() {
   };
 
   const handleAddSample = (projectId: string, sample: SampleItem) => {
-    const targetProject = state.projects.find((p) => p.id === projectId);
-    if (targetProject) {
-      const updatedProj: Project = {
-        ...targetProject,
-        samples: [...targetProject.samples, sample],
-      };
-      void updateDuAnDirect(updatedProj);
-      updateState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-      }));
-      return;
-    }
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) =>
@@ -7267,7 +6865,6 @@ export default function App() {
     const nextApprover =
       approver?.trim() ||
       (currentUser && isExternalPartner(currentUser) ? currentUser.name : undefined);
-    const nextDecision = resolveSampleDecision({ status });
 
     if (targetProject) {
       const updatedProj: Project = {
@@ -7277,15 +6874,13 @@ export default function App() {
             ? {
                 ...s,
                 status,
-                approvalDecision: nextDecision,
                 submittedDate:
                   status !== 'Chưa trình' && !s.submittedDate ? todayStr : s.submittedDate,
-                approvedDate:
-                  status === 'Đã duyệt - Approved' ? todayStr : '',
+                approvedDate: status === 'Đã duyệt - Approved' ? todayStr : s.approvedDate,
                 approverName:
                   nextApprover ||
                   (status === 'Đã duyệt - Approved' && !s.approverName
-                    ? currentUser?.name || 'Đại diện Chủ đầu tư'
+                    ? 'Đại diện Chủ đầu tư'
                     : s.approverName),
                 clientFeedback: feedback !== undefined ? feedback : s.clientFeedback,
               }
@@ -8168,90 +7763,6 @@ export default function App() {
     return { ok: true };
   };
 
-  const handleUpdateProjectTaxConfig = async (
-    projectId: string,
-    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
-    const target = state.projects.find((p) => p.id === projectId);
-    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
-
-    const updatingCit = patch.corporateTaxRate !== undefined;
-    const updatingVat = patch.clientVatRatePercent !== undefined;
-
-    if (
-      updatingCit &&
-      currentUser.role !== 'ACCOUNTANT' &&
-      currentUser.role !== 'SUPER_ADMIN'
-    ) {
-      return {
-        ok: false,
-        error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền điều chỉnh tỷ lệ Thuế TNDN.',
-      };
-    }
-
-    if (updatingVat && !canEditClientPaymentTerms(currentUser, target)) {
-      return {
-        ok: false,
-        error: 'Bạn không có quyền điều chỉnh thuế suất VAT hợp đồng của dự án này.',
-      };
-    }
-
-    const nowIso = new Date().toISOString();
-    const nextClientVat = updatingVat
-      ? Math.round(Math.min(50, Math.max(0, Number(patch.clientVatRatePercent) || 0)) * 10) / 10
-      : target.clientVatRatePercent ?? target.clientPaymentTerms?.clientVatRatePercent;
-
-    const nextCorporateTaxRate = updatingCit
-      ? Math.round(Math.min(100, Math.max(0, Number(patch.corporateTaxRate) || 0)) * 100) / 100
-      : target.corporateTaxRate;
-
-    const nextPaymentTerms = updatingVat
-      ? {
-          advance1Percent: target.clientPaymentTerms?.advance1Percent ?? 30,
-          payment2Percent: target.clientPaymentTerms?.payment2Percent ?? 40,
-          warrantyMode: target.clientPaymentTerms?.warrantyMode ?? 'CASH_RETENTION',
-          ...target.clientPaymentTerms,
-          clientVatRatePercent: nextClientVat,
-        }
-      : target.clientPaymentTerms;
-
-    const draftProj: Project = {
-      ...target,
-      clientVatRatePercent: nextClientVat,
-      clientPaymentTerms: nextPaymentTerms,
-      corporateTaxRate: nextCorporateTaxRate,
-      corporateTaxUpdatedByName: updatingCit ? currentUser.name : target.corporateTaxUpdatedByName,
-      corporateTaxUpdatedAt: updatingCit ? nowIso : target.corporateTaxUpdatedAt,
-    };
-
-    const nextSettlement = isProjectBonusSettled(draftProj)
-      ? buildProjectBonusSettlement(
-          draftProj,
-          state.users,
-          { id: currentUser.id, name: currentUser.name },
-          draftProj.bonusSettlement?.generatedAt || nowIso
-        )
-      : draftProj.bonusSettlement;
-
-    const updatedProj: Project = {
-      ...draftProj,
-      ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
-    };
-
-    const dbRes = await updateDuAnDirect(updatedProj);
-    if (!dbRes.ok) {
-      return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình thuế lên Supabase.' };
-    }
-
-    updateState((prev) => ({
-      ...prev,
-      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
-    }));
-
-    return { ok: true };
-  };
-
   const handleConfirmClientPaymentStage = async (
     projectId: string,
     payload: ConfirmClientPaymentStagePayload
@@ -8815,7 +8326,6 @@ export default function App() {
               onUpdateTaxRates={() => {}}
               onAddVariation={() => {}}
               onAddMaterial={() => {}}
-              onUpdateMaterialApproval={handleUpdateMaterialApproval}
               onUpdateMaterialStatus={() => {}}
               onAddSample={() => {}}
               onUpdateSampleStatus={handleUpdateSampleStatus}
@@ -9252,8 +8762,6 @@ export default function App() {
               onUpdateTaxRates={handleUpdateTaxRates}
               onAddVariation={handleAddVariation}
               onAddMaterial={handleAddMaterial}
-              onUpdateMaterial={handleUpdateMaterial}
-              onUpdateMaterialApproval={handleUpdateMaterialApproval}
               onUpdateMaterialStatus={handleUpdateMaterialStatus}
               onAddSample={handleAddSample}
               onUpdateSampleStatus={handleUpdateSampleStatus}
@@ -9295,20 +8803,14 @@ export default function App() {
               onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
               onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
               onUpsertPurchaseOrder={handleUpsertPurchaseOrder}
+              onAdjustPurchaseOrder={handleAdjustPurchaseOrderWithRevision}
               onRequestPoMissingInfo={handleRequestPoMissingInfo}
               onSubmitPoSupplement={handleSubmitPoSupplement}
               onCompletePurchaseOrder={handleCompletePurchaseOrder}
               onApprovePurchaseOrderTier={handleApprovePurchaseOrderTier}
-              onDeletePurchaseOrder={handleDeletePurchaseOrder}
-              onCancelFieldProposal={handleCancelFieldProposal}
               onCancelPurchaseOrder={handleCancelPurchaseOrder}
-              onCancelContractor={handleCancelContractor}
-              onHardDeleteCancelledItem={handleHardDeleteCancelledItem}
-              onAdjustPurchaseOrder={handleAdjustPurchaseOrder}
-              onRequestPurchasingAudit={handleRequestPurchasingAudit}
-              onConfirmPoAuditValid={handleConfirmPoAuditValid}
-              onCancelDuplicatePoAudit={handleCancelDuplicatePoAudit}
-              onSuperAdminDeleteDuplicatePo={handleSuperAdminDeleteDuplicatePo}
+              onHardDeleteCancelledPo={handleHardDeleteCancelledPo}
+              onDeletePurchaseOrder={handleDeletePurchaseOrder}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
               onCompleteLinkedContract={handleCompleteLinkedContract}
@@ -9331,6 +8833,8 @@ export default function App() {
               onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
               onImportKt02Excel={handleImportKt02Excel}
               onCreateFieldPoProposal={handleCreateFieldPoProposal}
+              onCancelFieldPoProposal={handleCancelFieldPoProposal}
+              onHardDeleteCancelledFieldProposal={handleHardDeleteCancelledFieldProposal}
               onRejectFieldPoProposal={handleRejectFieldPoProposal}
               onReviewFieldPoProposalAdvance={handleReviewFieldPoProposalAdvance}
               onReviewFieldPoProposalByPm={handleReviewFieldPoProposalByPm}
@@ -9361,8 +8865,6 @@ export default function App() {
               onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
-              onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
-              onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
               partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
@@ -9424,9 +8926,6 @@ export default function App() {
               onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
               onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
-              onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
-              onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
-              onSyncAllBonusSettlements={handleSyncAllBonusSettlementsToSupabase}
             />
           ) : navSection === 'warehouse' ? (
             <CompanyWarehouseView

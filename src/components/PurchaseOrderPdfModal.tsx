@@ -3,26 +3,25 @@ import { createPortal } from 'react-dom';
 import {
   Ban,
   CheckCircle2,
-  History,
+  Lock,
   Pencil,
   Printer,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
-import { formatDateVN, formatVND, getRoleLabel } from '../utils/formatters';
+import { formatDateVN } from '../utils/formatters';
 import {
   computePoFinancials,
   formatPoDisplayNumber,
   getWarrantyModeLabel,
-  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
 } from '../utils/purchaseOrders';
 import {
   canDirectorApprovePoNow,
+  canOpenOrSubmitDnttForPo,
   canSubmitDocumentForApproval,
   isPoSubmittedForApproval,
-  resolveAutoPmApprovalStamp,
-  resolveSignatureImageUrl,
+  resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
 import { NikkohLogo } from './NikkohLogo';
@@ -46,8 +45,6 @@ interface PurchaseOrderPdfModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenContract?: () => void;
   onOpenDntt?: () => void;
-  onOpenAdjustPo?: () => void;
-  canAdjustPo?: boolean;
   embedded?: boolean;
   isUnsavedDraft?: boolean;
 }
@@ -71,8 +68,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   onApprovePoTier,
   onOpenContract,
   onOpenDntt,
-  onOpenAdjustPo,
-  canAdjustPo = false,
   embedded = false,
   isUnsavedDraft = false,
 }) => {
@@ -85,14 +80,17 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     text: string;
   } | null>(null);
 
+  const isCancelled = po.status === 'CANCELLED';
   const isDirectorApproved = Boolean(po.directorApproval);
   const isPurchasingSubmitted = isPoSubmittedForApproval(po);
   const isPoFullyPaid = fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
+  const isDnttStageLocked = !canOpenOrSubmitDnttForPo(po);
   const canDirectorApproveNow = Boolean(
     onApprovePoTier && canDirectorApprovePoNow(po, currentUser, isUnsavedDraft)
   );
   const canRequesterSubmit = Boolean(
     !isUnsavedDraft &&
+      !isCancelled &&
       canSubmitDocumentForApproval(currentUser, project, users) &&
       onCompletePo &&
       !isPurchasingSubmitted &&
@@ -100,22 +98,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       !isPoFullyPaid
   );
 
-  const effectivePmStamp = useMemo(
-    () =>
-      po.pmApproval ||
-      (isPurchasingSubmitted || po.linkedFieldProposalId || po.proposalOrigin === 'DRAFT_FROM_PROPOSAL'
-        ? resolveAutoPmApprovalStamp(project, po, users)
-        : undefined),
-    [po, project, users, isPurchasingSubmitted]
+  const {
+    requesterSigUrl,
+    requesterName,
+    pmSigUrl,
+    pmName,
+    dirSigUrl: directorSigUrl,
+    dirName,
+    showDirectorApprovedStamp,
+    directorApprovedDate,
+  } = useMemo(
+    () => resolvePoFooterSignatures(po, users, project),
+    [po, users, project]
   );
-
-  const requesterSigUrl =
-    resolveSignatureImageUrl(po.requesterSignature, users) ||
-    (po.status === 'COMPLETED' && po.createdById
-      ? users.find((u) => u.id === po.createdById)?.signatureUrl
-      : undefined);
-  const pmSigUrl = resolveSignatureImageUrl(effectivePmStamp, users);
-  const directorSigUrl = resolveSignatureImageUrl(po.directorApproval, users);
 
   const handleRunApprove = async (tier: 'PM' | 'DIRECTOR') => {
     if (!onApprovePoTier) return;
@@ -164,12 +159,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   };
 
   const isEdited = (fieldKey: string) =>
-    po.postCompletionEditedFields.includes(fieldKey) ||
-    (po.lastAdjustedFields ?? []).includes(fieldKey);
+    po.postCompletionEditedFields.includes(fieldKey);
 
   const highlightClass = (fieldKey: string, extraDraftKeys = false): string => {
     if (isEdited(fieldKey)) {
-      return 'bg-amber-50 px-1 rounded-xs border border-amber-300 print:bg-transparent print:border-0 print:px-0';
+      return 'bg-amber-200 px-1 rounded-xs border border-amber-400 print:bg-transparent print:border-0 print:px-0';
     }
     if (po.status === 'DRAFT' && extraDraftKeys) {
       return 'bg-amber-50 px-1 rounded-xs print:bg-transparent print:px-0';
@@ -177,16 +171,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     return '';
   };
 
-  const poRevisions = po.poRevisions ?? [];
-  const isCancelledPo = po.status === 'CANCELLED';
-
   const modalContent = (
     <div
       data-testid="po-pdf-print-modal"
       role={embedded ? undefined : 'dialog'}
       aria-modal={embedded ? undefined : true}
       aria-label={embedded ? undefined : `Bản in Đơn đặt hàng ${poDisplay}`}
-      onMouseDown={
+      onClick={
         embedded
           ? undefined
           : (e) => {
@@ -202,7 +193,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       <style media="print">{`@page { size: A4 portrait; margin: 10mm 12mm; }`}</style>
 
       <div
-        onMouseDown={embedded ? undefined : (e) => e.stopPropagation()}
         className={
           embedded
             ? 'bg-white w-full flex flex-col print:block'
@@ -221,14 +211,18 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-semibold shrink-0 ${
-                    po.postCompletionEditedFields.length > 0
+                    isCancelled
+                      ? 'bg-slate-600 text-rose-200'
+                      : po.postCompletionEditedFields.length > 0
                       ? 'bg-amber-500 text-slate-950'
                       : po.status === 'COMPLETED'
                       ? 'bg-emerald-700 text-white'
                       : 'bg-slate-700 text-amber-200'
                   }`}
                 >
-                  {po.postCompletionEditedFields.length > 0
+                  {isCancelled
+                    ? 'Đã hủy bỏ'
+                    : po.postCompletionEditedFields.length > 0
                     ? `Đã sửa (${po.postCompletionEditedFields.length})`
                     : po.status === 'COMPLETED'
                     ? 'Đã hoàn tất'
@@ -278,16 +272,35 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   type="button"
                   role="tab"
                   aria-selected="false"
-                  onClick={onOpenDntt}
-                  className="px-2 sm:px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold cursor-pointer"
+                  onClick={() => {
+                    if (isDnttStageLocked) {
+                      setApprovalFeedback({
+                        type: 'err',
+                        text: '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+                      });
+                      return;
+                    }
+                    onOpenDntt();
+                  }}
+                  title={
+                    isDnttStageLocked
+                      ? 'Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT'
+                      : 'Mở Phiếu ĐNTT'
+                  }
+                  className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                    isDnttStageLocked
+                      ? 'bg-slate-800/70 text-slate-400 border border-slate-700'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  }`}
                 >
-                  ③ Phiếu ĐNTT
+                  {isDnttStageLocked && <Lock className="w-3 h-3 text-amber-400" />}
+                  <span>③ Phiếu ĐNTT</span>
                 </button>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {canManage && onEdit && !isDirectorApproved && !isPoFullyPaid && (
+              {canManage && onEdit && !isCancelled && !isDirectorApproved && !isPoFullyPaid && (
                 <button
                   type="button"
                   onClick={onEdit}
@@ -304,7 +317,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>✓ Chốt &amp; Gửi duyệt</span>
+                  <span>✓ Chốt &amp; Gửi duyệt PO</span>
                 </button>
               )}
               <button
@@ -323,8 +336,27 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
         {/* Printable A4 Portrait PO Sheet (Responsive horizontal scroll on mobile) */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
+          {isCancelled && (
+            <div
+              data-testid="po-cancelled-sheet-banner"
+              className="no-print max-w-[900px] mx-auto mb-3 rounded-xl border border-slate-300 bg-slate-200/80 px-4 py-2.5 text-xs text-slate-800 flex items-start gap-2"
+            >
+              <Ban className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold uppercase text-rose-800">ĐÃ HỦY BỎ</span>
+                <span className="ml-2 font-semibold">
+                  {po.cancelledByName || 'Người phụ trách'}
+                  {po.cancelledAt
+                    ? ` · ${new Date(po.cancelledAt).toLocaleString('vi-VN')}`
+                    : ''}
+                  {po.cancelReason ? ` · Lý do: ${po.cancelReason}` : ''}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* 4-Step Streamlined Electronic Approval Strip (PM already approved at proposal step) */}
-          {(currentUser || po.requesterSignature || effectivePmStamp || po.directorApproval) && (
+          {!isCancelled && (currentUser || po.requesterSignature || pmName || po.directorApproval || showDirectorApprovedStamp) && (
             <div
               data-testid="po-approval-strip"
               className="no-print max-w-[900px] mx-auto mb-3 bg-white border border-slate-200 rounded-xl p-3 shadow-xs space-y-2"
@@ -333,17 +365,17 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="font-bold text-slate-800 inline-flex items-center gap-1 mr-0.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                    Tiến trình PO:
+                    Chặng 1 — Tiến trình PO:
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded font-semibold ${
-                      effectivePmStamp
+                      pmName
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                     title="PM chỉ duyệt 1 lần duy nhất ở bước khởi tạo đề xuất — chữ ký tự động điền vào PO"
                   >
-                    1. PM đã duyệt đề xuất {effectivePmStamp ? '✓' : ''}
+                    1. PM đã duyệt đề xuất {pmName ? '✓' : ''}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
@@ -360,14 +392,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   <span className="text-slate-400">→</span>
                   <span
                     className={`px-2 py-0.5 rounded font-bold ${
-                      po.directorApproval
+                      showDirectorApprovedStamp
                         ? 'bg-red-50 text-red-700 border border-red-300'
                         : isPurchasingSubmitted
                         ? 'bg-amber-50 text-amber-800 border border-amber-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {po.directorApproval
+                    {showDirectorApprovedStamp
                       ? '3. Giám đốc APPROVED ✓'
                       : '3. Chờ Giám đốc duyệt'}
                   </span>
@@ -376,27 +408,21 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     className={`px-2 py-0.5 rounded font-semibold ${
                       isPoFullyPaid
                         ? 'bg-emerald-600 text-white'
+                        : showDirectorApprovedStamp
+                        ? 'bg-sky-50 text-sky-800 border border-sky-200'
                         : 'bg-slate-100 text-slate-500 border border-slate-200'
                     }`}
                   >
-                    {isPoFullyPaid ? '4. Đã thanh toán ✓' : '4. Thanh toán'}
+                    {isPoFullyPaid
+                      ? '4. Đã thanh toán ✓'
+                      : showDirectorApprovedStamp
+                      ? '4. Đã mở khóa ĐNTT'
+                      : '4. Chờ duyệt PO để mở ĐNTT'}
                   </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {canAdjustPo && onOpenAdjustPo && !isCancelledPo && !isUnsavedDraft && (
-                    <button
-                      type="button"
-                      data-testid="po-open-adjust-btn"
-                      onClick={onOpenAdjustPo}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Điều chỉnh PO</span>
-                    </button>
-                  )}
-
-                  {canRequesterSubmit && !isCancelledPo && (
+                  {canRequesterSubmit && (
                     <button
                       type="button"
                       data-testid="po-submit-approval-btn"
@@ -422,11 +448,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Chốt &amp; Gửi duyệt</span>
+                      <span>✓ Chốt &amp; Gửi duyệt PO</span>
                     </button>
                   )}
 
-                  {canDirectorApproveNow && !isCancelledPo && (
+                  {canDirectorApproveNow && (
                     <button
                       type="button"
                       data-testid="po-approve-director-btn"
@@ -438,7 +464,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       <span>
                         {approvingTier === 'DIRECTOR'
                           ? 'Đang đóng dấu...'
-                          : '✓ Giám đốc Phê duyệt (APPROVED)'}
+                          : '✓ Giám đốc Duyệt PO (APPROVED)'}
                       </span>
                     </button>
                   )}
@@ -465,102 +491,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     Mẹo: Tài khoản của bạn chưa tải ảnh chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên; chữ ký sẽ tự động hiện vào khung ký tên ngay sau khi lưu).
                   </p>
                 )}
-            </div>
-          )}
-
-          {/* Banner ĐÃ HỦY BỎ */}
-          {isCancelledPo && (
-            <div
-              data-testid="po-cancelled-banner"
-              className="no-print max-w-[900px] mx-auto mb-3 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex items-start gap-2.5"
-            >
-              <Ban className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-              <div className="space-y-0.5">
-                <div className="font-extrabold uppercase text-rose-800">
-                  Hồ sơ PO này đã bị hủy bỏ
-                </div>
-                <div>
-                  Người hủy: <strong>{po.cancelledByName || 'Quản lý'}</strong>
-                  {po.cancelledAt ? ` · Ngày hủy: ${formatDateVN(po.cancelledAt.slice(0, 10))}` : ''}
-                  {po.cancelReason ? ` · Lý do: "${po.cancelReason}"` : ''}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Lịch sử điều chỉnh PO (Rev.01, Rev.02...) */}
-          {poRevisions.length > 0 && (
-            <div
-              data-testid="po-revision-history-panel"
-              className="no-print max-w-[900px] mx-auto mb-3 rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 text-xs space-y-2 shadow-xs"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
-                  <History className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>Lịch sử điều chỉnh PO ({poRevisions.length} lần)</span>
-                </div>
-                <span className="text-[10.5px] font-semibold text-amber-800">
-                  Các ô thay đổi đang được tô nền vàng nhạt trên bản PO bên dưới
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {poRevisions.map((rev) => {
-                  const revTag = `Rev.${String(rev.revisionNumber).padStart(2, '0')}`;
-                  const editedTime = rev.editedAt
-                    ? `${rev.editedAt.slice(11, 16)} ${formatDateVN(rev.editedAt.slice(0, 10))}`
-                    : '';
-                  return (
-                    <div
-                      key={rev.id}
-                      data-testid={`po-revision-entry-${rev.revisionNumber}`}
-                      className="rounded-lg border border-amber-200 bg-white px-3 py-2 flex flex-wrap items-start justify-between gap-2"
-                    >
-                      <div className="space-y-0.5 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center rounded bg-amber-500 text-slate-950 px-1.5 py-0.5 text-[10px] font-extrabold font-mono-tabular">
-                            {revTag}
-                          </span>
-                          <span className="font-bold text-slate-900">
-                            {rev.editedByName}
-                          </span>
-                          <span className="text-[10.5px] text-slate-500">
-                            ({getRoleLabel(rev.editedByRole)}) · {editedTime}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-800">
-                          Lý do: <strong>{rev.reason}</strong>
-                        </div>
-                        {rev.changesSummary && (
-                          <div className="text-[10.5px] text-slate-600">
-                            {rev.changesSummary}
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-right font-mono-tabular shrink-0">
-                        <div className="text-[11px] text-slate-500 line-through">
-                          {formatVND(rev.oldTotalAmount)}
-                        </div>
-                        <div className="text-xs font-extrabold text-slate-900">
-                          {formatVND(rev.newTotalAmount)}
-                        </div>
-                        <div
-                          className={`text-[10.5px] font-bold ${
-                            rev.deltaAmount < 0
-                              ? 'text-emerald-700'
-                              : rev.deltaAmount > 0
-                              ? 'text-rose-700'
-                              : 'text-slate-500'
-                          }`}
-                        >
-                          {rev.deltaAmount > 0
-                            ? `+${formatVND(rev.deltaAmount)}`
-                            : formatVND(rev.deltaAmount)}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
             </div>
           )}
 
@@ -684,13 +614,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold">
                       PO NO.:
                     </td>
-                    <td
-                      className={`border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold ${
-                        (po.revision ?? 0) > 0
-                          ? 'bg-amber-50 text-amber-950 print:bg-transparent print:text-slate-900'
-                          : ''
-                      }`}
-                    >
+                    <td className="border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold">
                       {poDisplay}
                     </td>
                   </tr>
@@ -752,24 +676,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           <td className="border border-slate-400 px-2 py-1 font-medium">{item.name}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center font-mono-tabular">{item.quantity}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center">{item.unit}</td>
-                          <td
-                            className={`border border-slate-400 px-2 py-1 text-right font-mono-tabular ${
-                              isEdited('laborTotalNet') || isEdited('laborWorkItems')
-                                ? 'bg-amber-50 font-bold text-amber-950 print:bg-transparent print:text-slate-900'
-                                : ''
-                            }`}
-                          >
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular">
                             {item.netAmount.toLocaleString('en-US')}
                           </td>
-                          <td
-                            className={`border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold ${
-                              isEdited('totalAmount') ||
-                              isEdited('laborTncnTax') ||
-                              isEdited('laborWorkItems')
-                                ? 'bg-amber-50 font-bold text-amber-950 print:bg-transparent print:text-slate-900'
-                                : ''
-                            }`}
-                          >
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold">
                             {item.grossAmount.toLocaleString('en-US')}
                           </td>
                         </tr>
@@ -779,35 +689,37 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </div>
               )}
 
-              {po.partnerType === 'LABOR' && po.laborTotalNet ? (
-                <>
-                  <div className="grid grid-cols-12 gap-2 items-baseline">
-                    <span className="col-span-5 font-bold uppercase">
-                      TỔNG TIỀN THỰC TRẢ CHO THỢ (NET):
-                    </span>
-                    <span className="col-span-2 text-slate-600">VND</span>
-                    <span
-                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('laborTotalNet')}`}
-                    >
-                      {po.laborTotalNet.toLocaleString('en-US')}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-12 gap-2 items-baseline">
-                    <span className="col-span-5 font-bold uppercase">
-                      {(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet) === 0 &&
-                      po.laborTotalNet < LABOR_TNCN_EXEMPT_THRESHOLD_VND
-                        ? 'THUẾ TNCN (MIỄN < 5 TRIỆU — 0%):'
-                        : 'THUẾ TNCN 10% KHẤU TRỪ TẠI NGUỒN:'}
-                    </span>
-                    <span className="col-span-2 text-slate-600">VND</span>
-                    <span
-                      data-testid="po-pdf-labor-tncn"
-                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('laborTncnTax')}`}
-                    >
-                      {(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet).toLocaleString('en-US')}
-                    </span>
-                  </div>
-                </>
+              {po.partnerType === 'LABOR' && (po.laborTotalNet ?? 0) > 0 ? (
+                (() => {
+                  const netVal = po.laborTotalNet ?? 0;
+                  const tncnAmt =
+                    po.laborTncnTax ?? Math.max(0, fin.totalAmount - netVal);
+                  const isTncnExempt = tncnAmt <= 0 || netVal < 5_000_000;
+                  return (
+                    <>
+                      <div className="grid grid-cols-12 gap-2 items-baseline">
+                        <span className="col-span-5 font-bold uppercase">
+                          TỔNG TIỀN THỰC TRẢ CHO THỢ (NET):
+                        </span>
+                        <span className="col-span-2 text-slate-600">VND</span>
+                        <span className="col-span-5 text-right font-mono-tabular font-bold">
+                          {netVal.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-2 items-baseline">
+                        <span className="col-span-5 font-bold uppercase">
+                          {isTncnExempt
+                            ? 'THUẾ TNCN (MIỄN < 5 TRIỆU - 0%):'
+                            : 'THUẾ TNCN 10% KHẤU TRỪ TẠI NGUỒN:'}
+                        </span>
+                        <span className="col-span-2 text-slate-600">VND</span>
+                        <span className="col-span-5 text-right font-mono-tabular font-bold">
+                          {tncnAmt.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()
               ) : (
                 <>
                   <div className="grid grid-cols-12 gap-2 items-baseline">
@@ -844,13 +756,9 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </span>
                 <span className="col-span-2 font-bold">VND</span>
                 <span
-                  data-testid="po-pdf-total-amount"
                   className={`col-span-5 text-right font-mono-tabular font-extrabold text-[13px] ${
-                    isEdited('preTaxAmount') ||
-                    isEdited('vatPercent') ||
-                    isEdited('totalAmount') ||
-                    isEdited('laborTncnTax')
-                      ? 'bg-amber-50 px-1 rounded-xs border border-amber-300 print:bg-transparent print:border-0'
+                    isEdited('preTaxAmount') || isEdited('vatPercent')
+                      ? 'bg-amber-200 px-1 rounded-xs border border-amber-400'
                       : ''
                   }`}
                 >
@@ -1066,7 +974,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {requesterSigUrl && (
                     <img
                       src={requesterSigUrl}
-                      alt={`Chữ ký ${po.requesterSignature?.userName || po.createdByName}`}
+                      alt={`Chữ ký ${requesterName || po.createdByName}`}
                       data-testid="po-sig-img-requester"
                       className="max-h-[68px] max-w-[165px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
@@ -1074,7 +982,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   )}
                 </div>
                 <p className="font-semibold">
-                  {po.requesterSignature?.userName || po.createdByName}
+                  {requesterName || po.createdByName}
                 </p>
               </div>
               <div>
@@ -1086,14 +994,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {pmSigUrl && (
                     <img
                       src={pmSigUrl}
-                      alt={`Chữ ký ${effectivePmStamp?.userName || 'PM / GĐDA'}`}
+                      alt={`Chữ ký ${pmName || 'PM / GĐDA'}`}
                       data-testid="po-sig-img-pm"
                       className="max-h-[68px] max-w-[165px] object-contain select-none"
                       style={{ mixBlendMode: 'multiply' }}
                     />
                   )}
                 </div>
-                <p className="font-semibold">{effectivePmStamp?.userName || '\u00A0'}</p>
+                <p className="font-semibold">{pmName || '\u00A0'}</p>
               </div>
               <div className="relative">
                 <p className="font-bold">Giám đốc/ Director</p>
@@ -1104,23 +1012,23 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   {directorSigUrl && (
                     <img
                       src={directorSigUrl}
-                      alt={`Chữ ký ${po.directorApproval?.userName || 'Nguyễn Duy Hưng'}`}
+                      alt={`Chữ ký ${dirName}`}
                       data-testid="po-sig-img-director"
                       className="max-h-[68px] max-w-[165px] object-contain select-none relative z-10"
                       style={{ mixBlendMode: 'multiply' }}
                     />
                   )}
-                  {po.directorApproval && (
+                  {showDirectorApprovedStamp && (
                     <div className="absolute -top-2 -right-2 sm:right-0 z-20 pointer-events-none">
                       <ApprovedRedStamp
-                        approvedDate={po.directorApproval.signedAt}
+                        approvedDate={directorApprovedDate}
                         size="md"
                       />
                     </div>
                   )}
                 </div>
                 <p className="font-bold">
-                  {po.directorApproval?.userName || 'Nguyễn Duy Hưng'}
+                  {dirName}
                 </p>
               </div>
             </div>

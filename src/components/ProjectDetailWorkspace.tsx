@@ -28,7 +28,6 @@ import {
   ExpenseItem,
   HdgktgContractData,
   HdtcContractData,
-  MaterialApprovalDecision,
   MaterialItem,
   MaterialOrderStatus,
   MaterialRequisition,
@@ -40,7 +39,6 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
-  ProjectRevenueBonusConfig,
   PurchaseOrder,
   RoleId,
   SampleApprovalStatus,
@@ -58,8 +56,9 @@ import {
 } from '../utils/formatters';
 import {
   calculateBonusDistribution,
-  calculateProjectFinancials,
   evaluatePayment70Milestone,
+  getEffectiveContractValue,
+  getInitialBudgetTotal,
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
 import { resolveProjectBonusShares } from '../utils/bonusShares';
@@ -67,8 +66,6 @@ import {
   AccountantUpsertKt02Payload,
   FieldPaymentRequestPayload,
 } from '../utils/kt02';
-import type { PoAdjustmentPayload } from '../utils/poCancellationAndAdjustment';
-import { getDuplicateVendorPoStats } from '../utils/poDuplicateAudit';
 import {
   canCloseProjectQuest,
   canDeleteProject,
@@ -152,7 +149,6 @@ import {
 } from '../utils/bonusSettlement';
 import { BonusCashflowModal } from './BonusCashflowModal';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
-import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
 import { ClientPaymentTimelineBar } from './ClientPaymentTimelineBar';
 import { ClientPaymentTrackingPanel } from './ClientPaymentTrackingPanel';
@@ -160,8 +156,6 @@ import { DefectListSection } from './DefectListSection';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
-import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
-import { PoAuditRequestModal } from './PoAuditRequestModal';
 import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
 import type { UnifiedPoTabId } from '../utils/unifiedPoWorkspace';
 import { ClientDailyReportA4View } from './client/ClientDailyReportA4View';
@@ -291,12 +285,6 @@ interface ProjectDetailWorkspaceProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onRefreshProjectExpenses?: (projectId: string) => Promise<void> | void;
   onAddMaterial: (projectId: string, item: MaterialItem) => void;
-  onUpdateMaterial?: (projectId: string, item: MaterialItem) => void;
-  onUpdateMaterialApproval?: (
-    projectId: string,
-    materialId: string,
-    decision: MaterialApprovalDecision | undefined
-  ) => void;
   onUpdateMaterialStatus: (
     projectId: string,
     materialId: string,
@@ -428,6 +416,13 @@ interface ProjectDetailWorkspaceProps {
   ) =>
     | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
     | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onAdjustPurchaseOrder?: (
+    projectId: string,
+    payload: UpsertPurchaseOrderPayload,
+    reason: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
   onRequestPoMissingInfo?: (
     projectId: string,
     poId: string,
@@ -448,54 +443,18 @@ interface ProjectDetailWorkspaceProps {
     poId: string,
     tier: 'PM' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onDeletePurchaseOrder?: (
-    projectId: string,
-    poId: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onCancelFieldProposal?: (
-    projectId: string,
-    proposalId: string,
-    reason: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCancelPurchaseOrder?: (
     projectId: string,
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onCancelContractor?: (
+  onHardDeleteCancelledPo?: (
     projectId: string,
-    contractorId: string,
-    reason: string
+    poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onHardDeleteCancelledItem?: (
+  onDeletePurchaseOrder?: (
     projectId: string,
-    kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
-    id: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onAdjustPurchaseOrder?: (
-    projectId: string,
-    poId: string,
-    payload: PoAdjustmentPayload
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onRequestPurchasingAudit?: (
-    projectId: string,
-    poId: string,
-    auditNote: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onConfirmPoAuditValid?: (
-    projectId: string,
-    poId: string,
-    resolutionNote: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onCancelDuplicatePoAudit?: (
-    projectId: string,
-    poId: string,
-    reason: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onSuperAdminDeleteDuplicatePo?: (
-    projectId: string,
-    poId: string,
-    reason: string
+    poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onMarkPoInstallmentPaid?: (
     projectId: string,
@@ -587,6 +546,15 @@ interface ProjectDetailWorkspaceProps {
   onCreateFieldPoProposal?: (
     projectId: string,
     payload: CreateFieldPoProposalPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelFieldPoProposal?: (
+    projectId: string,
+    proposalId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onHardDeleteCancelledFieldProposal?: (
+    projectId: string,
+    proposalId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onRejectFieldPoProposal?: (
     projectId: string,
@@ -757,14 +725,6 @@ interface ProjectDetailWorkspaceProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onUpdateRevenueBonusConfig?: (
-    projectId: string,
-    config: ProjectRevenueBonusConfig
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onUpdateProjectTaxConfig?: (
-    projectId: string,
-    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -816,8 +776,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateTaxRates,
   onAddVariation,
   onAddMaterial,
-  onUpdateMaterial,
-  onUpdateMaterialApproval,
   onUpdateMaterialStatus,
   onAddSample,
   onUpdateSampleStatus,
@@ -857,20 +815,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onConfirmClientPaymentStage,
   onRevokeClientPaymentStage,
   onUpsertPurchaseOrder,
+  onAdjustPurchaseOrder,
   onRequestPoMissingInfo,
   onSubmitPoSupplement,
   onCompletePurchaseOrder,
   onApprovePurchaseOrderTier,
-  onDeletePurchaseOrder,
-  onCancelFieldProposal,
   onCancelPurchaseOrder,
-  onCancelContractor,
-  onHardDeleteCancelledItem,
-  onAdjustPurchaseOrder,
-  onRequestPurchasingAudit,
-  onConfirmPoAuditValid,
-  onCancelDuplicatePoAudit,
-  onSuperAdminDeleteDuplicatePo,
+  onHardDeleteCancelledPo,
+  onDeletePurchaseOrder,
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
@@ -890,6 +842,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
   onCreateFieldPoProposal,
+  onCancelFieldPoProposal,
+  onHardDeleteCancelledFieldProposal,
   onRejectFieldPoProposal,
   onReviewFieldPoProposalAdvance,
   onReviewFieldPoProposalByPm,
@@ -920,8 +874,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
-  onUpdateRevenueBonusConfig,
-  onUpdateProjectTaxConfig,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -974,9 +926,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [focusPoId, setFocusPoId] = useState<string | null>(initialFocusPoId ?? null);
   const [focusPaymentRequestId, setFocusPaymentRequestId] = useState<string | null>(
     initialFocusPaymentRequestId ?? null
-  );
-  const [workspaceAuditRequestPoId, setWorkspaceAuditRequestPoId] = useState<string | null>(
-    null
   );
   const [expenseWorkspaceTarget, setExpenseWorkspaceTarget] = useState<{
     sessionId: number;
@@ -1128,12 +1077,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canToggleAcctDelegation =
     !isPartner && canToggleAccountantPoDelegation(currentUser, project);
   const tabStatus = getProjectTabStatus(project);
-  const projectFinancials = useMemo(
-    () => calculateProjectFinancials(project),
-    [project]
-  );
-  const effectiveContract = projectFinancials.effectiveContractValue;
-  const initialBudgetTotal = projectFinancials.initialBudget;
+  const effectiveContract = getEffectiveContractValue(project);
+  const initialBudgetTotal = getInitialBudgetTotal(project);
 
   const purchasingOverviewStats = useMemo(() => {
     const pos = project.purchaseOrders ?? [];
@@ -2065,122 +2010,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
                     {!isAccountantHiddenRunningBonus && (
                       <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                        <p className="text-slate-500">
-                          {project.revenueBonusConfig?.enabled &&
-                          currentUser.role === 'SUPER_ADMIN'
-                            ? 'Quỹ thưởng team (Theo % Doanh thu)'
-                            : 'Tỷ lệ quỹ thưởng team dự án'}
-                        </p>
+                        <p className="text-slate-500">Tỷ lệ quỹ thưởng team dự án</p>
                         <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
-                          {project.revenueBonusConfig?.enabled &&
-                          currentUser.role === 'SUPER_ADMIN'
-                            ? `${project.revenueBonusConfig.percent}% Doanh thu`
-                            : `${project.bonusPoolRate}%`}
+                          {project.bonusPoolRate}%
                         </p>
-                      </div>
-                    )}
-
-                    {/* Khối Tài chính & Lợi nhuận ròng thực tế đồng bộ 100% từ calculateProjectFinancials */}
-                    {showFinancialTotals && (
-                      <div
-                        data-testid="overview-financials-summary-card"
-                        className="sm:col-span-2 p-4 rounded-xl border border-slate-200 bg-slate-900 text-white space-y-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
-                            Tài chính &amp; Lợi nhuận ròng thực tế (Đồng bộ 4 nhóm chi phí)
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-mono-tabular">
-                            HĐ / QT CĐT: {formatVND(projectFinancials.effectiveContractValue)}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
-                            <p className="text-[11px] text-slate-400">Tổng Thực chi (4 nhóm)</p>
-                            <p
-                              data-testid="overview-actual-spent"
-                              className="text-sm font-bold text-emerald-300 font-mono-tabular mt-0.5"
-                            >
-                              {formatVND(projectFinancials.totalActualSpent)}
-                            </p>
-                            <p className="text-[10px] text-slate-400 mt-1 font-mono-tabular">
-                              PO: {formatVND(projectFinancials.group1PoActualPaid)} · TƯ:{' '}
-                              {formatVND(projectFinancials.group2TotalPaid)} · NB:{' '}
-                              {formatVND(projectFinancials.group3InternalExpensesPaid)} · Thuế/HĐ:{' '}
-                              {formatVND(projectFinancials.group4TaxAndInvoiceFeesPaid)}
-                            </p>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
-                            <p className="text-[11px] text-slate-400">Dự chi còn phải trả</p>
-                            <p
-                              data-testid="overview-projected-payable"
-                              className="text-sm font-bold text-amber-300 font-mono-tabular mt-0.5"
-                            >
-                              {formatVND(projectFinancials.totalProjectedPayable)}
-                            </p>
-                            <p className="text-[10px] text-slate-400 mt-1 font-mono-tabular">
-                              Tổng Cam Kết Chi:{' '}
-                              <span data-testid="overview-committed-spend">
-                                {formatVND(projectFinancials.totalCommittedSpend)}
-                              </span>
-                            </p>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
-                            <p className="text-[11px] text-slate-400">
-                              Lợi nhuận Ròng Sau Thuế ({projectFinancials.corporateTaxRate}% TNDN)
-                            </p>
-                            {canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT' ? (
-                              <>
-                                <p
-                                  data-testid="overview-net-profit"
-                                  className={`text-sm font-extrabold font-mono-tabular mt-0.5 ${
-                                    projectFinancials.rawNetProfit >= 0
-                                      ? 'text-emerald-300'
-                                      : 'text-rose-300'
-                                  }`}
-                                >
-                                  {formatVND(projectFinancials.rawNetProfit)} (
-                                  {projectFinancials.netProfitMargin}%)
-                                </p>
-                                <p className="text-[10px] text-slate-400 mt-1">
-                                  Đã loại trừ VAT đầu ra ({projectFinancials.clientVatRatePercent}%), VAT đầu vào &amp; Thuế TNDN
-                                </p>
-                              </>
-                            ) : (
-                              <p className="text-xs font-semibold text-slate-400 mt-1">
-                                Chỉ Giám đốc, GĐDA &amp; Kế toán
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Bảng Chiết Tính 5 Dòng Minh Bạch: Doanh thu thuần -> Chi phí thuần (3 nhóm) -> EBT -> Thuế TNDN -> Lợi nhuận Ròng Sau Thuế */}
-                    {showFinancialTotals &&
-                      (canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT') && (
-                        <div className="sm:col-span-2">
-                          <ProjectProfitBreakdownCard
-                            project={project}
-                            financials={projectFinancials}
-                            currentUser={currentUser}
-                            testIdPrefix="overview-profit-breakdown"
-                            onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
-                          />
-                        </div>
-                      )}
-
-                    {/* Khung tùy chọn Thưởng Khuyến Khích Theo % Doanh Thu — CHỈ duy nhất Giám đốc (SUPER_ADMIN) */}
-                    {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
-                      <div className="sm:col-span-2">
-                        <RevenueBonusOverridePanel
-                          project={project}
-                          currentUser={currentUser}
-                          effectiveContractValue={projectFinancials.effectiveContractValue}
-                          rawNetProfit={projectFinancials.rawNetProfit}
-                          compact
-                          onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
-                        />
                       </div>
                     )}
                   </div>
@@ -2785,8 +2618,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               onRecalculateSettlement={onRecalculateBonusSettlement}
               onUpdateMemberBank={onUpdateBonusMemberBank}
               onUpdateMemberTncn={onUpdateBonusMemberTncn}
-              onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
-              onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
             />
           )}
 
@@ -2830,20 +2661,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onClearPoDeepLink?.();
           }}
           onUpsertPurchaseOrder={onUpsertPurchaseOrder}
+          onAdjustPurchaseOrder={onAdjustPurchaseOrder}
           onRequestPoMissingInfo={onRequestPoMissingInfo}
           onSubmitPoSupplement={onSubmitPoSupplement}
           onCompletePurchaseOrder={onCompletePurchaseOrder}
           onApprovePurchaseOrderTier={onApprovePurchaseOrderTier}
-          onDeletePurchaseOrder={onDeletePurchaseOrder}
-          onCancelFieldProposal={onCancelFieldProposal}
           onCancelPurchaseOrder={onCancelPurchaseOrder}
-          onCancelContractor={onCancelContractor}
-          onHardDeleteCancelledItem={onHardDeleteCancelledItem}
-          onAdjustPurchaseOrder={onAdjustPurchaseOrder}
-          onRequestPurchasingAudit={onRequestPurchasingAudit}
-          onConfirmPoAuditValid={onConfirmPoAuditValid}
-          onCancelDuplicatePoAudit={onCancelDuplicatePoAudit}
-          onSuperAdminDeleteDuplicatePo={onSuperAdminDeleteDuplicatePo}
+          onHardDeleteCancelledPo={onHardDeleteCancelledPo}
+          onDeletePurchaseOrder={onDeletePurchaseOrder}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
           onUpdateLinkedContract={onUpdateLinkedContract}
           onCompleteLinkedContract={onCompleteLinkedContract}
@@ -2857,6 +2682,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onCreateFieldPoProposal={onCreateFieldPoProposal}
+          onCancelFieldPoProposal={onCancelFieldPoProposal}
+          onHardDeleteCancelledFieldProposal={onHardDeleteCancelledFieldProposal}
           onRejectFieldPoProposal={onRejectFieldPoProposal}
           onReviewFieldPoProposalAdvance={onReviewFieldPoProposalAdvance}
           onReviewFieldPoProposalByPm={onReviewFieldPoProposalByPm}
@@ -2943,7 +2770,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onAccountantReturnPaymentRequest={onAccountantReturnPaymentRequest}
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onImportKt02Excel={onImportKt02Excel}
-          onRequestPurchasingAudit={onRequestPurchasingAudit}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onOpenPoWorkspace={(opts) => {
             setExpenseWorkspaceTarget({
@@ -2978,10 +2804,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         (isExternalClient ? (
           <ClientMaterialsA3View
             project={project}
-            currentUser={currentUser}
             companyLogoUrl={companyLogoUrl}
-            onUpdateMaterialApproval={onUpdateMaterialApproval}
-            onUpdateSampleStatus={onUpdateSampleStatus}
           />
         ) : (
           <ProjectMaterialsTab
@@ -3004,8 +2827,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             }
             onConsumeDeepLink={onClearNotificationDeepLink}
             onAddMaterial={onAddMaterial}
-            onUpdateMaterial={onUpdateMaterial}
-            onUpdateMaterialApproval={onUpdateMaterialApproval}
             onUpdateMaterialStatus={onUpdateMaterialStatus}
             onAddSample={onAddSample}
             onUpdateSampleStatus={onUpdateSampleStatus}
@@ -3130,8 +2951,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onRecalculateBonusSettlement={onRecalculateBonusSettlement}
             onUpdateBonusMemberBank={onUpdateBonusMemberBank}
             onUpdateBonusMemberTncn={onUpdateBonusMemberTncn}
-            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
-            onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
             onOpenWarrantyTab={() => setActiveTab('warranty')}
             canEditDepartedBonus={canHandoverMembers}
             onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
@@ -3328,6 +3147,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               }
               return onUpsertPurchaseOrder(project.id, payload);
             }}
+            onAdjustPo={
+              onAdjustPurchaseOrder
+                ? (payload, reason) => onAdjustPurchaseOrder(project.id, payload, reason)
+                : undefined
+            }
             onCompletePo={
               onCompletePurchaseOrder
                 ? (poId) => onCompletePurchaseOrder(project.id, poId)
@@ -3338,27 +3162,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 ? (poId, tier) => onApprovePurchaseOrderTier(project.id, poId, tier)
                 : undefined
             }
+            onCancelPo={
+              onCancelPurchaseOrder
+                ? (poId, reason) => onCancelPurchaseOrder(project.id, poId, reason)
+                : undefined
+            }
             onDeletePo={
               onDeletePurchaseOrder && !hasAnyPaidInstallment
                 ? async (poId) => {
                     await onDeletePurchaseOrder(project.id, poId);
                     setExpenseWorkspaceTarget(null);
                   }
-                : undefined
-            }
-            onRequestPurchasingAudit={
-              onRequestPurchasingAudit
-                ? (po) => setWorkspaceAuditRequestPoId(po.id)
-                : undefined
-            }
-            onConfirmPoAuditValid={
-              onConfirmPoAuditValid
-                ? (poId, note) => onConfirmPoAuditValid(project.id, poId, note)
-                : undefined
-            }
-            onCancelDuplicatePoAudit={
-              onCancelDuplicatePoAudit
-                ? (poId, reason) => onCancelDuplicatePoAudit(project.id, poId, reason)
                 : undefined
             }
             onMarkInstallmentPaid={
@@ -3437,29 +3251,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     onConfirmPaymentRequestPaid(project.id, reqId, payload)
                 : undefined
             }
-          />
-        );
-      })()}
-      {workspaceAuditRequestPoId && onRequestPurchasingAudit && (() => {
-        const targetPo = (project.purchaseOrders ?? []).find(
-          (p) => p.id === workspaceAuditRequestPoId
-        );
-        if (!targetPo) return null;
-        const siblingPos = getDuplicateVendorPoStats(project.purchaseOrders).getSiblingActivePos(
-          targetPo
-        );
-        return (
-          <PoAuditRequestModal
-            po={targetPo}
-            siblingPos={siblingPos}
-            onClose={() => setWorkspaceAuditRequestPoId(null)}
-            onSubmit={async (poId, auditNote) => {
-              const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
-              if (res.ok) {
-                setWorkspaceAuditRequestPoId(null);
-              }
-              return res;
-            }}
           />
         );
       })()}

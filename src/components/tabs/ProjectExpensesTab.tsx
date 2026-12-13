@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { exportKt02ExcelFile } from '../../utils/kt02ExcelExporter';
+import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   ArrowRight,
@@ -19,6 +19,8 @@ import {
   Send,
   Trash2,
   Upload,
+  Wallet,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -37,7 +39,9 @@ import {
 } from '../../types/nikkoh';
 import {
   calculateExpenseAfterTax,
+  evaluateBudgetAlerts,
   evaluatePayment70Milestone,
+  getEffectiveContractValue,
   getInitialBudgetTotal,
   isExpenseActiveRecord,
   isExpenseApproved,
@@ -46,22 +50,16 @@ import {
   AccountantUpsertKt02Payload,
   canAccountantEditKt02,
   canLeaderApproveKt02,
+  computeKt02ProjectTotals,
   computeKt02RowMetrics,
   FieldPaymentRequestPayload,
-  getActiveDeduplicatedKt02Entries,
   getKt02ApproverRoleLabel,
   isKt02EntryActive,
   KT02_CATEGORIES,
   Kt02PipelineState,
   resolveKt02PipelineState,
-  resolveLinkedPoForKt02Entry,
   syncContractorsToKt02Entries,
 } from '../../utils/kt02';
-import {
-  canRequestPurchasingAudit,
-  getDuplicateVendorPoStats,
-} from '../../utils/poDuplicateAudit';
-import { PoAuditRequestModal } from '../PoAuditRequestModal';
 import {
   canManageOrTransferExpense,
   canManagePaymentRequests,
@@ -107,12 +105,6 @@ import {
   RevokeClientPaymentStagePayload,
   UpdateClientPaymentTermsPayload,
 } from '../../utils/clientPayments';
-import {
-  computeBudgetUsageBarModel,
-  computeClientRevenueBarModel,
-  computeVerifiedProjectSpendSummary,
-  formatBarVnd,
-} from '../../utils/expenseSummaryBars';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
 import { CurrencyInput } from '../CurrencyInput';
@@ -259,11 +251,6 @@ interface ProjectExpensesTabProps {
     initialTab?: 'PO' | 'CONTRACT' | 'DNTT';
     installmentId?: string | null;
   }) => void;
-  onRequestPurchasingAudit?: (
-    projectId: string,
-    poId: string,
-    auditNote: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCreateAdHocPaymentRequest?: (
     projectId: string,
     poId: string,
@@ -463,7 +450,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onAccountantReturnPaymentRequest,
   onConfirmPaymentRequestPaid,
   onImportKt02Excel,
-  onRequestPurchasingAudit,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const canManageAllExpenses = isSuperAdmin || currentUser.role === 'ACCOUNTANT';
@@ -683,24 +669,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
 
   // Ensure expected contractors from project creation are always reflected in KT-02 view
-  // while deduplicating cancelled rows, paid-from-advance POs, and proposal rows already converted to official POs
   const kt02Entries = useMemo(() => {
-    const synced = syncContractorsToKt02Entries(
+    return syncContractorsToKt02Entries(
       project.contractors,
       project.kt02Entries,
-      currentUser,
-      undefined,
-      project.purchaseOrders
+      currentUser
     );
-    const activeClean = getActiveDeduplicatedKt02Entries(synced, project);
-    const activeCleanIds = new Set(activeClean.map((e) => e.id));
-    return synced.filter(
-      (e) =>
-        activeCleanIds.has(e.id) ||
-        e.recordState === 'DELETED' ||
-        e.recordState === 'TRANSFERRED_OUT'
-    );
-  }, [project, currentUser]);
+  }, [project.contractors, project.kt02Entries, currentUser]);
 
   const matchesKt02Filter = (entry: Kt02Entry, filter: Kt02UnifiedFilter): boolean => {
     if (filter === 'ALL') return true;
@@ -799,24 +774,36 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     setDetailModalEntryId(entry.id);
   };
 
-  const [auditRequestPoId, setAuditRequestPoId] = useState<string | null>(null);
-  const duplicatePoStats = useMemo(
-    () => getDuplicateVendorPoStats(project.purchaseOrders),
-    [project.purchaseOrders]
-  );
-
-  const verifiedSpend = useMemo(
-    () => computeVerifiedProjectSpendSummary(kt02Entries, project),
+  const totals = useMemo(
+    () => computeKt02ProjectTotals(kt02Entries, project),
     [kt02Entries, project]
   );
-  const totals = verifiedSpend.kt02Totals;
 
+  const budgetAlerts = useMemo(() => evaluateBudgetAlerts(project), [project]);
   const payment70 = useMemo(() => evaluatePayment70Milestone(project), [project]);
   const clientPaymentSummary = useMemo(
     () => calculateClientPaymentSchedule(project),
     [project]
   );
-  const approvedOtherExpensesTotal = verifiedSpend.validOtherExpensesActualPaid;
+  const clientReceivedPercent = useMemo(() => {
+    if (clientPaymentSummary.effectiveContractValue <= 0) return 0;
+    return Math.min(
+      100,
+      Math.round(
+        (clientPaymentSummary.totalReceivedFromClient /
+          clientPaymentSummary.effectiveContractValue) *
+          100
+      )
+    );
+  }, [clientPaymentSummary]);
+  const approvedOtherExpensesTotal = useMemo(
+    () =>
+      project.expenses
+        .filter((e) => isExpenseApproved(e))
+        .reduce((s, e) => s + calculateExpenseAfterTax(e), 0),
+    [project.expenses]
+  );
+  const totalActualPaidAfterTax = totals.totalPaid + approvedOtherExpensesTotal;
   const tabAlerts = useMemo(
     () => evaluateExpensesTabAlerts(project, currentUser),
     [project, currentUser]
@@ -845,19 +832,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     [activePoDnttId, project.paymentRequests]
   );
   const initialBudget = getInitialBudgetTotal(project);
-  const clientRevenueBar = useMemo(
-    () => computeClientRevenueBarModel(clientPaymentSummary),
-    [clientPaymentSummary]
-  );
-  const budgetUsageBar = useMemo(
-    () =>
-      computeBudgetUsageBarModel({
-        totalBudget: initialBudget,
-        actualSpent: verifiedSpend.actualSpent,
-        totalCommittedSpend: verifiedSpend.totalCommittedSpend,
-      }),
-    [initialBudget, verifiedSpend.actualSpent, verifiedSpend.totalCommittedSpend]
-  );
+  const effectiveClientContract = getEffectiveContractValue(project);
   const approverLabel = getKt02ApproverRoleLabel(project);
   const transferableTargets = useMemo(
     () => getTransferableTargetProjects(allProjects ?? [], project.id),
@@ -880,10 +855,9 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
     for (const entry of kt02Entries) {
       if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
-        const linked = resolveLinkedPoForKt02Entry(entry, project);
-        const m = computeKt02RowMetrics(entry, linked);
-        const amount = m.hasFinalSettlement
-          ? m.effectiveBaseline
+        const m = computeKt02RowMetrics(entry);
+        const amount = entry.isSettled && entry.settledAmount > 0
+          ? entry.settledAmount
           : m.contractValueAfterTax || m.paidTotal;
         items.push({
           id: `kt02-${entry.id}`,
@@ -1221,9 +1195,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       setTaxFeeError(null);
       return;
     }
+    const isLaborUnder5M =
+      (exp.category.toLowerCase().includes('nhân công') ||
+        exp.category.toLowerCase().includes('thợ') ||
+        exp.description.toLowerCase().includes('nhân công')) &&
+      expAfterTax < 5_000_000;
     setTaxFeeTargetExpId(exp.id);
     setTaxFeeCategory('Nộp Thuế TNCN');
-    setTaxFeeAmount(Math.max(0, Math.round(expAfterTax * 0.1)));
+    setTaxFeeAmount(isLaborUnder5M ? 0 : Math.max(0, Math.round(expAfterTax * 0.1)));
     setTaxFeeVoucher('');
     setTaxFeeError(null);
   };
@@ -1488,14 +1467,134 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   };
 
   const handleExportKt02Excel = () => {
-    const exported = exportKt02ExcelFile(project, {
-      kt02Entries,
-      currentUser,
+    const headerRows = [
+      ['CÔNG TY CỔ PHẦN XÂY DỰNG & THƯƠNG MẠI NIKKOH — FORM KT-02'],
+      [`BẢNG THEO DÕI CÔNG NỢ & CHI PHÍ DỰ ÁN: ${project.code} - ${project.name}`],
+      [
+        `Chủ đầu tư: ${project.client}`,
+        '',
+        `Giá trị HĐ CĐT (gồm PS): ${effectiveClientContract}`,
+        '',
+        `Tổng dự toán CP dự kiến: ${initialBudget}`,
+      ],
+      [],
+      [
+        'STT',
+        'Phân loại',
+        'Nhà thầu / Đối tượng',
+        'Nội dung công việc',
+        'Giá trị trước thuế (VNĐ)',
+        'Phát sinh (VNĐ)',
+        'VAT (%)',
+        'TNCN (%)',
+        'Tổng Giá trị HĐ/BG/PO (VNĐ)',
+        'Các đợt Tạm ứng / Thanh toán',
+        'Đã thanh toán (VNĐ)',
+        '% Đã TT',
+        'Giá trị Quyết toán (VNĐ)',
+        'Giữ bảo hành 5% (VNĐ)',
+        'Còn lại phải trả (VNĐ)',
+        'Trạng thái',
+        'Ghi chú',
+      ],
+    ];
+
+    const dataRows = kt02Entries.map((entry, index) => {
+      const m = computeKt02RowMetrics(entry);
+      const instText =
+        entry.installments.length > 0
+          ? entry.installments
+              .map((i) => `${i.label}: ${i.amount.toLocaleString('vi-VN')}đ (${i.date})`)
+              .join('; ')
+          : entry.hasAdvance
+          ? `Đề nghị tạm ứng ${entry.advancePercent}% (${entry.requestedAdvanceAmount.toLocaleString('vi-VN')}đ)`
+          : 'Chưa chi';
+
+      const pipeline = resolveKt02PipelineState(entry, project);
+      const auditStatus =
+        entry.recordState === 'DELETED'
+          ? `ĐÃ XÓA bởi ${entry.deletedByName || 'Quản lý'} lúc ${formatAuditDateTimeVN(entry.deletedAt)}`
+          : entry.recordState === 'TRANSFERRED_OUT'
+          ? `ĐÃ DI CHUYỂN SANG [${entry.transferredToProjectCode || ''} - ${entry.transferredToProjectName || ''}]`
+          : pipeline.label;
+      const auditNote =
+        entry.recordState === 'DELETED'
+          ? `Lý do xóa: ${entry.deleteReason || ''}${entry.note ? ` | ${entry.note}` : ''}`
+          : entry.recordState === 'TRANSFERRED_OUT'
+          ? `Lý do điều chuyển: ${entry.transferReason || ''}${entry.note ? ` | ${entry.note}` : ''}`
+          : entry.transferredFromProjectId
+          ? `Nhận điều chuyển từ [${entry.transferredFromProjectCode || ''} - ${entry.transferredFromProjectName || ''}] bởi ${entry.transferredFromByName || ''}${entry.note ? ` | ${entry.note}` : ''}`
+          : entry.note;
+
+      return [
+        index + 1,
+        entry.category,
+        entry.vendorName,
+        entry.workScope,
+        entry.preTaxAmount,
+        entry.variationAmount,
+        entry.vatPercent,
+        entry.tncnPercent,
+        m.contractValueAfterTax,
+        instText,
+        m.paidTotal,
+        `${m.paidPercent}%`,
+        entry.isSettled ? entry.settledAmount : 'Chưa quyết toán',
+        m.warrantyRetentionAmount,
+        m.remainingTotal,
+        auditStatus,
+        auditNote,
+      ];
     });
-    setFeedback({
-      type: 'ok',
-      text: `Đã xuất file chuẩn FORM KT-02: ${exported.fileName} (${exported.items.length} hạng mục).`,
-    });
+
+    const summaryRows = [
+      [],
+      [
+        '',
+        'TỔNG CỘNG KT-02',
+        '',
+        `${totals.rowCount} hạng mục`,
+        '',
+        '',
+        '',
+        '',
+        totals.totalContractValue,
+        '',
+        totals.totalPaid,
+        totals.totalContractValue > 0
+          ? `${Math.round((totals.totalPaid / totals.totalContractValue) * 1000) / 10}%`
+          : '0%',
+        totals.totalSettled,
+        totals.totalWarrantyRetention,
+        totals.totalRemaining,
+        '',
+        `Đối chiếu HĐ CĐT: ${effectiveClientContract.toLocaleString('vi-VN')}đ`,
+      ],
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet([...headerRows, ...dataRows, ...summaryRows]);
+    ws['!cols'] = [
+      { wch: 6 },
+      { wch: 24 },
+      { wch: 26 },
+      { wch: 30 },
+      { wch: 18 },
+      { wch: 15 },
+      { wch: 9 },
+      { wch: 9 },
+      { wch: 20 },
+      { wch: 34 },
+      { wch: 18 },
+      { wch: 10 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 20 },
+      { wch: 24 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Form_KT02');
+    XLSX.writeFile(wb, `Form_KT02_${project.code}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const renderStatusText = (entry: Kt02Entry, pipeline: Kt02PipelineState) => {
@@ -1651,314 +1750,62 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           </div>
         </div>
 
-        {/* 2 Khối Biểu Đồ Thanh Kép Dải Màu Mượt: Thực thu CĐT & Dự toán Chi (Thực chi / Dự chi) */}
+        {/* 4 Summary KPI Cards */}
         <div
-          data-testid="expenses-dual-bar-summary"
-          className="grid grid-cols-1 lg:grid-cols-2 gap-4"
+          data-testid="expenses-4kpi-strip"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs"
         >
-          {/* Khối 1: THỰC THU CHỦ ĐẦU TƯ (CĐT) — Dải chuyển màu mượt liên tục */}
-          <div
-            data-testid="expenses-dual-bar-client-revenue"
-            className="border border-slate-300 rounded-md overflow-hidden bg-white"
-          >
-            <div className="bg-slate-50 border-b border-slate-300 px-3.5 py-2.5 grid grid-cols-[auto_1fr] sm:grid-cols-[116px_1fr_116px] items-center gap-2">
-              <span className="text-[11px] font-bold tracking-wider text-slate-500 whitespace-nowrap">
-                THỰC THU CĐT
+          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
+            <span className="text-slate-500 block">Thực thu CĐT / Giá HĐ</span>
+            <div className="flex items-baseline justify-between gap-2 mt-1">
+              <span className="font-mono-tabular font-bold text-base text-emerald-700">
+                {formatVND(clientPaymentSummary.totalReceivedFromClient)}
               </span>
-              <span
-                data-testid="client-revenue-total-value"
-                className="text-center font-mono-tabular text-base sm:text-[17px] font-extrabold text-slate-900 tracking-tight whitespace-nowrap"
-              >
-                {formatBarVnd(clientRevenueBar.totalContractValue)}
+              <span className="font-mono-tabular text-[11px] font-bold text-slate-700">
+                {clientReceivedPercent}%
               </span>
-              <span className="hidden sm:block" aria-hidden="true" />
             </div>
-
-            <div
-              className="relative h-[44px] w-full bg-slate-100 overflow-hidden"
-              role="img"
-              aria-label={`Thực thu CĐT: ${formatBarVnd(clientRevenueBar.totalReceived)}${
-                clientRevenueBar.totalDeductions > 0
-                  ? ` + Bù trừ: ${formatBarVnd(clientRevenueBar.totalDeductions)} = ${formatBarVnd(
-                      clientRevenueBar.totalSettledWithClient
-                    )}`
-                  : ''
-              } trên tổng ${formatBarVnd(clientRevenueBar.totalContractValue)}`}
-              title={
-                clientRevenueBar.totalDeductions > 0
-                  ? `Đã thực nhận: ${formatBarVnd(clientRevenueBar.totalReceived)} + Khấu trừ / Bù trừ CĐT: ${formatBarVnd(
-                      clientRevenueBar.totalDeductions
-                    )} = Tổng đã tất toán CĐT: ${formatBarVnd(
-                      clientRevenueBar.totalSettledWithClient
-                    )} / ${formatBarVnd(clientRevenueBar.totalContractValue)} (${Math.round(
-                      clientRevenueBar.filledWidthPercent * 10
-                    ) / 10}%)`
-                  : `Thực thu CĐT: ${formatBarVnd(clientRevenueBar.totalReceived)} / ${formatBarVnd(
-                      clientRevenueBar.totalContractValue
-                    )} (${Math.round(clientRevenueBar.filledWidthPercent * 10) / 10}%)`
-              }
-            >
-              {clientRevenueBar.segments.length === 0 ? (
-                <div
-                  className="w-full h-full flex items-center justify-center font-mono-tabular text-xs font-semibold text-slate-400"
-                  title="Chưa ghi nhận đợt thu tiền nào từ Chủ đầu tư"
-                >
-                  0 đ
-                </div>
-              ) : (
-                <>
-                  {/* Lớp dải chuyển màu mượt liên tục (Cam -> Vàng -> Xanh lá) trải trên toàn bộ phần đã tất toán với CĐT (Thực nhận + Khấu trừ/Bù trừ) */}
-                  <div
-                    data-testid="client-revenue-gradient-fill"
-                    data-filled-percent={Math.round(clientRevenueBar.filledWidthPercent * 10) / 10}
-                    className="absolute inset-0 pointer-events-none transition-[clip-path] duration-300"
-                    style={{
-                      backgroundImage:
-                        'linear-gradient(90deg, #f97316 0%, #facc15 50%, #84cc16 100%)',
-                      clipPath: `inset(0 ${Math.max(0, 100 - clientRevenueBar.filledWidthPercent)}% 0 0)`,
-                    }}
-                  />
-                  {/* Các mốc số tiền Đợt 1, Đợt 2, Đợt cuối và nhãn Bù trừ (nếu có) nằm gọn trên dải màu mượt */}
-                  <div className="relative z-10 h-full w-full flex items-stretch">
-                    <div
-                      className="h-full flex items-stretch shrink-0"
-                      style={{ width: `${clientRevenueBar.filledWidthPercent}%` }}
-                    >
-                      {clientRevenueBar.segments
-                        .filter((seg) => !seg.isDeduction || clientRevenueBar.filledWidthPercent >= 24)
-                        .map((seg) =>
-                          seg.isDeduction ? (
-                            <div
-                              key={seg.key}
-                              data-testid={`client-revenue-segment-${seg.key}`}
-                              title={`${seg.label}: -${formatBarVnd(seg.amount)} (${seg.rawPercent}% giá trị QT CĐT)`}
-                              className="h-full shrink-0 flex items-center justify-center px-2 border-l border-slate-900/15 bg-slate-950/10"
-                            >
-                              <span className="font-mono-tabular text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap [text-shadow:0_1px_0_rgba(255,255,255,0.45)]">
-                                {seg.displayText ?? `Bù trừ: -${formatBarVnd(seg.amount)}`}
-                              </span>
-                            </div>
-                          ) : (
-                            <div
-                              key={seg.key}
-                              data-testid={`client-revenue-segment-${seg.key}`}
-                              style={{
-                                flexGrow: Math.max(seg.widthPercent, 1),
-                                flexBasis: 0,
-                              }}
-                              title={`${seg.label}: ${formatBarVnd(seg.amount)} (${seg.rawPercent}%)`}
-                              className={`h-full min-w-0 flex items-center justify-center overflow-hidden ${
-                                clientRevenueBar.segments.length >= 4 ? 'px-1' : 'px-1.5'
-                              }`}
-                            >
-                              <span
-                                className={`font-mono-tabular font-extrabold text-slate-950 leading-none truncate [text-shadow:0_1px_0_rgba(255,255,255,0.45)] ${
-                                  clientRevenueBar.segments.length >= 4
-                                    ? 'text-[11px]'
-                                    : 'text-xs sm:text-[13px]'
-                                }`}
-                              >
-                                {formatBarVnd(seg.amount)}
-                              </span>
-                            </div>
-                          )
-                        )}
-                    </div>
-                    {clientRevenueBar.filledWidthPercent < 24 &&
-                      clientRevenueBar.segments
-                        .filter((seg) => seg.isDeduction)
-                        .map((seg) => (
-                          <div
-                            key={seg.key}
-                            data-testid={`client-revenue-segment-${seg.key}`}
-                            title={`${seg.label}: -${formatBarVnd(seg.amount)} (${seg.rawPercent}% giá trị QT CĐT)`}
-                            className="h-full shrink-0 flex items-center px-2.5"
-                          >
-                            <span className="font-mono-tabular text-[11px] font-extrabold text-slate-800 leading-none whitespace-nowrap">
-                              {seg.displayText ?? `Bù trừ: -${formatBarVnd(seg.amount)}`}
-                            </span>
-                          </div>
-                        ))}
-                  </div>
-                </>
-              )}
-            </div>
+            <span className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 block">
+              Giá HĐ: {formatVND(effectiveClientContract)}
+            </span>
           </div>
 
-          {/* Khối 2: DỰ TOÁN CHI — Dải chuyển màu mượt Xanh -> Vàng -> Đỏ, tách riêng Thực chi & Dự chi */}
-          <div
-            data-testid="expenses-dual-bar-budget-usage"
-            className={`border rounded-md overflow-hidden bg-white ${
-              budgetUsageBar.isOverBudget ? 'border-red-500' : 'border-slate-300'
-            }`}
-          >
-            <div className="bg-slate-50 border-b border-slate-300 px-3.5 py-2.5 grid grid-cols-[auto_1fr] sm:grid-cols-[116px_1fr_116px] items-center gap-2">
-              <span className="text-[11px] font-bold tracking-wider text-slate-500 whitespace-nowrap">
-                DỰ TOÁN CHI
-              </span>
-              <span
-                data-testid="budget-usage-total-value"
-                className="text-center font-mono-tabular text-base sm:text-[17px] font-extrabold text-slate-900 tracking-tight whitespace-nowrap"
-              >
-                {formatBarVnd(budgetUsageBar.totalBudget)}
-              </span>
-              <span className="hidden sm:block" aria-hidden="true" />
-            </div>
-
-            <div
-              className={`relative w-full bg-slate-100 overflow-hidden ${
-                budgetUsageBar.labelLayoutMode === 'BELOW_BAR' ? 'h-[34px]' : 'h-[44px]'
+          <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/50">
+            <span className="text-amber-900 block">Dự toán dự kiến chi</span>
+            <span className="font-mono-tabular font-bold text-base text-slate-900 mt-1 block">
+              {formatVND(initialBudget)}
+            </span>
+            <span
+              className={`font-mono-tabular text-[11px] font-semibold mt-0.5 block ${
+                budgetAlerts.isOverTotalBudget
+                  ? 'text-rose-700'
+                  : budgetAlerts.shouldTriggerAdvanceRequest
+                  ? 'text-amber-800'
+                  : 'text-emerald-700'
               }`}
-              role="img"
-              aria-label={`${budgetUsageBar.actualLabelText} · ${budgetUsageBar.projectedLabelText} trên dự toán ${formatBarVnd(budgetUsageBar.totalBudget)}`}
-              title={`${budgetUsageBar.actualLabelText} (${budgetUsageBar.actualRawPercent}% — PO/KT-02: ${formatBarVnd(verifiedSpend.financials.group1PoActualPaid)} · Tạm ứng/Ngoài CT: ${formatBarVnd(verifiedSpend.financials.group2TotalPaid)} · Nội bộ: ${formatBarVnd(verifiedSpend.financials.group3InternalExpensesPaid)} · Thuế/Phí HĐ: ${formatBarVnd(verifiedSpend.financials.group4TaxAndInvoiceFeesPaid)}) + ${budgetUsageBar.projectedLabelText} (${budgetUsageBar.projectedRawPercent}%) = ${formatBarVnd(budgetUsageBar.totalCommittedSpend)} (${budgetUsageBar.totalUtilizationPercent}% dự toán${budgetUsageBar.isOverBudget ? ` · Vượt ${formatBarVnd(budgetUsageBar.overBudgetAmount)}` : ''})`}
             >
-              {budgetUsageBar.labelLayoutMode === 'EMPTY' ? (
-                <div className="w-full h-full flex items-center justify-center font-mono-tabular text-xs font-semibold text-slate-400">
-                  0 đ
-                </div>
-              ) : (
-                <>
-                  {/* Phần A (Bên trái — Thực chi): Dải màu gradient đậm nét cố định theo 100% chiều rộng Dự toán */}
-                  {budgetUsageBar.actualWidthPercent > 0 && (
-                    <div
-                      data-testid="budget-bar-actual-fill"
-                      className="absolute inset-0 pointer-events-none transition-[clip-path] duration-300"
-                      style={{
-                        backgroundImage:
-                          'linear-gradient(90deg, #22c55e 0%, #eab308 65%, #ef4444 100%)',
-                        clipPath: `inset(0 ${Math.max(0, 100 - budgetUsageBar.actualWidthPercent)}% 0 0)`,
-                      }}
-                    />
-                  )}
+              Giải ngân: {budgetAlerts.utilizationPercent}% dự toán
+            </span>
+          </div>
 
-                  {/* Phần B (Nối tiếp bên phải Phần A — Dự chi): Dải gradient mờ + sọc chéo phân biệt */}
-                  {budgetUsageBar.projectedWidthPercent > 0 && (
-                    <div
-                      data-testid="budget-bar-projected-fill"
-                      className="absolute inset-0 pointer-events-none opacity-65 transition-[clip-path] duration-300"
-                      style={{
-                        backgroundImage:
-                          'repeating-linear-gradient(-45deg, rgba(255,255,255,0.32) 0px, rgba(255,255,255,0.32) 4px, transparent 4px, transparent 8px), linear-gradient(90deg, #22c55e 0%, #eab308 65%, #ef4444 100%)',
-                        clipPath: `inset(0 ${Math.max(0, 100 - budgetUsageBar.totalFillPercent)}% 0 ${budgetUsageBar.actualWidthPercent}%)`,
-                      }}
-                    />
-                  )}
+          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
+            <span className="text-slate-500 block">Đã chi thực tế (Sau VAT)</span>
+            <span className="font-mono-tabular font-bold text-base text-emerald-700 mt-1 block">
+              {formatVND(totalActualPaidAfterTax)}
+            </span>
+            <span className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 block">
+              KT-02: {formatVND(totals.totalPaid)} · Nội bộ: {formatVND(approvedOtherExpensesTotal)}
+            </span>
+          </div>
 
-                  {/* Chế độ SEPARATE (Cả 2 vùng >= 38%): Nhãn đầy đủ trực tiếp trên dải màu, KHÔNG bao giờ dùng truncate */}
-                  {budgetUsageBar.labelLayoutMode === 'SEPARATE' && (
-                    <div className="relative z-10 h-full w-full flex items-stretch">
-                      {budgetUsageBar.actualSpent > 0 && (
-                        <div
-                          data-testid="budget-bar-actual-label"
-                          style={{ width: `${budgetUsageBar.actualWidthPercent}%` }}
-                          className="h-full flex items-center justify-center px-1.5"
-                        >
-                          <span
-                            className={`font-mono-tabular text-xs sm:text-sm font-extrabold leading-none whitespace-nowrap ${
-                              budgetUsageBar.isOverBudget && budgetUsageBar.actualWidthPercent >= 80
-                                ? 'text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.4)]'
-                                : 'text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.45)]'
-                            }`}
-                          >
-                            {budgetUsageBar.actualLabelText}
-                          </span>
-                        </div>
-                      )}
-
-                      {budgetUsageBar.projectedPayable > 0 && (
-                        <div
-                          data-testid="budget-bar-projected-label"
-                          style={{ width: `${budgetUsageBar.projectedWidthPercent}%` }}
-                          className="h-full flex items-center justify-center px-1.5"
-                        >
-                          <span className="font-mono-tabular text-xs sm:text-sm font-extrabold leading-none whitespace-nowrap text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.55)]">
-                            {budgetUsageBar.projectedLabelText}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Chế độ BELOW_BAR: Bên trong thanh chỉ hiển thị % gọn khi vùng đủ rộng (>= 12%), toàn bộ số tiền hiển thị trọn vẹn ngay dưới thanh */}
-                  {budgetUsageBar.labelLayoutMode === 'BELOW_BAR' && (
-                    <div className="relative z-10 h-full w-full flex items-stretch">
-                      {budgetUsageBar.actualWidthPercent > 0 && (
-                        <div
-                          style={{ width: `${budgetUsageBar.actualWidthPercent}%` }}
-                          className="h-full flex items-center justify-center px-1"
-                        >
-                          {budgetUsageBar.actualWidthPercent >= 12 && (
-                            <span
-                              className={`font-mono-tabular text-[11px] font-extrabold leading-none whitespace-nowrap ${
-                                budgetUsageBar.isOverBudget && budgetUsageBar.actualWidthPercent >= 80
-                                  ? 'text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.4)]'
-                                  : 'text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.5)]'
-                              }`}
-                            >
-                              {budgetUsageBar.actualRawPercent}%
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {budgetUsageBar.projectedWidthPercent > 0 && (
-                        <div
-                          style={{ width: `${budgetUsageBar.projectedWidthPercent}%` }}
-                          className="h-full flex items-center justify-center px-1"
-                        >
-                          {budgetUsageBar.projectedWidthPercent >= 12 && (
-                            <span className="font-mono-tabular text-[11px] font-extrabold leading-none whitespace-nowrap text-slate-950 [text-shadow:0_1px_0_rgba(255,255,255,0.55)]">
-                              {budgetUsageBar.projectedRawPercent}%
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-
-            {/* Dải nhãn đầy đủ dưới thanh khi vùng màu hẹp (< 38%): đảm bảo 100% không bao giờ cắt chữ `...` */}
-            {budgetUsageBar.labelLayoutMode === 'BELOW_BAR' && (
-              <div
-                data-testid="budget-bar-caption-strip"
-                className="border-t border-slate-200 bg-white px-3 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
-              >
-                {budgetUsageBar.actualSpent > 0 && (
-                  <div className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0 bg-emerald-500 border border-emerald-700/30"
-                      aria-hidden="true"
-                    />
-                    <span
-                      data-testid="budget-bar-actual-label"
-                      className="font-mono-tabular text-xs sm:text-sm font-extrabold text-slate-900 whitespace-nowrap"
-                    >
-                      {budgetUsageBar.actualLabelText}
-                    </span>
-                  </div>
-                )}
-                {budgetUsageBar.projectedPayable > 0 && (
-                  <div className="inline-flex items-center gap-1.5">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0 border border-amber-600/40"
-                      style={{
-                        backgroundImage:
-                          'repeating-linear-gradient(-45deg, rgba(255,255,255,0.55) 0px, rgba(255,255,255,0.55) 2px, #f59e0b 2px, #f59e0b 4px)',
-                      }}
-                      aria-hidden="true"
-                    />
-                    <span
-                      data-testid="budget-bar-projected-label"
-                      className="font-mono-tabular text-xs sm:text-sm font-extrabold text-slate-700 whitespace-nowrap"
-                    >
-                      {budgetUsageBar.projectedLabelText}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
+          <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/70">
+            <span className="text-slate-500 block">Công nợ còn phải trả</span>
+            <span className="font-mono-tabular font-bold text-base text-slate-900 mt-1 block">
+              {formatVND(totals.totalRemaining)}
+            </span>
+            <span className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 block">
+              BH giữ lại: {formatVND(totals.totalWarrantyRetention)}
+            </span>
           </div>
         </div>
 
@@ -2051,62 +1898,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         </div>
 
         {filteredEntries.length === 0 ? (
-          <div>
-            <div className="py-10 px-6 text-center text-xs text-slate-500">
-              {searchQuery
-                ? 'Không tìm thấy đối tác, hạng mục hoặc số PO phù hợp.'
-                : 'Chưa có dữ liệu công nợ PO / nhà thầu trong nhóm này.'}
-            </div>
-            {!searchQuery &&
-              (verifiedSpend.actualSpent > 0 ||
-                verifiedSpend.totalCommittedSpend > 0) && (
-                <div className="bg-slate-900 text-white text-xs font-mono-tabular px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="font-sans">
-                    <div className="font-bold">TỔNG CỘNG KT-02 &amp; CHI PHÍ DỰ ÁN</div>
-                    <div className="text-[10px] text-slate-300 mt-0.5">
-                      LN ròng sau thuế (chưa VAT · TNDN {verifiedSpend.financials.corporateTaxRate}%):{' '}
-                      <span
-                        data-testid="kt02-footer-net-profit"
-                        className={
-                          verifiedSpend.financials.rawNetProfit >= 0
-                            ? 'text-emerald-300 font-bold'
-                            : 'text-rose-300 font-bold'
-                        }
-                      >
-                        {formatVND(verifiedSpend.financials.rawNetProfit)} (
-                        {verifiedSpend.financials.netProfitMargin}%)
-                      </span>
-                    </div>
-                    {verifiedSpend.financials.nonPoActualPaid > 0 && (
-                      <div className="text-[10px] text-slate-400 mt-0.5 font-mono-tabular">
-                        PO/KT-02: {formatVND(verifiedSpend.kt02Paid)} + Ngoài PO (Tạm ứng/Nội bộ/Thuế phí):{' '}
-                        {formatVND(verifiedSpend.financials.nonPoActualPaid)}
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-right font-bold">
-                    <div>
-                      <span
-                        data-testid="kt02-footer-paid"
-                        className="text-emerald-300"
-                      >
-                        {formatVND(verifiedSpend.actualSpent)}
-                      </span>
-                      <span className="mx-1 text-slate-500">/</span>
-                      <span data-testid="kt02-footer-committed">
-                        {formatVND(verifiedSpend.totalCommittedSpend)}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-amber-300 font-normal">
-                      Còn lại (Dự chi):{' '}
-                      <span data-testid="kt02-footer-remaining">
-                        {formatVND(verifiedSpend.projectedPayable)}
-                      </span>{' '}
-                      · BH: {formatVND(totals.totalWarrantyRetention)}
-                    </div>
-                  </div>
-                </div>
-              )}
+          <div className="py-12 px-6 text-center text-xs text-slate-500">
+            {searchQuery
+              ? 'Không tìm thấy đối tác, hạng mục hoặc số PO phù hợp.'
+              : 'Chưa có dữ liệu công nợ trong nhóm này.'}
           </div>
         ) : (
           <>
@@ -2130,26 +1925,16 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredEntries.map((entry, idx) => {
+                    const m = computeKt02RowMetrics(entry);
                     const pipeline = resolveKt02PipelineState(entry, project);
-                    const linkedPo =
-                      pipeline.linkedPo ??
-                      resolveLinkedPoForKt02Entry(entry, project) ??
-                      null;
-                    const m = computeKt02RowMetrics(entry, linkedPo);
                     const isDeleted = entry.recordState === 'DELETED';
                     const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                     const isInactive = !isKt02EntryActive(entry);
-                    const entryDisplayValue = m.effectiveBaseline;
-                    const dupVendorPoCount =
-                      !isInactive && linkedPo
-                        ? duplicatePoStats.getDuplicateCountForPo(linkedPo)
-                        : 0;
-                    const canRequestAuditThisRow = Boolean(
-                      !isInactive &&
-                        linkedPo &&
-                        onRequestPurchasingAudit &&
-                        canRequestPurchasingAudit(currentUser, linkedPo)
-                    );
+                    const linkedPo = pipeline.linkedPo ?? null;
+                    const entryDisplayValue =
+                      entry.isSettled && entry.settledAmount > 0
+                        ? entry.settledAmount
+                        : m.contractValueAfterTax || m.paidTotal;
                     const isFullyPaid =
                       !isInactive &&
                       entryDisplayValue > 0 &&
@@ -2225,44 +2010,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                               {entry.vendorName}
                             </div>
                           ) : (
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                data-testid={`kt02-partner-btn-${entry.id}`}
-                                onClick={() => handleOpenPartnerRecord(entry, pipeline)}
-                                className="text-left font-bold text-[13px] leading-snug text-slate-900 hover:text-blue-600 hover:underline transition-colors cursor-pointer"
-                              >
-                                {entry.vendorName}
-                              </button>
-                              {dupVendorPoCount >= 2 && (
-                                <span
-                                  data-testid={`kt02-duplicate-vendor-badge-${entry.id}`}
-                                  title={`Phát hiện ${dupVendorPoCount} PO đang hoạt động cùng nhà thầu "${entry.vendorName}"`}
-                                  className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950"
-                                >
-                                  ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
-                                </span>
-                              )}
-                              {linkedPo?.needsPurchasingAudit && (
-                                <span
-                                  data-testid={`kt02-needs-audit-badge-${entry.id}`}
-                                  title={`Yêu cầu từ ${linkedPo.auditRequestedBy || 'Quản lý'}: ${linkedPo.auditNote || ''}`}
-                                  className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
-                                >
-                                  🔍 Cần Pur kiểm tra
-                                </span>
-                              )}
-                              {linkedPo &&
-                                !linkedPo.needsPurchasingAudit &&
-                                linkedPo.auditStatus === 'VERIFIED_VALID' && (
-                                  <span
-                                    title={`Purchasing ${linkedPo.auditResolvedBy || ''} xác nhận hợp lệ: ${linkedPo.auditResolvedNote || ''}`}
-                                    className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
-                                  >
-                                    ✓ Đã kiểm tra hợp lệ
-                                  </span>
-                                )}
-                            </div>
+                            <button
+                              type="button"
+                              data-testid={`kt02-partner-btn-${entry.id}`}
+                              onClick={() => handleOpenPartnerRecord(entry, pipeline)}
+                              className="mt-0.5 text-left font-bold text-[13px] leading-snug text-slate-900 hover:text-blue-600 hover:underline transition-colors cursor-pointer"
+                            >
+                              {entry.vendorName}
+                            </button>
                           )}
 
                           <div
@@ -2402,21 +2157,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             </span>
                           </div>
 
-                          {!isInactive &&
-                            m.hasFinalSettlement &&
-                            m.effectiveBaseline !== m.contractValueAfterTax && (
-                              <div
-                                data-testid={`kt02-final-settlement-note-${entry.id}`}
-                                className="mt-0.5 text-[10px] font-semibold text-emerald-800"
-                              >
-                                QT cuối (HĐ gốc:{' '}
-                                <span className="line-through text-slate-400">
-                                  {formatVND(m.contractValueAfterTax)}
-                                </span>
-                                )
-                              </div>
-                            )}
-
                           {!isInactive && entry.variationAmount > 0 && (
                             <div
                               data-testid={`kt02-variation-badge-${entry.id}`}
@@ -2456,111 +2196,85 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           </div>
                         </td>
 
-                        {/* Col 4: Quản trị (🔍 Yêu cầu Pur kiểm tra | ⇄ Chuyển DA & 🗑️ Xóa | 🔒 Đã khóa khi ĐÃ THANH TOÁN) */}
+                        {/* Col 4: Quản trị (⇄ Chuyển DA & 🗑️ Xóa | 🔒 Đã khóa khi ĐÃ THANH TOÁN) */}
                         <td className="py-3 px-4 text-right">
                           {isInactive ? (
                             <span className="text-[11px] text-slate-400">Lưu vết</span>
-                          ) : (
-                            <div className="flex flex-col items-end gap-1.5">
-                              {canRequestAuditThisRow && linkedPo && (
+                          ) : isPaidLocked ? (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {canManageOrTransfer && onTransferKt02Entry && (
                                 <button
                                   type="button"
-                                  data-testid={`kt02-request-audit-btn-${entry.id}`}
-                                  onClick={() => setAuditRequestPoId(linkedPo.id)}
-                                  title="Yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng lặp PO"
-                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                                    linkedPo.needsPurchasingAudit
-                                      ? 'border-rose-400 bg-rose-100 hover:bg-rose-200 text-rose-900'
-                                      : dupVendorPoCount >= 2
-                                      ? 'border-orange-400 bg-orange-100 hover:bg-orange-200 text-orange-950'
-                                      : 'border-slate-200 bg-white hover:bg-orange-50 hover:border-orange-300 text-slate-700'
-                                  }`}
+                                  data-testid={`kt02-transfer-btn-${entry.id}`}
+                                  onClick={() =>
+                                    openTransferModal({
+                                      kind: 'KT02',
+                                      id: entry.id,
+                                      title: `${entry.vendorName} — ${entry.workScope}`,
+                                      subtitle: entry.category,
+                                      amount: entryDisplayValue,
+                                    })
+                                  }
+                                  title="Điều chuyển chi phí sang dự án khác"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-slate-600 hover:text-sky-800 text-[11px] font-semibold cursor-pointer"
                                 >
-                                  <span>
-                                    {linkedPo.needsPurchasingAudit
-                                      ? '🔍 Đang chờ Pur'
-                                      : '🔍 Yêu cầu Pur kiểm tra'}
-                                  </span>
+                                  <ArrowRightLeft className="w-3 h-3" />
                                 </button>
                               )}
-
-                              {isPaidLocked ? (
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {canManageOrTransfer && onTransferKt02Entry && (
-                                    <button
-                                      type="button"
-                                      data-testid={`kt02-transfer-btn-${entry.id}`}
-                                      onClick={() =>
-                                        openTransferModal({
-                                          kind: 'KT02',
-                                          id: entry.id,
-                                          title: `${entry.vendorName} — ${entry.workScope}`,
-                                          subtitle: entry.category,
-                                          amount: entryDisplayValue,
-                                        })
-                                      }
-                                      title="Điều chuyển chi phí sang dự án khác"
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-slate-600 hover:text-sky-800 text-[11px] font-semibold cursor-pointer"
-                                    >
-                                      <ArrowRightLeft className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                  <span
-                                    data-testid={`kt02-locked-badge-${entry.id}`}
-                                    title="Đã thanh toán đủ 100% giá trị quyết toán — Khóa Sửa/Xóa vĩnh viễn"
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold whitespace-nowrap"
-                                  >
-                                    <Lock className="w-3 h-3 text-slate-500" />
-                                    <span>Đã khóa</span>
-                                  </span>
-                                </div>
-                              ) : canManageOrTransfer ? (
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {onTransferKt02Entry && (
-                                    <button
-                                      type="button"
-                                      data-testid={`kt02-transfer-btn-${entry.id}`}
-                                      onClick={() =>
-                                        openTransferModal({
-                                          kind: 'KT02',
-                                          id: entry.id,
-                                          title: `${entry.vendorName} — ${entry.workScope}`,
-                                          subtitle: entry.category,
-                                          amount: entryDisplayValue,
-                                        })
-                                      }
-                                      title="Chuyển sang dự án khác"
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
-                                    >
-                                      <ArrowRightLeft className="w-3 h-3" />
-                                      <span>Chuyển DA</span>
-                                    </button>
-                                  )}
-                                  {onSoftDeleteKt02Entry && (
-                                    <button
-                                      type="button"
-                                      data-testid={`kt02-delete-btn-${entry.id}`}
-                                      onClick={() =>
-                                        openDeleteModal({
-                                          kind: 'KT02',
-                                          id: entry.id,
-                                          title: `${entry.vendorName} — ${entry.workScope}`,
-                                          subtitle: entry.category,
-                                          amount: entryDisplayValue,
-                                        })
-                                      }
-                                      title="Xóa lưu vết"
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>Xóa</span>
-                                    </button>
-                                  )}
-                                </div>
-                              ) : !canRequestAuditThisRow ? (
-                                <span className="text-[11px] text-slate-300">—</span>
-                              ) : null}
+                              <span
+                                data-testid={`kt02-locked-badge-${entry.id}`}
+                                title="Đã thanh toán đủ 100% giá trị quyết toán — Khóa Sửa/Xóa vĩnh viễn"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold whitespace-nowrap"
+                              >
+                                <Lock className="w-3 h-3 text-slate-500" />
+                                <span>Đã khóa</span>
+                              </span>
                             </div>
+                          ) : canManageOrTransfer ? (
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {onTransferKt02Entry && (
+                                <button
+                                  type="button"
+                                  data-testid={`kt02-transfer-btn-${entry.id}`}
+                                  onClick={() =>
+                                    openTransferModal({
+                                      kind: 'KT02',
+                                      id: entry.id,
+                                      title: `${entry.vendorName} — ${entry.workScope}`,
+                                      subtitle: entry.category,
+                                      amount: entryDisplayValue,
+                                    })
+                                  }
+                                  title="Chuyển sang dự án khác"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                >
+                                  <ArrowRightLeft className="w-3 h-3" />
+                                  <span>Chuyển DA</span>
+                                </button>
+                              )}
+                              {onSoftDeleteKt02Entry && (
+                                <button
+                                  type="button"
+                                  data-testid={`kt02-delete-btn-${entry.id}`}
+                                  onClick={() =>
+                                    openDeleteModal({
+                                      kind: 'KT02',
+                                      id: entry.id,
+                                      title: `${entry.vendorName} — ${entry.workScope}`,
+                                      subtitle: entry.category,
+                                      amount: entryDisplayValue,
+                                    })
+                                  }
+                                  title="Xóa lưu vết"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Xóa</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-300">—</span>
                           )}
                         </td>
                       </tr>
@@ -2572,27 +2286,20 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 <tfoot className="bg-slate-900 text-white text-xs font-mono-tabular">
                   <tr>
                     <td className="py-3 px-4 font-sans">
-                      <div className="font-bold">TỔNG CỘNG KT-02 &amp; CHI PHÍ DỰ ÁN</div>
+                      <div className="font-bold">TỔNG CỘNG KT-02</div>
                       <div className="text-[10px] text-slate-300 mt-0.5">
-                        LN ròng sau thuế (chưa VAT · TNDN {verifiedSpend.financials.corporateTaxRate}%):{' '}
+                        LN tạm tính:{' '}
                         <span
-                          data-testid="kt02-footer-net-profit"
                           className={
-                            verifiedSpend.financials.rawNetProfit >= 0
+                            totals.projectedGrossMarginValue >= 0
                               ? 'text-emerald-300 font-bold'
                               : 'text-rose-300 font-bold'
                           }
                         >
-                          {formatVND(verifiedSpend.financials.rawNetProfit)} (
-                          {verifiedSpend.financials.netProfitMargin}%)
+                          {formatVND(totals.projectedGrossMarginValue)} (
+                          {totals.projectedGrossMarginPercent}%)
                         </span>
                       </div>
-                      {verifiedSpend.financials.nonPoActualPaid > 0 && (
-                        <div className="text-[10px] text-slate-400 mt-0.5 font-mono-tabular">
-                          PO/KT-02: {formatVND(verifiedSpend.kt02Paid)} + Ngoài PO (Tạm ứng/Nội bộ/Thuế phí):{' '}
-                          {formatVND(verifiedSpend.financials.nonPoActualPaid)}
-                        </div>
-                      )}
                     </td>
                     <td className="py-3 px-4 text-slate-300 font-sans text-[11px]">
                       {totals.pendingPurchasingPoCount +
@@ -2614,23 +2321,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     </td>
                     <td className="py-3 px-4 text-right font-bold">
                       <div>
-                        <span
-                          data-testid="kt02-footer-paid"
-                          className="text-emerald-300"
-                        >
-                          {formatVND(verifiedSpend.actualSpent)}
+                        <span className="text-emerald-300">
+                          {formatVND(totals.totalPaid)}
                         </span>
                         <span className="mx-1 text-slate-500">/</span>
-                        <span data-testid="kt02-footer-committed">
-                          {formatVND(verifiedSpend.totalCommittedSpend)}
-                        </span>
+                        <span>{formatVND(totals.totalContractValue)}</span>
                       </div>
                       <div className="text-[10px] text-amber-300 font-normal">
-                        Còn lại (Dự chi):{' '}
-                        <span data-testid="kt02-footer-remaining">
-                          {formatVND(verifiedSpend.projectedPayable)}
-                        </span>{' '}
-                        · BH: {formatVND(totals.totalWarrantyRetention)}
+                        Còn lại: {formatVND(totals.totalRemaining)} · BH:{' '}
+                        {formatVND(totals.totalWarrantyRetention)}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right font-sans text-[10px] text-slate-300">
@@ -2646,26 +2345,16 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             {/* MOBILE CARD VIEW (< md) — Flat & Clean, Direct Partner Click */}
             <div className="md:hidden divide-y divide-slate-200">
               {filteredEntries.map((entry, idx) => {
+                const m = computeKt02RowMetrics(entry);
                 const pipeline = resolveKt02PipelineState(entry, project);
-                const linkedPo =
-                  pipeline.linkedPo ??
-                  resolveLinkedPoForKt02Entry(entry, project) ??
-                  null;
-                const m = computeKt02RowMetrics(entry, linkedPo);
                 const isDeleted = entry.recordState === 'DELETED';
                 const isTransferredOut = entry.recordState === 'TRANSFERRED_OUT';
                 const isInactive = !isKt02EntryActive(entry);
-                const entryDisplayValue = m.effectiveBaseline;
-                const dupVendorPoCount =
-                  !isInactive && linkedPo
-                    ? duplicatePoStats.getDuplicateCountForPo(linkedPo)
-                    : 0;
-                const canRequestAuditThisRow = Boolean(
-                  !isInactive &&
-                    linkedPo &&
-                    onRequestPurchasingAudit &&
-                    canRequestPurchasingAudit(currentUser, linkedPo)
-                );
+                const linkedPo = pipeline.linkedPo ?? null;
+                const entryDisplayValue =
+                  entry.isSettled && entry.settledAmount > 0
+                    ? entry.settledAmount
+                    : m.contractValueAfterTax || m.paidTotal;
                 const isFullyPaid =
                   !isInactive &&
                   entryDisplayValue > 0 &&
@@ -2729,25 +2418,13 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             {entry.vendorName}
                           </div>
                         ) : (
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPartnerRecord(entry, pipeline)}
-                              className="text-left text-sm font-bold text-slate-900 hover:text-blue-600 hover:underline cursor-pointer"
-                            >
-                              {entry.vendorName}
-                            </button>
-                            {dupVendorPoCount >= 2 && (
-                              <span className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
-                                ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
-                              </span>
-                            )}
-                            {linkedPo?.needsPurchasingAudit && (
-                              <span className="inline-flex items-center gap-1 rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
-                                🔍 Cần Pur kiểm tra
-                              </span>
-                            )}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPartnerRecord(entry, pipeline)}
+                            className="text-left text-sm font-bold mt-0.5 text-slate-900 hover:text-blue-600 hover:underline cursor-pointer"
+                          >
+                            {entry.vendorName}
+                          </button>
                         )}
                         <p
                           className={`mt-0.5 text-[11px] line-clamp-1 ${
@@ -2846,27 +2523,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </div>
                     </div>
 
-                    {!isInactive && (isPaidLocked || canManageOrTransfer || canRequestAuditThisRow) && (
-                      <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
-                        {canRequestAuditThisRow && linkedPo && (
-                          <button
-                            type="button"
-                            onClick={() => setAuditRequestPoId(linkedPo.id)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                              linkedPo.needsPurchasingAudit
-                                ? 'border-rose-400 bg-rose-100 text-rose-900'
-                                : dupVendorPoCount >= 2
-                                ? 'border-orange-400 bg-orange-100 text-orange-950'
-                                : 'border-slate-200 bg-white text-slate-700'
-                            }`}
-                          >
-                            <span>
-                              {linkedPo.needsPurchasingAudit
-                                ? '🔍 Đang chờ Pur'
-                                : '🔍 Yêu cầu Pur kiểm tra'}
-                            </span>
-                          </button>
-                        )}
+                    {!isInactive && (isPaidLocked || canManageOrTransfer) && (
+                      <div className="flex items-center justify-end gap-2 pt-0.5">
                         {canManageOrTransfer && onTransferKt02Entry && (
                           <button
                             type="button"
@@ -3863,12 +3521,24 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             </label>
                             <button
                               type="button"
-                              onClick={() =>
-                                setTaxFeeAmount(Math.max(0, Math.round(expAfterTax * 0.1)))
-                              }
+                              onClick={() => {
+                                const isLaborUnder5M =
+                                  (exp.category.toLowerCase().includes('nhân công') ||
+                                    exp.category.toLowerCase().includes('thợ') ||
+                                    exp.description.toLowerCase().includes('nhân công')) &&
+                                  expAfterTax < 5_000_000;
+                                setTaxFeeAmount(
+                                  isLaborUnder5M ? 0 : Math.max(0, Math.round(expAfterTax * 0.1))
+                                );
+                              }}
                               className="text-[10px] font-bold text-indigo-700 hover:underline cursor-pointer"
                             >
-                              Gợi ý 10%
+                              {((exp.category.toLowerCase().includes('nhân công') ||
+                                exp.category.toLowerCase().includes('thợ') ||
+                                exp.description.toLowerCase().includes('nhân công')) &&
+                              expAfterTax < 5_000_000)
+                                ? 'Miễn TNCN (< 5tr: 0đ)'
+                                : 'Gợi ý 10%'}
                             </button>
                           </div>
                           <CurrencyInput
@@ -4848,26 +4518,23 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
       )}
       {/* MODAL 9: Direct Payment History Modal for legacy KT-02 rows without a linked PO */}
       {detailModalEntry && (() => {
+        const dm = computeKt02RowMetrics(detailModalEntry);
         const dp = resolveKt02PipelineState(detailModalEntry, project);
-        const detailLinkedPo =
-          dp.linkedPo ?? resolveLinkedPoForKt02Entry(detailModalEntry, project) ?? null;
-        const dm = computeKt02RowMetrics(detailModalEntry, detailLinkedPo);
-        const dmDisplayTotal = dm.hasFinalSettlement
-          ? dm.effectiveBaseline
-          : dm.contractValueAfterTax || dm.paidTotal;
+        const dmDisplayTotal =
+          detailModalEntry.isSettled && detailModalEntry.settledAmount > 0
+            ? detailModalEntry.settledAmount
+            : dm.contractValueAfterTax || dm.paidTotal;
         const dmPaidLocked = dmDisplayTotal > 0 && dm.remainingTotal <= 0;
         return (
           <div
             className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4"
             role="dialog"
             aria-modal="true"
-            onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setDetailModalEntryId(null);
-            }}
+            onClick={() => setDetailModalEntryId(null)}
           >
             <div
               className="w-full max-w-2xl rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
-              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-3 bg-slate-900 text-white px-5 py-3.5">
                 <div className="min-w-0">
@@ -5032,31 +4699,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           }}
         />
       )}
-      {auditRequestPoId &&
-        (() => {
-          const targetPo = (project.purchaseOrders ?? []).find(
-            (p) => p.id === auditRequestPoId
-          );
-          if (!targetPo || !onRequestPurchasingAudit) return null;
-          const siblingPos = duplicatePoStats.getSiblingActivePos(targetPo);
-          return (
-            <PoAuditRequestModal
-              po={targetPo}
-              siblingPos={siblingPos}
-              onClose={() => setAuditRequestPoId(null)}
-              onSubmit={async (poId, auditNote) => {
-                const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
-                if (res.ok) {
-                  setFeedback({
-                    type: 'ok',
-                    text: `Đã gửi yêu cầu Purchasing kiểm tra ${targetPo.poNumber} (${targetPo.partnerName}) và đồng bộ Supabase.`,
-                  });
-                }
-                return res;
-              }}
-            />
-          );
-        })()}
     </div>
   );
 };

@@ -1283,9 +1283,7 @@ export const DefectListSection: React.FC<DefectListSectionProps> = ({
       {/* Lightbox Photo Zoom Modal */}
       {zoomPhotoUrl && (
         <div
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setZoomPhotoUrl(null);
-          }}
+          onClick={() => setZoomPhotoUrl(null)}
           className="fixed inset-0 z-[60] bg-slate-950/90 flex items-center justify-center p-4 cursor-zoom-out"
         >
           <button

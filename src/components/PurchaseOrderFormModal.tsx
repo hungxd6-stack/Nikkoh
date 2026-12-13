@@ -29,7 +29,7 @@ import {
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
-import { formatVND } from '../utils/formatters';
+import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   buildWorkScopeSummaryFromLaborItems,
   calculateLaborNetToGross,
@@ -38,6 +38,7 @@ import {
   formatPoDisplayNumber,
   getContractTemplateLabel,
   getPartnerTypeLabel,
+  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   LaborWorkItemInput,
   needsFormalContract,
   suggestAcceptanceCriteria,
@@ -48,6 +49,7 @@ import {
   validateLaborPoFields,
 } from '../utils/purchaseOrders';
 import { canMarkPoInstallmentPaid } from '../utils/permissions';
+import { canCancelProposalOrPo } from '../utils/documentApprovals';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { getDisbursedOpenAdvancesForUser } from '../utils/siteSupervisorWorkflow';
@@ -75,6 +77,7 @@ import {
   MissingInfoFieldKey,
 } from '../utils/poProposalWorkflow';
 import { AccountantPaymentConfirmModal } from './AccountantPaymentConfirmModal';
+import { CancelReasonModal } from './CancelReasonModal';
 import { PaidRedStamp } from './PaidRedStamp';
 import { CurrencyInput } from './CurrencyInput';
 import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
@@ -130,6 +133,11 @@ interface PurchaseOrderFormModalProps {
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   /** Mở quyền bấm nút BỔ SUNG cho Kế toán khi được ủy quyền / Auto-Fallback lập PO */
   allowRequestMissingInfo?: boolean;
+  /** Hủy bỏ Đề xuất / PO có lưu vết (dùng ở chế độ standalone) */
+  onCancelPo?: (
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
@@ -152,6 +160,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   formActionRef,
   onRequestMissingInfo,
   allowRequestMissingInfo = false,
+  onCancelPo,
 }) => {
   const existingPos = project.purchaseOrders ?? [];
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -168,6 +177,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   const [confirmingInstId, setConfirmingInstId] = useState<string | null>(null);
   const [confirmingInstBusy, setConfirmingInstBusy] = useState(false);
   const [confirmingInstError, setConfirmingInstError] = useState<string | null>(null);
+  const [showCancelModal, setShowCancelModal] = useState(false);
 
   const serverMissingSet = useMemo(() => {
     if (!isPoNeedsSupplement(editingPo)) return new Set<MissingInfoFieldKey>();
@@ -425,16 +435,33 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     }
     if (editingPo?.partnerType === 'LABOR') {
       if (editingPo.hdgktgData?.boqItems && editingPo.hdgktgData.boqItems.length > 0) {
+        const boqTotal = editingPo.hdgktgData.boqItems.reduce(
+          (sum, b) => sum + (b.amount || 0),
+          0
+        );
+        const applyTaxOnFallback =
+          editingPo.laborTncnTax === undefined
+            ? boqTotal >= LABOR_TNCN_EXEMPT_THRESHOLD_VND
+            : editingPo.laborTncnTax > 0;
         return editingPo.hdgktgData.boqItems.map((b, idx) => ({
           id: b.id || `labor-row-${idx + 1}`,
           name: b.name || editingPo.workScope || '',
           quantity: b.quantity || 1,
           unit: b.unit || 'Gói',
           acceptanceCriteria: b.acceptanceCriteria || suggestAcceptanceCriteria(b.name || ''),
-          netAmount: Math.round((b.amount || 0) * 0.9),
+          netAmount: applyTaxOnFallback
+            ? Math.round((b.amount || 0) * 0.9)
+            : b.amount || 0,
           criteriaTouched: true,
         }));
       }
+      const rawGross = editingPo.preTaxAmount || 0;
+      const fallbackNet =
+        typeof editingPo.laborTotalNet === 'number' && editingPo.laborTotalNet > 0
+          ? editingPo.laborTotalNet
+          : rawGross < LABOR_TNCN_EXEMPT_THRESHOLD_VND || editingPo.laborTncnTax === 0
+          ? rawGross
+          : Math.round(rawGross * 0.9);
       return [
         {
           id: 'labor-row-1',
@@ -442,15 +469,20 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           quantity: 1,
           unit: 'Gói',
           acceptanceCriteria: suggestAcceptanceCriteria(editingPo.workScope || ''),
-          netAmount:
-            typeof editingPo.laborTotalNet === 'number' && editingPo.laborTotalNet > 0
-              ? editingPo.laborTotalNet
-              : Math.round((editingPo.preTaxAmount || 0) * 0.9),
+          netAmount: fallbackNet,
           criteriaTouched: false,
         },
       ];
     }
     if (prefillFieldProposal?.targetType === 'LABOR') {
+      const propAmt = prefillFieldProposal.amount || 0;
+      const fallbackPropNet =
+        typeof prefillFieldProposal.laborTotalNet === 'number' &&
+        prefillFieldProposal.laborTotalNet > 0
+          ? prefillFieldProposal.laborTotalNet
+          : propAmt < LABOR_TNCN_EXEMPT_THRESHOLD_VND || prefillFieldProposal.laborTncnTax === 0
+          ? propAmt
+          : Math.round(propAmt * 0.9);
       return [
         {
           id: 'labor-row-1',
@@ -458,11 +490,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           quantity: 1,
           unit: 'Gói',
           acceptanceCriteria: suggestAcceptanceCriteria(prefillFieldProposal.workScope || ''),
-          netAmount:
-            typeof prefillFieldProposal.laborTotalNet === 'number' &&
-            prefillFieldProposal.laborTotalNet > 0
-              ? prefillFieldProposal.laborTotalNet
-              : Math.round((prefillFieldProposal.amount || 0) * 0.9),
+          netAmount: fallbackPropNet,
           criteriaTouched: false,
         },
       ];
@@ -2462,7 +2490,9 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="font-bold uppercase tracking-wider text-slate-700">
                 {partnerType === 'LABOR'
-                  ? '3. Bảng Hạng mục Công việc & Quy đổi Net → Gross (Thuế TNCN 10%)'
+                  ? laborSummary?.tncnRate === 0
+                    ? '3. Bảng Hạng mục Công việc & Quy đổi Net → Gross (Miễn TNCN < 5 triệu)'
+                    : '3. Bảng Hạng mục Công việc & Quy đổi Net → Gross (Thuế TNCN 10%)'
                   : '3. Phạm vi công việc & Giá trị Đơn đặt hàng (step 1 VNĐ)'}
               </p>
               <span
@@ -2485,7 +2515,16 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-slate-600">
-                    Nhập nhiều hạng mục công việc theo số tiền <strong>thực trả cho thợ (Net)</strong>. Hệ thống tự quy đổi <strong>Thuế TNCN 10%</strong> và <strong>Giá trị Hợp đồng Gross</strong>.
+                    Nhập nhiều hạng mục công việc theo số tiền <strong>thực trả cho thợ (Net)</strong>.{' '}
+                    {laborSummary.tncnRate === 0 ? (
+                      <span className="text-emerald-700 font-semibold">
+                        Tổng Net &lt; 5.000.000 VNĐ được miễn khấu trừ Thuế TNCN 10% (Gross = Net).
+                      </span>
+                    ) : (
+                      <span>
+                        Từ 5.000.000 VNĐ trở lên tự động khấu trừ <strong>Thuế TNCN 10%</strong> và quy đổi <strong>Gross</strong>.
+                      </span>
+                    )}
                   </p>
                   <button
                     type="button"
@@ -2627,14 +2666,14 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
                   <div>
                     <span className="block text-[11px] font-semibold text-slate-600">
-                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                      {laborSummary.tncnRate === 0
                         ? 'Thuế TNCN (Miễn < 5 triệu — 0%)'
                         : 'Thuế TNCN 10% khấu trừ tại nguồn'}
                     </span>
                     <span
                       data-testid="po-labor-tncn-tax"
                       className={`text-sm font-mono-tabular font-bold ${
-                        laborSummary.tncnTax === 0 ? 'text-emerald-700' : 'text-amber-900'
+                        laborSummary.tncnRate === 0 ? 'text-emerald-700' : 'text-amber-900'
                       }`}
                     >
                       {formatVND(laborSummary.tncnTax)}
@@ -2642,9 +2681,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                   </div>
                   <div>
                     <span className="block text-[11px] font-semibold text-slate-600">
-                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
-                        ? 'Tổng giá trị HĐGKTG (Gross = Net)'
-                        : 'Tổng giá trị HĐGKTG (Gross — ghi nhận KT-02)'}
+                      Tổng giá trị HĐGKTG (Gross — ghi nhận KT-02)
                     </span>
                     <span
                       data-testid="po-labor-total-gross"
@@ -3362,13 +3399,31 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
 
         {/* Footer Actions */}
         <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
-          >
-            Hủy
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              Hủy
+            </button>
+            {editingPo &&
+              onCancelPo &&
+              canCancelProposalOrPo(currentUser, project, {
+                kind: 'PO',
+                po: editingPo,
+                paymentRequests: project.paymentRequests,
+              }) && (
+                <button
+                  type="button"
+                  data-testid="po-form-cancel-po-btn"
+                  onClick={() => setShowCancelModal(true)}
+                  className="px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
+                >
+                  ✕ Hủy bỏ Đề xuất / PO
+                </button>
+              )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -3457,6 +3512,28 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
           />
         );
       })()}
+
+      {showCancelModal && editingPo && onCancelPo && (
+        <CancelReasonModal
+          target={{
+            kind: 'PO',
+            id: editingPo.id,
+            title: formatPoDisplayNumber(editingPo.poNumber, editingPo.revision),
+            partnerName: editingPo.partnerName,
+            workScope: editingPo.workScope,
+            amount: financialPreview.totalAmount,
+          }}
+          onClose={() => setShowCancelModal(false)}
+          onConfirm={async (reason) => {
+            const res = await onCancelPo(editingPo.id, reason);
+            if (res.ok) {
+              setShowCancelModal(false);
+              onClose();
+            }
+            return res;
+          }}
+        />
+      )}
     </div>
   );
 };

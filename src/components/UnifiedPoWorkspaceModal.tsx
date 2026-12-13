@@ -1,10 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle,
-  Ban,
   Check,
-  CheckCircle2,
   ExternalLink,
   FileCheck2,
   FileDown,
@@ -19,7 +16,6 @@ import {
   Plus,
   Receipt,
   Save,
-  SearchCheck,
   Send,
   Trash2,
   X,
@@ -64,17 +60,12 @@ import {
   canPmOrSupervisorSupplementPo,
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
-import { canAccountantConfirmDnttPaidNow } from '../utils/documentApprovals';
 import {
-  canAdjustExistingPo,
+  canAccountantConfirmDnttPaidNow,
   canCancelProposalOrPo,
-  canHardDeleteUnlinkedOrProposedItem,
-} from '../utils/poCancellationAndAdjustment';
-import {
-  canPurchasingResolveAudit,
-  canRequestPurchasingAudit,
-  getDuplicateVendorPoStats,
-} from '../utils/poDuplicateAudit';
+  canOpenOrSubmitDnttForPo,
+} from '../utils/documentApprovals';
+import { CancelReasonModal } from './CancelReasonModal';
 import { CurrencyInput } from './CurrencyInput';
 import {
   computePartnerAddendumKt02Summary,
@@ -141,6 +132,12 @@ interface UnifiedPoWorkspaceModalProps {
   ) =>
     | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
     | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onAdjustPo?: (
+    payload: UpsertPurchaseOrderPayload,
+    reason: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
   onCompletePo?: (
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
@@ -148,26 +145,11 @@ interface UnifiedPoWorkspaceModalProps {
     poId: string,
     tier: 'PM' | 'DIRECTOR'
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onDeletePo?: (poId: string) => Promise<void> | void;
-  onCancelPo?: (po: PurchaseOrder) => void;
-  onCancelContractor?: (contractor: ProjectContractor) => void;
-  onHardDeleteContractor?: (
-    contractor: ProjectContractor
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onCancelProposal?: (proposal: FieldPoProposal) => void;
-  onHardDeleteProposal?: (
-    proposal: FieldPoProposal
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onAdjustPo?: (po: PurchaseOrder) => void;
-  onRequestPurchasingAudit?: (po: PurchaseOrder) => void;
-  onConfirmPoAuditValid?: (
-    poId: string,
-    resolutionNote: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onCancelDuplicatePoAudit?: (
+  onCancelPo?: (
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDeletePo?: (poId: string) => Promise<void> | void;
   onMarkInstallmentPaid?: (
     poId: string,
     installmentId: string,
@@ -280,18 +262,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onOpenSupplementModal,
   onSubmitSupplement,
   onSavePo,
+  onAdjustPo,
   onCompletePo,
   onApprovePoTier,
-  onDeletePo,
   onCancelPo,
-  onCancelContractor,
-  onHardDeleteContractor,
-  onCancelProposal,
-  onHardDeleteProposal,
-  onAdjustPo,
-  onRequestPurchasingAudit,
-  onConfirmPoAuditValid,
-  onCancelDuplicatePoAudit,
+  onDeletePo,
   onMarkInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
@@ -312,6 +287,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       checkCanEditOrDeletePoContract(currentUser, false, project, users) &&
       canManage
   );
+  const [isRevisionAdjustMode, setIsRevisionAdjustMode] = useState(false);
+  const [adjustReason, setAdjustReason] = useState('');
+  const [showCancelModal, setShowCancelModal] = useState(false);
   const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(initialTab);
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
@@ -322,8 +300,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const [printTarget, setPrintTarget] = useState<UnifiedPoTabId | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmHardDeletePrefill, setConfirmHardDeletePrefill] = useState(false);
-  const [hardDeletePrefillBusy, setHardDeletePrefillBusy] = useState(false);
   const [banner, setBanner] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -337,11 +313,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const [adHocError, setAdHocError] = useState<string | null>(null);
   const [adHocSubmitting, setAdHocSubmitting] = useState(false);
-  const [auditResolutionNote, setAuditResolutionNote] = useState('');
-  const [auditResolutionError, setAuditResolutionError] = useState<string | null>(null);
-  const [auditResolutionBusy, setAuditResolutionBusy] = useState<
-    'VALID' | 'CANCEL' | null
-  >(null);
 
   const formActionRef = useRef<PurchaseOrderFormHandle | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -355,31 +326,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     }
   }, [editingPo]);
 
-  useEffect(() => {
-    setAuditResolutionNote('');
-    setAuditResolutionError(null);
-    setAuditResolutionBusy(null);
-  }, [editingPo?.id]);
-
   const effectivePo = liveDraftPo ?? editingPo;
   const isUnsavedDraft = !editingPo;
   const header = useMemo(() => resolveUnifiedPoHeader(effectivePo), [effectivePo]);
   const paymentRequests = project.paymentRequests ?? [];
-
-  const duplicatePoStats = useMemo(
-    () => getDuplicateVendorPoStats(project.purchaseOrders),
-    [project.purchaseOrders]
-  );
-  const siblingActivePos = useMemo(
-    () => (effectivePo ? duplicatePoStats.getSiblingActivePos(effectivePo) : []),
-    [duplicatePoStats, effectivePo]
-  );
-  const canPurchasingHandleAuditNow = Boolean(
-    editingPo &&
-      effectivePo &&
-      canPurchasingResolveAudit(currentUser, effectivePo, project, users) &&
-      (onConfirmPoAuditValid || onCancelDuplicatePoAudit)
-  );
 
   // Có ít nhất 1 đợt đã chi (dùng để bảo vệ xóa cứng & hiển thị trạng thái thanh toán một phần)
   const hasAnyPaidInstallment = Boolean(
@@ -397,13 +347,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
   const isPaidLocked = isFullyPaidLocked;
 
-  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) hoặc PO đã hủy -> khóa cứng sửa / xóa ở cấp PO
-  const isPoCancelled = effectivePo?.status === 'CANCELLED';
+  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) -> khóa cứng sửa / xóa ở cấp PO
   const isPoDirectorApproved = Boolean(
     effectivePo && editingPo && effectivePo.directorApproval
   );
-  const isPoEditActionLocked =
-    isFullyPaidLocked || isPoDirectorApproved || isPoCancelled;
+  const isPoEditActionLocked = isFullyPaidLocked || isPoDirectorApproved;
 
   // PURCHASING, SUPER_ADMIN, hoặc Kế toán được ủy quyền/Auto-Fallback lập PO khi chưa thanh toán đủ 100%
   const canEditOrDeletePoContract =
@@ -479,13 +427,34 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         (r) => r.poId === effectivePo.id && Boolean(r.directorApproval)
       )
   );
-  // Khóa sạch các nút Sửa / Xóa PO ở thanh đáy khi chứng từ đã có dấu đỏ APPROVED, Đã thanh toán, hoặc Đã hủy
+  // Quyền mở chế độ Điều chỉnh PO có lưu vết (dành cho Purchasing, Kế toán, Giám đốc — kể cả PO đã APPROVED / PAID < 5M)
+  const isPoCancelled = effectivePo?.status === 'CANCELLED';
+  const isPoApprovedForDntt = !effectivePo || canOpenOrSubmitDnttForPo(effectivePo);
+  const canAdjustPoByRole = Boolean(
+    editingPo &&
+      !isPoCancelled &&
+      onAdjustPo &&
+      (currentUser.role === 'PURCHASING' ||
+        currentUser.role === 'ACCOUNTANT' ||
+        currentUser.role === 'SUPER_ADMIN')
+  );
+  const canCancelCurrentPo = Boolean(
+    editingPo &&
+      onCancelPo &&
+      canCancelProposalOrPo(currentUser, project, {
+        kind: 'PO',
+        po: editingPo,
+        paymentRequests,
+      })
+  );
+
+  // Khóa sạch các nút Sửa / Xóa PO ở thanh đáy khi chứng từ đã có dấu đỏ APPROVED hoặc Đã thanh toán hoặc Đã hủy
   const isBottomEditDeleteLocked = Boolean(
-    isFullyPaidLocked ||
+    isPoCancelled ||
+      isFullyPaidLocked ||
       isPoDirectorApproved ||
       isActiveDnttDirectorApproved ||
-      isActiveDnttPaid ||
-      isPoCancelled
+      isActiveDnttPaid
   );
 
   useEffect(() => {
@@ -495,7 +464,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     if ((!canEditOrDeletePoContract || isBottomEditDeleteLocked) && confirmDelete) {
       setConfirmDelete(false);
     }
-  }, [canEditOrDeletePoContract, isBottomEditDeleteLocked, isEditingMode, confirmDelete]);
+    if ((!canAdjustPoByRole || isPoCancelled) && isRevisionAdjustMode) {
+      setIsRevisionAdjustMode(false);
+    }
+  }, [
+    canEditOrDeletePoContract,
+    isBottomEditDeleteLocked,
+    isEditingMode,
+    confirmDelete,
+    canAdjustPoByRole,
+    isPoCancelled,
+    isRevisionAdjustMode,
+  ]);
 
   const fin = useMemo(
     () => (effectivePo ? computePoFinancials(effectivePo) : null),
@@ -512,6 +492,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
 
   const canCreateAdHocDntt = Boolean(
     editingPo &&
+      !isPoCancelled &&
+      canOpenOrSubmitDnttForPo(effectivePo) &&
       !effectivePo?.isPaidFromAdvance &&
       !isFullyPaidLocked &&
       onCreateAdHocPaymentRequest &&
@@ -699,9 +681,22 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     });
   };
 
-  // Nút [ Lưu ] trên thanh đáy khi đang ở chế độ Sửa
+  // Nút [ Lưu ] / [ Lưu Điều chỉnh PO ] trên thanh đáy
   const handleSaveDraftClick = async () => {
-    if (isPoEditActionLocked || !formActionRef.current) return;
+    if (!formActionRef.current) return;
+    if (isRevisionAdjustMode && onAdjustPo) {
+      if (adjustReason.trim().length < 3) {
+        setActiveTab('PO');
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        setBanner({
+          type: 'err',
+          text: 'Vui lòng nhập Lý do điều chỉnh PO (tối thiểu 3 ký tự) để lưu vết Audit Trail.',
+        });
+        return;
+      }
+    } else if (isPoEditActionLocked) {
+      return;
+    }
     setBanner(null);
     setBusyAction('SAVE');
     try {
@@ -716,12 +711,25 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         return;
       }
       setLiveDraftPo(saved);
-      setIsEditingMode(false);
-      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      setBanner({
-        type: 'ok',
-        text: 'Đã lưu hồ sơ PO thành công và cập nhật bản in A4.',
-      });
+      if (isRevisionAdjustMode) {
+        setIsRevisionAdjustMode(false);
+        setAdjustReason('');
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        setBanner({
+          type: 'ok',
+          text: `Đã lưu điều chỉnh ${formatPoDisplayNumber(
+            saved.poNumber,
+            saved.revision
+          )} có lưu vết & đồng bộ ĐNTT / KT-02.`,
+        });
+      } else {
+        setIsEditingMode(false);
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        setBanner({
+          type: 'ok',
+          text: 'Đã lưu hồ sơ PO thành công và cập nhật bản in A4.',
+        });
+      }
     } finally {
       setBusyAction(null);
     }
@@ -788,8 +796,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       id: 'DNTT',
       testId: 'unified-tab-dntt',
       label: 'PHIẾU ĐNTT',
-      badge: installments.length > 1 ? `${installments.length} đợt` : undefined,
-      icon: <Receipt className="w-3.5 h-3.5 shrink-0" />,
+      badge:
+        effectivePo && !isPoApprovedForDntt && !isActiveDnttPaid
+          ? '🔒 Chờ duyệt PO'
+          : installments.length > 1
+          ? `${installments.length} đợt`
+          : undefined,
+      icon:
+        effectivePo && !isPoApprovedForDntt && !isActiveDnttPaid ? (
+          <Lock className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+        ) : (
+          <Receipt className="w-3.5 h-3.5 shrink-0" />
+        ),
       activeClass: 'bg-emerald-600 text-white border-emerald-700 shadow-sm',
     },
     {
@@ -990,11 +1008,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     : 'bg-amber-100 text-amber-900 border border-amber-300'
                 }`}
               >
-                {isPoCancelled ? (
-                  <Ban className="w-2.5 h-2.5 shrink-0" />
-                ) : (
-                  isFullyPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />
-                )}
+                {isFullyPaidLocked && !isPoCancelled && <Lock className="w-2.5 h-2.5 shrink-0" />}
                 {isPoCancelled
                   ? 'ĐÃ HỦY BỎ'
                   : isFullyPaidLocked
@@ -1002,7 +1016,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   : hasAnyPaidInstallment
                   ? 'Đã thanh toán một phần'
                   : effectivePo?.status === 'COMPLETED'
-                  ? 'Đã gửi Kế toán'
+                  ? 'Đã gửi duyệt PO'
                   : isUnsavedDraft
                   ? 'Đang lập mới'
                   : 'Bản nháp'}
@@ -1012,10 +1026,35 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   Đang chỉnh sửa
                 </span>
               )}
+              {isRevisionAdjustMode && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                  Đang điều chỉnh PO (Lưu vết Rev)
+                </span>
+              )}
             </div>
           </div>
         </div>
       </section>
+
+      {/* Cancelled Banner */}
+      {isPoCancelled && effectivePo && (
+        <div
+          data-testid="unified-po-cancelled-banner"
+          className="no-print px-4 sm:px-6 py-2.5 text-xs bg-rose-50 border-b border-rose-200 text-rose-900 flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <div>
+            <span className="inline-block px-2 py-0.5 rounded bg-rose-700 text-white text-[10px] font-bold mr-2">
+              ĐÃ HỦY BỎ
+            </span>
+            <span className="font-semibold">
+              {effectivePo.cancelledByName || 'Quản lý'} · {formatDateShort(effectivePo.cancelledAt)}
+            </span>
+            {effectivePo.cancelReason && (
+              <span> — Lý do: <strong>{effectivePo.cancelReason}</strong></span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {banner && (
@@ -1044,249 +1083,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto bg-slate-200/70 print:overflow-visible print:bg-white"
       >
-        {/* Nhắc nhở nổi bật cho Purchasing khi Quản lý gắn cờ kiểm tra bất thường / trùng lặp PO */}
-        {effectivePo && !isPoCancelled && effectivePo.needsPurchasingAudit && (
-          <div
-            data-testid="unified-po-audit-resolution-panel"
-            className="no-print max-w-5xl mx-auto mt-3 mx-3 sm:mx-auto rounded-xl border-2 border-orange-400 bg-orange-50/95 shadow-sm overflow-hidden"
-          >
-            <div className="px-4 py-2.5 bg-orange-100/90 border-b border-orange-300 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <SearchCheck className="w-4 h-4 text-orange-800 shrink-0" />
-                <span className="text-xs font-extrabold uppercase tracking-wide text-orange-950">
-                  Yêu cầu Purchasing kiểm tra bất thường / Nghi ngờ trùng lặp PO
-                </span>
-              </div>
-              {effectivePo.auditRequestedBy && (
-                <span className="text-[11px] font-semibold text-orange-900">
-                  Người yêu cầu: <strong>{effectivePo.auditRequestedBy}</strong>
-                  {effectivePo.auditRequestedAt
-                    ? ` · ${formatDateShort(effectivePo.auditRequestedAt)}`
-                    : ''}
-                </span>
-              )}
-            </div>
-            <div className="p-4 space-y-3 text-xs">
-              <div className="px-3 py-2 rounded-lg bg-white border border-orange-200 text-slate-900">
-                <span className="font-bold text-orange-900">Nội dung nhắc kiểm tra: </span>
-                <span data-testid="po-audit-requested-note" className="font-semibold">
-                  {effectivePo.auditNote || 'Kiểm tra nghi ngờ trùng lặp PO cùng nhà thầu'}
-                </span>
-              </div>
-
-              {siblingActivePos.length > 0 && (
-                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 space-y-1">
-                  <div className="font-bold flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                    <span>
-                      Có {siblingActivePos.length + 1} PO đang hoạt động cùng nhà thầu &ldquo;
-                      {effectivePo.partnerName}&rdquo; trong dự án này:
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {siblingActivePos.map((sib) => {
-                      const sibFin = computePoFinancials(sib);
-                      const sibEff =
-                        sibFin.hasFinalSettlement && (sibFin.finalSettlementAmount ?? 0) > 0
-                          ? sibFin.finalSettlementAmount!
-                          : sibFin.totalAmount;
-                      return (
-                        <button
-                          key={sib.id}
-                          type="button"
-                          onClick={() => onSelectPo?.(sib, 'PO')}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-semibold text-[11px] cursor-pointer"
-                        >
-                          <span>{formatPoDisplayNumber(sib.poNumber, sib.revision)}</span>
-                          <span className="text-amber-800">({formatVND(sibEff)})</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {canPurchasingHandleAuditNow && editingPo ? (
-                <div className="space-y-2.5 pt-1">
-                  <div>
-                    <label
-                      htmlFor="po-audit-resolution-note"
-                      className="block text-[11px] font-bold text-slate-700 mb-1"
-                    >
-                      Ghi chú giải trình / Lý do xử lý của Purchasing{' '}
-                      <span className="text-rose-600">*</span>
-                    </label>
-                    <textarea
-                      id="po-audit-resolution-note"
-                      data-testid="po-audit-resolution-note-input"
-                      rows={2}
-                      value={auditResolutionNote}
-                      onChange={(e) => {
-                        setAuditResolutionNote(e.target.value);
-                        if (auditResolutionError) setAuditResolutionError(null);
-                      }}
-                      placeholder="Ví dụ: Đã kiểm tra, đây là đợt giao hàng bổ sung hợp lệ (không trùng) — hoặc — Xác nhận lập trùng với PO trước, tiến hành hủy bỏ..."
-                      className="w-full px-3 py-2 rounded-lg border border-orange-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-orange-400"
-                    />
-                  </div>
-                  {auditResolutionError && (
-                    <div
-                      data-testid="po-audit-resolution-error"
-                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold"
-                    >
-                      {auditResolutionError}
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center gap-2">
-                    {onConfirmPoAuditValid && (
-                      <button
-                        type="button"
-                        data-testid="po-audit-confirm-valid-btn"
-                        disabled={auditResolutionBusy !== null}
-                        onClick={async () => {
-                          const trimmed = auditResolutionNote.trim();
-                          if (trimmed.length < 3) {
-                            setAuditResolutionError(
-                              'Vui lòng nhập ghi chú giải trình xác nhận hợp lệ (tối thiểu 3 ký tự).'
-                            );
-                            return;
-                          }
-                          setAuditResolutionBusy('VALID');
-                          setAuditResolutionError(null);
-                          try {
-                            const res = await onConfirmPoAuditValid(editingPo.id, trimmed);
-                            if (!res.ok) {
-                              setAuditResolutionError(
-                                res.error || 'Không thể xác nhận PO hợp lệ.'
-                              );
-                            } else {
-                              setAuditResolutionNote('');
-                              setBanner({
-                                type: 'ok',
-                                text: 'Đã xác nhận PO hợp lệ (Không trùng), tắt cờ cảnh báo và gửi phản hồi cho Quản lý.',
-                              });
-                            }
-                          } finally {
-                            setAuditResolutionBusy(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-                      >
-                        <span>
-                          {auditResolutionBusy === 'VALID'
-                            ? 'Đang xác nhận...'
-                            : '✓ Xác nhận hợp lệ (Không trùng)'}
-                        </span>
-                      </button>
-                    )}
-                    {onCancelDuplicatePoAudit && (
-                      <button
-                        type="button"
-                        data-testid="po-audit-cancel-duplicate-btn"
-                        disabled={auditResolutionBusy !== null}
-                        onClick={async () => {
-                          const trimmed = auditResolutionNote.trim();
-                          if (trimmed.length < 3) {
-                            setAuditResolutionError(
-                              'Vui lòng nhập lý do hủy bỏ PO trùng lặp (tối thiểu 3 ký tự).'
-                            );
-                            return;
-                          }
-                          setAuditResolutionBusy('CANCEL');
-                          setAuditResolutionError(null);
-                          try {
-                            const res = await onCancelDuplicatePoAudit(editingPo.id, trimmed);
-                            if (!res.ok) {
-                              setAuditResolutionError(
-                                res.error || 'Không thể hủy bỏ PO trùng lặp.'
-                              );
-                            } else {
-                              setAuditResolutionNote('');
-                              setBanner({
-                                type: 'ok',
-                                text: 'Đã hủy bỏ PO trùng lặp, tự động trừ khỏi tổng chi phí KT-02 và gửi thông báo cho Quản lý.',
-                              });
-                            }
-                          } finally {
-                            setAuditResolutionBusy(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-                      >
-                        <span>
-                          {auditResolutionBusy === 'CANCEL'
-                            ? 'Đang hủy bỏ...'
-                            : '✕ Hủy bỏ PO trùng lặp'}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="text-[11px] font-medium text-orange-900">
-                  Đang chờ <strong>Purchasing</strong> tiếp nhận, đối chiếu và phản hồi trực tiếp trên hồ sơ PO này.
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Banner xác nhận đã được Purchasing kiểm tra hợp lệ */}
-        {effectivePo &&
-          !isPoCancelled &&
-          !effectivePo.needsPurchasingAudit &&
-          effectivePo.auditStatus === 'VERIFIED_VALID' && (
-            <div
-              data-testid="unified-po-audit-verified-banner"
-              className="no-print max-w-5xl mx-auto mt-3 px-4 py-2.5 rounded-xl bg-emerald-50 border border-emerald-300 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span className="font-bold">
-                  ✓ Purchasing ({effectivePo.auditResolvedBy || 'Purchasing'}) đã kiểm tra &amp; xác nhận hợp lệ (Không trùng):
-                </span>
-                <span className="truncate font-medium text-emerald-900">
-                  {effectivePo.auditResolvedNote}
-                </span>
-              </div>
-            </div>
-          )}
-
-        {/* Cảnh báo mềm khi có >= 2 PO cùng nhà thầu (chưa bị gắn cờ) */}
-        {effectivePo &&
-          !isPoCancelled &&
-          !effectivePo.needsPurchasingAudit &&
-          siblingActivePos.length > 0 && (
-            <div
-              data-testid="unified-po-duplicate-warning-banner"
-              className="no-print max-w-5xl mx-auto mt-3 px-4 py-2 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950"
-            >
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>
-                  ⚠️ Có {siblingActivePos.length + 1} PO cùng nhà thầu &ldquo;{effectivePo.partnerName}&rdquo; trong dự án này (
-                  {siblingActivePos
-                    .map((sib) => formatPoDisplayNumber(sib.poNumber, sib.revision))
-                    .join(', ')}
-                  ).
-                </span>
-              </div>
-              {editingPo &&
-                onRequestPurchasingAudit &&
-                canRequestPurchasingAudit(currentUser, editingPo) && (
-                  <button
-                    type="button"
-                    data-testid="unified-banner-request-audit-btn"
-                    onClick={() => onRequestPurchasingAudit(editingPo)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    <SearchCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>🔍 Yêu cầu Purchasing kiểm tra</span>
-                  </button>
-                )}
-            </div>
-          )}
-
         {/* Khung mở khóa trực tiếp đúng các trường thiếu cho PM / Giám sát khi trạng thái NEEDS_SUPPLEMENT */}
         {canSupplementOnly && effectivePo && onSubmitSupplement ? (
           <InlinePoSupplementPanel
@@ -1332,15 +1128,86 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           )
         )}
 
-        {/* FORM NHẬP LIỆU PO: CHỈ mount & mở cho PURCHASING / Kế toán ủy quyền khi chưa thanh toán & chưa APPROVED */}
-        {canEditOrDeletePoContract && !isPoEditActionLocked && (
+        {/* FORM NHẬP LIỆU PO: mở khi Sửa bình thường HOẶC đang ở Chế độ Điều chỉnh PO có lưu vết */}
+        {((canEditOrDeletePoContract && !isPoEditActionLocked) ||
+          (canAdjustPoByRole && isRevisionAdjustMode)) && (
           <div
             className={
-              activeTab === 'PO' && isEditingMode
+              activeTab === 'PO' && (isEditingMode || isRevisionAdjustMode)
                 ? 'block no-print max-w-5xl mx-auto my-3 bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden'
                 : 'hidden no-print'
             }
           >
+            {isRevisionAdjustMode && onAdjustPo && (
+              <div
+                data-testid="unified-adjust-po-panel"
+                className="px-4 sm:px-5 py-3.5 bg-amber-50 border-b border-amber-300 space-y-2.5 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-amber-950">
+                      ✏️ Điều chỉnh PO có Lưu vết (Tạo Rev mới — Giữ nguyên chữ ký &amp; trạng thái đã thanh toán)
+                    </p>
+                    <p className="text-[11px] text-amber-900">
+                      Mọi thay đổi giá trị / thuế TNCN sẽ được tô vàng và lưu vào Lịch sử điều chỉnh PO; tự động đồng bộ HĐGKTG, ĐNTT và lợi nhuận KT-02.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRevisionAdjustMode(false);
+                        setAdjustReason('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                    >
+                      Hủy điều chỉnh
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleSaveDraftClick()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Lưu Điều chỉnh PO (Tạo Rev)</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="unified-adjust-reason-input"
+                      className="font-bold text-amber-950"
+                    >
+                      Lý do điều chỉnh PO <span className="text-rose-600">*</span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="unified-adjust-preset-tncn-btn"
+                      onClick={() =>
+                        setAdjustReason(
+                          'Cập nhật miễn thuế TNCN 10% cho HĐ nhân công dưới 5 triệu'
+                        )
+                      }
+                      className="px-2.5 py-1 rounded border border-amber-400 bg-white hover:bg-amber-100 text-amber-950 text-[11px] font-semibold cursor-pointer"
+                    >
+                      + Điền nhanh: Miễn thuế TNCN &lt; 5 triệu
+                    </button>
+                  </div>
+                  <input
+                    id="unified-adjust-reason-input"
+                    data-testid="unified-adjust-reason-input"
+                    type="text"
+                    value={adjustReason}
+                    onChange={(e) => setAdjustReason(e.target.value)}
+                    placeholder="Nhập lý do điều chỉnh (tối thiểu 3 ký tự)..."
+                    className="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+              </div>
+            )}
+
             <PurchaseOrderFormModal
               embedded
               project={project}
@@ -1351,7 +1218,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               prefillFieldProposal={prefillFieldProposal}
               restrictedPartnerTypes={restrictedPartnerTypes}
               onClose={onClose}
-              onSave={onSavePo}
+              onSave={
+                isRevisionAdjustMode && onAdjustPo
+                  ? (payload) => onAdjustPo(payload, adjustReason.trim())
+                  : onSavePo
+              }
               onCompletePo={onCompletePo}
               onMarkInstallmentPaid={onMarkInstallmentPaid}
               onRequestMissingInfo={onRequestMissingInfo}
@@ -1371,8 +1242,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         {/* TAB 1 — BẢN VĂN BẢN HOÀN THIỆN PO (A4) — MẶC ĐỊNH KHI MỞ PO ĐÃ LƯU */}
         {effectivePo &&
           activeTab === 'PO' &&
+          !isRevisionAdjustMode &&
           (!isEditingMode || !canEditOrDeletePoContract || isPoEditActionLocked) && (
-            <div className="no-print py-3 px-2 sm:px-4">
+            <div className="no-print py-3 px-2 sm:px-4 space-y-4">
               <PurchaseOrderPdfModal
                 embedded
                 project={project}
@@ -1389,15 +1261,59 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     ? (tier) => onApprovePoTier(editingPo.id, tier)
                     : undefined
                 }
-                canAdjustPo={Boolean(
-                  editingPo && onAdjustPo && canAdjustExistingPo(currentUser, editingPo)
-                )}
-                onOpenAdjustPo={
-                  editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
-                }
                 isUnsavedDraft={isUnsavedDraft}
                 onClose={onClose}
               />
+
+              {effectivePo.poRevisions && effectivePo.poRevisions.length > 0 && (
+                <div
+                  data-testid="unified-po-revisions-panel"
+                  className="max-w-[900px] mx-auto bg-white rounded-xl border border-amber-300 shadow-xs overflow-hidden"
+                >
+                  <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-950 inline-flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-amber-700" />
+                      🕒 Lịch sử điều chỉnh PO ({effectivePo.poRevisions.length} lần)
+                    </span>
+                    <span className="text-[11px] font-mono-tabular font-semibold text-amber-800">
+                      Phiên bản hiện tại: {formatPoDisplayNumber(effectivePo.poNumber, effectivePo.revision)}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 text-xs">
+                    {[...effectivePo.poRevisions].reverse().map((rev) => (
+                      <div key={rev.id} className="px-4 py-3 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 font-mono-tabular font-bold text-[10px]">
+                              Rev.{String(rev.revisionNo).padStart(2, '0')}
+                            </span>
+                            <span className="font-bold text-slate-900">{rev.actorName}</span>
+                            <span className="text-slate-600">— Lý do: <strong>{rev.reason}</strong></span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 font-mono-tabular">
+                            {formatDateShort(rev.timestamp)}
+                          </span>
+                        </div>
+                        {rev.changes.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {rev.changes.map((c, idx) => (
+                              <span
+                                key={`${rev.id}-c-${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100/80 border border-amber-300 text-[11px] text-slate-900"
+                              >
+                                <span className="font-semibold">{c.fieldLabel}:</span>
+                                <span className="line-through text-rose-700">{c.oldValue}</span>
+                                <span>→</span>
+                                <span className="font-bold text-emerald-800">{c.newValue}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1605,10 +1521,38 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 </div>
               )}
 
+            {effectivePo && !isPoApprovedForDntt && !isActiveDnttPaid && (
+              <div
+                data-testid="dntt-stage1-lock-banner"
+                className="no-print max-w-4xl mx-auto my-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3.5 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3 shadow-xs"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT
+                    </p>
+                    <p className="text-[11px] text-amber-900 mt-0.5">
+                      Quy trình 2 chặng: Purchasing bấm &quot;✓ Chốt &amp; Gửi duyệt PO&quot; → Giám đốc bấm &quot;✓ Giám đốc Duyệt PO (APPROVED)&quot; ở Tab ① rồi mới mở khóa ký &amp; trình duyệt Phiếu ĐNTT.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchTab('PO')}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer"
+                >
+                  ← Quay lại Tab ① PO để duyệt
+                </button>
+              </div>
+            )}
+
             {livePaymentRequest ? (() => {
               const isActiveDnttPaid = livePaymentRequest.status === 'PAID';
               const isActiveDnttDirectorApproved = Boolean(livePaymentRequest.directorApproval);
               const canEditCurrentDntt =
+                isPoApprovedForDntt &&
+                !isPoCancelled &&
                 !isActiveDnttPaid &&
                 !isFullyPaidLocked &&
                 !isActiveDnttDirectorApproved &&
@@ -1618,6 +1562,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 embedded
                 isUnsavedDraft={isUnsavedDraft}
                 project={project}
+                linkedPo={effectivePo}
                 paymentRequest={livePaymentRequest}
                 currentUser={currentUser}
                 users={users}
@@ -1625,6 +1570,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 canEdit={canEditCurrentDntt}
                 onClose={onClose}
                 onSaveDetails={async (reqId, updates) => {
+                  if (!isPoApprovedForDntt) {
+                    return {
+                      ok: false,
+                      error:
+                        '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+                    };
+                  }
                   if (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved) {
                     return {
                       ok: false,
@@ -1644,6 +1596,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   return onUpsertPaymentRequest(reqId, updates);
                 }}
                 onCompleteRequest={async (reqId) => {
+                  if (!isPoApprovedForDntt) {
+                    return {
+                      ok: false,
+                      error:
+                        '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+                    };
+                  }
                   if (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved) {
                     return {
                       ok: false,
@@ -1687,13 +1646,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                       livePaymentRequest,
                       currentUser,
                       project,
-                      isUnsavedDraft
+                      isUnsavedDraft,
+                      effectivePo
                     )
                   ) {
                     return {
                       ok: false,
                       error:
-                        'Phiếu ĐNTT phải được chốt gửi duyệt và được Giám đốc phê duyệt (APPROVED) trước khi Kế toán xác nhận thanh toán.',
+                        '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền (yêu cầu đủ chữ ký Purchasing → Kế toán → Giám đốc).',
                     };
                   }
                   if (!editingPo || !onConfirmPaymentRequestPaid) {
@@ -2053,6 +2013,53 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               )}
             </div>
 
+            {/* Lịch sử điều chỉnh PO (Audit Trail / Revision History) */}
+            {effectivePo?.poRevisions && effectivePo.poRevisions.length > 0 && (
+              <div className="bg-white rounded-xl border border-amber-300 shadow-sm overflow-hidden">
+                <div className="px-4 py-3 border-b border-amber-200 bg-amber-50 flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-amber-950">
+                    🕒 Lịch sử điều chỉnh PO ({effectivePo.poRevisions.length} lần)
+                  </h3>
+                  <span className="text-xs font-mono-tabular font-semibold text-amber-800">
+                    {formatPoDisplayNumber(effectivePo.poNumber, effectivePo.revision)}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {[...effectivePo.poRevisions].reverse().map((rev) => (
+                    <div key={rev.id} className="px-4 py-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-950 font-mono-tabular font-bold text-[10px] mr-2">
+                            Rev.{String(rev.revisionNo).padStart(2, '0')}
+                          </span>
+                          <span className="font-bold text-slate-900">{rev.actorName}</span>
+                          <span className="text-slate-600"> — Lý do: <strong>{rev.reason}</strong></span>
+                        </div>
+                        <span className="font-mono-tabular text-[11px] text-slate-500">
+                          {formatDateShort(rev.timestamp)}
+                        </span>
+                      </div>
+                      {rev.changes.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {rev.changes.map((c, idx) => (
+                            <span
+                              key={`${rev.id}-h-${idx}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100/80 border border-amber-300 text-[11px]"
+                            >
+                              <span className="font-semibold">{c.fieldLabel}:</span>
+                              <span className="line-through text-rose-700">{c.oldValue}</span>
+                              <span>→</span>
+                              <span className="font-bold text-emerald-800">{c.newValue}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Nhật ký chỉnh sửa PO */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
@@ -2170,15 +2177,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       {/* ================= TẦNG 4: THANH CÔNG CỤ ĐÁY 1 HÀNG DUY NHẤT ================= */}
       <footer className="no-print bg-white border-t border-slate-200 px-3 sm:px-5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shrink-0 shadow-[0_-4px_12px_rgba(15,23,42,0.05)]">
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Điều chỉnh PO / Hủy bỏ / Xóa */}
+          {/* Nhóm trái: Nhập mới / Lưu / Sửa / Điều chỉnh PO / Hủy bỏ / Xóa PO */}
           <div className="flex items-center gap-1.5 shrink-0">
             {isPoCancelled ? (
               <span
                 data-testid="unified-cancelled-lock-badge"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-100 border border-rose-300 text-rose-800 text-xs font-bold whitespace-nowrap"
               >
-                <Ban className="w-3.5 h-3.5 shrink-0" />
-                <span>Hồ sơ ĐÃ HỦY BỎ</span>
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>ĐÃ HỦY BỎ — Đã khóa thao tác</span>
               </span>
             ) : isFullyPaidLocked || isActiveDnttPaid ? (
               <span
@@ -2231,7 +2238,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </button>
                 )}
 
-                {!isEditingMode && (
+                {!isEditingMode && !isRevisionAdjustMode && (
                   <button
                     type="button"
                     data-testid="unified-edit-btn"
@@ -2304,220 +2311,60 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               </span>
             )}
 
-            {/* Nút 🔍 Yêu cầu Purchasing kiểm tra (Giám đốc / PM / Kế toán trên PO chưa hủy) */}
-            {editingPo &&
-              onRequestPurchasingAudit &&
-              canRequestPurchasingAudit(currentUser, editingPo) && (
-                <button
-                  type="button"
-                  data-testid="unified-request-po-audit-btn"
-                  onClick={() => onRequestPurchasingAudit(editingPo)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
-                    effectivePo?.needsPurchasingAudit || siblingActivePos.length > 0
-                      ? 'border-orange-400 bg-orange-50 hover:bg-orange-100 text-orange-950'
-                      : 'border-slate-300 bg-white hover:bg-orange-50 text-slate-800'
-                  }`}
-                >
-                  <SearchCheck className="w-3.5 h-3.5 shrink-0 text-orange-700" />
-                  <span>
-                    {effectivePo?.needsPurchasingAudit
-                      ? '🔍 Cập nhật yêu cầu kiểm tra'
-                      : '🔍 Yêu cầu Purchasing kiểm tra'}
-                  </span>
-                </button>
-              )}
-
-            {/* Nút ✏️ Điều chỉnh PO (Mở cho Purchasing / Kế toán / Giám đốc, kể cả PO đã APPROVED / Đã thanh toán) */}
-            {editingPo &&
-              onAdjustPo &&
-              canAdjustExistingPo(currentUser, editingPo) && (
+            {/* Nút Điều chỉnh PO có Lưu vết (luôn mở cho Purchasing / Kế toán / Giám đốc kể cả PO đã APPROVED / PAID < 5M) */}
+            {canAdjustPoByRole && !isEditingMode && (
+              isRevisionAdjustMode ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="unified-adjust-save-btn"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleSaveDraftClick()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Save className="w-3.5 h-3.5 shrink-0" />
+                    <span>Lưu Điều chỉnh PO (Tạo Rev)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRevisionAdjustMode(false);
+                      setAdjustReason('');
+                    }}
+                    className="px-2.5 py-2 min-h-[36px] rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Hủy
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
                   data-testid="unified-adjust-po-btn"
-                  onClick={() => onAdjustPo(editingPo)}
+                  onClick={() => {
+                    setIsEditingMode(false);
+                    setIsRevisionAdjustMode(true);
+                    if (activeTab !== 'PO') setActiveTab('PO');
+                    scrollContainerRef.current?.scrollTo({ top: 0 });
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer whitespace-nowrap"
                 >
                   <Pencil className="w-3.5 h-3.5 shrink-0" />
-                  <span>Điều chỉnh PO</span>
+                  <span>✏️ Điều chỉnh PO</span>
                 </button>
-              )}
+              )
+            )}
 
-            {/* Nút ✕ Hủy bỏ (PM phụ trách / Purchasing / Giám đốc — Ẩn tuyệt đối khi đã APPROVED / có thanh toán / đã hủy) */}
-            {editingPo &&
-              onCancelPo &&
-              canCancelProposalOrPo(currentUser, project, {
-                kind: 'PO',
-                po: editingPo,
-                paidAmount: paidTotalAmount,
-              }) && (
-                <button
-                  type="button"
-                  data-testid="unified-cancel-po-btn"
-                  onClick={() => onCancelPo(editingPo)}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Ban className="w-3.5 h-3.5 shrink-0" />
-                  <span>✕ Hủy bỏ</span>
-                </button>
-              )}
-
-            {/* Nút ✕ Hủy bỏ & 🗑️ Xóa hẳn cho Mục dự kiến chưa lập PO (prefillContractor) */}
-            {!editingPo &&
-              prefillContractor &&
-              onCancelContractor &&
-              canCancelProposalOrPo(currentUser, project, {
-                kind: 'CONTRACTOR',
-                contractor: prefillContractor,
-              }) && (
-                <button
-                  type="button"
-                  data-testid="unified-cancel-contractor-btn"
-                  onClick={() => onCancelContractor(prefillContractor)}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Ban className="w-3.5 h-3.5 shrink-0" />
-                  <span>✕ Hủy bỏ</span>
-                </button>
-              )}
-
-            {!editingPo &&
-              prefillContractor &&
-              onHardDeleteContractor &&
-              canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
-                kind: 'CONTRACTOR',
-                contractor: prefillContractor,
-              }) && (
-                confirmHardDeletePrefill ? (
-                  <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
-                    <span className="text-rose-900 font-semibold text-[11px]">
-                      Xóa hẳn mục dự kiến?
-                    </span>
-                    <button
-                      type="button"
-                      disabled={hardDeletePrefillBusy}
-                      onClick={() => setConfirmHardDeletePrefill(false)}
-                      className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                    >
-                      Thôi
-                    </button>
-                    <button
-                      type="button"
-                      disabled={hardDeletePrefillBusy}
-                      data-testid="unified-hard-delete-contractor-confirm-btn"
-                      onClick={async () => {
-                        setHardDeletePrefillBusy(true);
-                        try {
-                          const res = await onHardDeleteContractor(prefillContractor);
-                          if (!res.ok) {
-                            setBanner({
-                              type: 'err',
-                              text: res.error || 'Không thể xóa hẳn mục dự kiến.',
-                            });
-                            setConfirmHardDeletePrefill(false);
-                          } else {
-                            onClose();
-                          }
-                        } finally {
-                          setHardDeletePrefillBusy(false);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      Xác nhận xóa hẳn
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="unified-hard-delete-contractor-btn"
-                    onClick={() => setConfirmHardDeletePrefill(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Xóa hẳn</span>
-                  </button>
-                )
-              )}
-
-            {/* Nút ✕ Hủy bỏ & 🗑️ Xóa hẳn cho Đề xuất công trường chưa lập PO (prefillFieldProposal) */}
-            {!editingPo &&
-              !prefillContractor &&
-              prefillFieldProposal &&
-              onCancelProposal &&
-              canCancelProposalOrPo(currentUser, project, {
-                kind: 'PROPOSAL',
-                proposal: prefillFieldProposal,
-              }) && (
-                <button
-                  type="button"
-                  data-testid="unified-cancel-proposal-btn"
-                  onClick={() => onCancelProposal(prefillFieldProposal)}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Ban className="w-3.5 h-3.5 shrink-0" />
-                  <span>✕ Hủy bỏ</span>
-                </button>
-              )}
-
-            {!editingPo &&
-              !prefillContractor &&
-              prefillFieldProposal &&
-              onHardDeleteProposal &&
-              canHardDeleteUnlinkedOrProposedItem(currentUser, project, {
-                kind: 'PROPOSAL',
-                proposal: prefillFieldProposal,
-              }) && (
-                confirmHardDeletePrefill ? (
-                  <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
-                    <span className="text-rose-900 font-semibold text-[11px]">
-                      Xóa hẳn đề xuất?
-                    </span>
-                    <button
-                      type="button"
-                      disabled={hardDeletePrefillBusy}
-                      onClick={() => setConfirmHardDeletePrefill(false)}
-                      className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                    >
-                      Thôi
-                    </button>
-                    <button
-                      type="button"
-                      disabled={hardDeletePrefillBusy}
-                      data-testid="unified-hard-delete-proposal-confirm-btn"
-                      onClick={async () => {
-                        setHardDeletePrefillBusy(true);
-                        try {
-                          const res = await onHardDeleteProposal(prefillFieldProposal);
-                          if (!res.ok) {
-                            setBanner({
-                              type: 'err',
-                              text: res.error || 'Không thể xóa hẳn đề xuất.',
-                            });
-                            setConfirmHardDeletePrefill(false);
-                          } else {
-                            onClose();
-                          }
-                        } finally {
-                          setHardDeletePrefillBusy(false);
-                        }
-                      }}
-                      className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      Xác nhận xóa hẳn
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="unified-hard-delete-proposal-btn"
-                    onClick={() => setConfirmHardDeletePrefill(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Xóa hẳn</span>
-                  </button>
-                )
-              )}
+            {/* Nút Hủy bỏ Đề xuất / PO (Khóa tuyệt đối nếu đã Giám đốc APPROVED hoặc đã thanh toán) */}
+            {canCancelCurrentPo && !isRevisionAdjustMode && (
+              <button
+                type="button"
+                data-testid="unified-cancel-po-btn"
+                onClick={() => setShowCancelModal(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <span>✕ Hủy bỏ Đề xuất / PO</span>
+              </button>
+            )}
           </div>
 
           {/* Nhóm giữa: 3 nút tải PDF độc lập (Luôn hiển thị) */}
@@ -2556,17 +2403,21 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             </button>
           </div>
 
-          {/* Nhóm phải: Hành động chính (Xác nhận Đã Thanh Toán sau APPROVED / Bổ sung) + Thoát */}
+          {/* Nhóm phải: Hành động chính (Xác nhận Đã Thanh Toán sau APPROVED / Khóa cứng nếu chưa đủ 3 chữ ký) + Thoát */}
           <div className="flex items-center gap-1.5 shrink-0">
             {!isPaidLocked &&
+              !isPoCancelled &&
               isAccountant &&
               canConfirmPaid &&
-              canAccountantConfirmDnttPaidNow(
+              livePaymentRequest &&
+              livePaymentRequest.status !== 'PAID' &&
+              (canAccountantConfirmDnttPaidNow(
                 livePaymentRequest,
                 currentUser,
                 project,
-                isUnsavedDraft
-              ) && (
+                isUnsavedDraft,
+                effectivePo
+              ) ? (
                 <button
                   type="button"
                   data-testid="unified-primary-action-btn"
@@ -2575,9 +2426,20 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
                 >
                   <Check className="w-4 h-4 shrink-0" />
-                  <span>Xác nhận Đã Thanh Toán</span>
+                  <span>✓ Xác nhận Đã Thanh Toán</span>
                 </button>
-              )}
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  data-testid="unified-payout-locked-badge"
+                  title="Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-bold cursor-not-allowed opacity-90 whitespace-nowrap"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền</span>
+                </button>
+              ))}
 
             {canSupplementOnly && editingPo && (
               <button
@@ -2611,13 +2473,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           role="dialog"
           aria-modal="true"
           aria-label="Lập ĐNTT đợt tiếp theo / Đột xuất"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setShowAdHocModal(false);
-          }}
+          onClick={() => setShowAdHocModal(false)}
           className="no-print fixed inset-0 z-[95] bg-slate-900/60 flex items-center justify-center p-4"
         >
           <div
-            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-xs"
           >
             <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between gap-2">
@@ -2813,6 +2673,34 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             </form>
           </div>
         </div>
+      )}
+
+      {showCancelModal && editingPo && onCancelPo && (
+        <CancelReasonModal
+          target={{
+            kind: 'PO',
+            id: editingPo.id,
+            title: formatPoDisplayNumber(editingPo.poNumber, editingPo.revision),
+            partnerName: editingPo.partnerName,
+            workScope: editingPo.workScope,
+            amount: fin?.totalAmount,
+          }}
+          onClose={() => setShowCancelModal(false)}
+          onConfirm={async (reason) => {
+            const res = await onCancelPo(editingPo.id, reason);
+            if (res.ok) {
+              setShowCancelModal(false);
+              setBanner({
+                type: 'ok',
+                text: `Đã hủy bỏ ${formatPoDisplayNumber(
+                  editingPo.poNumber,
+                  editingPo.revision
+                )} và lưu vết minh bạch.`,
+              });
+            }
+            return res;
+          }}
+        />
       )}
     </div>
   );
