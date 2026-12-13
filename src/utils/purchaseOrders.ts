@@ -2083,3 +2083,18 @@ export function syncPurchaseOrderToKt02(
     entries: [created, ...existingEntries],
   };
 }
+
+// Re-export consolidated PO workflow helpers so consumers importing from `./utils/purchaseOrders`
+// always resolve every PO adjustment, cancellation, addendum, proposal, and approval export.
+export * from './poCancellationAndAdjustment';
+export {
+  applyPoAdjustmentWithRevision as adjustPurchaseOrderWithRevision,
+  applyCancelPurchaseOrder as cancelPurchaseOrder,
+  applyCancelFieldProposal as cancelFieldProposal,
+  applyCancelContractor as cancelContractor,
+  applyHardDeleteCancelledItem as hardDeleteCancelledItem,
+} from './poCancellationAndAdjustment';
+export * from './poAddendumWorkflow';
+export * from './poProposalWorkflow';
+export * from './documentApprovals';
+
