@@ -52,6 +52,10 @@ export const Payment70AlertCard: React.FC<Payment70AlertCardProps> = ({
     return null;
   }
 
+  if (!evalState.isUrgentOpen && !(evalState.status === 'CLOSED' && showClosedHistory)) {
+    return null;
+  }
+
   const isAccountant = currentUser.role === 'ACCOUNTANT';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
 

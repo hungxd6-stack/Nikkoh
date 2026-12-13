@@ -37,7 +37,6 @@ import {
   getTaskDurationDays,
 } from '../../utils/calculations';
 import { parseScheduleFile } from '../../utils/scheduleParser';
-import { evaluateScheduleTabAlerts } from '../../utils/projectAlerts';
 import { computeManpowerTotals } from '../../utils/dailyReportPdf';
 import { isExternalPartner } from '../../utils/permissions';
 import { SchedulePdfPrintModal } from '../SchedulePdfPrintModal';

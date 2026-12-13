@@ -11,16 +11,24 @@ import {
   Save,
   X,
 } from 'lucide-react';
-import { Project, ProjectBonusSettlement, UserAccount } from '../types/nikkoh';
+import {
+  Project,
+  ProjectBonusSettlement,
+  ProjectRevenueBonusConfig,
+  UserAccount,
+} from '../types/nikkoh';
 import {
   canConfirmBonusSettlementPayout,
   ConfirmBonusPayoutPayload,
   exportBonusSettlementToExcel,
 } from '../utils/bonusSettlement';
 import { formatDateVN, formatVND } from '../utils/formatters';
+import { calculateProjectFinancials } from '../utils/projectFinancials';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
+import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
+import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 
 interface BonusSettlementPayoutCardProps {
   project: Project;
@@ -47,6 +55,14 @@ interface BonusSettlementPayoutCardProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateRevenueBonusConfig?: (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectTaxConfig?: (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenProject?: (projectId: string) => void;
 }
 
@@ -60,9 +76,12 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   onRecalculateSettlement,
   onUpdateMemberBank,
   onUpdateMemberTncn,
+  onUpdateRevenueBonusConfig,
+  onUpdateProjectTaxConfig,
   onOpenProject,
 }) => {
   const isPaid = settlement.status === 'PAID';
+  const liveFinancials = calculateProjectFinancials(project);
   const canConfirm = canConfirmBonusSettlementPayout(currentUser);
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -244,16 +263,16 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
 
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {!isPaid && canConfirm && onRecalculateSettlement && (
+          {canConfirm && onRecalculateSettlement && (
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleRecalculate()}
-              title="Tính lại theo lợi nhuận & chi phí thực tế mới nhất"
+              title="Tính lại và đồng bộ lên Supabase theo Lợi nhuận Ròng Sau Thuế mới nhất (giữ nguyên % TNCN & chứng từ đã chi)"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Cập nhật số liệu</span>
+              <span>{isPaid ? 'Đồng bộ lại số liệu' : 'Cập nhật số liệu'}</span>
             </button>
           )}
           <button
@@ -321,24 +340,53 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
               Chi thực tế: {formatVND(settlement.actualTotalCost)}
             </p>
           </div>
-          <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50/50">
-            <p className="font-sans text-[11px] text-emerald-800">Lợi nhuận thực tế</p>
-            <p className="font-bold text-emerald-800 text-sm mt-0.5">
+          <div
+            className={`p-3 rounded-lg border ${
+              settlement.actualNetProfit > 0
+                ? 'border-emerald-200 bg-emerald-50/50'
+                : 'border-rose-200 bg-rose-50/60'
+            }`}
+          >
+            <p
+              className={`font-sans text-[11px] ${
+                settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-800'
+              }`}
+            >
+              Lợi nhuận Ròng Sau Thuế
+            </p>
+            <p
+              className={`font-bold text-sm mt-0.5 ${
+                settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-700'
+              }`}
+            >
               {formatVND(settlement.actualNetProfit)}
             </p>
-            <p className="text-[10px] text-emerald-700 mt-0.5">
-              Tỷ suất LN: {settlement.actualNetProfitMargin}%
+            <p
+              className={`text-[10px] mt-0.5 ${
+                settlement.actualNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
+              Tỷ suất LN / DT thuần: {settlement.actualNetProfitMargin}% · TNDN {settlement.corporateTaxRate ?? liveFinancials.corporateTaxRate}%
             </p>
           </div>
           <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/60">
             <p className="font-sans text-[11px] text-amber-900">
-              Tổng quỹ thưởng Team ({settlement.bonusPoolRate}%)
+              {settlement.bonusMode === 'REVENUE_OVERRIDE'
+                ? `Quỹ thưởng (${settlement.revenueBonusPercent ?? 0}% Doanh thu)`
+                : `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%)`}
             </p>
-            <p className="font-bold text-amber-900 text-sm mt-0.5">
+            <p
+              data-testid={`bonus-settlement-pool-${project.id}`}
+              className="font-bold text-amber-900 text-sm mt-0.5"
+            >
               {formatVND(settlement.totalBonusPoolAmount)}
             </p>
-            <p className="text-[10px] text-amber-800 mt-0.5">
-              {settlement.rows.length} nhân sự nhận thưởng
+            <p className="text-[10px] text-amber-800 mt-0.5 font-sans">
+              {settlement.bonusMode === 'REVENUE_OVERRIDE'
+                ? `Giám đốc duyệt theo DT ${
+                    settlement.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'
+                  }`
+                : `${settlement.rows.length} nhân sự nhận thưởng`}
             </p>
           </div>
           <div className="p-3 rounded-lg border border-slate-300 bg-slate-900 text-white">
@@ -351,6 +399,29 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             </p>
           </div>
         </div>
+
+        {/* Chiết tính 5 dòng Lợi nhuận Ròng (Chưa VAT & Sau Thuế TNDN — Kế toán & Giám đốc chỉnh được % TNDN kể cả dự án đã hoàn thành) */}
+        <ProjectProfitBreakdownCard
+          project={project}
+          financials={liveFinancials}
+          currentUser={currentUser}
+          compact
+          readOnly={false}
+          testIdPrefix={`bonus-settlement-breakdown-${project.id}`}
+          onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+        />
+
+        {/* Khung tùy chọn Cơ chế Thưởng theo % Doanh thu — CHỈ hiển thị với Giám đốc (SUPER_ADMIN) */}
+        {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
+          <RevenueBonusOverridePanel
+            project={project}
+            currentUser={currentUser}
+            effectiveContractValue={settlement.effectiveContractValue}
+            rawNetProfit={settlement.actualNetProfit}
+            compact
+            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+          />
+        )}
 
         {/* Member Payout Table */}
         <div className="overflow-x-auto border border-slate-200 rounded-lg">
@@ -597,11 +668,13 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             aria-modal="true"
             aria-label="Xác nhận Đã Chi Thưởng Dự Án"
             className="fixed inset-0 z-[95] bg-slate-900/65 flex items-center justify-center p-4"
-            onClick={() => !busy && setShowConfirmModal(false)}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !busy) setShowConfirmModal(false);
+            }}
           >
             <form
               onSubmit={(e) => void handleConfirmSubmit(e)}
-              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               className="bg-white rounded-xl border border-slate-200 max-w-md w-full shadow-2xl overflow-hidden text-xs"
             >
               <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-start gap-3">
@@ -696,11 +769,13 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             role="dialog"
             aria-modal="true"
             className="fixed inset-0 z-[96] bg-slate-900/70 flex items-center justify-center p-3 overflow-y-auto print:static print:p-0 print:bg-white print:block print:overflow-visible"
-            onClick={closePrintPreview}
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) closePrintPreview();
+            }}
           >
             <style media="print">{`@page { size: A4 landscape; margin: 12mm; }`}</style>
             <div
-              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               className="bg-white rounded-xl w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl print:max-w-none print:max-h-none print:shadow-none print:rounded-none print-only-sheet"
             >
               <div className="no-print px-5 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 text-xs">

@@ -107,14 +107,16 @@ export const RequestMissingInfoModal: React.FC<RequestMissingInfoModalProps> = (
   return (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Yêu cầu bổ sung thông tin PO"
     >
       <div
         className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-2 border-b border-rose-200 bg-rose-50 px-5 py-3.5">
           <div className="min-w-0">
@@ -889,14 +891,16 @@ export const SupplementMissingInfoModal: React.FC<SupplementMissingInfoModalProp
   return (
     <div
       className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-[2px]"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Bổ sung thông tin PO"
     >
       <div
         className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-2 border-b border-amber-200 bg-amber-50 px-5 py-3.5">
           <div className="min-w-0">

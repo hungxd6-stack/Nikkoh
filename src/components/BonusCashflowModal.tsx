@@ -245,10 +245,12 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
               <div className="divide-y divide-slate-100">
                 <div className="px-4 py-2.5 flex items-center justify-between">
                   <span className="text-slate-600">
-                    1. Quỹ thưởng cơ bản ({project.bonusPoolRate}% trong chuẩn 25% LN):
+                    {summary.isRevenueBonusOverride
+                      ? `1. Quỹ thưởng theo % Doanh thu (${summary.revenueBonusPercent}% ${summary.revenueBonusBasis === 'PRE_VAT' ? 'DT trước VAT' : 'DT quyết toán sau VAT'}):`
+                      : `1. Quỹ thưởng cơ bản (${project.bonusPoolRate}% trong chuẩn 25% LN):`}
                   </span>
                   <span className="font-mono-tabular font-semibold text-slate-900">
-                    + {formatVND(summary.baseTeamBonusPool)}
+                    + {formatVND(summary.isRevenueBonusOverride ? summary.bonusPoolAmount : summary.baseTeamBonusPool)}
                   </span>
                 </div>
                 <div className="px-4 py-2.5 flex items-center justify-between">
@@ -490,18 +492,35 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                     {formatVND(summary.projectedTotalCost)}
                   </strong>{' '}
                   ⇒ Lợi nhuận ròng:{' '}
-                  <strong className="font-mono-tabular text-emerald-700">
-                    {formatVND(summary.netProfit)} ({summary.netProfitMargin}%)
+                  <strong
+                    className={`font-mono-tabular ${
+                      summary.rawNetProfit <= 0 ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    {formatVND(summary.rawNetProfit)} ({summary.netProfitMargin}%)
                   </strong>
                 </p>
-                <p>
-                  • Mức lợi nhuận tiêu chuẩn (25% HĐ):{' '}
-                  <span className="font-mono-tabular">{formatVND(summary.standardProfit25)}</span>{' '}
-                  → Quỹ thưởng cơ bản ({project.bonusPoolRate}%):{' '}
-                  <strong className="font-mono-tabular">
-                    {formatVND(summary.baseTeamBonusPool)}
-                  </strong>
-                </p>
+                {summary.isRevenueBonusOverride ? (
+                  <p className="text-indigo-800">
+                    • Giám đốc duyệt cơ chế đặc thù theo % Doanh thu:{' '}
+                    <span className="font-mono-tabular">
+                      {summary.revenueBonusPercent}% × {formatVND(summary.revenueBonusBaseAmount)}
+                    </span>{' '}
+                    → Quỹ thưởng team:{' '}
+                    <strong className="font-mono-tabular">
+                      {formatVND(summary.bonusPoolAmount)}
+                    </strong>
+                  </p>
+                ) : (
+                  <p>
+                    • Mức lợi nhuận tiêu chuẩn (25% HĐ):{' '}
+                    <span className="font-mono-tabular">{formatVND(summary.standardProfit25)}</span>{' '}
+                    → Quỹ thưởng cơ bản ({project.bonusPoolRate}%):{' '}
+                    <strong className="font-mono-tabular">
+                      {formatVND(summary.baseTeamBonusPool)}
+                    </strong>
+                  </p>
+                )}
                 {summary.isExceedingStandard && (
                   <p className="text-emerald-800">
                     • Phần lợi nhuận vượt chuẩn:{' '}

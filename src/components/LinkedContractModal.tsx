@@ -2,9 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  CheckCircle2,
   FileDiff,
-  FileText,
   History,
   Lock,
   Pencil,
@@ -335,7 +333,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
       role={embedded ? undefined : 'dialog'}
       aria-modal={embedded ? undefined : true}
       aria-label={embedded ? undefined : `Hợp đồng ${templateType} liên kết PO`}
-      onClick={
+      onMouseDown={
         embedded
           ? undefined
           : (e) => {
@@ -351,6 +349,7 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
       <style media="print">{`@page { size: A4 portrait; margin: 14mm 15mm; }`}</style>
 
       <div
+        onMouseDown={embedded ? undefined : (e) => e.stopPropagation()}
         className={
           embedded
             ? 'bg-white w-full flex flex-col print:block'

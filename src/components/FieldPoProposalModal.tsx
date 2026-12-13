@@ -800,7 +800,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                     targetType === 'LABOR' ? 'text-slate-300' : 'text-slate-500'
                   }`}
                 >
-                  Bắt buộc nhập đủ CCCD 2 mặt &amp; lập HĐGKTG (miễn TNCN 0% nếu dưới 5 triệu, ≥ 5 triệu quy đổi 10% TNCN)
+                  Bắt buộc nhập đủ CCCD 2 mặt &amp; lập HĐGKTG (tự động quy đổi Net → Gross 10% TNCN)
                 </div>
               </button>
               <button
@@ -1186,14 +1186,10 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="font-bold text-slate-900 uppercase tracking-wide">
-                      3. Bảng Hạng mục Công việc &amp; Quy đổi Net → Gross (
-                      {laborSummary.tncnRate === 0
-                        ? 'Miễn thuế TNCN 0% — Dưới 5 triệu'
-                        : 'Thuế TNCN 10%'}
-                      )
+                      3. Bảng Hạng mục Công việc &amp; Quy đổi Net → Gross (Thuế TNCN 10%)
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Nhập số tiền thực trả cho thợ (Net) trên từng đầu việc — dưới 5.000.000 đ miễn thuế TNCN (Gross = Net); từ 5.000.000 đ trở lên khấu trừ TNCN 10%.
+                      Nhập số tiền thực trả cho thợ (Net) trên từng đầu việc — hệ thống tự cộng tổng Net và quy đổi giá trị Hợp đồng Gross.
                     </p>
                   </div>
                   <button
@@ -1349,17 +1345,23 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                   </div>
                   <div>
                     <span className="block text-[11px] text-slate-500">
-                      {laborSummary.tncnRate === 0
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
                         ? 'Thuế TNCN (Miễn < 5 triệu — 0%)'
                         : 'Thuế TNCN 10% khấu trừ tại nguồn'}
                     </span>
-                    <span className="font-mono-tabular font-bold text-sm text-amber-700">
+                    <span
+                      className={`font-mono-tabular font-bold text-sm ${
+                        laborSummary.tncnTax === 0 ? 'text-emerald-700' : 'text-amber-700'
+                      }`}
+                    >
                       {formatVND(laborSummary.tncnTax)}
                     </span>
                   </div>
                   <div>
                     <span className="block text-[11px] text-slate-500">
-                      Tổng giá trị HĐGKTG (Gross)
+                      {laborSummary.totalNet > 0 && laborSummary.totalNet < 5_000_000
+                        ? 'Tổng giá trị HĐGKTG (Gross = Net)'
+                        : 'Tổng giá trị HĐGKTG (Gross)'}
                     </span>
                     <span className="font-mono-tabular font-extrabold text-sm text-slate-900">
                       {formatVND(laborSummary.totalGross)}
@@ -1368,9 +1370,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                 </div>
 
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-950">
-                  {laborSummary.tncnRate === 0
-                    ? 'Tổng thực trả (Net) dưới 5.000.000 VNĐ: Không khấu trừ thuế TNCN tại nguồn (Thuế TNCN = 0 đ, Gross = Net).'
-                    : 'Mọi PO Nhân công / Tổ thợ từ 5.000.000 VNĐ trở lên đều lập Hợp đồng Giao khoán Trọn gói (HĐGKTG) và khấu trừ TNCN 10% tại nguồn.'}
+                  Quy tắc thuế TNCN Nhân công: Tổng tiền thực trả Net <strong>&lt; 5.000.000 VNĐ</strong> được <strong>miễn thuế TNCN 0%</strong> (Gross = Net); từ <strong>5.000.000 VNĐ trở lên</strong> tự động khấu trừ <strong>10% TNCN</strong> (Gross = Net / 0,9).
                 </div>
               </div>
             </>

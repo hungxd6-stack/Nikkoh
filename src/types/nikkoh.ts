@@ -79,12 +79,25 @@ export type ProjectWorkflowStage =
   | 'IN_EXECUTION'
   | 'COMPLETED';
 
-export type MaterialCategory =
+export type StandardMaterialCategory =
+  | 'Trần'
+  | 'Tường'
+  | 'Sàn'
+  | 'Đồ nội thất'
+  | 'M&E'
+  | 'Đèn'
+  | 'Khác';
+
+export type LegacyMaterialCategory =
   | 'Sơn'
   | 'Gỗ – Laminate – Melamine – Chỉ nẹp'
   | 'Gạch – Đá'
   | 'Bọc nệm'
   | 'Thiết bị/Phụ kiện';
+
+export type MaterialCategory = StandardMaterialCategory | LegacyMaterialCategory;
+
+export type MaterialApprovalDecision = 'YES' | 'NO' | 'RE-SUBMIT';
 
 export type MaterialOrderStatus =
   | 'Chưa đặt hàng'
@@ -107,12 +120,16 @@ export interface MaterialItem {
   orderDate: string;
   requiredOnSiteDate: string;
   status: MaterialOrderStatus;
+  approvalStatus?: MaterialApprovalDecision;
+  approvedByName?: string;
+  approvedDate?: string;
 }
 
 export type SampleApprovalStatus =
   | 'Chưa trình'
   | 'Đã trình - Chờ duyệt'
   | 'Đã duyệt - Approved'
+  | 'Không duyệt - Rejected'
   | 'Yêu cầu trình lại - Revise & Resubmit';
 
 export interface SampleHeaderInfo {
@@ -135,6 +152,7 @@ export interface SampleItem {
   submittedDate: string;
   responseDueDate: string;
   status: SampleApprovalStatus;
+  approvalDecision?: MaterialApprovalDecision;
   clientFeedback: string;
   approverName: string;
   approvedDate: string;
@@ -521,7 +539,8 @@ export type ContractorHandoverStatus =
   | 'Dự kiến'
   | 'Chờ Purchasing xử lý'
   | 'Đã chuyển Kế toán'
-  | 'Đã lập HĐ & Tạm ứng';
+  | 'Đã lập HĐ & Tạm ứng'
+  | 'Đã hủy bỏ';
 
 export type SubcontractorPaymentMethod = 'FULL_100' | 'INSTALLMENT_ADVANCE';
 
@@ -575,6 +594,12 @@ export interface ProjectContractor {
   contractPreparedBy?: string;
   milestones?: ContractorMilestonesState;
   editHistory?: ContractorEditLog[];
+  /** Lưu vết Hủy bỏ hạng mục dự kiến chưa lập PO */
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledByRole?: RoleId;
+  cancelledAt?: string;
+  cancelReason?: string;
 }
 
 export type ProjectBudgetMode = 'PROFIT_TARGET' | 'ITEMIZED';
@@ -800,12 +825,23 @@ export type ClientPaymentStageKey = 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT';
 
 export interface ClientSettlementAddendum {
   id: string;
-  /** Số Phụ lục Hợp đồng (VD: Appendix 01/PLHĐ/NIKKOH-DREAM GAMES) */
+  /** Số Phụ lục Hợp đồng (VD: PLHĐ số 01/2026/NIKKOH-...) */
   addendumNumber: string;
+  /** Nội dung / diễn giải Phụ lục (VD: Phát sinh tăng hạng mục... hoặc Giảm trừ khối lượng / Bù trừ thiết bị...) */
+  description?: string;
+  /** Loại điều chỉnh: Phát sinh tăng (+) hoặc Phát sinh giảm (-) */
+  adjustmentType?: 'INCREASE' | 'DECREASE';
   /** Giá trị phát sinh tăng (+) hoặc giảm (-) đã gồm VAT (VNĐ) */
   amount: number;
   /** Ghi chú thêm (tùy chọn) */
   note?: string;
+  /** Ngày ký Phụ lục (YYYY-MM-DD, tùy chọn) */
+  date?: string;
+  /** ID bản ghi khấu trừ/bù trừ cũ được ánh xạ tự động để không mất dữ liệu */
+  legacyDeductionId?: string;
+  createdById?: string;
+  createdByName?: string;
+  createdAt?: string;
 }
 
 export interface ClientPaymentTerms {
@@ -813,6 +849,8 @@ export interface ClientPaymentTerms {
   advance1Percent: number;
   /** Tỷ lệ Thanh toán lần 2 (% giá trị hợp đồng gốc, bước 0.1) */
   payment2Percent: number;
+  /** Thuế suất VAT đầu ra của Hợp đồng CĐT (mặc định 8%, hỗ trợ 8% hoặc 10%) */
+  clientVatRatePercent?: number;
   /** Hình thức bảo hành cuối kỳ: Giữ lại tiền mặt (CASH_RETENTION) hoặc Bảo lãnh ngân hàng (BANK_GUARANTEE) */
   warrantyMode: WarrantyGuaranteeMode;
   /** Ngày bắt đầu hiệu lực Bảo lãnh bảo hành (YYYY-MM-DD) — dùng khi warrantyMode === 'BANK_GUARANTEE' */
@@ -878,12 +916,14 @@ export interface ClientSettlementDeduction {
 export interface ClientPaymentTracking {
   stages: Record<ClientPaymentStageKey, ClientPaymentStageRecord>;
   revocationHistory: ClientPaymentRevocationLog[];
-  /** Các khoản khấu trừ / bù trừ công nợ khi quyết toán với Chủ đầu tư */
+  /** Các khoản khấu trừ / bù trừ công nợ cũ (tự động ánh xạ sang danh sách Phụ lục Hợp đồng giảm trừ) */
   settlementDeductions?: ClientSettlementDeduction[];
   /** Thời điểm hệ thống đã bắn cảnh báo sắp hết hạn Bảo lãnh bảo hành (15 ngày trước hạn) */
   warrantyGuaranteePreExpiryAlertSentAt?: string;
   /** Thời điểm hệ thống đã bắn cảnh báo hết hạn Bảo lãnh bảo hành (khi đến/quá ngày hết hạn) */
   warrantyGuaranteeExpiryAlertSentAt?: string;
+  /** Thời điểm hệ thống đã bắn nhắc việc Kế toán & PM khi nghiệm thu 100% mà chưa thu Quyết toán CĐT */
+  settlementReminderSentAt?: string;
 }
 
 export interface Project {
@@ -967,6 +1007,14 @@ export interface Project {
   bonusShareHistory?: BonusShareHistoryItem[];
   /** Bảng Quyết toán & Chi thưởng dự án tự động tổng hợp gửi Kế toán khi Hoàn thành & Bàn giao / Chốt quyết toán */
   bonusSettlement?: ProjectBonusSettlement;
+  /** Cơ chế Thưởng Khuyến Khích Theo % Doanh Thu dành riêng cho Giám đốc (SUPER_ADMIN) khi LN <= 0 hoặc thưởng đặc biệt */
+  revenueBonusConfig?: ProjectRevenueBonusConfig;
+  /** Thuế suất VAT đầu ra Hợp đồng CĐT (mặc định 8%, chọn 8% hoặc 10%) */
+  clientVatRatePercent?: number;
+  /** Tỷ lệ Thuế Thu Nhập Doanh Nghiệp (TNDN) áp dụng cho dự án (mặc định 17%, Kế toán & Giám đốc điều chỉnh được) */
+  corporateTaxRate?: number;
+  corporateTaxUpdatedByName?: string;
+  corporateTaxUpdatedAt?: string;
   /** Lịch sử loại bỏ / thay thế nhân sự & chốt quyền lợi thưởng bàn giao */
   memberHandovers?: ProjectMemberHandoverRecord[];
   /** Danh sách Đơn đặt hàng (PO) & Hợp đồng liên kết (HĐTC / HĐGKTG) */
@@ -1169,9 +1217,7 @@ export type PoPartnerType = 'SUBCONTRACTOR' | 'SUPPLIER' | 'LABOR';
 
 export type PoWarrantyMode = 'NONE' | 'BANK_GUARANTEE' | 'RETENTION';
 
-export type PoDocumentStatus = 'DRAFT' | 'COMPLETED';
-
-export type PurchaseOrderStatus = 'DRAFT' | 'COMPLETED' | 'CANCELLED';
+export type PoDocumentStatus = 'DRAFT' | 'COMPLETED' | 'CANCELLED';
 
 export type PoContractType = 'HDTC' | 'HDGKTG';
 
@@ -1321,25 +1367,21 @@ export interface PoEditAuditLog {
   revisionNo: number;
 }
 
-export interface PoRevisionChange {
-  fieldKey: string;
-  fieldLabel: string;
-  oldValue: string;
-  newValue: string;
-}
-
-export interface PoRevisionEntry {
+export interface PoRevisionRecord {
   id: string;
-  revisionNo: number;
-  actorId: string;
-  actorName: string;
-  actorRole: RoleId;
-  timestamp: string;
+  revisionNumber: number;
+  editedById: string;
+  editedByName: string;
+  editedByRole: RoleId;
+  editedAt: string;
   reason: string;
-  changes: PoRevisionChange[];
-  oldTotalAmount?: number;
-  newTotalAmount?: number;
-  isPaidAdjustment?: boolean;
+  oldTotalAmount: number;
+  newTotalAmount: number;
+  deltaAmount: number;
+  oldTncnTax?: number;
+  newTncnTax?: number;
+  changedFields: string[];
+  changesSummary: string;
 }
 
 export interface ContractBoqItem {
@@ -1468,7 +1510,7 @@ export interface PurchaseOrder {
   warrantyRetentionPercent: number;
   warrantyMonths: number;
   termsNote?: string;
-  status: PurchaseOrderStatus;
+  status: PoDocumentStatus;
   completedAt?: string;
   completedById?: string;
   completedByName?: string;
@@ -1477,12 +1519,6 @@ export interface PurchaseOrder {
   pmApproval?: DocumentSignatureStamp;
   directorApproval?: DocumentSignatureStamp;
   postCompletionEditedFields: string[];
-  poRevisions?: PoRevisionEntry[];
-  cancelledById?: string;
-  cancelledByName?: string;
-  cancelledByRole?: RoleId;
-  cancelledAt?: string;
-  cancelReason?: string;
   contractStatus: PoDocumentStatus;
   contractCompletedAt?: string;
   contractCompletedByName?: string;
@@ -1577,6 +1613,37 @@ export interface PurchaseOrder {
   /** Liên kết PO gốc khi lập PO phát sinh / Phụ lục hợp đồng */
   parentPoId?: string;
   isAddendum?: boolean;
+  /** Lưu vết hủy bỏ PO (chưa duyệt / chưa thanh toán) */
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelledByRole?: RoleId;
+  cancelledAt?: string;
+  cancelReason?: string;
+  /** Lịch sử các lần điều chỉnh PO (Rev.01, Rev.02...) kèm lý do & chênh lệch tài chính */
+  poRevisions?: PoRevisionRecord[];
+  /** Danh sách field vừa điều chỉnh để tô vàng nhạt trên bản xem trước PO */
+  lastAdjustedFields?: string[];
+  /** Cờ & lịch sử yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng lặp PO */
+  needsPurchasingAudit?: boolean;
+  auditNote?: string;
+  auditRequestedBy?: string;
+  auditRequestedById?: string;
+  auditRequestedByRole?: RoleId;
+  auditRequestedAt?: string;
+  auditStatus?: 'PENDING' | 'VERIFIED_VALID' | 'CANCELLED_DUPLICATE';
+  auditResolvedNote?: string;
+  auditResolvedBy?: string;
+  auditResolvedById?: string;
+  auditResolvedAt?: string;
+  auditHistory?: Array<{
+    id: string;
+    action: 'REQUESTED' | 'CONFIRMED_VALID' | 'CANCELLED_DUPLICATE';
+    actorId: string;
+    actorName: string;
+    actorRole: RoleId;
+    note: string;
+    at: string;
+  }>;
   createdById: string;
   createdByName: string;
   createdByRole: RoleId;
@@ -1752,6 +1819,22 @@ export interface DirectoryPartner {
 
 export type BonusSettlementStatus = 'PENDING_PAYOUT' | 'PAID';
 
+export type RevenueBonusBasis = 'POST_VAT' | 'PRE_VAT';
+
+export interface ProjectRevenueBonusConfig {
+  /** Bật cơ chế thưởng khuyến khích theo % Doanh thu (chỉ SUPER_ADMIN có quyền bật/sửa) */
+  enabled: boolean;
+  /** Tỷ lệ % trên doanh thu (VD: 0.5, 1, 1.5, 2...) */
+  percent: number;
+  /** Căn cứ doanh thu: Sau VAT (mặc định = Doanh thu Quyết toán/HĐ CĐT) hoặc Trước VAT */
+  basis: RevenueBonusBasis;
+  /** Thuế suất VAT (%) dùng để quy đổi ngược về Doanh thu trước VAT khi basis === 'PRE_VAT' (mặc định 10%) */
+  vatRatePercent?: number;
+  updatedById?: string;
+  updatedByName?: string;
+  updatedAt?: string;
+}
+
 export interface BonusSettlementMemberRow {
   slotKey: string;
   userId?: string;
@@ -1782,9 +1865,22 @@ export interface ProjectBonusSettlement {
   actualTotalCost: number;
   actualNetProfit: number;
   actualNetProfitMargin: number;
+  /** Chi tiết chiết tính lợi nhuận ròng chuẩn kế toán (loại trừ VAT & sau thuế TNDN) */
+  clientVatRatePercent?: number;
+  netRevenue?: number;
+  netTotalCost?: number;
+  profitBeforeTax?: number;
+  corporateTaxRate?: number;
+  corporateTaxAmount?: number;
   bonusPoolRate: number;
   totalBonusPoolAmount: number;
   totalNetPayable: number;
+  /** Chế độ tính quỹ thưởng: theo Lợi nhuận (mặc định) hoặc theo % Doanh thu do Giám đốc phê duyệt */
+  bonusMode?: 'PROFIT' | 'REVENUE_OVERRIDE';
+  revenueBonusPercent?: number;
+  revenueBonusBasis?: RevenueBonusBasis;
+  revenueBonusVatRate?: number;
+  revenueBonusBaseAmount?: number;
   rows: BonusSettlementMemberRow[];
   sentToAccountantAt: string;
   paidAt?: string;

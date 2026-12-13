@@ -20,12 +20,12 @@ import {
 import { Project, UserAccount } from '../types/nikkoh';
 import { formatVND, getRoleLabel } from '../utils/formatters';
 import {
+  calculateProjectFinancials,
   evaluateBudgetAlerts,
   evaluateMaterialTiming,
   evaluatePayment70Milestone,
   evaluateScheduleVariance,
-  getEffectiveContractValue,
-  getTotalExpensesAfterTax,
+  evaluateTwoStageSettlementReminder,
 } from '../utils/calculations';
 import {
   canViewFinancialProjectTotals,
@@ -92,8 +92,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
   const completedProjects = visibleProjects.filter((p) => getProjectTabStatus(p) === 'COMPLETED');
 
-  const totalActiveContract = activeProjects.reduce((sum, p) => sum + getEffectiveContractValue(p), 0);
-  const totalActiveExpenses = activeProjects.reduce((sum, p) => sum + getTotalExpensesAfterTax(p), 0);
+  const totalActiveContract = activeProjects.reduce(
+    (sum, p) => sum + calculateProjectFinancials(p).effectiveContractValue,
+    0
+  );
+  const totalActiveExpenses = activeProjects.reduce(
+    (sum, p) => sum + calculateProjectFinancials(p).totalActualSpent,
+    0
+  );
   const pendingUserApprovals = users.filter((u) => u.status === 'PENDING_APPROVAL').length;
 
   // Material & budget alerts across visible active projects
@@ -105,8 +111,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     0
   );
   const openPayment70Projects = visibleProjects.filter(
-    (p) => evaluatePayment70Milestone(p).isUrgentOpen
+    (p) =>
+      p.stage === 'IN_EXECUTION' &&
+      !p.handoverAccepted &&
+      evaluatePayment70Milestone(p).isUrgentOpen
   );
+  const twoStageSettlementProjects = visibleProjects
+    .map((p) => ({ project: p, reminder: evaluateTwoStageSettlementReminder(p) }))
+    .filter((item) => item.reminder.shouldRemind);
   const expiringWarrantyProjects = visibleProjects.filter(
     (p) => evaluateProjectWarranty(p).shouldShowExpiryAlert
   );
@@ -127,11 +139,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
     .slice(0, 6)
     .map((p) => {
       const sched = evaluateScheduleVariance(p.scheduleTasks);
+      const fin = calculateProjectFinancials(p);
       return {
         name: p.code,
         fullName: p.name,
-        contract: Math.round(getEffectiveContractValue(p) / 1_000_000),
-        expense: Math.round(getTotalExpensesAfterTax(p) / 1_000_000),
+        contract: Math.round(fin.effectiveContractValue / 1_000_000),
+        expense: Math.round(fin.totalActualSpent / 1_000_000),
         plannedPct: sched.avgPlannedProgress,
         actualPct: sched.avgActualProgress,
       };
@@ -224,9 +237,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-2">
             {showFinancialAggregate ? formatVND(totalActiveContract) : 'Phạm vi quản lý'}
           </p>
-          <p className="text-xs text-slate-500 mt-1">
+          <p
+            data-testid="dashboard-total-active-expenses"
+            className="text-xs text-slate-500 mt-1"
+          >
             {showFinancialAggregate
-              ? `Đã chi sau thuế: ${formatVND(totalActiveExpenses)}`
+              ? `Thực chi (4 nhóm): ${formatVND(totalActiveExpenses)}`
               : 'Chi tiết tài chính hiển thị theo vai trò'}
           </p>
         </div>
@@ -367,6 +383,54 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   onAccountantConfirmPayment70={onAccountantConfirmPayment70}
                   onDirectorClosePayment70={onDirectorClosePayment70}
                 />
+              ))}
+            </div>
+          </div>
+        )}
+
+      {/* Settlement Reminders for 2-Stage Contracts (no intermediate stage 2) at 100% / Handover */}
+      {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        twoStageSettlementProjects.length > 0 && (
+          <div
+            data-testid="dashboard-two-stage-settlement-section"
+            className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Nhắc lập Hồ sơ Quyết toán (Hợp đồng 2 đợt) ({twoStageSettlementProjects.length})
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500">
+                Dự án không có đợt thanh toán trung gian lần 2 — nhắc quyết toán khi đạt 100% tiến độ hoặc đã nghiệm thu
+              </span>
+            </div>
+            <div className="space-y-2.5">
+              {twoStageSettlementProjects.map(({ project: p, reminder }) => (
+                <div
+                  key={p.id}
+                  className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <p className="font-bold text-indigo-950">
+                      {p.code} · {p.name}
+                    </p>
+                    <p className="text-indigo-900">
+                      {reminder.reason} Còn lại cần thu CĐT:{' '}
+                      <strong className="font-mono-tabular">
+                        {formatVND(reminder.remainingAmount)}
+                      </strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenProject(p.id)}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Mở dự án &amp; Quyết toán
+                  </button>
+                </div>
               ))}
             </div>
           </div>
@@ -564,11 +628,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <div className="divide-y divide-slate-100">
             {activeProjects.map((p) => {
               const budget = evaluateBudgetAlerts(p);
+              const fin = calculateProjectFinancials(p);
               const sched = evaluateScheduleVariance(p.scheduleTasks);
               const lateMats = p.materials.filter((m) => evaluateMaterialTiming(m).isLateOrAtRisk).length;
               return (
                 <div
                   key={p.id}
+                  data-testid={`dashboard-project-row-${p.id}`}
                   className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50 transition-colors"
                 >
                   <div className="min-w-0">
@@ -589,13 +655,14 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <div className="flex flex-wrap items-center gap-6 text-xs">
                     {!isSupervisor && (
                       <div>
-                        <p className="text-slate-400">Ngân sách đã dùng</p>
+                        <p className="text-slate-400">Thực chi (4 nhóm)</p>
                         <p
+                          data-testid={`dashboard-project-spent-${p.id}`}
                           className={`font-mono-tabular font-bold ${
                             budget.shouldTriggerAdvanceRequest ? 'text-amber-700' : 'text-slate-900'
                           }`}
                         >
-                          {budget.utilizationPercent}%
+                          {formatVND(fin.totalActualSpent)} ({budget.utilizationPercent}%)
                         </p>
                       </div>
                     )}

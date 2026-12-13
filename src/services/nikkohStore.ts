@@ -14,7 +14,6 @@ import {
   DirectoryPartnerFieldEdit,
   DirectoryPartnerGroup,
   ExpenseApprovalStatus,
-  ExpenseCategory,
   ExpenseItem,
   FieldPoProposal,
   Kt02Entry,
@@ -31,6 +30,7 @@ import {
   ProjectContractor,
   ProjectDefectItem,
   ProjectMemberHandoverRecord,
+  ProjectRevenueBonusConfig,
   ProjectWorkflowStage,
   PurchaseOrder,
   QuestRoleSlot,
@@ -400,6 +400,11 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _customBonusReservePercent?: number;
   _bonusShareHistory?: BonusShareHistoryItem[];
   _bonusSettlement?: ProjectBonusSettlement;
+  _revenueBonusConfig?: ProjectRevenueBonusConfig;
+  _clientVatRatePercent?: number;
+  _corporateTaxRate?: number;
+  _corporateTaxUpdatedByName?: string;
+  _corporateTaxUpdatedAt?: string;
   _warrantyDurationMonths?: number;
   _warrantyRetentionPercent?: number;
   _allowPmManageWarranty?: boolean;
@@ -517,6 +522,19 @@ function toDuAnRow(p: Project): DuAnRow {
         : {}),
       ...(p.bonusShareHistory ? { _bonusShareHistory: p.bonusShareHistory } : {}),
       ...(p.bonusSettlement ? { _bonusSettlement: p.bonusSettlement } : {}),
+      ...(p.revenueBonusConfig ? { _revenueBonusConfig: p.revenueBonusConfig } : {}),
+      ...(typeof p.clientVatRatePercent === 'number'
+        ? { _clientVatRatePercent: p.clientVatRatePercent }
+        : {}),
+      ...(typeof p.corporateTaxRate === 'number'
+        ? { _corporateTaxRate: p.corporateTaxRate }
+        : {}),
+      ...(p.corporateTaxUpdatedByName
+        ? { _corporateTaxUpdatedByName: p.corporateTaxUpdatedByName }
+        : {}),
+      ...(p.corporateTaxUpdatedAt
+        ? { _corporateTaxUpdatedAt: p.corporateTaxUpdatedAt }
+        : {}),
       ...(typeof p.warrantyDurationMonths === 'number'
         ? { _warrantyDurationMonths: p.warrantyDurationMonths }
         : {}),
@@ -577,6 +595,11 @@ function fromDuAnRow(
     _customBonusReservePercent,
     _bonusShareHistory,
     _bonusSettlement,
+    _revenueBonusConfig,
+    _clientVatRatePercent,
+    _corporateTaxRate,
+    _corporateTaxUpdatedByName,
+    _corporateTaxUpdatedAt,
     _warrantyDurationMonths,
     _warrantyRetentionPercent,
     _allowPmManageWarranty,
@@ -668,6 +691,26 @@ function fromDuAnRow(
     bonusShareHistory: Array.isArray(_bonusShareHistory) ? _bonusShareHistory : undefined,
     bonusSettlement:
       _bonusSettlement && typeof _bonusSettlement === 'object' ? _bonusSettlement : undefined,
+    revenueBonusConfig:
+      _revenueBonusConfig && typeof _revenueBonusConfig === 'object'
+        ? _revenueBonusConfig
+        : undefined,
+    clientVatRatePercent:
+      typeof _clientVatRatePercent === 'number' && Number.isFinite(_clientVatRatePercent)
+        ? _clientVatRatePercent
+        : undefined,
+    corporateTaxRate:
+      typeof _corporateTaxRate === 'number' && Number.isFinite(_corporateTaxRate)
+        ? _corporateTaxRate
+        : undefined,
+    corporateTaxUpdatedByName:
+      typeof _corporateTaxUpdatedByName === 'string' && _corporateTaxUpdatedByName.trim()
+        ? _corporateTaxUpdatedByName
+        : undefined,
+    corporateTaxUpdatedAt:
+      typeof _corporateTaxUpdatedAt === 'string' && _corporateTaxUpdatedAt.trim()
+        ? _corporateTaxUpdatedAt
+        : undefined,
     warrantyDurationMonths:
       typeof _warrantyDurationMonths === 'number' ? _warrantyDurationMonths : 12,
     warrantyRetentionPercent:

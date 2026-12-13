@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Award, CheckCircle2, Clock, Lock, ShieldCheck } from 'lucide-react';
-import { Project, UserAccount } from '../types/nikkoh';
+import { Award, CheckCircle2, Clock, Lock, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { Project, ProjectRevenueBonusConfig, UserAccount } from '../types/nikkoh';
 import {
   ConfirmBonusPayoutPayload,
   isProjectBonusSettled,
@@ -8,11 +8,14 @@ import {
 } from '../utils/bonusSettlement';
 import {
   calculateBonusDistribution,
+  calculateProjectFinancials,
   getPersonalBonusForUser,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
 import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
+import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
+import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 
 interface BonusFundsViewProps {
   projects: Project[];
@@ -39,6 +42,17 @@ interface BonusFundsViewProps {
     slotKey: string,
     tncnPercent: number
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateRevenueBonusConfig?: (
+    projectId: string,
+    config: ProjectRevenueBonusConfig
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectTaxConfig?: (
+    projectId: string,
+    patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSyncAllBonusSettlements?: () =>
+    | Promise<{ ok: boolean; syncedCount?: number; error?: string }>
+    | { ok: boolean; syncedCount?: number; error?: string };
 }
 
 type AdminFilterTab = 'PENDING_PAYOUT' | 'PAID' | 'IN_PROGRESS';
@@ -53,11 +67,50 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   onRecalculateBonusSettlement,
   onUpdateBonusMemberBank,
   onUpdateBonusMemberTncn,
+  onUpdateRevenueBonusConfig,
+  onUpdateProjectTaxConfig,
+  onSyncAllBonusSettlements,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isAccountant = currentUser.role === 'ACCOUNTANT';
 
   const [filterTab, setFilterTab] = useState<AdminFilterTab>('PENDING_PAYOUT');
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const handleSyncAll = async () => {
+    if (!onSyncAllBonusSettlements || syncingAll) return;
+    setSyncingAll(true);
+    setSyncFeedback(null);
+    try {
+      const res = await onSyncAllBonusSettlements();
+      if (res.ok) {
+        const count = res.syncedCount ?? settledProjects.length;
+        setSyncFeedback({
+          type: 'ok',
+          text:
+            count > 0
+              ? `Đã đồng bộ & cập nhật quyết toán theo Lợi nhuận Ròng Sau Thuế (Chưa VAT · TNDN) cho ${count} dự án đã hoàn thành lên Supabase (bảo toàn 100% % Thuế TNCN & lịch sử đã chi).`
+              : 'Không có dự án đã hoàn thành nào cần đồng bộ quyết toán.',
+        });
+      } else {
+        setSyncFeedback({
+          type: 'err',
+          text: res.error || 'Không thể đồng bộ dữ liệu quyết toán lên Supabase.',
+        });
+      }
+    } catch {
+      setSyncFeedback({
+        type: 'err',
+        text: 'Có lỗi xảy ra khi đồng bộ quyết toán lên Supabase.',
+      });
+    } finally {
+      setSyncingAll(false);
+    }
+  };
 
   const settledProjects = useMemo(
     () => projects.filter((p) => isProjectBonusSettled(p)),
@@ -251,15 +304,55 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 : 'Chế độ Kế toán: Tự động tiếp nhận Bảng Quyết Toán Chi Thưởng ngay khi dự án bấm "Hoàn thành & Bàn giao" hoặc chốt quyết toán.'}
             </p>
           </div>
-          {isAccountant && (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
-              <ShieldCheck className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-              <span>
-                Đang ẩn {runningProjects.length} dự án đang thi công (chưa hoàn thành)
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {(isSuperAdmin || isAccountant) && onSyncAllBonusSettlements && (
+              <button
+                type="button"
+                data-testid="btn-sync-all-bonus-supabase"
+                disabled={syncingAll}
+                onClick={() => void handleSyncAll()}
+                title="Tính lại và ghi đè số liệu quyết toán (Lợi nhuận Ròng Sau Thuế chưa VAT · TNDN) cho toàn bộ dự án đã hoàn thành lên Supabase"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${syncingAll ? 'animate-spin' : ''}`} />
+                <span>
+                  {syncingAll
+                    ? 'Đang đồng bộ lên Supabase...'
+                    : 'Đồng bộ & Cập nhật lại số liệu quyết toán lên Supabase'}
+                </span>
+              </button>
+            )}
+            {isAccountant && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                <span>
+                  Đang ẩn {runningProjects.length} dự án đang thi công (chưa hoàn thành)
+                </span>
+              </div>
+            )}
+          </div>
         </div>
+
+        {syncFeedback && (
+          <div
+            data-testid="sync-all-bonus-feedback"
+            className={`rounded-lg border px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+              syncFeedback.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+            }`}
+          >
+            <span>{syncFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setSyncFeedback(null)}
+              className="text-current opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              aria-label="Đóng thông báo"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono-tabular">
           <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/70">
@@ -374,6 +467,8 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 onRecalculateSettlement={onRecalculateBonusSettlement}
                 onUpdateMemberBank={onUpdateBonusMemberBank}
                 onUpdateMemberTncn={onUpdateBonusMemberTncn}
+                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
               />
             ))
           )}
@@ -395,6 +490,9 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 currentUser={currentUser}
                 companyLogoUrl={companyLogoUrl}
                 onOpenProject={onOpenProject}
+                onRecalculateSettlement={onRecalculateBonusSettlement}
+                onUpdateMemberBank={onUpdateBonusMemberBank}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
               />
             ))
           )}
@@ -410,6 +508,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
           ) : (
             runningProjects.map((project) => {
               const summary = calculateBonusDistribution(project, users);
+              const financials = calculateProjectFinancials(project);
               return (
                 <div
                   key={project.id}
@@ -428,24 +527,65 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                         Đang thi công · Ẩn với Kế toán và toàn bộ thành viên khác (chỉ riêng Giám đốc thấy)
                       </p>
                     </div>
-                    <div className="flex items-center gap-4 font-mono-tabular">
+                    <div className="flex flex-wrap items-center gap-4 font-mono-tabular">
                       <div>
                         <span className="font-sans text-[10px] text-slate-500 block">
-                          LN dự kiến
+                          Chi phí thuần (chưa VAT)
                         </span>
-                        <span className="font-bold text-emerald-700">
-                          {formatVND(summary.netProfit)} ({summary.netProfitMargin}%)
+                        <span
+                          data-testid={`bonus-inprogress-cost-${project.id}`}
+                          className="font-bold text-slate-800"
+                        >
+                          {formatVND(summary.netEffectiveTotalCost)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="font-sans text-[10px] text-slate-500 block">
+                          LN Ròng Sau Thuế ({summary.corporateTaxRate}% TNDN)
+                        </span>
+                        <span
+                          data-testid={`bonus-inprogress-profit-${project.id}`}
+                          className={`font-bold ${
+                            summary.rawNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {formatVND(summary.rawNetProfit)} ({summary.netProfitMargin}%)
                         </span>
                       </div>
                       <div>
                         <span className="font-sans text-[10px] text-amber-800 block">
-                          Quỹ thưởng ({summary.bonusPoolRate}%)
+                          {summary.isRevenueBonusOverride
+                            ? `Quỹ thưởng (${summary.revenueBonusPercent}% DT)`
+                            : `Quỹ thưởng (${summary.bonusPoolRate}%)`}
                         </span>
-                        <span className="font-bold text-amber-900">
+                        <span
+                          data-testid={`bonus-inprogress-pool-${project.id}`}
+                          className="font-bold text-amber-900"
+                        >
                           {formatVND(summary.bonusPoolAmount)}
                         </span>
                       </div>
                     </div>
+                  </div>
+                  <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/40 space-y-3">
+                    <ProjectProfitBreakdownCard
+                      project={project}
+                      financials={financials}
+                      currentUser={currentUser}
+                      compact
+                      testIdPrefix={`bonus-inprogress-breakdown-${project.id}`}
+                      onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                    />
+                    {onUpdateRevenueBonusConfig && (
+                      <RevenueBonusOverridePanel
+                        project={project}
+                        currentUser={currentUser}
+                        effectiveContractValue={summary.effectiveContractValue}
+                        rawNetProfit={summary.rawNetProfit}
+                        compact
+                        onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                      />
+                    )}
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">

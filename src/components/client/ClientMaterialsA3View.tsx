@@ -1,9 +1,21 @@
 import React, { useRef, useState } from 'react';
 import { Download } from 'lucide-react';
-import { Project } from '../../types/nikkoh';
+import {
+  MaterialApprovalDecision,
+  Project,
+  SampleApprovalStatus,
+  UserAccount,
+} from '../../types/nikkoh';
 import { NikkohLogo } from '../NikkohLogo';
+import { MaterialApprovalCell } from '../MaterialApprovalCell';
 import { evaluateMaterialTiming } from '../../utils/calculations';
 import { formatDateVN } from '../../utils/formatters';
+import {
+  canToggleMaterialApproval,
+  decisionToSampleStatus,
+  normalizeMaterialCategory,
+  resolveSampleDecision,
+} from '../../utils/materialsApproval';
 import {
   COMPANY_ADDRESS,
   COMPANY_LEGAL_NAME,
@@ -16,16 +28,33 @@ import {
 
 interface ClientMaterialsA3ViewProps {
   project: Project;
+  currentUser?: UserAccount;
   companyLogoUrl?: string;
+  onUpdateMaterialApproval?: (
+    projectId: string,
+    materialId: string,
+    decision: MaterialApprovalDecision | undefined
+  ) => void;
+  onUpdateSampleStatus?: (
+    projectId: string,
+    sampleId: string,
+    status: SampleApprovalStatus,
+    feedback?: string,
+    approver?: string
+  ) => void;
 }
 
 export const ClientMaterialsA3View: React.FC<ClientMaterialsA3ViewProps> = ({
   project,
+  currentUser,
   companyLogoUrl,
+  onUpdateMaterialApproval,
+  onUpdateSampleStatus,
 }) => {
   const sheetRef = useRef<HTMLDivElement>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const canApprove = Boolean(currentUser && canToggleMaterialApproval(currentUser));
 
   const materials = project.materials ?? [];
   const samples = project.samples ?? [];
@@ -174,13 +203,14 @@ export const ClientMaterialsA3View: React.FC<ClientMaterialsA3ViewProps> = ({
             <table className="w-full table-fixed text-left border-collapse border border-slate-300 text-[10px]">
               <colgroup>
                 <col style={{ width: '4%' }} />
-                <col style={{ width: '10%' }} />
-                <col style={{ width: '11%' }} />
-                <col style={{ width: '21%' }} />
-                <col style={{ width: '14%' }} />
+                <col style={{ width: '9%' }} />
+                <col style={{ width: '9%' }} />
+                <col style={{ width: '19%' }} />
                 <col style={{ width: '12%' }} />
-                <col style={{ width: '13%' }} />
-                <col style={{ width: '15%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '11%' }} />
+                <col style={{ width: '14%' }} />
+                <col style={{ width: '11%' }} />
               </colgroup>
               <thead>
                 <tr className="bg-slate-100 text-slate-800 border-b border-slate-300 font-bold">
@@ -191,13 +221,14 @@ export const ClientMaterialsA3View: React.FC<ClientMaterialsA3ViewProps> = ({
                   <th className="p-1.5 border-r border-slate-300">Hãng SX / NCC &amp; Mã BV</th>
                   <th className="p-1.5 border-r border-slate-300">Khu vực &amp; Vị trí</th>
                   <th className="p-1.5 border-r border-slate-300">Trang BV &amp; Ghi chú</th>
+                  <th className="p-1.5 border-r border-slate-300">Tình trạng Phê duyệt (Approval)</th>
                   <th className="p-1.5">Tiến độ &amp; Trạng thái</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-300">
                 {materials.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-5 text-center text-slate-500">
+                    <td colSpan={9} className="p-5 text-center text-slate-500">
                       Chưa có dữ liệu vật liệu hoàn thiện cho dự án này.
                     </td>
                   </tr>
@@ -211,7 +242,9 @@ export const ClientMaterialsA3View: React.FC<ClientMaterialsA3ViewProps> = ({
                         </td>
                         <td className="p-1.5 border-r border-slate-300 align-top break-words">
                           <div className="font-mono-tabular font-bold text-slate-900">{m.code}</div>
-                          <div className="text-[9px] text-slate-600 mt-0.5">{m.category}</div>
+                          <div className="text-[9px] text-slate-600 mt-0.5">
+                            {normalizeMaterialCategory(m.category)}
+                          </div>
                         </td>
                         <td className="p-1.5 border-r border-slate-300 align-top break-words">
                           <div className="flex flex-col items-center gap-1 text-center">
@@ -245,6 +278,20 @@ export const ClientMaterialsA3View: React.FC<ClientMaterialsA3ViewProps> = ({
                         </td>
                         <td className="p-1.5 border-r border-slate-300 text-slate-600 align-top break-words">
                           {m.drawingRefAndNotes || '—'}
+                        </td>
+                        <td className="p-1.5 border-r border-slate-300 align-top">
+                          <MaterialApprovalCell
+                            itemId={`client-mat-${m.id}`}
+                            itemCode={m.code}
+                            decision={m.approvalStatus}
+                            approvedByName={m.approvedByName}
+                            approvedDate={m.approvedDate}
+                            canEdit={canApprove && Boolean(onUpdateMaterialApproval)}
+                            compact={true}
+                            onChangeDecision={(next) =>
+                              onUpdateMaterialApproval?.(project.id, m.id, next)
+                            }
+                          />
                         </td>
                         <td className="p-1.5 align-top break-words space-y-0.5">
                           <div className="font-mono-tabular text-[9.5px] text-slate-600">
@@ -343,8 +390,25 @@ export const ClientMaterialsA3View: React.FC<ClientMaterialsA3ViewProps> = ({
                         <div>Trình: {formatDateVN(s.submittedDate)}</div>
                         <div>Hạn: {formatDateVN(s.responseDueDate)}</div>
                       </td>
-                      <td className="p-1.5 border-r border-slate-300 font-semibold align-top break-words">
-                        {s.status}
+                      <td className="p-1.5 border-r border-slate-300 align-top">
+                        <MaterialApprovalCell
+                          itemId={`client-smp-${s.id}`}
+                          itemCode={s.sampleCode}
+                          decision={resolveSampleDecision(s)}
+                          approvedByName={s.approverName}
+                          approvedDate={s.approvedDate}
+                          canEdit={canApprove && Boolean(onUpdateSampleStatus)}
+                          compact={true}
+                          onChangeDecision={(next) =>
+                            onUpdateSampleStatus?.(
+                              project.id,
+                              s.id,
+                              decisionToSampleStatus(next),
+                              undefined,
+                              currentUser?.name
+                            )
+                          }
+                        />
                       </td>
                       <td className="p-1.5 border-r border-slate-300 align-top break-words">
                         {s.clientFeedback || '—'}

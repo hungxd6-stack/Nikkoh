@@ -154,17 +154,12 @@ export const Kt02ExcelImportModal: React.FC<Kt02ExcelImportModalProps> = ({
         if (it.id !== id) return it;
         const isLabor = classification === 'LABOR';
         const isAdvance = classification === 'SITE_ADVANCE';
-        const isTncnApplicable = isLabor && it.contractTotal >= 5_000_000;
-        const net = isLabor
-          ? isTncnApplicable
-            ? Math.round(it.contractTotal * 0.9)
-            : it.contractTotal
-          : 0;
+        const net = isLabor ? Math.round(it.contractTotal * 0.9) : 0;
         const tax = isLabor ? Math.max(0, it.contractTotal - net) : 0;
         return {
           ...it,
           classification,
-          isTncn10: isTncnApplicable,
+          isTncn10: isLabor,
           laborNetAmount: net,
           laborTncnTax: tax,
           vatPercent: isLabor || isAdvance ? 0 : it.vatPercent,
