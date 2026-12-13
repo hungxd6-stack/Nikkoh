@@ -123,7 +123,12 @@ import {
   type SubmitSiteAdvanceSettlementPayload,
 } from '../utils/siteSupervisorWorkflow';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
-import { evaluateRoleScopedTabActionItems } from '../utils/projectAlerts';
+import {
+  buildDeepLinkFromRoleAction,
+  evaluateRoleScopedTabActionItems,
+  getFlatRoleActionItemsForProject,
+  type RoleActionAlertItem,
+} from '../utils/projectAlerts';
 import { scrollToAndHighlightDomId } from './TabAlertBanner';
 import type { NotificationDeepLinkRequest } from '../utils/notificationNavigation';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
@@ -985,8 +990,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     initialTab: UnifiedPoTabId;
     installmentId: string | null;
   } | null>(null);
+  const [localActionDeepLink, setLocalActionDeepLink] =
+    useState<NotificationDeepLinkRequest | null>(null);
+  const [showAllTopActions, setShowAllTopActions] = useState(false);
+  const activeDeepLink = localActionDeepLink ?? notificationDeepLink ?? null;
+  const handleClearAnyDeepLink = () => {
+    setLocalActionDeepLink(null);
+    onClearNotificationDeepLink?.();
+  };
   const hasActiveDeepLinkForThisProject = Boolean(
-    notificationDeepLink && notificationDeepLink.projectId === project.id
+    activeDeepLink && activeDeepLink.projectId === project.id
   );
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     isPartner ||
@@ -1146,6 +1159,30 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
 
   const overviewActions = roleActionMap?.overview ?? [];
+  const allMyProjectActions = useMemo(
+    () =>
+      isExternalClient
+        ? []
+        : getFlatRoleActionItemsForProject(
+            project,
+            currentUser,
+            acceptanceRecords,
+            undefined,
+            users
+          ),
+    [project, currentUser, acceptanceRecords, isExternalClient, users]
+  );
+
+  const handleJumpToRoleAction = (item: RoleActionAlertItem) => {
+    const deepLink = buildDeepLinkFromRoleAction(project.id, item);
+    setActiveTab(deepLink.targetTab as DetailTab);
+    setLocalActionDeepLink(deepLink);
+    if (item.tab === 'overview' && item.targetDomId) {
+      window.setTimeout(() => {
+        scrollToAndHighlightDomId(item.targetDomId!);
+      }, 150);
+    }
+  };
   const payment70MyActionReason = overviewActions.find(
     (a) => a.entityKind === 'PAYMENT_70'
   )?.reason;
@@ -1509,6 +1546,70 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       </div>
 
+      {/* TOP PERSONALIZED ACTION ALERT BOX — Định danh đúng assigneeUserId + Vị trí + Nhảy thẳng 1 click */}
+      {!isPartner && allMyProjectActions.length > 0 && (
+        <div
+          data-testid="workspace-top-my-actions-box"
+          className="no-print rounded-xl border border-rose-200 border-l-4 border-l-rose-600 bg-rose-50/40 px-4 py-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800">
+                🔴 Việc của tôi cần xử lý ({allMyProjectActions.length})
+              </span>
+              <span className="text-[11px] text-rose-700/90">
+                Chỉ hiển thị các đầu việc đang chờ tài khoản <strong>{currentUser.name}</strong> xử lý tại bước hiện tại
+              </span>
+            </div>
+            {allMyProjectActions.length > 3 && (
+              <button
+                type="button"
+                onClick={() => setShowAllTopActions((v) => !v)}
+                className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
+              >
+                {showAllTopActions
+                  ? 'Thu gọn bớt'
+                  : `Xem tất cả ${allMyProjectActions.length} việc`}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+            {(showAllTopActions
+              ? allMyProjectActions
+              : allMyProjectActions.slice(0, 4)
+            ).map((item) => (
+              <div
+                key={item.id}
+                data-testid={`workspace-top-action-item-${item.id}`}
+                className="rounded-lg border border-rose-200 bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-bold text-slate-900 truncate">
+                    {item.title}
+                  </p>
+                  <p className="text-[11px] font-semibold text-rose-700">
+                    {item.reason}
+                  </p>
+                  {item.locationPath && (
+                    <p className="text-[10px] text-slate-600 leading-snug">
+                      📍 Vị trí: {item.locationPath}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid={`workspace-top-action-jump-${item.id}`}
+                  onClick={() => handleJumpToRoleAction(item)}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                >
+                  👉 Đi tới vị trí xử lý ngay
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: OVERVIEW & TEAM */}
       {activeTab === 'overview' && isExternalClient && (
         <div data-testid="client-portal-overview" className="space-y-5">
@@ -1651,7 +1752,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               className="rounded-xl border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
             >
               <span className="inline-flex items-center gap-1.5 font-extrabold text-rose-800">
-                <span>🔴 Cần bạn xử lý ({overviewActions.length})</span>
+                <span>🔴 Việc của tôi cần xử lý ({overviewActions.length})</span>
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {overviewActions.map((item) => (
@@ -2910,12 +3011,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           initialFocusPoId={focusPoId}
           initialFocusPaymentRequestId={focusPaymentRequestId}
           deepLinkRequest={
-            notificationDeepLink?.projectId === project.id &&
-            notificationDeepLink.targetTab === 'purchaseOrders'
-              ? notificationDeepLink
+            activeDeepLink?.projectId === project.id &&
+            activeDeepLink.targetTab === 'purchaseOrders'
+              ? activeDeepLink
               : null
           }
-          onConsumeDeepLink={onClearNotificationDeepLink}
+          onConsumeDeepLink={handleClearAnyDeepLink}
           onClearExternalTriggers={() => {
             setPendingContractorForPo(null);
             setFocusPoId(null);
@@ -2975,18 +3076,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           users={users}
           companyLogoUrl={companyLogoUrl}
           deepLinkEntityId={
-            notificationDeepLink?.projectId === project.id &&
-            notificationDeepLink.targetTab === 'expenses'
-              ? notificationDeepLink.targetEntityId ?? null
+            activeDeepLink?.projectId === project.id &&
+            activeDeepLink.targetTab === 'expenses'
+              ? activeDeepLink.targetEntityId ?? null
               : null
           }
           deepLinkNonce={
-            notificationDeepLink?.projectId === project.id &&
-            notificationDeepLink.targetTab === 'expenses'
-              ? notificationDeepLink.nonce
+            activeDeepLink?.projectId === project.id &&
+            activeDeepLink.targetTab === 'expenses'
+              ? activeDeepLink.nonce
               : undefined
           }
-          onConsumeDeepLink={onClearNotificationDeepLink}
+          onConsumeDeepLink={handleClearAnyDeepLink}
           onAddExpense={onAddExpense}
           onApproveExpense={onApproveExpense}
           onRejectExpense={onRejectExpense}
@@ -3084,18 +3185,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             warehouseItems={warehouseItems}
             projectRequisitions={projectRequisitions}
             deepLinkEntityId={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'materials'
-                ? notificationDeepLink.targetEntityId ?? null
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'materials'
+                ? activeDeepLink.targetEntityId ?? null
                 : null
             }
             deepLinkNonce={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'materials'
-                ? notificationDeepLink.nonce
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'materials'
+                ? activeDeepLink.nonce
                 : undefined
             }
-            onConsumeDeepLink={onClearNotificationDeepLink}
+            onConsumeDeepLink={handleClearAnyDeepLink}
             onAddMaterial={onAddMaterial}
             onUpdateMaterial={onUpdateMaterial}
             onUpdateMaterialApproval={onUpdateMaterialApproval}
@@ -3123,19 +3224,26 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             users={users}
             companyLogoUrl={companyLogoUrl}
             deepLinkDailyReportId={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'schedule' &&
-              notificationDeepLink.actionKind === 'OPEN_DAILY_REPORT_PDF'
-                ? notificationDeepLink.targetEntityId ?? null
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'schedule' &&
+              activeDeepLink.actionKind === 'OPEN_DAILY_REPORT_PDF'
+                ? activeDeepLink.targetEntityId ?? null
+                : null
+            }
+            deepLinkTaskId={
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'schedule' &&
+              activeDeepLink.actionKind !== 'OPEN_DAILY_REPORT_PDF'
+                ? activeDeepLink.targetEntityId ?? null
                 : null
             }
             deepLinkNonce={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'schedule'
-                ? notificationDeepLink.nonce
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'schedule'
+                ? activeDeepLink.nonce
                 : undefined
             }
-            onConsumeDeepLink={onClearNotificationDeepLink}
+            onConsumeDeepLink={handleClearAnyDeepLink}
             onReplaceScheduleTasks={onReplaceScheduleTasks}
             onUpdateTaskActualProgress={onUpdateTaskActualProgress}
             onUpdateTaskDates={onUpdateTaskDates}
@@ -3162,19 +3270,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               users={users}
               companyLogoUrl={companyLogoUrl}
               deepLinkDefectId={
-                notificationDeepLink?.projectId === project.id &&
-                notificationDeepLink.targetTab === 'handover' &&
-                notificationDeepLink.actionKind === 'OPEN_DEFECT'
-                  ? notificationDeepLink.targetEntityId ?? null
+                activeDeepLink?.projectId === project.id &&
+                activeDeepLink.targetTab === 'handover' &&
+                activeDeepLink.actionKind === 'OPEN_DEFECT'
+                  ? activeDeepLink.targetEntityId ?? null
                   : null
               }
               deepLinkNonce={
-                notificationDeepLink?.projectId === project.id &&
-                notificationDeepLink.targetTab === 'handover'
-                  ? notificationDeepLink.nonce
+                activeDeepLink?.projectId === project.id &&
+                activeDeepLink.targetTab === 'handover'
+                  ? activeDeepLink.nonce
                   : undefined
               }
-              onConsumeDeepLink={onClearNotificationDeepLink}
+              onConsumeDeepLink={handleClearAnyDeepLink}
               onCreateDefect={onCreateDefect}
               onReviewDefect={onReviewDefect}
             />
@@ -3186,24 +3294,24 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             users={users}
             companyLogoUrl={companyLogoUrl}
             deepLinkEntityId={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'handover'
-                ? notificationDeepLink.targetEntityId ?? null
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'handover'
+                ? activeDeepLink.targetEntityId ?? null
                 : null
             }
             deepLinkActionKind={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'handover'
-                ? notificationDeepLink.actionKind
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'handover'
+                ? activeDeepLink.actionKind
                 : undefined
             }
             deepLinkNonce={
-              notificationDeepLink?.projectId === project.id &&
-              notificationDeepLink.targetTab === 'handover'
-                ? notificationDeepLink.nonce
+              activeDeepLink?.projectId === project.id &&
+              activeDeepLink.targetTab === 'handover'
+                ? activeDeepLink.nonce
                 : undefined
             }
-            onConsumeDeepLink={onClearNotificationDeepLink}
+            onConsumeDeepLink={handleClearAnyDeepLink}
             acceptanceRecords={acceptanceRecords}
             canManageTeam={canManageTeam}
             tabStatus={tabStatus}
@@ -3252,18 +3360,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           currentUser={currentUser}
           users={users}
           deepLinkIncidentId={
-            notificationDeepLink?.projectId === project.id &&
-            notificationDeepLink.targetTab === 'warranty'
-              ? notificationDeepLink.targetEntityId ?? null
+            activeDeepLink?.projectId === project.id &&
+            activeDeepLink.targetTab === 'warranty'
+              ? activeDeepLink.targetEntityId ?? null
               : null
           }
           deepLinkNonce={
-            notificationDeepLink?.projectId === project.id &&
-            notificationDeepLink.targetTab === 'warranty'
-              ? notificationDeepLink.nonce
+            activeDeepLink?.projectId === project.id &&
+            activeDeepLink.targetTab === 'warranty'
+              ? activeDeepLink.nonce
               : undefined
           }
-          onConsumeDeepLink={onClearNotificationDeepLink}
+          onConsumeDeepLink={handleClearAnyDeepLink}
           onToggleAllowPmWarranty={onToggleAllowPmWarranty}
           onCreateWarrantyIncident={(pid, payload) =>
             onCreateWarrantyIncident

@@ -1802,7 +1802,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>✓ Kế toán Ký xác nhận ĐNTT</span>
+                      <span>✓ Kế toán Ký duyệt ĐNTT</span>
                     </button>
                   )}
 
@@ -1840,7 +1840,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       data-testid="dntt-director-waiting-prior-badge"
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold"
                     >
-                      ⏳ Đang chờ Purchasing &amp; Kế toán ký xác nhận ĐNTT trước khi trình Giám đốc
+                      {!isPurchasingSubmitted
+                        ? '⏳ ĐNTT đang là Bản nháp — Chờ Purchasing ký & gửi Kế toán duyệt'
+                        : '⏳ Chờ Kế toán ký duyệt ĐNTT trước khi trình Giám đốc (APPROVED)'}
                     </span>
                   )}
                 </div>

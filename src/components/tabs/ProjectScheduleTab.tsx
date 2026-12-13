@@ -62,6 +62,7 @@ interface ProjectScheduleTabProps {
     plannedEnd: string
   ) => void;
   deepLinkDailyReportId?: string | null;
+  deepLinkTaskId?: string | null;
   deepLinkNonce?: number;
   onConsumeDeepLink?: () => void;
   onAddDailyReport: (
@@ -76,6 +77,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   users = [],
   companyLogoUrl,
   deepLinkDailyReportId,
+  deepLinkTaskId,
   deepLinkNonce,
   onConsumeDeepLink,
   onReplaceScheduleTasks,
@@ -147,20 +149,37 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
 
   const lastDeepLinkNonceRef = useRef<number>(0);
   useEffect(() => {
-    if (!deepLinkDailyReportId || !deepLinkNonce) return;
+    if (!deepLinkNonce) return;
+    if (!deepLinkDailyReportId && !deepLinkTaskId) return;
     if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
     lastDeepLinkNonceRef.current = deepLinkNonce;
-    setDailyDateFilter('');
-    const matched =
-      (project.dailyReports ?? []).find((r) => r.id === deepLinkDailyReportId) ??
-      sortedDailyReports[0] ??
-      null;
-    if (matched) {
-      setPreviewDailyReport(matched);
-      scrollToAndHighlightDomId(`alert-target-daily-report-${matched.id}`);
+
+    if (deepLinkDailyReportId) {
+      setDailyDateFilter('');
+      const matched =
+        (project.dailyReports ?? []).find((r) => r.id === deepLinkDailyReportId) ??
+        sortedDailyReports[0] ??
+        null;
+      if (matched) {
+        setPreviewDailyReport(matched);
+        scrollToAndHighlightDomId(`alert-target-daily-report-${matched.id}`);
+      }
+    } else if (deepLinkTaskId) {
+      setOnlyMyActions(false);
+      setViewMode('table');
+      window.setTimeout(() => {
+        scrollToAndHighlightDomId(`alert-target-gantt-${deepLinkTaskId}`);
+      }, 120);
     }
     onConsumeDeepLink?.();
-  }, [deepLinkDailyReportId, deepLinkNonce, project.dailyReports, sortedDailyReports, onConsumeDeepLink]);
+  }, [
+    deepLinkDailyReportId,
+    deepLinkTaskId,
+    deepLinkNonce,
+    project.dailyReports,
+    sortedDailyReports,
+    onConsumeDeepLink,
+  ]);
 
   const handleSaveStructuredDailyReport = async (
     projectId: string,
@@ -419,7 +438,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                     : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
                 }`}
               >
-                <span>🔴 Cần bạn xử lý ({myScheduleActionItems.length})</span>
+                <span>🔴 Việc của tôi cần xử lý ({myScheduleActionItems.length})</span>
               </button>
             )}
           </div>

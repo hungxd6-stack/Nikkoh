@@ -541,41 +541,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     null
   );
 
-  // Notification Bell deep-link: reset filter and scroll + 3-second highlight the exact expense / advance / KT-02 row
   const lastDeepLinkNonceRef = useRef<number>(0);
-  useEffect(() => {
-    if (!deepLinkEntityId || !deepLinkNonce) return;
-    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
-    lastDeepLinkNonceRef.current = deepLinkNonce;
-
-    setCategoryFilter('ALL');
-    setSearchQuery('');
-
-    if ((project.expenses ?? []).some((e) => e.id === deepLinkEntityId)) {
-      scrollToAndHighlightDomId(`alert-target-legacy-expense-${deepLinkEntityId}`);
-    } else if ((project.siteAdvances ?? []).some((a) => a.id === deepLinkEntityId)) {
-      scrollToAndHighlightDomId(`alert-target-site-advance-${deepLinkEntityId}`);
-    } else if ((project.kt02Entries ?? []).some((k) => k.id === deepLinkEntityId)) {
-      scrollToAndHighlightDomId(
-        `alert-target-kt02-${deepLinkEntityId}`,
-        `alert-target-kt02-mobile-${deepLinkEntityId}`
-      );
-    } else {
-      scrollToAndHighlightDomId(
-        `alert-target-legacy-expense-${deepLinkEntityId}`,
-        `alert-target-kt02-${deepLinkEntityId}`
-      );
-    }
-
-    onConsumeDeepLink?.();
-  }, [
-    deepLinkEntityId,
-    deepLinkNonce,
-    project.expenses,
-    project.siteAdvances,
-    project.kt02Entries,
-    onConsumeDeepLink,
-  ]);
 
   // Soft-Delete & Cross-Project Transfer Modal States
   const [deleteModalTarget, setDeleteModalTarget] = useState<{
@@ -852,6 +818,49 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     }
     setDetailModalEntryId(entry.id);
   };
+
+  // Notification Bell & Top Action Box 1-click direct jump: reset filters, scroll + highlight, and open exact ĐNTT/record modal
+  useEffect(() => {
+    if (!deepLinkEntityId || !deepLinkNonce) return;
+    if (lastDeepLinkNonceRef.current === deepLinkNonce) return;
+    lastDeepLinkNonceRef.current = deepLinkNonce;
+
+    setOnlyMyActions(false);
+    setCategoryFilter('ALL');
+    setSearchQuery('');
+
+    const matchedExp = (project.expenses ?? []).find((e) => e.id === deepLinkEntityId);
+    const matchedAdv = (project.siteAdvances ?? []).find((a) => a.id === deepLinkEntityId);
+    const matchedKt02 = (project.kt02Entries ?? []).find((k) => k.id === deepLinkEntityId);
+
+    if (matchedExp) {
+      scrollToAndHighlightDomId(`alert-target-legacy-expense-${matchedExp.id}`);
+      if (Boolean(matchedExp.flowType) || Boolean(matchedExp.dntt)) {
+        setActiveDnttExpenseId(matchedExp.id);
+      }
+    } else if (matchedAdv) {
+      scrollToAndHighlightDomId(`alert-target-site-advance-${matchedAdv.id}`);
+    } else if (matchedKt02) {
+      scrollToAndHighlightDomId(
+        `alert-target-kt02-${matchedKt02.id}`,
+        `alert-target-kt02-mobile-${matchedKt02.id}`
+      );
+      const pipeline = resolveKt02PipelineState(matchedKt02, project);
+      handleOpenPartnerRecord(matchedKt02, pipeline);
+    } else {
+      scrollToAndHighlightDomId(
+        `alert-target-legacy-expense-${deepLinkEntityId}`,
+        `alert-target-kt02-${deepLinkEntityId}`
+      );
+    }
+
+    onConsumeDeepLink?.();
+  }, [
+    deepLinkEntityId,
+    deepLinkNonce,
+    project,
+    onConsumeDeepLink,
+  ]);
 
   const [auditRequestPoId, setAuditRequestPoId] = useState<string | null>(null);
   const duplicatePoStats = useMemo(
@@ -2099,7 +2108,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
                 }`}
               >
-                <span>🔴 Cần bạn xử lý ({myExpenseActionItems.length})</span>
+                <span>🔴 Việc của tôi cần xử lý ({myExpenseActionItems.length})</span>
               </button>
             )}
             {filterTabs.map((tab) => {

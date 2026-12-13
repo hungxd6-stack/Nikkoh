@@ -580,6 +580,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     if (lastHandledDeepLinkNonceRef.current === deepLinkRequest.nonce) return;
     lastHandledDeepLinkNonceRef.current = deepLinkRequest.nonce;
 
+    setOnlyMyActions(false);
     setActiveFilter('ALL');
     setSearchQuery('');
 
@@ -626,6 +627,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         scrollToAndHighlightDomId(`alert-target-legacy-expense-${entityId}`);
         setActiveOtherExpenseId(entityId);
       }
+    } else if (entityId) {
+      const matchedContractor = (project.contractors ?? []).find(
+        (c) => c.id === entityId
+      );
+      if (matchedContractor) {
+        scrollToAndHighlightDomId(`alert-target-unlinked-ctr-${matchedContractor.id}`);
+        if (canStrictEditOrDeletePo) {
+          openUnifiedWorkspace({ contractor: matchedContractor, tab: 'PO' });
+        }
+      }
     }
 
     onConsumeDeepLink?.();
@@ -635,6 +646,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     paymentRequests,
     project.fieldPoProposals,
     project.expenses,
+    project.contractors,
     currentUser,
     canStrictEditOrDeletePo,
     onConsumeDeepLink,
@@ -1004,7 +1016,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           canAccountantSignDnttNow(row.pendingDntt, currentUser)
         ) {
           return {
-            label: '✓ Kế toán Ký xác nhận ĐNTT',
+            label: '✓ Kế toán Ký duyệt ĐNTT',
             tone: 'blue',
             onClick: () =>
               openEditPo(po, 'DNTT', row.pendingDntt!.installmentId),
@@ -1390,7 +1402,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
                 }`}
               >
-                <span>🔴 Cần bạn xử lý ({myPoActionItems.length})</span>
+                <span>🔴 Việc của tôi cần xử lý ({myPoActionItems.length})</span>
               </button>
             )}
             {filterTabs.map((tab) => {

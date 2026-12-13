@@ -336,6 +336,7 @@ import {
   NotificationDeepLinkRequest,
   resolveNotificationNavigationTarget,
 } from './utils/notificationNavigation';
+import { buildDeepLinkFromRoleAction } from './utils/projectAlerts';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
@@ -4055,10 +4056,8 @@ export default function App() {
       title: `Chờ Giám đốc duyệt PO ${poDisplay} — ${project.code}`,
       message: `${currentUser.name} đã chốt & gửi duyệt Đơn đặt hàng (PO) cho "${stampedPo.partnerName}". Chờ Giám đốc bấm APPROVED để mở khóa lập Phiếu ĐNTT.`,
       type: 'danger',
-      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
-      targetUserIds: Array.from(
-        new Set([project.createdById, project.leadPmId ?? '', project.directorId ?? ''].filter(Boolean))
-      ),
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: [],
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: poId,
@@ -4139,26 +4138,32 @@ export default function App() {
     }));
 
     const poDisplay = formatPoDisplayNumber(nextPo.poNumber, nextPo.revision);
+    const delegatedAcctForPo = isAccountantPoDelegated(updatedProj, state.users);
     dispatchAppNotification({
       id: `n-po-approve-${tier.toLowerCase()}-${poId}-${Date.now()}`,
       title:
         tier === 'DIRECTOR'
-          ? `APPROVED — Giám đốc đã duyệt PO ${poDisplay} (${project.code})`
+          ? `APPROVED — PO ${poDisplay} đã được Giám đốc duyệt (${project.code})`
           : `PM/GĐDA đã duyệt PO ${poDisplay} — Chờ Giám đốc (${project.code})`,
       message:
         tier === 'DIRECTOR'
-          ? `${currentUser.name} đã ký duyệt & đóng con dấu đỏ APPROVED cho PO "${nextPo.partnerName}".`
+          ? `PO ${poDisplay} (${nextPo.partnerName}) đã được Giám đốc APPROVED — Vui lòng hoàn thiện Hợp đồng (nếu có) và lập Phiếu ĐNTT.`
           : `${currentUser.name} đã ký duyệt cấp PM/GĐDA cho PO "${nextPo.partnerName}".`,
       type: 'success',
       targetRoles:
         tier === 'DIRECTOR'
-          ? ['PURCHASING', 'ACCOUNTANT', 'PROJECT_DIRECTOR', 'PM']
-          : ['SUPER_ADMIN', 'PURCHASING', 'ACCOUNTANT'],
-      targetUserIds: [existingPo.createdById].filter(Boolean),
+          ? delegatedAcctForPo
+            ? ['PURCHASING', 'ACCOUNTANT']
+            : ['PURCHASING']
+          : ['SUPER_ADMIN'],
+      targetUserIds:
+        tier === 'DIRECTOR'
+          ? [existingPo.createdById].filter(Boolean)
+          : [],
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: poId,
-      targetSubTab: 'PO',
+      targetSubTab: tier === 'DIRECTOR' ? 'DNTT' : 'PO',
       createdAt: new Date().toISOString(),
       read: false,
     });
@@ -5187,11 +5192,11 @@ export default function App() {
       type: tier === 'DIRECTOR' || tier === 'ACCOUNTANT' ? 'danger' : 'success',
       targetRoles:
         tier === 'DIRECTOR'
-          ? ['ACCOUNTANT', 'PURCHASING', 'PROJECT_DIRECTOR', 'PM']
+          ? ['ACCOUNTANT']
           : tier === 'ACCOUNTANT'
           ? ['SUPER_ADMIN']
-          : ['SUPER_ADMIN', 'ACCOUNTANT', 'PURCHASING'],
-      targetUserIds: [existingPr.createdById].filter(Boolean),
+          : ['SUPER_ADMIN'],
+      targetUserIds: [],
       projectId,
       targetTab: 'purchaseOrders',
       targetEntityId: requestId,
@@ -9655,8 +9660,16 @@ export default function App() {
               projects={state.projects}
               initialTab={navSection === 'quest' ? 'PENDING' : projectInitialTab}
               onOpenProject={(pid) => {
+                setNotificationDeepLink(null);
                 setWorkspaceInitialTab('overview');
                 setSelectedProjectId(pid);
+              }}
+              onOpenProjectAction={(pid, item) => {
+                const deepLink = buildDeepLinkFromRoleAction(pid, item);
+                setNavSection('projects');
+                setWorkspaceInitialTab(deepLink.targetTab);
+                setSelectedProjectId(pid);
+                setNotificationDeepLink(deepLink);
               }}
               onOpenCreateModal={() => setShowCreateProjectModal(true)}
               onEditProject={(pid) => setEditingProjectId(pid)}

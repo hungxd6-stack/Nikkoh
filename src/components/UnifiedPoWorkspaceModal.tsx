@@ -1519,6 +1519,35 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 : 'hidden'
             }
           >
+            {!effectivePo.isPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment ? (
+              <div
+                data-testid="unified-dntt-locked-by-po-card"
+                className="p-8 sm:p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-amber-300 shadow-xs space-y-3"
+              >
+                <div className="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto">
+                  <Lock className="w-6 h-6 text-amber-600" />
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  🔒 Thẻ Phiếu ĐNTT đang bị khóa — Chờ Giám đốc duyệt PO (APPROVED)
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed max-w-lg mx-auto">
+                  Theo quy trình kiểm tra tuần tự 6 bước, Đơn đặt hàng (PO) bắt buộc phải được{' '}
+                  <strong>Purchasing bấm &quot;✓ Chốt &amp; Gửi duyệt PO&quot;</strong> và{' '}
+                  <strong>Giám đốc ký duyệt đóng dấu đỏ APPROVED</strong> trước khi lập hoặc gửi Phiếu ĐNTT.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    data-testid="unified-dntt-back-to-po-btn"
+                    onClick={() => setActiveTab('PO')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <span>← Quay lại thẻ ① ĐƠN ĐẶT HÀNG (PO)</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+            <>
             {!effectivePo.isPaidFromAdvance &&
               (installments.length > 0 || canCreateAdHocDntt) && (
                 <div
@@ -1753,6 +1782,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     : 'Bấm nút Sửa bên dưới để bổ sung ít nhất 1 đợt thanh toán.'}
                 </p>
               </div>
+            )}
+            </>
             )}
           </div>
         )}

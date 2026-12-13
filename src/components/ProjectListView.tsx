@@ -40,6 +40,10 @@ import {
   evaluateScheduleVariance,
   getInitialBudgetTotal,
 } from '../utils/calculations';
+import {
+  getFlatRoleActionItemsForProject,
+  type RoleActionAlertItem,
+} from '../utils/projectAlerts';
 
 interface ProjectListViewProps {
   currentUser: UserAccount;
@@ -47,6 +51,7 @@ interface ProjectListViewProps {
   projects: Project[];
   initialTab?: ProjectTabStatus;
   onOpenProject: (projectId: string) => void;
+  onOpenProjectAction?: (projectId: string, item: RoleActionAlertItem) => void;
   onOpenCreateModal: () => void;
   onEditProject?: (projectId: string) => void;
   onDeleteProject?: (projectId: string) => void;
@@ -70,6 +75,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   projects,
   initialTab = 'ACTIVE',
   onOpenProject,
+  onOpenProjectAction,
   onOpenCreateModal,
   onEditProject,
   onDeleteProject,
@@ -671,6 +677,13 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               const sched = evaluateScheduleVariance(p.scheduleTasks);
               const gdda = users.find((u) => u.id === p.directorId);
               const pm = users.find((u) => u.id === p.leadPmId);
+              const myActions = getFlatRoleActionItemsForProject(
+                p,
+                currentUser,
+                [],
+                undefined,
+                users
+              );
               return (
                 <div
                   key={p.id}
@@ -681,11 +694,21 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       <span className="font-mono-tabular font-bold text-slate-800">
                         {p.code}
                       </span>
-                      <span>
-                        {p.isDirectPM
-                          ? 'Giao thẳng PM (Không GĐDA)'
-                          : `GĐDA: ${gdda?.name ?? '—'}`}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {myActions.length > 0 && (
+                          <span
+                            data-testid={`project-card-my-actions-badge-${p.id}`}
+                            className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white font-mono-tabular"
+                          >
+                            🔴 {myActions.length} việc của tôi
+                          </span>
+                        )}
+                        <span>
+                          {p.isDirectPM
+                            ? 'Giao thẳng PM (Không GĐDA)'
+                            : `GĐDA: ${gdda?.name ?? '—'}`}
+                        </span>
+                      </div>
                     </div>
                     <h3 className="text-lg font-bold text-slate-900 mt-1">
                       {p.name}
@@ -694,6 +717,64 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       {p.client} · {p.location}
                     </p>
                   </div>
+
+                  {myActions.length > 0 && (
+                    <div
+                      data-testid={`project-card-my-actions-box-${p.id}`}
+                      className="rounded-lg border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/40 p-3 space-y-2"
+                    >
+                      <p className="text-[11px] font-extrabold text-rose-800">
+                        🔴 Việc của tôi cần xử lý ({myActions.length})
+                      </p>
+                      <div className="space-y-2">
+                        {myActions.slice(0, 2).map((act) => (
+                          <div
+                            key={act.id}
+                            className="rounded-md bg-white border border-rose-200/80 px-2.5 py-2 flex flex-col gap-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-bold text-slate-900 truncate">
+                                  {act.title}
+                                </p>
+                                <p className="text-[11px] font-semibold text-rose-700">
+                                  {act.reason}
+                                </p>
+                                {act.locationPath && (
+                                  <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
+                                    📍 Vị trí: {act.locationPath}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`project-card-jump-action-${act.id}`}
+                                onClick={() => {
+                                  if (onOpenProjectAction) {
+                                    onOpenProjectAction(p.id, act);
+                                  } else {
+                                    onOpenProject(p.id);
+                                  }
+                                }}
+                                className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                👉 Đi tới vị trí xử lý ngay
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        {myActions.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProject(p.id)}
+                            className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
+                          >
+                            + Xem thêm {myActions.length - 2} việc khác bên trong dự án →
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   <div
                     className={`grid ${
@@ -820,47 +901,88 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
               {/* Mobile Card View (< md) */}
               <div className="md:hidden divide-y divide-slate-100">
-                {completedFiltered.map((p) => (
-                  <div key={p.id} className="p-4 space-y-2.5 text-xs">
-                    <div>
-                      <p className="font-mono-tabular text-slate-500">
-                        {p.code} {p.isDirectPM ? '· Giao thẳng PM' : ''}
-                      </p>
-                      <p className="font-bold text-slate-900 text-sm mt-0.5">
-                        {p.name}
-                      </p>
-                      <p className="text-slate-600 mt-0.5">{p.client}</p>
-                    </div>
-                    <div className="flex items-center justify-between bg-slate-50 p-3 rounded-lg border border-slate-100">
+                {completedFiltered.map((p) => {
+                  const myActions = getFlatRoleActionItemsForProject(
+                    p,
+                    currentUser,
+                    [],
+                    undefined,
+                    users
+                  );
+                  return (
+                    <div key={p.id} className="p-4 space-y-2.5 text-xs">
                       <div>
-                        <span className="text-slate-400 block">Hoàn thành</span>
-                        <span className="font-mono-tabular text-emerald-700 font-semibold">
-                          {formatDateVN(p.completedDate || p.endDate)}
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-mono-tabular text-slate-500">
+                            {p.code} {p.isDirectPM ? '· Giao thẳng PM' : ''}
+                          </p>
+                          {myActions.length > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                              🔴 {myActions.length} việc của tôi
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-bold text-slate-900 text-sm mt-0.5">
+                          {p.name}
+                        </p>
+                        <p className="text-slate-600 mt-0.5">{p.client}</p>
                       </div>
-                      {canViewFinancialProjectTotals(currentUser) && (
-                        <div className="text-right">
-                          <span className="text-slate-400 block">
-                            Giá trị quyết toán
-                          </span>
-                          <span className="font-mono-tabular font-bold text-slate-900">
-                            {formatVND(p.contractValue)}
-                          </span>
+                      {myActions.length > 0 && (
+                        <div className="rounded-lg border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/40 p-2.5 space-y-1.5">
+                          {myActions.slice(0, 1).map((act) => (
+                            <div key={act.id} className="space-y-1">
+                              <p className="font-bold text-rose-800">{act.reason}</p>
+                              {act.locationPath && (
+                                <p className="text-[10px] text-slate-600">
+                                  📍 Vị trí: {act.locationPath}
+                                </p>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenProjectAction
+                                    ? onOpenProjectAction(p.id, act)
+                                    : onOpenProject(p.id)
+                                }
+                                className="px-2.5 py-1 rounded bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                👉 Đi tới vị trí xử lý ngay
+                              </button>
+                            </div>
+                          ))}
                         </div>
                       )}
+                      <div className="flex items-center justify-between bg-slate-50 p-3 rounded-lg border border-slate-100">
+                        <div>
+                          <span className="text-slate-400 block">Hoàn thành</span>
+                          <span className="font-mono-tabular text-emerald-700 font-semibold">
+                            {formatDateVN(p.completedDate || p.endDate)}
+                          </span>
+                        </div>
+                        {canViewFinancialProjectTotals(currentUser) && (
+                          <div className="text-right">
+                            <span className="text-slate-400 block">
+                              Giá trị quyết toán
+                            </span>
+                            <span className="font-mono-tabular font-bold text-slate-900">
+                              {formatVND(p.contractValue)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProject(p.id)}
+                          className="flex-1 min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
+                        >
+                          Xem hồ sơ &amp; Quyết toán
+                        </button>
+                        {renderEditDeleteActions(p)}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenProject(p.id)}
-                        className="flex-1 min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
-                      >
-                        Xem hồ sơ &amp; Quyết toán
-                      </button>
-                      {renderEditDeleteActions(p)}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Desktop Table View (>= md) */}
@@ -880,39 +1002,79 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {completedFiltered.map((p) => (
-                      <tr key={p.id} className="hover:bg-slate-50">
-                        <td className="py-3.5 px-4">
-                          <p className="font-bold text-slate-900 text-sm">
-                            {p.name}
-                          </p>
-                          <p className="text-slate-500 font-mono-tabular mt-0.5">
-                            {p.code} {p.isDirectPM ? '· Giao thẳng PM' : ''}
-                          </p>
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-700">{p.client}</td>
-                        <td className="py-3.5 px-4 font-mono-tabular text-emerald-700 font-semibold">
-                          {formatDateVN(p.completedDate || p.endDate)}
-                        </td>
-                        {canViewFinancialProjectTotals(currentUser) && (
-                          <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-slate-900">
-                            {formatVND(p.contractValue)}
+                    {completedFiltered.map((p) => {
+                      const myActions = getFlatRoleActionItemsForProject(
+                        p,
+                        currentUser,
+                        [],
+                        undefined,
+                        users
+                      );
+                      const firstAction = myActions[0];
+                      return (
+                        <tr key={p.id} className="hover:bg-slate-50">
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-bold text-slate-900 text-sm">
+                                {p.name}
+                              </p>
+                              {myActions.length > 0 && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                  🔴 {myActions.length} việc của tôi
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-slate-500 font-mono-tabular mt-0.5">
+                              {p.code} {p.isDirectPM ? '· Giao thẳng PM' : ''}
+                            </p>
+                            {firstAction && (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-rose-50/50 px-2.5 py-1.5">
+                                <div className="text-[11px] text-rose-800">
+                                  <span className="font-bold">{firstAction.reason}</span>
+                                  {firstAction.locationPath && (
+                                    <span className="block text-[10px] text-slate-600">
+                                      📍 Vị trí: {firstAction.locationPath}
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenProjectAction
+                                      ? onOpenProjectAction(p.id, firstAction)
+                                      : onOpenProject(p.id)
+                                  }
+                                  className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  👉 Đi tới vị trí xử lý ngay
+                                </button>
+                              </div>
+                            )}
                           </td>
-                        )}
-                        <td className="py-3.5 px-4 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            {renderEditDeleteActions(p)}
-                            <button
-                              type="button"
-                              onClick={() => onOpenProject(p.id)}
-                              className="px-3.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
-                            >
-                              Xem hồ sơ &amp; Quyết toán
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="py-3.5 px-4 text-slate-700">{p.client}</td>
+                          <td className="py-3.5 px-4 font-mono-tabular text-emerald-700 font-semibold">
+                            {formatDateVN(p.completedDate || p.endDate)}
+                          </td>
+                          {canViewFinancialProjectTotals(currentUser) && (
+                            <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-slate-900">
+                              {formatVND(p.contractValue)}
+                            </td>
+                          )}
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              {renderEditDeleteActions(p)}
+                              <button
+                                type="button"
+                                onClick={() => onOpenProject(p.id)}
+                                className="px-3.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
+                              >
+                                Xem hồ sơ &amp; Quyết toán
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

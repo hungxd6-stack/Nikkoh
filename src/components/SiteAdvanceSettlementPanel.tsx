@@ -437,7 +437,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                   : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
               }`}
             >
-              <span>🔴 Cần bạn xử lý ({actionableCount})</span>
+              <span>🔴 Việc của tôi cần xử lý ({actionableCount})</span>
             </button>
           )}
           {canProposeFieldPo && onCreateFieldPoProposal && (

@@ -90,6 +90,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const canDirectorApproveNow = Boolean(
     onApprovePoTier && canDirectorApprovePoNow(po, currentUser, isUnsavedDraft)
   );
+  const isDirectorWaitingDraftSubmit = Boolean(
+    !isUnsavedDraft &&
+      po.status === 'DRAFT' &&
+      currentUser?.role === 'SUPER_ADMIN' &&
+      !isDirectorApproved &&
+      !canDirectorApproveNow
+  );
   const canRequesterSubmit = Boolean(
     !isUnsavedDraft &&
       canSubmitDocumentForApproval(currentUser, project, users) &&
@@ -438,6 +445,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           : '✓ Giám đốc Duyệt PO (APPROVED)'}
                       </span>
                     </button>
+                  )}
+
+                  {isDirectorWaitingDraftSubmit && !isCancelledPo && (
+                    <span
+                      data-testid="po-director-waiting-draft-badge"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold"
+                    >
+                      ⏳ PO đang là Bản nháp — Chờ Purchasing hoàn thiện và bấm Gửi duyệt
+                    </span>
                   )}
                 </div>
               </div>
