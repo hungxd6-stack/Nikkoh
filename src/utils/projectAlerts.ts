@@ -36,6 +36,11 @@ import {
   isPoSupplementedReadyForPo,
 } from './poProposalWorkflow';
 import { resolveKt02PipelineState } from './kt02';
+import {
+  canAccountantSignDnttNow,
+  canDirectorApproveDnttNow,
+  canDirectorApprovePoNow,
+} from './documentApprovals';
 
 export type WorkspaceTabKey =
   | 'overview'
@@ -435,7 +440,12 @@ export function evaluatePurchaseOrdersTabAlerts(
         detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền: ${formatVND(pr.actualPaymentAmount)}.`,
         targetDomId: `alert-target-dntt-${pr.id}`,
       });
-    } else if (pr.status === 'APPROVED_WAITING_PAYMENT' || (pr.status === 'COMPLETED' && Boolean(pr.directorApproval))) {
+    } else if (
+      pr.status !== 'PAID' &&
+      pr.status !== 'DRAFT' &&
+      Boolean(pr.accountantApproval) &&
+      Boolean(pr.directorApproval)
+    ) {
       alerts.push({
         id: `dntt-pending-paid-${pr.id}`,
         severity: 'danger',
@@ -443,13 +453,24 @@ export function evaluatePurchaseOrdersTabAlerts(
         detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền đề nghị: ${formatVND(pr.actualPaymentAmount)}.`,
         targetDomId: `alert-target-dntt-${pr.id}`,
       });
-    } else if (pr.status === 'COMPLETED') {
+    } else if (
+      pr.status !== 'PAID' &&
+      pr.status !== 'DRAFT' &&
+      Boolean(pr.accountantApproval) &&
+      !pr.directorApproval
+    ) {
       alerts.push({
-        id: `dntt-pending-paid-${pr.id}`,
+        id: `dntt-pending-director-${pr.id}`,
+        severity: 'warning',
+        title: `Đã đủ chữ ký Purchasing & Kế toán — Chờ Giám đốc duyệt ĐNTT (APPROVED): ${pr.installmentLabel}`,
+        detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền đề nghị: ${formatVND(pr.actualPaymentAmount)}.`,
+        targetDomId: `alert-target-dntt-${pr.id}`,
+      });
+    } else if (pr.status !== 'PAID' && pr.status !== 'DRAFT' && !pr.accountantApproval) {
+      alerts.push({
+        id: `dntt-pending-acct-sign-${pr.id}`,
         severity: 'danger',
-        title: pr.requesterSignature
-          ? `ĐNTT mới chờ Giám đốc phê duyệt (APPROVED): ${pr.installmentLabel}`
-          : `Có Đề nghị thanh toán (ĐNTT) mới cần Kế toán xử lý: ${pr.installmentLabel}`,
+        title: `Purchasing đã ký ĐNTT — Chờ Kế toán ký xác nhận: ${pr.installmentLabel}`,
         detail: `${pr.partnerName} · PO ${pr.poNumberDisplay} · Số tiền đề nghị: ${formatVND(pr.actualPaymentAmount)}.`,
         targetDomId: `alert-target-dntt-${pr.id}`,
       });
@@ -607,9 +628,10 @@ export function evaluateExpensesTabAlerts(
 
   const pendingDntts = (project.paymentRequests ?? []).filter(
     (pr) =>
-      pr.status === 'APPROVED_WAITING_PAYMENT' ||
-      Boolean(pr.directorApproval && pr.status !== 'PAID') ||
-      (pr.status === 'COMPLETED' && !pr.requesterSignature)
+      pr.status !== 'PAID' &&
+      pr.status !== 'DRAFT' &&
+      Boolean(pr.accountantApproval) &&
+      Boolean(pr.directorApproval)
   );
   if (pendingDntts.length > 0) {
     const totalPending = pendingDntts.reduce(
@@ -1128,9 +1150,11 @@ export function evaluateWorkspaceTabPendingCounts(
     }).length;
     const dnttsWaitingAcct = dntts.filter(
       (r) =>
-        r.status === 'APPROVED_WAITING_PAYMENT' ||
-        Boolean(r.directorApproval && r.status !== 'PAID') ||
-        (r.status === 'COMPLETED' && !r.requesterSignature && !r.directorApproval)
+        canAccountantSignDnttNow(r, viewer) ||
+        (r.status !== 'PAID' &&
+          r.status !== 'DRAFT' &&
+          Boolean(r.accountantApproval) &&
+          Boolean(r.directorApproval))
     ).length;
     const acctDelegated = isAccountantPoDelegated(project, users);
     if (acctDelegated) {
@@ -1192,11 +1216,19 @@ export function evaluateWorkspaceTabPendingCounts(
         (revStatus === 'PENDING_ACCOUNTANT' || revStatus === 'RETURNED_TO_PURCHASING')
       );
     }).length;
-    const pendingDntts = dntts.filter(
-      (r) =>
-        (r.status === 'COMPLETED' && !r.directorApproval) ||
-        (role !== 'SUPER_ADMIN' && r.status === 'APPROVED_WAITING_PAYMENT')
-    ).length;
+    const posWaitingDirector =
+      role === 'SUPER_ADMIN'
+        ? pos.filter((po) => canDirectorApprovePoNow(po, viewer)).length
+        : 0;
+    const pendingDntts =
+      role === 'SUPER_ADMIN'
+        ? dntts.filter((r) => canDirectorApproveDnttNow(r, viewer)).length
+        : dntts.filter(
+            (r) =>
+              r.status !== 'PAID' &&
+              r.status !== 'DRAFT' &&
+              (!r.directorApproval || r.status === 'APPROVED_WAITING_PAYMENT')
+          ).length;
     const pendingOtherForLeader = isDirector
       ? activeExpenses.filter(
           (e) =>
@@ -1217,6 +1249,7 @@ export function evaluateWorkspaceTabPendingCounts(
       pmSupplementProposalCount +
       purchasingQueueForDirector +
       contractsNeedingAttention +
+      posWaitingDirector +
       pendingDntts +
       pendingOtherForLeader +
       needsSupplementForViewer;

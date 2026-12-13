@@ -363,6 +363,12 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   const linkedPoObj = {
     ...poRes.purchaseOrder!,
     linkedKt02EntryId: entry.id,
+    directorApproval: {
+      userId: superAdmin.id,
+      userName: superAdmin.name,
+      roleLabel: 'Giám đốc',
+      signedAt: '2026-04-02T08:00:00.000Z',
+    },
   };
   const linkedPos = [linkedPoObj];
   const syncedKt02Stage2 = syncPurchaseOrderToKt02(
@@ -406,7 +412,7 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   const stage2AccAlerts = evaluateExpensesTabAlerts(projectStage2, accountant);
   assert.equal(stage2AccAlerts.some((a) => a.id.includes('exp-kt02-acct-')), false);
 
-  // 3. Stage 3: Purchasing completes & sends ĐNTT #1 to Accountant
+  // 3. Stage 3: Purchasing sends ĐNTT #1 -> Locked until Accountant signs & Director APPROVED
   const dntt1 = projectStage2.paymentRequests![0];
   const compDntt = completePaymentRequest(
     projectStage2.paymentRequests!,
@@ -416,16 +422,44 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
     projectStage2.purchaseOrders
   );
   assert.equal(compDntt.ok, true);
+  // Before Accountant & Director approval, KT-02 MUST stay locked!
+  const lockedBeforeDir = resolveKt02PipelineState(stage2Entry, {
+    ...projectStage2,
+    paymentRequests: compDntt.paymentRequests!,
+  });
+  assert.equal(lockedBeforeDir.canAccountantDisburse, false);
+
+  // Accountant signs + Director approves ĐNTT #1 -> unlocks Stage 3!
+  const approvedDntt1Reqs = compDntt.paymentRequests!.map((r) =>
+    r.id === dntt1.id
+      ? {
+          ...r,
+          status: 'APPROVED_WAITING_PAYMENT' as const,
+          accountantApproval: {
+            userId: accountant.id,
+            userName: accountant.name,
+            roleLabel: 'Kế toán',
+            signedAt: '2026-04-03T09:00:00.000Z',
+          },
+          directorApproval: {
+            userId: superAdmin.id,
+            userName: superAdmin.name,
+            roleLabel: 'Giám đốc',
+            signedAt: '2026-04-03T10:00:00.000Z',
+          },
+        }
+      : r
+  );
   const syncedKt02Stage3 = syncPurchaseOrderToKt02(
     projectStage2.purchaseOrders![0],
     projectStage2.kt02Entries!,
     purchasing,
     undefined,
-    compDntt.paymentRequests!
+    approvedDntt1Reqs
   );
   const projectStage3: Project = {
     ...projectStage2,
-    paymentRequests: compDntt.paymentRequests!,
+    paymentRequests: approvedDntt1Reqs,
     kt02Entries: syncedKt02Stage3.entries,
   };
   const stage3Entry = projectStage3.kt02Entries![0];
@@ -457,7 +491,7 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
   assert.equal(stage4aState.label, 'Đã tạm ứng 30%');
   assert.equal(stage4aState.paidPercent, 30);
 
-  // 4b: Purchasing sends ĐNTT #2 (70%) -> Stage 3 again -> Accountant pays -> Đã thanh toán
+  // 4b: Purchasing sends ĐNTT #2 (70%) + Accountant signs + Director APPROVED -> Accountant pays -> Đã thanh toán
   const dntt2 = projectStage4a.paymentRequests!.find((r) => r.installmentId === 'inst-2')!;
   const compDntt2 = completePaymentRequest(
     projectStage4a.paymentRequests!,
@@ -467,9 +501,29 @@ test('KT-02 4-stage sequential pipeline: Stage 1 (Purchasing PO) -> Stage 2 (PO/
     projectStage4a.purchaseOrders
   );
   assert.equal(compDntt2.ok, true);
+  const approvedDntt2Reqs = compDntt2.paymentRequests!.map((r) =>
+    r.id === dntt2.id
+      ? {
+          ...r,
+          status: 'APPROVED_WAITING_PAYMENT' as const,
+          accountantApproval: {
+            userId: accountant.id,
+            userName: accountant.name,
+            roleLabel: 'Kế toán',
+            signedAt: '2026-04-28T09:00:00.000Z',
+          },
+          directorApproval: {
+            userId: superAdmin.id,
+            userName: superAdmin.name,
+            roleLabel: 'Giám đốc',
+            signedAt: '2026-04-28T10:00:00.000Z',
+          },
+        }
+      : r
+  );
   const projectStage3Again: Project = {
     ...projectStage4a,
-    paymentRequests: compDntt2.paymentRequests!,
+    paymentRequests: approvedDntt2Reqs,
   };
   assert.equal(
     resolveKt02PipelineState(projectStage3Again.kt02Entries![0], projectStage3Again).stage,

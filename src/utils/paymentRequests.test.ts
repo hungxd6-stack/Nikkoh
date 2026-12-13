@@ -199,12 +199,12 @@ test('Completing ĐNTT clears draft state, triggers Accountant alert, and tracks
   assert.equal(doneRes.paymentRequest!.status, 'COMPLETED');
   assert.equal(doneRes.paymentRequest!.postCompletionEditedFields.length, 0);
 
-  // Alerts should highlight the COMPLETED ĐNTT for Accountant
+  // Alerts should highlight the COMPLETED ĐNTT waiting for Accountant signature
   const alerts = evaluatePurchaseOrdersTabAlerts({
     ...proj,
     paymentRequests: doneRes.paymentRequests,
   });
-  assert.ok(alerts.some((a) => a.id === `dntt-pending-paid-${reqId}` && a.severity === 'danger'));
+  assert.ok(alerts.some((a) => a.id === `dntt-pending-acct-sign-${reqId}` && a.severity === 'danger'));
 
   // Edit after completion -> highlights changed fields & writes editHistory
   const editRes = upsertPaymentRequestDetails(
@@ -226,8 +226,19 @@ test('Accountant partial payment (100M -> 30M) splits 70M remainder row on PO wi
   const project = normalizeLegacyProject(mkProject([mkPo()]));
   const req2 = project.paymentRequests![1]; // Đợt 2: 100.000.000 VNĐ
 
+  const dir = mkUser('u-dir', 'SUPER_ADMIN', 'Nguyễn Duy Hưng');
   const done = completePaymentRequest(project.paymentRequests!, pur, req2.id);
-  const completedProj: Project = { ...project, paymentRequests: done.paymentRequests };
+  const approvedReqs = done.paymentRequests!.map((r) =>
+    r.id === req2.id
+      ? applyDnttTierApproval(
+          applyDnttTierApproval(r, 'ACCOUNTANT', acct, '2026-06-19T09:00:00.000Z'),
+          'DIRECTOR',
+          dir,
+          '2026-06-19T10:00:00.000Z'
+        )
+      : r
+  );
+  const completedProj: Project = { ...project, paymentRequests: approvedReqs };
 
   // Accountant pays only 30.000.000 VNĐ instead of 100.000.000 VNĐ
   const payRes = confirmPaymentRequestPaid(
@@ -281,9 +292,19 @@ test('Accountant partial payment (100M -> 30M) splits 70M remainder row on PO wi
   const remReqId = payRes.remainderPaymentRequest!.id;
   const remDone = completePaymentRequest(updated.paymentRequests!, pur, remReqId);
   assert.equal(remDone.ok, true);
+  const remApprovedReqs = remDone.paymentRequests!.map((r) =>
+    r.id === remReqId
+      ? applyDnttTierApproval(
+          applyDnttTierApproval(r, 'ACCOUNTANT', acct, '2026-06-24T09:00:00.000Z'),
+          'DIRECTOR',
+          dir,
+          '2026-06-24T10:00:00.000Z'
+        )
+      : r
+  );
   const updatedWithSubmittedRem: Project = {
     ...updated,
-    paymentRequests: remDone.paymentRequests,
+    paymentRequests: remApprovedReqs,
   };
   const payRes2 = confirmPaymentRequestPaid(
     updatedWithSubmittedRem,
@@ -515,8 +536,14 @@ test('createAdHocPaymentRequest splits independent dnttList installments while k
     pur,
     '2026-06-12T08:00:00.000Z'
   );
-  const d1DirApproved = applyDnttTierApproval(
+  const d1AcctSigned = applyDnttTierApproval(
     d1ReqSigned,
+    'ACCOUNTANT',
+    acct,
+    '2026-06-12T09:00:00.000Z'
+  );
+  const d1DirApproved = applyDnttTierApproval(
+    d1AcctSigned,
     'DIRECTOR',
     dir,
     '2026-06-12T10:00:00.000Z'
@@ -622,8 +649,14 @@ test('createAdHocPaymentRequest splits independent dnttList installments while k
     pur,
     '2026-06-21T08:00:00.000Z'
   );
-  const d2Approved = applyDnttTierApproval(
+  const d2AcctSigned = applyDnttTierApproval(
     d2Submitted,
+    'ACCOUNTANT',
+    acct,
+    '2026-06-21T08:30:00.000Z'
+  );
+  const d2Approved = applyDnttTierApproval(
+    d2AcctSigned,
     'DIRECTOR',
     dir,
     '2026-06-21T09:00:00.000Z'
@@ -670,6 +703,12 @@ test('createAdHocPaymentRequest handles LABOR Net <-> 10% TNCN <-> Gross split a
     vatPercent: 0,
     warrantyMode: 'NONE',
     warrantyRetentionPercent: 0,
+    directorApproval: {
+      userId: 'u-dir',
+      userName: 'Nguyễn Duy Hưng',
+      roleLabel: 'Giám đốc',
+      signedAt: '2026-06-04T09:00:00.000Z',
+    },
     installments: [
       {
         id: 'inst-l1',

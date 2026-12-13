@@ -693,9 +693,16 @@ test('End-to-end <5M LABOR PO syncs Single Source of Truth across HDGKTG, ĐNTT 
       ? {
           ...r,
           status: 'APPROVED_WAITING_PAYMENT' as const,
+          accountantApproval: {
+            userId: actorAccountant.id,
+            userName: actorAccountant.name,
+            roleLabel: 'Kế toán',
+            signedAt: '2026-12-09T08:00:00.000Z',
+          },
           directorApproval: {
             userId: 'u-sa',
             userName: 'Giám đốc',
+            roleLabel: 'Giám đốc',
             signedAt: '2026-12-09T09:00:00.000Z',
           },
         }

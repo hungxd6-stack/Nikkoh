@@ -922,6 +922,8 @@ export function applyPoAdjustmentWithRevision(
     new Set([...(existing.postCompletionEditedFields ?? []), ...changedFields])
   );
 
+  const isMonetaryChanged = newTotalAmount !== oldTotalAmount;
+
   const updatedPo: PurchaseOrder = {
     ...existing,
     revision: nextRevision,
@@ -936,6 +938,10 @@ export function applyPoAdjustmentWithRevision(
     installments: nextInstallments,
     finalSettlementAmount: nextFinalSettlementAmount,
     hdgktgData: nextHdgktgData,
+    // Giữ nguyên chữ ký Purchasing & PM đã lưu trước đó; nếu giá trị PO thay đổi thì chuyển sang chờ Giám đốc duyệt lại bản Rev mới
+    requesterSignature: existing.requesterSignature,
+    pmApproval: existing.pmApproval,
+    directorApproval: isMonetaryChanged ? undefined : existing.directorApproval,
     postCompletionEditedFields: mergedHighlightFields,
     lastAdjustedFields: changedFields,
     poRevisions: [revisionRecord, ...(existing.poRevisions ?? [])],

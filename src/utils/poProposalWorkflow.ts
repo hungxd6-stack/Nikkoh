@@ -527,6 +527,23 @@ export function resolveThreeStepProgress(
   const anyCompletedDntt = poReqs.some(
     (r) => r.status === 'COMPLETED' || r.status === 'APPROVED_WAITING_PAYMENT'
   );
+  const anyReadyForPaymentDntt = poReqs.some(
+    (r) =>
+      r.status !== 'PAID' &&
+      r.status !== 'DRAFT' &&
+      Boolean(r.accountantApproval) &&
+      Boolean(r.directorApproval)
+  );
+  const anyWaitingDirectorDntt = poReqs.some(
+    (r) =>
+      r.status !== 'PAID' &&
+      r.status !== 'DRAFT' &&
+      Boolean(r.accountantApproval) &&
+      !r.directorApproval
+  );
+  const anyWaitingAccountantDntt = poReqs.some(
+    (r) => r.status !== 'PAID' && r.status !== 'DRAFT' && !r.accountantApproval
+  );
 
   // Special status: Purchasing requested missing info from PM/GS
   if (
@@ -563,7 +580,7 @@ export function resolveThreeStepProgress(
   }
 
   const poState: ThreeStepState =
-    po.status === 'COMPLETED' ? 'done' : 'active';
+    po.status === 'COMPLETED' && Boolean(po.directorApproval) ? 'done' : 'active';
 
   let contractState: ThreeStepState = 'na';
   if (fin.needsContract) {
@@ -613,8 +630,40 @@ export function resolveThreeStepProgress(
       contractState: fin.needsContract ? 'done' : 'na',
       contractLabel,
       dnttState: 'done',
-      statusText: 'Đã thanh toán hoàn tất',
+      statusText: po.directorApproval
+        ? 'Đã thanh toán hoàn tất'
+        : 'Đã thanh toán · Chờ GĐ duyệt PO (APPROVED)',
+      statusTone: po.directorApproval ? 'emerald' : 'amber',
+    };
+  }
+  if (anyReadyForPaymentDntt) {
+    return {
+      poState,
+      contractState,
+      contractLabel,
+      dnttState: 'active',
+      statusText: 'Giám đốc đã APPROVED ĐNTT · Chờ Kế toán đi tiền',
       statusTone: 'emerald',
+    };
+  }
+  if (anyWaitingDirectorDntt) {
+    return {
+      poState,
+      contractState,
+      contractLabel,
+      dnttState: 'active',
+      statusText: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền',
+      statusTone: 'amber',
+    };
+  }
+  if (anyWaitingAccountantDntt) {
+    return {
+      poState,
+      contractState,
+      contractLabel,
+      dnttState: 'active',
+      statusText: 'Purchasing đã ký ĐNTT · Chờ Kế toán ký xác nhận',
+      statusTone: 'sky',
     };
   }
   if (anyPaid) {
@@ -624,16 +673,6 @@ export function resolveThreeStepProgress(
       contractLabel,
       dnttState: 'active',
       statusText: 'Đã chi một phần · Còn đợt chờ TT',
-      statusTone: 'sky',
-    };
-  }
-  if (anyCompletedDntt) {
-    return {
-      poState,
-      contractState,
-      contractLabel,
-      dnttState: 'active',
-      statusText: 'Đã gửi Kế toán · Chờ đi tiền',
       statusTone: 'sky',
     };
   }
@@ -667,6 +706,16 @@ export function resolveThreeStepProgress(
       statusTone: 'amber',
     };
   }
+  if (!po.directorApproval) {
+    return {
+      poState: 'active',
+      contractState,
+      contractLabel,
+      dnttState: 'pending',
+      statusText: 'Chờ Giám đốc duyệt PO (APPROVED)',
+      statusTone: 'amber',
+    };
+  }
   if (fin.needsContract && contractState !== 'done') {
     return {
       poState: 'done',
@@ -682,7 +731,7 @@ export function resolveThreeStepProgress(
     contractState,
     contractLabel,
     dnttState: 'active',
-    statusText: 'Đã đủ PO/HĐ · Chờ gửi ĐNTT',
+    statusText: 'Đã duyệt PO · Sẵn sàng lập ĐNTT',
     statusTone: 'amber',
   };
 }

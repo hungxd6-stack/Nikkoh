@@ -399,9 +399,21 @@ export function resolveKt02PipelineState(
   const linkedPaymentRequests = linkedPo
     ? (project?.paymentRequests ?? []).filter((pr) => pr.poId === linkedPo.id)
     : [];
-  const pendingAccountantDntts = linkedPaymentRequests.filter(
-    (pr) => pr.status === 'APPROVED_WAITING_PAYMENT' || pr.status === 'COMPLETED'
+  const readyForPaymentDntts = linkedPaymentRequests.filter(
+    (pr) =>
+      pr.status !== 'PAID' &&
+      pr.status !== 'DRAFT' &&
+      Boolean(pr.accountantApproval) &&
+      Boolean(pr.directorApproval)
   );
+  const waitingApprovalDntts = linkedPaymentRequests.filter(
+    (pr) =>
+      pr.status !== 'PAID' &&
+      pr.status !== 'DRAFT' &&
+      (!pr.accountantApproval || !pr.directorApproval)
+  );
+  const pendingAccountantDntts =
+    readyForPaymentDntts.length > 0 ? readyForPaymentDntts : waitingApprovalDntts;
   const paidDntts = linkedPaymentRequests.filter((pr) => pr.status === 'PAID');
   const draftDntts = linkedPaymentRequests.filter((pr) => pr.status === 'DRAFT');
 
@@ -427,17 +439,17 @@ export function resolveKt02PipelineState(
       entry.status === 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)' ||
       Boolean(entry.approvedByName));
 
-  // Trạng thái 3 (Ưu tiên khi có ĐNTT mới đã được Purchasing hoàn tất gửi sang Kế toán chờ đi tiền)
-  if (pendingAccountantDntts.length > 0) {
+  // Trạng thái 3 (Ưu tiên khi có ĐNTT đã đủ chữ ký Purchasing + Kế toán + Giám đốc APPROVED chờ đi tiền)
+  if (readyForPaymentDntts.length > 0) {
     return {
       stage: 'READY_FOR_ACCOUNTANT',
       label: 'Chờ Kế toán xử lý (Đã đủ PO & ĐNTT)',
       subLabel: hasPaidInstallments
-        ? `Đã tạm ứng ${m.paidPercent}% · ${pendingAccountantDntts.length} ĐNTT mới chờ chi`
-        : undefined,
+        ? `Đã tạm ứng ${m.paidPercent}% · ${readyForPaymentDntts.length} ĐNTT đã APPROVED chờ chi`
+        : 'Giám đốc đã duyệt ĐNTT (APPROVED) — Sẵn sàng đi tiền',
       linkedPo,
       linkedPaymentRequests,
-      pendingAccountantDntts,
+      pendingAccountantDntts: readyForPaymentDntts,
       paidDntts,
       draftDntts,
       needsContract,
@@ -445,6 +457,31 @@ export function resolveKt02PipelineState(
       canAccountantDisburse: true,
       showOpenPoTabForPurchasing: false,
       needsUrgentAccountantAlert: true,
+      hasAnyPayment: hasPaidInstallments,
+      paidPercent: m.paidPercent,
+    };
+  }
+
+  // ĐNTT đã lập/gửi nhưng CHƯA đủ Kế toán ký & Giám đốc APPROVED -> KHÓA CỨNG nút đi tiền
+  if (waitingApprovalDntts.length > 0) {
+    const waitingAcctCount = waitingApprovalDntts.filter((pr) => !pr.accountantApproval).length;
+    return {
+      stage: 'PO_READY_WAITING_DNTT',
+      label: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền',
+      subLabel:
+        waitingAcctCount > 0
+          ? `${waitingAcctCount} ĐNTT chờ Kế toán ký xác nhận & trình Giám đốc`
+          : `${waitingApprovalDntts.length} ĐNTT đã đủ chữ ký Purchasing & Kế toán — Chờ Giám đốc APPROVED`,
+      linkedPo,
+      linkedPaymentRequests,
+      pendingAccountantDntts: waitingApprovalDntts,
+      paidDntts,
+      draftDntts,
+      needsContract,
+      isContractCompleted,
+      canAccountantDisburse: false,
+      showOpenPoTabForPurchasing: false,
+      needsUrgentAccountantAlert: waitingAcctCount > 0,
       hasAnyPayment: hasPaidInstallments,
       paidPercent: m.paidPercent,
     };
@@ -498,15 +535,19 @@ export function resolveKt02PipelineState(
 
   // Trạng thái 2 (Purchasing đã lưu PO & Hợp đồng nếu có, nhưng chưa gửi ĐNTT sang Kế toán)
   if (linkedPo) {
+    const poNeedsDirectorApproval = !linkedPo.directorApproval;
     return {
       stage: 'PO_READY_WAITING_DNTT',
-      label: 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT',
-      subLabel:
-        needsContract && !isContractCompleted
-          ? 'Hợp đồng đang nháp — cần hoàn tất & gửi ĐNTT'
-          : draftDntts.length > 0
-          ? `${draftDntts.length} ĐNTT bản nháp chưa gửi Kế toán`
-          : 'Chưa gửi ĐNTT sang Kế toán',
+      label: poNeedsDirectorApproval
+        ? 'Đã lập PO — Chờ Giám đốc duyệt PO (APPROVED)'
+        : 'Đã lập PO/HĐ — Chờ Purchasing lên ĐNTT',
+      subLabel: poNeedsDirectorApproval
+        ? '🔒 Hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT'
+        : needsContract && !isContractCompleted
+        ? 'Hợp đồng đang nháp — cần hoàn tất & gửi ĐNTT'
+        : draftDntts.length > 0
+        ? `${draftDntts.length} ĐNTT bản nháp chưa gửi Kế toán`
+        : 'Chưa gửi ĐNTT sang Kế toán',
       linkedPo,
       linkedPaymentRequests,
       pendingAccountantDntts,
@@ -1163,8 +1204,7 @@ export function accountantAddKt02Installment(
     if (!pipeline.canAccountantDisburse) {
       return {
         ok: false,
-        error:
-          'Chưa thể ghi nhận chi tiền: Yêu cầu này cần Purchasing lập PO/HĐ và bấm "Hoàn tất & Gửi ĐNTT sang Kế toán" trước khi Kế toán đi tiền.',
+        error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
       };
     }
   }

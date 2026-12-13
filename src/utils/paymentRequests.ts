@@ -30,16 +30,15 @@ export function isDnttSubmittedUnpaid(
 
 export function isDnttReadyForAccountantPayment(
   req:
-    | Pick<PaymentRequest, 'status' | 'directorApproval' | 'requesterSignature'>
+    | Pick<
+        PaymentRequest,
+        'status' | 'directorApproval' | 'accountantApproval' | 'requesterSignature'
+      >
     | null
     | undefined
 ): boolean {
   if (!req || req.status === 'PAID' || req.status === 'DRAFT') return false;
-  if (req.status === 'APPROVED_WAITING_PAYMENT' || Boolean(req.directorApproval)) {
-    return true;
-  }
-  // Legacy backward-compatibility: pre-signature COMPLETED requests without requesterSignature
-  return req.status === 'COMPLETED' && !req.requesterSignature;
+  return Boolean(req.accountantApproval) && Boolean(req.directorApproval);
 }
 
 export interface UpsertPaymentRequestPayload {
@@ -785,6 +784,13 @@ export function completePaymentRequest(
         'Đơn đặt hàng (PO) này đã thanh toán bằng nguồn Tạm ứng công trường — KHÔNG lập hoặc hoàn thành ĐNTT.',
     };
   }
+  if (linkedPo && !linkedPo.directorApproval) {
+    return {
+      ok: false,
+      error:
+        '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
+    };
+  }
   if (existing.status === 'PAID') {
     return { ok: false, error: 'Phiếu ĐNTT này đã hoàn tất thanh toán.' };
   }
@@ -875,6 +881,7 @@ export function accountantReturnPaymentRequestToPurchasing(
     ...existing,
     status: 'DRAFT',
     requesterSignature: undefined,
+    accountantApproval: undefined,
     accountantApprovedForPrint: false,
     returnedReason: trimmedReason,
     returnedByName: actor.name,
@@ -924,8 +931,13 @@ export function confirmPaymentRequestPaid(
   if (targetReq.status === 'DRAFT') {
     return {
       ok: false,
-      error:
-        'Phiếu ĐNTT đang là Bản nháp — Purchasing cần bấm "✓ Chốt & Gửi duyệt" và Giám đốc cần phê duyệt (APPROVED) trước khi xác nhận thanh toán.',
+      error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
+    };
+  }
+  if (!targetReq.accountantApproval || !targetReq.directorApproval) {
+    return {
+      ok: false,
+      error: '🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền.',
     };
   }
 
@@ -1717,6 +1729,13 @@ export function createAdHocPaymentRequest(
       ok: false,
       error:
         'Đơn đặt hàng (PO) này đã thanh toán bằng nguồn Tạm ứng công trường — KHÔNG lập ĐNTT.',
+    };
+  }
+  if (!targetPo.directorApproval) {
+    return {
+      ok: false,
+      error:
+        '🔒 Vui lòng hoàn tất phê duyệt PO (Giám đốc APPROVED) trước khi lập Phiếu ĐNTT.',
     };
   }
 

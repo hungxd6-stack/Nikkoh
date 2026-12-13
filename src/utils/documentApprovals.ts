@@ -76,25 +76,47 @@ export function canApproveAsDirector(user: UserAccount): boolean {
 }
 
 /**
- * Kiểm tra PO đã được người lập (`PURCHASING` hoặc `ACCOUNTANT` kiêm nhiệm) bấm `✓ Chốt & Gửi duyệt` chưa.
+ * Kiểm tra PO đã được Giám đốc phê duyệt (`APPROVED`) hay chưa.
+ */
+export function isPoDirectorApproved(
+  po: Pick<PurchaseOrder, 'directorApproval'> | null | undefined
+): boolean {
+  return Boolean(po?.directorApproval);
+}
+
+/**
+ * Chặng 1 -> Chặng 2: Chỉ mở khóa tạo/gửi Phiếu ĐNTT sau khi PO đã được Giám đốc phê duyệt (`APPROVED`).
+ */
+export function isPoUnlockedForDntt(
+  po: Pick<PurchaseOrder, 'directorApproval'> | null | undefined
+): boolean {
+  return isPoDirectorApproved(po);
+}
+
+/**
+ * Kiểm tra PO đã được người lập (`PURCHASING` hoặc `ACCOUNTANT` kiêm nhiệm) bấm `✓ Chốt & Gửi duyệt PO` chưa.
  * BẮT BUỘC trả về `false` nếu PO đang ở trạng thái Bản nháp (`status === 'DRAFT'`).
  */
 export function isPoSubmittedForApproval(
   po: Pick<PurchaseOrder, 'status' | 'requesterSignature'> | null | undefined
 ): boolean {
   if (!po) return false;
-  if (po.status === 'DRAFT') return false;
+  if (po.status === 'DRAFT' || po.status === 'CANCELLED') return false;
   return po.status === 'COMPLETED' || Boolean(po.requesterSignature);
 }
 
 /**
- * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Phê duyệt (APPROVED)` trên PO:
- * - Khóa hoàn toàn khi PO chưa lưu (`isUnsavedDraft`) hoặc còn là Bản nháp (`status === 'DRAFT'` / chưa chốt gửi duyệt).
- * - Chỉ mở cho Giám đốc (`SUPER_ADMIN`) sau khi người lập đã bấm `✓ Chốt & Gửi duyệt`, và PO chưa APPROVED / chưa thanh toán đủ.
+ * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt PO (APPROVED)` trên PO:
+ * - Khóa hoàn toàn khi PO chưa lưu (`isUnsavedDraft`), đã hủy (`CANCELLED`), hoặc còn là Bản nháp mới chưa gửi duyệt.
+ * - LUÔN mở cho Giám đốc (`SUPER_ADMIN`) bất cứ khi nào `po.directorApproval` chưa có (`isDirectorApproved !== true`),
+ *   KỂ CẢ khi PO đã ở trạng thái `Đã thanh toán 100%` hoặc vừa điều chỉnh phiên bản (`Rev.01`, `Rev.02`).
  */
 export function canDirectorApprovePoNow(
   po:
-    | Pick<PurchaseOrder, 'status' | 'requesterSignature' | 'directorApproval' | 'installments'>
+    | Pick<
+        PurchaseOrder,
+        'status' | 'requesterSignature' | 'directorApproval' | 'installments' | 'revision'
+      >
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -102,41 +124,91 @@ export function canDirectorApprovePoNow(
 ): boolean {
   if (isUnsavedDraft || !po || !user) return false;
   if (!canApproveAsDirector(user)) return false;
-  if (!isPoSubmittedForApproval(po)) return false;
+  if (po.status === 'CANCELLED') return false;
   if (po.directorApproval) return false;
-  const isFullyPaid =
-    Array.isArray(po.installments) &&
-    po.installments.length > 0 &&
-    po.installments.every((inst) => inst.isPaid);
-  if (isFullyPaid) return false;
+  const hasAnyPaid =
+    Array.isArray(po.installments) && po.installments.some((inst) => inst.isPaid);
+  const isRevised = (po.revision ?? 0) > 0;
+  if (!isPoSubmittedForApproval(po) && !hasAnyPaid && !isRevised) return false;
   return true;
 }
 
 /**
- * Kiểm tra Phiếu ĐNTT đã được người lập bấm `✓ Chốt & Gửi duyệt` chưa.
+ * Kiểm tra Phiếu ĐNTT đã được Purchasing (hoặc Kế toán kiêm nhiệm) ký & gửi Kế toán chưa (`dnttPurchasingSigned`).
  * BẮT BUỘC trả về `false` nếu ĐNTT đang ở trạng thái Bản nháp (`status === 'DRAFT'`).
  */
-export function isDnttSubmittedForApproval(
+export function isDnttPurchasingSigned(
   req: Pick<PaymentRequest, 'status' | 'requesterSignature'> | null | undefined
 ): boolean {
   if (!req) return false;
   if (req.status === 'DRAFT') return false;
   return (
+    Boolean(req.requesterSignature) ||
     req.status === 'COMPLETED' ||
     req.status === 'APPROVED_WAITING_PAYMENT' ||
     req.status === 'PAID'
   );
 }
 
+/** Alias giữ tương thích ngược */
+export function isDnttSubmittedForApproval(
+  req: Pick<PaymentRequest, 'status' | 'requesterSignature'> | null | undefined
+): boolean {
+  return isDnttPurchasingSigned(req);
+}
+
+/** Kiểm tra Phiếu ĐNTT đã có chữ ký xác nhận của Phòng Kế toán chưa (`dnttAccountantSigned`). */
+export function isDnttAccountantSigned(
+  req: Pick<PaymentRequest, 'accountantApproval'> | null | undefined
+): boolean {
+  return Boolean(req?.accountantApproval);
+}
+
+/** Kiểm tra Phiếu ĐNTT đã được Giám đốc ký duyệt & đóng dấu đỏ APPROVED chưa (`dnttDirectorApproved`). */
+export function isDnttDirectorApproved(
+  req: Pick<PaymentRequest, 'directorApproval'> | null | undefined
+): boolean {
+  return Boolean(req?.directorApproval);
+}
+
 /**
- * Điều kiện hiển thị & thực thi nút `✓ Giám đốc Phê duyệt (APPROVED)` trên Phiếu ĐNTT:
- * - Khóa hoàn toàn khi ĐNTT chưa lưu (`isUnsavedDraft`) hoặc còn là Bản nháp (`status === 'DRAFT'`).
- * - Chỉ mở cho Giám đốc (`SUPER_ADMIN`) sau khi người lập đã bấm `✓ Chốt & Gửi duyệt` (`status === 'COMPLETED'`),
- *   trước khi Giám đốc APPROVED và trước khi ĐÃ THANH TOÁN.
+ * Chặng 2 — Bước 2B: Nút `✓ Kế toán Ký xác nhận ĐNTT` CHỈ hiển thị cho Kế toán (`ACCOUNTANT`)
+ * sau khi Purchasing đã ký ĐNTT (`dnttPurchasingSigned === true`), và trước khi Kế toán đã ký / Giám đốc đã duyệt / đã chi tiền.
+ */
+export function canAccountantSignDnttNow(
+  req:
+    | Pick<
+        PaymentRequest,
+        'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
+      >
+    | null
+    | undefined,
+  user: UserAccount | null | undefined,
+  isUnsavedDraft = false
+): boolean {
+  if (isUnsavedDraft || !req || !user) return false;
+  if (!canApproveDnttAsAccountant(user)) return false;
+  if (req.status === 'PAID') return false;
+  if (!isDnttPurchasingSigned(req)) return false;
+  if (isDnttAccountantSigned(req)) return false;
+  if (isDnttDirectorApproved(req)) return false;
+  return true;
+}
+
+/**
+ * Chặng 2 — Bước 2C: Điều kiện hiển thị & thực thi nút `✓ Giám đốc Duyệt ĐNTT (APPROVED)` trên Phiếu ĐNTT:
+ * - Khóa hoàn toàn khi ĐNTT chưa lưu (`isUnsavedDraft`) hoặc đã có `directorApproval`.
+ * - Đối với phiếu chưa thanh toán: CHỈ mở cho Giám đốc (`SUPER_ADMIN`) khi đã có ĐỦ CẢ 2 chữ ký:
+ *   `dnttPurchasingSigned === true` VÀ `dnttAccountantSigned === true`.
+ * - Đối với phiếu ĐÃ thanh toán (`status === 'PAID'`) nhưng chưa có `directorApproval`:
+ *   vẫn mở để Giám đốc đóng dấu đỏ `APPROVED` bổ sung mà vẫn giữ nguyên dấu `ĐÃ THANH TOÁN`.
  */
 export function canDirectorApproveDnttNow(
   req:
-    | Pick<PaymentRequest, 'status' | 'requesterSignature' | 'directorApproval'>
+    | Pick<
+        PaymentRequest,
+        'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
+      >
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -144,22 +216,25 @@ export function canDirectorApproveDnttNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user) return false;
   if (!canApproveAsDirector(user)) return false;
-  if (!isDnttSubmittedForApproval(req)) return false;
-  if (req.status === 'PAID' || req.status === 'APPROVED_WAITING_PAYMENT') return false;
-  if (req.directorApproval) return false;
-  return req.status === 'COMPLETED';
+  if (isDnttDirectorApproved(req)) return false;
+  if (req.status === 'PAID') return true;
+  return isDnttPurchasingSigned(req) && isDnttAccountantSigned(req);
 }
 
 /**
- * Điều kiện hiển thị & thực thi nút `✓ Xác nhận Đã Thanh Toán` trên Phiếu ĐNTT:
- * - Khóa hoàn toàn khi ĐNTT chưa lưu (`isUnsavedDraft`), còn là Bản nháp (`status === 'DRAFT'`),
- *   hoặc đang chờ Giám đốc duyệt (`status === 'COMPLETED'` chưa có `directorApproval`).
- * - Chỉ mở sau khi Giám đốc đã phê duyệt (`status === 'APPROVED_WAITING_PAYMENT'` / đã có `directorApproval`)
- *   và chưa thanh toán (`status !== 'PAID'`).
+ * Khóa cứng điều kiện hiển thị & thực thi nút `✓ Xác nhận Đã Thanh Toán` trên Phiếu ĐNTT & bảng KT-02:
+ * CHỈ mở khi ĐNTT đã đủ TUẦN TỰ cả 3 chữ ký & phê duyệt:
+ *   1. Purchasing đã ký ĐNTT (`dnttPurchasingSigned === true`)
+ *   2. Kế toán đã ký xác nhận ĐNTT (`dnttAccountantSigned === true`)
+ *   3. Giám đốc đã phê duyệt ĐNTT (`dnttDirectorApproved === true`)
+ * và phiếu chưa ở trạng thái `PAID`.
  */
 export function canAccountantConfirmDnttPaidNow(
   req:
-    | Pick<PaymentRequest, 'status' | 'requesterSignature' | 'directorApproval'>
+    | Pick<
+        PaymentRequest,
+        'status' | 'requesterSignature' | 'accountantApproval' | 'directorApproval'
+      >
     | null
     | undefined,
   user: UserAccount | null | undefined,
@@ -168,9 +243,12 @@ export function canAccountantConfirmDnttPaidNow(
 ): boolean {
   if (isUnsavedDraft || !req || !user || !project) return false;
   if (!canConfirmPaymentRequestPaid(user, project)) return false;
-  if (!isDnttSubmittedForApproval(req)) return false;
   if (req.status === 'PAID') return false;
-  return req.status === 'APPROVED_WAITING_PAYMENT' || Boolean(req.directorApproval);
+  return (
+    isDnttPurchasingSigned(req) &&
+    isDnttAccountantSigned(req) &&
+    isDnttDirectorApproved(req)
+  );
 }
 
 /** Quyền tải / cập nhật mẫu chữ ký điện tử của 1 nhân sự */
@@ -180,20 +258,25 @@ export function canEditUserSignature(viewer: UserAccount, targetUserId: string):
 
 export function buildSignatureStamp(
   actor: UserAccount,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  users?: UserAccount[]
 ): DocumentSignatureStamp {
+  const resolvedSigUrl =
+    actor.signatureUrl ||
+    (users ? users.find((u) => u.id === actor.id)?.signatureUrl : undefined) ||
+    undefined;
   return {
     userId: actor.id,
     userName: actor.name,
     roleLabel: getRoleLabel(actor.role),
-    signatureUrl: actor.signatureUrl || undefined,
+    signatureUrl: resolvedSigUrl,
     signedAt: nowIso,
   };
 }
 
 /**
  * Lấy URL ảnh chữ ký để hiển thị trên PO / ĐNTT:
- * Ưu tiên ảnh chữ ký mới nhất trong hồ sơ nhân sự (nếu khớp userId),
+ * Ưu tiên ảnh chữ ký mới nhất trong hồ sơ nhân sự (khớp `userId` hoặc họ tên),
  * fallback về snapshot `stamp.signatureUrl` đã lưu tại thời điểm ký.
  */
 export function resolveSignatureImageUrl(
@@ -201,9 +284,16 @@ export function resolveSignatureImageUrl(
   users?: UserAccount[]
 ): string | undefined {
   if (!stamp) return undefined;
-  if (users && stamp.userId) {
-    const matched = users.find((u) => u.id === stamp.userId);
-    if (matched?.signatureUrl) return matched.signatureUrl;
+  if (users && users.length > 0) {
+    if (stamp.userId) {
+      const matched = users.find((u) => u.id === stamp.userId);
+      if (matched?.signatureUrl) return matched.signatureUrl;
+    }
+    const targetName = normalizeMatchName(stamp.userName);
+    if (targetName) {
+      const matchedByName = users.find((u) => normalizeMatchName(u.name) === targetName);
+      if (matchedByName?.signatureUrl) return matchedByName.signatureUrl;
+    }
   }
   return stamp.signatureUrl || undefined;
 }
@@ -255,7 +345,11 @@ export function resolveAutoPmApprovalStamp(
   if (po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' && po.proposalSubmittedById) {
     const submitter = users.find((u) => u.id === po.proposalSubmittedById);
     if (submitter && (submitter.role === 'PM' || submitter.role === 'PROJECT_DIRECTOR')) {
-      return buildSignatureStamp(submitter, po.proposalSubmittedAt || po.createdAt || fallbackNowIso);
+      return buildSignatureStamp(
+        submitter,
+        po.proposalSubmittedAt || po.createdAt || fallbackNowIso,
+        users
+      );
     }
   }
 
@@ -264,7 +358,7 @@ export function resolveAutoPmApprovalStamp(
     (project.leadPmId ? users.find((u) => u.id === project.leadPmId) : undefined) ||
     (project.directorId ? users.find((u) => u.id === project.directorId) : undefined);
   if (leadPm) {
-    return buildSignatureStamp(leadPm, po?.createdAt || fallbackNowIso);
+    return buildSignatureStamp(leadPm, po?.createdAt || fallbackNowIso, users);
   }
 
   return undefined;
@@ -273,6 +367,7 @@ export function resolveAutoPmApprovalStamp(
 /**
  * Áp dụng chữ ký phê duyệt 1 cấp lên Đơn đặt hàng (PO).
  * Khi Người lập (Purchasing) chốt gửi duyệt, tự động chèn luôn `pmApproval` từ bước khởi tạo.
+ * Khi Giám đốc duyệt, giữ nguyên mọi chữ ký & trạng thái đã thanh toán trước đó.
  * KHÔNG động chạm tới Hợp đồng (HĐTC / HĐGKTG).
  */
 export function applyPoTierApproval(
@@ -280,9 +375,10 @@ export function applyPoTierApproval(
   tier: PoApprovalTier,
   actor: UserAccount,
   nowIso = new Date().toISOString(),
-  autoPmStamp?: DocumentSignatureStamp
+  autoPmStamp?: DocumentSignatureStamp,
+  users?: UserAccount[]
 ): PurchaseOrder {
-  const stamp = buildSignatureStamp(actor, nowIso);
+  const stamp = buildSignatureStamp(actor, nowIso, users);
   if (tier === 'REQUESTER') {
     return {
       ...po,
@@ -302,7 +398,7 @@ export function applyPoTierApproval(
   }
   return {
     ...po,
-    status: 'COMPLETED',
+    status: po.status === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
     completedAt: po.completedAt || nowIso,
     directorApproval: stamp,
     updatedAt: nowIso,
@@ -310,19 +406,21 @@ export function applyPoTierApproval(
 }
 
 /**
- * Áp dụng chữ ký phê duyệt 1 cấp lên Phiếu Đề nghị Thanh toán (ĐNTT) theo quy trình 3 bước:
- * - Bước 1 (`REQUESTER`): Purchasing bấm `✓ Chốt & Gửi duyệt` → lưu chữ ký Người đề nghị.
- * - Bước 2 (`DIRECTOR`): Giám đốc bấm `✓ Giám đốc Phê duyệt (APPROVED)` → đóng dấu đỏ APPROVED & chuyển sang `APPROVED_WAITING_PAYMENT` chờ Kế toán đi tiền.
- * - Bước 3 (`ACCOUNTANT`): Kế toán bấm `✓ Xác nhận Đã Thanh Toán` → tự động chèn chữ ký Kế toán vào cột PHÒNG KẾ TOÁN đồng thời đóng dấu đỏ ĐÃ THANH TOÁN.
+ * Áp dụng chữ ký phê duyệt 1 cấp lên Phiếu Đề nghị Thanh toán (ĐNTT) theo quy trình tuần tự 4 bước:
+ * - Bước 2A (`REQUESTER`): Purchasing bấm `✓ Purchasing Ký & Gửi Kế toán` → lưu chữ ký Người đề nghị & thông báo Kế toán.
+ * - Bước 2B (`ACCOUNTANT`): Kế toán bấm `✓ Kế toán Ký xác nhận ĐNTT` → lưu chữ ký Phòng Kế toán & thông báo Giám đốc.
+ * - Bước 2C (`DIRECTOR`): Giám đốc bấm `✓ Giám đốc Duyệt ĐNTT (APPROVED)` → đóng dấu đỏ APPROVED & mở khóa nút chi tiền cho Kế toán (hoặc giữ nguyên PAID nếu đã thanh toán).
+ * - Bước 2D: Kế toán bấm `✓ Xác nhận Đã Thanh Toán` → đóng dấu đỏ ĐÃ THANH TOÁN.
  */
 export function applyDnttTierApproval(
   req: PaymentRequest,
   tier: DnttApprovalTier,
   actor: UserAccount,
   nowIso = new Date().toISOString(),
-  _autoPmStamp?: DocumentSignatureStamp
+  _autoPmStamp?: DocumentSignatureStamp,
+  users?: UserAccount[]
 ): PaymentRequest {
-  const stamp = buildSignatureStamp(actor, nowIso);
+  const stamp = buildSignatureStamp(actor, nowIso, users);
   if (tier === 'REQUESTER') {
     return {
       ...req,
@@ -368,8 +466,134 @@ function normalizeMatchName(name?: string): string {
   return (name || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+function findActiveUserByRoleWithSignature(
+  users: UserAccount[],
+  role: UserAccount['role']
+): UserAccount | undefined {
+  return (
+    users.find((u) => u.role === role && u.status === 'ACTIVE' && Boolean(u.signatureUrl)) ||
+    users.find((u) => u.role === role && Boolean(u.signatureUrl)) ||
+    users.find((u) => u.role === role && u.status === 'ACTIVE') ||
+    users.find((u) => u.role === role)
+  );
+}
+
+export interface PoFooterSignaturesResult {
+  requesterSigUrl?: string;
+  requesterName: string;
+  pmStamp?: DocumentSignatureStamp;
+  pmSigUrl?: string;
+  pmName: string;
+  dirSigUrl?: string;
+  dirName: string;
+  showDirectorApprovedStamp: boolean;
+  directorApprovedDate?: string;
+}
+
+/**
+ * Tự động tra cứu & phân giải đầy đủ chữ ký 3 cột trên chân trang PO
+ * (`Người đề nghị / Requester` | `Giám đốc dự án / Project manager` | `Giám đốc / Director`)
+ * từ snapshot của PO hoặc trực tiếp từ hồ sơ nhân sự `users` để không bao giờ bị mất chữ ký.
+ */
+export function resolvePoFooterSignatures(
+  project: Project,
+  po: PurchaseOrder,
+  users: UserAccount[] = []
+): PoFooterSignaturesResult {
+  const isSubmitted = isPoSubmittedForApproval(po);
+  const hasAnyPaid =
+    Array.isArray(po.installments) && po.installments.some((inst) => inst.isPaid);
+  const isFullyPaid =
+    Array.isArray(po.installments) &&
+    po.installments.length > 0 &&
+    po.installments.every((inst) => inst.isPaid);
+  const isSubmittedOrPaid = isSubmitted || hasAnyPaid;
+  const isRevised = (po.revision ?? 0) > 0;
+
+  // 1. Người đề nghị / Requester (Purchasing)
+  const targetReqName = normalizeMatchName(po.requesterSignature?.userName || po.createdByName);
+  const matchedRequester =
+    (po.requesterSignature?.userId
+      ? users.find((u) => u.id === po.requesterSignature!.userId)
+      : undefined) ||
+    (po.createdById ? users.find((u) => u.id === po.createdById) : undefined) ||
+    (targetReqName
+      ? users.find((u) => normalizeMatchName(u.name) === targetReqName)
+      : undefined) ||
+    (isSubmittedOrPaid ? findActiveUserByRoleWithSignature(users, 'PURCHASING') : undefined);
+
+  const fallbackPurchasing = isSubmittedOrPaid
+    ? findActiveUserByRoleWithSignature(users, 'PURCHASING')
+    : undefined;
+
+  const requesterSigUrl =
+    resolveSignatureImageUrl(po.requesterSignature, users) ||
+    (isSubmittedOrPaid
+      ? matchedRequester?.signatureUrl || fallbackPurchasing?.signatureUrl
+      : undefined);
+
+  const requesterName =
+    po.requesterSignature?.userName ||
+    po.createdByName ||
+    matchedRequester?.name ||
+    fallbackPurchasing?.name ||
+    '';
+
+  // 2. Giám đốc dự án / Project manager
+  const pmStamp =
+    po.pmApproval ||
+    (isSubmittedOrPaid ||
+    po.linkedFieldProposalId ||
+    po.proposalOrigin === 'DRAFT_FROM_PROPOSAL'
+      ? resolveAutoPmApprovalStamp(project, po, users)
+      : undefined);
+  const pmSigUrl = resolveSignatureImageUrl(pmStamp, users);
+  const pmName = pmStamp?.userName || '';
+
+  // 3. Giám đốc / Director
+  const targetDirName = normalizeMatchName(po.directorApproval?.userName);
+  const matchedDirector =
+    (po.directorApproval?.userId
+      ? users.find((u) => u.id === po.directorApproval!.userId)
+      : undefined) ||
+    (targetDirName
+      ? users.find((u) => normalizeMatchName(u.name) === targetDirName)
+      : undefined) ||
+    findActiveUserByRoleWithSignature(users, 'SUPER_ADMIN');
+
+  // Nếu PO đã duyệt tường minh (`po.directorApproval`) hoặc là PO cũ (Rev.00) đã thanh toán 100%, hiển thị chữ ký & dấu APPROVED.
+  // Nếu PO vừa điều chỉnh giá trị (`Rev.01`, `Rev.02`) mà chưa có `po.directorApproval` mới, tạm ẩn dấu APPROVED để Giám đốc duyệt lại.
+  const showDirectorApprovedStamp =
+    Boolean(po.directorApproval) || (isFullyPaid && !isRevised);
+
+  const dirSigUrl =
+    resolveSignatureImageUrl(po.directorApproval, users) ||
+    (showDirectorApprovedStamp ? matchedDirector?.signatureUrl : undefined);
+  const dirName =
+    po.directorApproval?.userName || matchedDirector?.name || 'Nguyễn Duy Hưng';
+  const directorApprovedDate =
+    po.directorApproval?.signedAt ||
+    (po.installments ?? []).find((i) => i.isPaid && i.paidDate)?.paidDate ||
+    po.completedAt ||
+    po.poDate;
+
+  return {
+    requesterSigUrl,
+    requesterName,
+    pmStamp,
+    pmSigUrl,
+    pmName,
+    dirSigUrl,
+    dirName,
+    showDirectorApprovedStamp,
+    directorApprovedDate,
+  };
 }
 
 export interface DnttFooterSignaturesResult {
@@ -392,9 +616,15 @@ export function resolveDnttFooterSignatures(
   users: UserAccount[] = []
 ): DnttFooterSignaturesResult {
   const isPaid = paymentRequest.status === 'PAID';
-  const isSubmitted = isDnttSubmittedForApproval(paymentRequest);
+  const isPurchasingSigned = isDnttPurchasingSigned(paymentRequest);
+  const isAccountantSigned = isDnttAccountantSigned(paymentRequest);
 
   // 1. NGƯỜI ĐỀ NGHỊ (Purchasing / Người lập ĐNTT)
+  const targetReqName = normalizeMatchName(
+    paymentRequest.requesterSignature?.userName ||
+      paymentRequest.completedByName ||
+      paymentRequest.createdByName
+  );
   const matchedRequester =
     (paymentRequest.requesterSignature?.userId
       ? users.find((u) => u.id === paymentRequest.requesterSignature!.userId)
@@ -405,22 +635,32 @@ export function resolveDnttFooterSignatures(
     (paymentRequest.createdById
       ? users.find((u) => u.id === paymentRequest.createdById)
       : undefined) ||
-    (isSubmitted
-      ? users.find((u) => u.role === 'PURCHASING' && u.status === 'ACTIVE') ||
-        users.find((u) => u.role === 'PURCHASING')
+    (targetReqName
+      ? users.find((u) => normalizeMatchName(u.name) === targetReqName)
+      : undefined) ||
+    (isPurchasingSigned || isPaid
+      ? findActiveUserByRoleWithSignature(users, 'PURCHASING')
       : undefined);
+
+  const fallbackPurchasing =
+    isPurchasingSigned || isPaid
+      ? findActiveUserByRoleWithSignature(users, 'PURCHASING')
+      : undefined;
 
   const requesterSigUrl =
     resolveSignatureImageUrl(paymentRequest.requesterSignature, users) ||
-    (isSubmitted ? matchedRequester?.signatureUrl : undefined);
+    (isPurchasingSigned || isPaid
+      ? matchedRequester?.signatureUrl || fallbackPurchasing?.signatureUrl
+      : undefined);
   const requesterName =
     paymentRequest.requesterSignature?.userName ||
     paymentRequest.completedByName ||
     paymentRequest.createdByName ||
     matchedRequester?.name ||
+    fallbackPurchasing?.name ||
     '';
 
-  // 2. PHÒNG KẾ TOÁN (Tự động lấy từ snapshot hoặc đồng bộ từ người xác nhận chi / Kế toán ACTIVE khi đã PAID)
+  // 2. PHÒNG KẾ TOÁN (Khi Kế toán đã ký xác nhận ĐNTT hoặc phiếu đã PAID)
   const targetAcctName = normalizeMatchName(
     paymentRequest.accountantApproval?.userName ||
       paymentRequest.paidByName ||
@@ -436,37 +676,48 @@ export function resolveDnttFooterSignatures(
     (targetAcctName
       ? users.find((u) => normalizeMatchName(u.name) === targetAcctName)
       : undefined) ||
-    (isPaid
-      ? users.find((u) => u.role === 'ACCOUNTANT' && u.status === 'ACTIVE') ||
-        users.find((u) => u.role === 'ACCOUNTANT')
+    (isAccountantSigned || isPaid
+      ? findActiveUserByRoleWithSignature(users, 'ACCOUNTANT')
       : undefined);
+
+  const fallbackAccountant =
+    isAccountantSigned || isPaid
+      ? findActiveUserByRoleWithSignature(users, 'ACCOUNTANT')
+      : undefined;
 
   const acctSigUrl =
     resolveSignatureImageUrl(paymentRequest.accountantApproval, users) ||
-    (isPaid ? matchedAcct?.signatureUrl : undefined);
+    (isAccountantSigned || isPaid
+      ? matchedAcct?.signatureUrl || fallbackAccountant?.signatureUrl
+      : undefined);
   const acctName =
     paymentRequest.accountantApproval?.userName ||
     paymentRequest.accountantApprovedByName ||
     paymentRequest.paidByName ||
-    (isPaid ? matchedAcct?.name : '') ||
+    (isAccountantSigned || isPaid
+      ? matchedAcct?.name || fallbackAccountant?.name
+      : '') ||
     '';
 
-  // 3. GIÁM ĐỐC (Tự động lấy từ snapshot directorApproval hoặc hồ sơ SUPER_ADMIN khi đã PAID)
+  // 3. GIÁM ĐỐC (Khi Giám đốc đã ký duyệt tường minh hoặc chứng từ cũ đã PAID)
+  const targetDirName = normalizeMatchName(paymentRequest.directorApproval?.userName);
   const matchedDirector =
     (paymentRequest.directorApproval?.userId
       ? users.find((u) => u.id === paymentRequest.directorApproval!.userId)
       : undefined) ||
-    users.find((u) => u.role === 'SUPER_ADMIN' && u.status === 'ACTIVE') ||
-    users.find((u) => u.role === 'SUPER_ADMIN');
+    (targetDirName
+      ? users.find((u) => normalizeMatchName(u.name) === targetDirName)
+      : undefined) ||
+    findActiveUserByRoleWithSignature(users, 'SUPER_ADMIN');
 
+  const showDirectorApprovedStamp = Boolean(paymentRequest.directorApproval) || isPaid;
   const dirSigUrl =
     resolveSignatureImageUrl(paymentRequest.directorApproval, users) ||
-    (isPaid ? matchedDirector?.signatureUrl : undefined);
+    (showDirectorApprovedStamp ? matchedDirector?.signatureUrl : undefined);
   const dirName =
     paymentRequest.directorApproval?.userName ||
     matchedDirector?.name ||
     'Nguyễn Duy Hưng';
-  const showDirectorApprovedStamp = Boolean(paymentRequest.directorApproval) || isPaid;
   const directorApprovedDate =
     paymentRequest.directorApproval?.signedAt ||
     paymentRequest.paidAt ||
@@ -485,4 +736,5 @@ export function resolveDnttFooterSignatures(
     directorApprovedDate,
   };
 }
+
 
