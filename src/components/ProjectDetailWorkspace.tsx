@@ -109,9 +109,12 @@ import {
 } from '../utils/paymentRequests';
 import {
   computePoFinancials,
+  doesPoRequirePendingContractAction,
   getEffectiveContractReviewStatus,
+  resolveSmartInitialWorkspaceTab,
   UpsertPurchaseOrderPayload,
 } from '../utils/purchaseOrders';
+import type { InlineAddendumUpsertPayload } from '../utils/poInlineAddendums';
 import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import type { PoSupplementPatch } from './PoMissingInfoModal';
 import {
@@ -498,6 +501,41 @@ interface ProjectDetailWorkspaceProps {
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectCancelDuplicatePo?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMergeDuplicatePoAsInlineAddendum?: (
+    projectId: string,
+    duplicatePoId: string,
+    targetRootPoId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkDuplicatePosIndependent?: (
+    projectId: string,
+    poId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpsertInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    payload: InlineAddendumUpsertPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitInlineAddendumForDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveInlineAddendumByDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSuperAdminDeleteDuplicatePo?: (
     projectId: string,
     poId: string,
@@ -524,6 +562,11 @@ interface ProjectDetailWorkspaceProps {
   onCompleteLinkedContract?: (
     projectId: string,
     poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSkipLinkedContract?: (
+    projectId: string,
+    poId: string,
+    reason?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantApproveContractPrint?: (
     projectId: string,
@@ -876,10 +919,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onRequestPurchasingAudit,
   onConfirmPoAuditValid,
   onCancelDuplicatePoAudit,
+  onDirectCancelDuplicatePo,
+  onMergeDuplicatePoAsInlineAddendum,
+  onMarkDuplicatePosIndependent,
+  onUpsertInlineAddendum,
+  onSubmitInlineAddendumForDirector,
+  onApproveInlineAddendumByDirector,
+  onCancelInlineAddendum,
   onSuperAdminDeleteDuplicatePo,
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
+  onSkipLinkedContract,
   onAccountantApproveContractPrint,
   onAccountantReturnContract,
   initialFocusPoId,
@@ -1218,12 +1269,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       (p) => p.status === 'PENDING_PURCHASING'
     ).length;
     const draftPosCount = openPos.filter((p) => p.status === 'DRAFT').length;
-    const contractsNeedActionCount = openPos.filter((p) => {
-      const fin = computePoFinancials(p);
-      if (!fin.needsContract) return false;
-      const rev = getEffectiveContractReviewStatus(p);
-      return rev === 'DRAFT' || rev === 'RETURNED_TO_PURCHASING';
-    }).length;
+    const contractsNeedActionCount = openPos.filter((p) =>
+      doesPoRequirePendingContractAction(p, prs)
+    ).length;
     const draftDnttsCount = prs.filter(
       (r) => r.status === 'DRAFT' && openPoIdSet.has(r.poId)
     ).length;
@@ -3040,10 +3088,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onRequestPurchasingAudit={onRequestPurchasingAudit}
           onConfirmPoAuditValid={onConfirmPoAuditValid}
           onCancelDuplicatePoAudit={onCancelDuplicatePoAudit}
+          onDirectCancelDuplicatePo={onDirectCancelDuplicatePo}
+          onMergeDuplicatePoAsInlineAddendum={onMergeDuplicatePoAsInlineAddendum}
+          onMarkDuplicatePosIndependent={onMarkDuplicatePosIndependent}
+          onUpsertInlineAddendum={onUpsertInlineAddendum}
+          onSubmitInlineAddendumForDirector={onSubmitInlineAddendumForDirector}
+          onApproveInlineAddendumByDirector={onApproveInlineAddendumByDirector}
+          onCancelInlineAddendum={onCancelInlineAddendum}
           onSuperAdminDeleteDuplicatePo={onSuperAdminDeleteDuplicatePo}
           onMarkPoInstallmentPaid={onMarkPoInstallmentPaid}
           onUpdateLinkedContract={onUpdateLinkedContract}
           onCompleteLinkedContract={onCompleteLinkedContract}
+          onSkipLinkedContract={onSkipLinkedContract}
           onAccountantApproveContractPrint={onAccountantApproveContractPrint}
           onAccountantReturnContract={onAccountantReturnContract}
           onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
@@ -3141,12 +3197,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onConfirmPaymentRequestPaid={onConfirmPaymentRequestPaid}
           onImportKt02Excel={onImportKt02Excel}
           onRequestPurchasingAudit={onRequestPurchasingAudit}
+          onDirectCancelDuplicatePo={onDirectCancelDuplicatePo}
+          onMergeDuplicatePoAsInlineAddendum={onMergeDuplicatePoAsInlineAddendum}
+          onMarkDuplicatePosIndependent={onMarkDuplicatePosIndependent}
           onJumpToWarrantyTab={() => setActiveTab('warranty')}
           onOpenPoWorkspace={(opts) => {
+            const foundPo = (project.purchaseOrders ?? []).find((p) => p.id === opts.poId);
             setExpenseWorkspaceTarget({
               sessionId: Date.now(),
               poId: opts.poId,
-              initialTab: opts.initialTab ?? 'DNTT',
+              initialTab:
+                opts.initialTab ??
+                resolveSmartInitialWorkspaceTab(foundPo, project.paymentRequests ?? []),
               installmentId: opts.installmentId ?? null,
             });
           }}
@@ -3565,6 +3627,29 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 ? (poId, reason) => onCancelDuplicatePoAudit(project.id, poId, reason)
                 : undefined
             }
+            onUpsertInlineAddendum={
+              onUpsertInlineAddendum
+                ? (rootPoId, payload) => onUpsertInlineAddendum(project.id, rootPoId, payload)
+                : undefined
+            }
+            onSubmitInlineAddendumForDirector={
+              onSubmitInlineAddendumForDirector
+                ? (rootPoId, addendumId) =>
+                    onSubmitInlineAddendumForDirector(project.id, rootPoId, addendumId)
+                : undefined
+            }
+            onApproveInlineAddendumByDirector={
+              onApproveInlineAddendumByDirector
+                ? (rootPoId, addendumId) =>
+                    onApproveInlineAddendumByDirector(project.id, rootPoId, addendumId)
+                : undefined
+            }
+            onCancelInlineAddendum={
+              onCancelInlineAddendum
+                ? (rootPoId, addendumId) =>
+                    onCancelInlineAddendum(project.id, rootPoId, addendumId)
+                : undefined
+            }
             onMarkInstallmentPaid={
               onMarkPoInstallmentPaid
                 ? (poId, instId, paidDate, voucherNo) =>
@@ -3592,6 +3677,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 ? (poId) => onCompleteLinkedContract(project.id, poId)
                 : undefined
             }
+            onSkipLinkedContract={
+              onSkipLinkedContract
+                ? (poId, reason) => onSkipLinkedContract(project.id, poId, reason)
+                : undefined
+            }
+            onSelectPo={(nextTargetPo, nextTab) => {
+              setExpenseWorkspaceTarget({
+                sessionId: Date.now(),
+                poId: nextTargetPo.id,
+                initialTab:
+                  nextTab ??
+                  resolveSmartInitialWorkspaceTab(nextTargetPo, project.paymentRequests ?? []),
+                installmentId: null,
+              });
+            }}
             onAccountantApproveContractPrint={
               onAccountantApproveContractPrint
                 ? (poId) => onAccountantApproveContractPrint(project.id, poId)

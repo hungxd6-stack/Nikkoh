@@ -48,9 +48,12 @@ import {
 } from '../../utils/paymentRequests';
 import {
   computePoFinancials,
+  doesPoRequirePendingContractAction,
   getEffectiveContractReviewStatus,
+  resolveSmartInitialWorkspaceTab,
   UpsertPurchaseOrderPayload,
 } from '../../utils/purchaseOrders';
+import type { InlineAddendumUpsertPayload } from '../../utils/poInlineAddendums';
 import type {
   CreateFieldPoProposalPayload,
   PmFieldProposalReviewDecision,
@@ -95,6 +98,7 @@ import {
 } from '../../utils/poCancellationAndAdjustment';
 import {
   canRequestPurchasingAudit,
+  canResolveDuplicatePo,
   canSuperAdminDeleteDuplicatePaidPo,
   getDuplicateVendorPoStats,
 } from '../../utils/poDuplicateAudit';
@@ -105,6 +109,7 @@ import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray'
 import { PoAdjustModal } from '../PoAdjustModal';
 import { PoAuditRequestModal } from '../PoAuditRequestModal';
 import { PoCancelModal } from '../PoCancelModal';
+import { PoDuplicateResolveModal } from '../PoDuplicateResolveModal';
 import {
   PoSupplementPatch,
   RequestMissingInfoModal,
@@ -169,6 +174,11 @@ interface ProjectPurchaseOrdersTabProps {
   onCompleteLinkedContract?: (
     projectId: string,
     poId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSkipLinkedContract?: (
+    projectId: string,
+    poId: string,
+    reason?: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantApproveContractPrint?: (
     projectId: string,
@@ -357,6 +367,41 @@ interface ProjectPurchaseOrdersTabProps {
     poId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onDirectCancelDuplicatePo?: (
+    projectId: string,
+    poId: string,
+    reason: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMergeDuplicatePoAsInlineAddendum?: (
+    projectId: string,
+    duplicatePoId: string,
+    targetRootPoId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onMarkDuplicatePosIndependent?: (
+    projectId: string,
+    poId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpsertInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    payload: InlineAddendumUpsertPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitInlineAddendumForDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveInlineAddendumByDirector?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelInlineAddendum?: (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSuperAdminDeleteDuplicatePo?: (
     projectId: string,
     poId: string,
@@ -390,6 +435,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onMarkPoInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
+  onSkipLinkedContract,
   onAccountantApproveContractPrint,
   onAccountantReturnContract,
   onCreateAdHocPaymentRequest,
@@ -422,6 +468,13 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onRequestPurchasingAudit,
   onConfirmPoAuditValid,
   onCancelDuplicatePoAudit,
+  onDirectCancelDuplicatePo,
+  onMergeDuplicatePoAsInlineAddendum,
+  onMarkDuplicatePosIndependent,
+  onUpsertInlineAddendum,
+  onSubmitInlineAddendumForDirector,
+  onApproveInlineAddendumByDirector,
+  onCancelInlineAddendum,
   onSuperAdminDeleteDuplicatePo,
 }) => {
   const roleGroup = resolvePoTabRoleGroup(currentUser);
@@ -473,6 +526,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   } | null>(null);
   const [adjustingPoId, setAdjustingPoId] = useState<string | null>(null);
   const [auditRequestPoId, setAuditRequestPoId] = useState<string | null>(null);
+  const [resolvingDuplicatePoId, setResolvingDuplicatePoId] = useState<string | null>(null);
   const [confirmDeleteDupPoId, setConfirmDeleteDupPoId] = useState<string | null>(null);
   const [confirmHardDeleteKey, setConfirmHardDeleteKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -834,9 +888,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     openUnifiedWorkspace({ proposal, tab: 'PO' });
   };
 
-  const openEditPo = (po: PurchaseOrder, tab: UnifiedPoTabId = 'PO', installmentId?: string | null) => {
+  const openEditPo = (
+    po: PurchaseOrder,
+    tab?: UnifiedPoTabId,
+    installmentId?: string | null
+  ) => {
     if (!canUserOpenPoInWorkspace(currentUser, po)) return;
-    openUnifiedWorkspace({ poId: po.id, tab, installmentId: installmentId ?? null });
+    const resolvedTab = tab ?? resolveSmartInitialWorkspaceTab(po, paymentRequests);
+    openUnifiedWorkspace({
+      poId: po.id,
+      tab: resolvedTab,
+      installmentId: installmentId ?? null,
+    });
   };
 
   const handleDeletePo = async (poId: string) => {
@@ -1075,16 +1138,12 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             onClick: () => openEditPo(po, 'PO'),
           };
         }
-        if (
-          fin.needsContract &&
-          (contractRevStatus === 'DRAFT' ||
-            contractRevStatus === 'RETURNED_TO_PURCHASING')
-        ) {
+        if (doesPoRequirePendingContractAction(po, paymentRequests)) {
           return {
             label:
               contractRevStatus === 'RETURNED_TO_PURCHASING'
                 ? 'Sửa & Gửi lại Hợp đồng'
-                : 'Hoàn tất PO / Hợp đồng',
+                : 'Hoàn tất Hợp đồng & Gửi Kế toán',
             tone: 'amber',
             onClick: () => openEditPo(po, 'CONTRACT'),
           };
@@ -1522,7 +1581,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                     const handleRowClick = () => {
                       if (po) {
-                        openEditPo(po, 'PO');
+                        openEditPo(po);
                         return;
                       }
                       if (prop) {
@@ -1663,14 +1722,57 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               </span>
                             )}
                             {!isCancelledRow && dupVendorPoCount >= 2 && (
-                              <span
-                                data-testid={`po-duplicate-vendor-badge-${row.id}`}
-                                title={`Phát hiện ${dupVendorPoCount} PO đang hoạt động cùng nhà thầu "${row.partnerName}"`}
-                                className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950"
-                              >
-                                ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
-                              </span>
+                              <>
+                                <span
+                                  data-testid={`po-duplicate-vendor-badge-${row.id}`}
+                                  title={`Phát hiện ${dupVendorPoCount} PO đang hoạt động cùng nhà thầu "${row.partnerName}"`}
+                                  className="inline-flex items-center gap-1 rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950"
+                                >
+                                  ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                                </span>
+                                {po &&
+                                  (onDirectCancelDuplicatePo ||
+                                    onMergeDuplicatePoAsInlineAddendum ||
+                                    onMarkDuplicatePosIndependent) &&
+                                  canResolveDuplicatePo(currentUser, po, project, users) && (
+                                    <button
+                                      type="button"
+                                      data-testid={`po-resolve-duplicate-btn-${row.id}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setResolvingDuplicatePoId(po.id);
+                                      }}
+                                      title="Mở bảng xử lý trùng PO (Hủy bỏ, Gộp thành Phụ lục phát sinh, hoặc Xác nhận 2 PO độc lập)"
+                                      className="inline-flex items-center gap-1 rounded border border-orange-600 bg-orange-600 hover:bg-orange-700 px-1.5 py-0.5 text-[10px] font-extrabold text-white shadow-xs cursor-pointer transition-colors"
+                                    >
+                                      🛠️ Xử lý trùng
+                                    </button>
+                                  )}
+                              </>
                             )}
+                            {!isCancelledRow &&
+                              po &&
+                              (po.inlineAddendums?.filter((a) => a.status === 'APPROVED')
+                                .length ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`po-inline-addendum-badge-${row.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditPo(po, 'ADDENDUMS');
+                                  }}
+                                  title="Mở Thẻ ④ Phát sinh & Phụ lục HĐ"
+                                  className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 cursor-pointer transition-colors"
+                                >
+                                  +
+                                  {
+                                    po.inlineAddendums!.filter(
+                                      (a) => a.status === 'APPROVED'
+                                    ).length
+                                  }{' '}
+                                  Phụ lục / PS
+                                </button>
+                              )}
                             {!isCancelledRow && po?.needsPurchasingAudit && (
                               <span
                                 data-testid={`po-needs-audit-badge-${row.id}`}
@@ -2056,7 +2158,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
                 const handleCardClick = () => {
                   if (po) {
-                    openEditPo(po, 'PO');
+                    openEditPo(po);
                     return;
                   }
                   if (prop) {
@@ -2223,10 +2325,49 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             </span>
                           )}
                           {!isCancelledRow && dupVendorPoCount >= 2 && (
-                            <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
-                              ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
-                            </span>
+                            <>
+                              <span className="rounded border border-orange-400 bg-orange-100 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-950">
+                                ⚠️ Có {dupVendorPoCount} PO cùng nhà thầu
+                              </span>
+                              {po &&
+                                (onDirectCancelDuplicatePo ||
+                                  onMergeDuplicatePoAsInlineAddendum ||
+                                  onMarkDuplicatePosIndependent) &&
+                                canResolveDuplicatePo(currentUser, po, project, users) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setResolvingDuplicatePoId(po.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded border border-orange-600 bg-orange-600 hover:bg-orange-700 px-1.5 py-0.5 text-[10px] font-extrabold text-white cursor-pointer"
+                                  >
+                                    🛠️ Xử lý trùng
+                                  </button>
+                                )}
+                            </>
                           )}
+                          {!isCancelledRow &&
+                            po &&
+                            (po.inlineAddendums?.filter((a) => a.status === 'APPROVED')
+                              .length ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditPo(po, 'ADDENDUMS');
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-800 cursor-pointer"
+                              >
+                                +
+                                {
+                                  po.inlineAddendums!.filter(
+                                    (a) => a.status === 'APPROVED'
+                                  ).length
+                                }{' '}
+                                Phụ lục / PS
+                              </button>
+                            )}
                           {!isCancelledRow && po?.needsPurchasingAudit && (
                             <span className="rounded border border-rose-400 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
                               🔍 Cần Purchasing kiểm tra
@@ -2520,7 +2661,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 }
               : undefined
           }
-          onSelectPo={(targetPo, tab) => openEditPo(targetPo, tab ?? 'PO')}
+          onSelectPo={(targetPo, tab) => openEditPo(targetPo, tab)}
           onOpenSupplementModal={
             onSubmitPoSupplement
               ? (targetPo) => setSupplementingPoId(targetPo.id)
@@ -2693,6 +2834,35 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               ? (poId) => onCompleteLinkedContract(project.id, poId)
               : undefined
           }
+          onSkipLinkedContract={
+            onSkipLinkedContract
+              ? (poId, reason) => onSkipLinkedContract(project.id, poId, reason)
+              : undefined
+          }
+          onUpsertInlineAddendum={
+            onUpsertInlineAddendum
+              ? (rootPoId, payload) =>
+                  onUpsertInlineAddendum(project.id, rootPoId, payload)
+              : undefined
+          }
+          onSubmitInlineAddendumForDirector={
+            onSubmitInlineAddendumForDirector
+              ? (rootPoId, addendumId) =>
+                  onSubmitInlineAddendumForDirector(project.id, rootPoId, addendumId)
+              : undefined
+          }
+          onApproveInlineAddendumByDirector={
+            onApproveInlineAddendumByDirector
+              ? (rootPoId, addendumId) =>
+                  onApproveInlineAddendumByDirector(project.id, rootPoId, addendumId)
+              : undefined
+          }
+          onCancelInlineAddendum={
+            onCancelInlineAddendum
+              ? (rootPoId, addendumId) =>
+                  onCancelInlineAddendum(project.id, rootPoId, addendumId)
+              : undefined
+          }
           onAccountantApproveContractPrint={
             onAccountantApproveContractPrint
               ? (poId) => onAccountantApproveContractPrint(project.id, poId)
@@ -2844,7 +3014,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
               ? (prop) => setEditingProposalId(prop.id)
               : undefined
           }
-          onOpenLinkedPo={(linked) => openEditPo(linked, 'PO')}
+          onOpenLinkedPo={(linked) => openEditPo(linked)}
           onCancelProposal={
             onCancelFieldProposal
               ? (prop) =>
@@ -3238,6 +3408,65 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                   setFeedback({
                     type: 'ok',
                     text: `Đã gửi yêu cầu Purchasing kiểm tra ${targetPo.poNumber} (${targetPo.partnerName}) và đồng bộ Supabase.`,
+                  });
+                }
+                return res;
+              }}
+            />
+          );
+        })()}
+      {/* MODAL: Xử lý trùng PO (Hủy bỏ / Gộp thành Phụ lục / Xác nhận 2 PO độc lập) */}
+      {resolvingDuplicatePoId &&
+        (() => {
+          const targetPo = pos.find((p) => p.id === resolvingDuplicatePoId);
+          if (!targetPo) return null;
+          const siblingPos = duplicatePoStats.getSiblingActivePos(targetPo);
+          return (
+            <PoDuplicateResolveModal
+              project={project}
+              targetPo={targetPo}
+              siblingPos={siblingPos}
+              paymentRequests={paymentRequests}
+              onClose={() => setResolvingDuplicatePoId(null)}
+              onCancelDuplicate={async (poId, reason) => {
+                if (!onDirectCancelDuplicatePo) {
+                  return { ok: false, error: 'Chưa kết nối thao tác hủy PO trùng.' };
+                }
+                const res = await onDirectCancelDuplicatePo(project.id, poId, reason);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã hủy & gỡ bỏ PO trùng ${targetPo.poNumber} (${targetPo.partnerName}), tự động trừ khỏi KT-02 và gửi thông báo cho Giám đốc & Kế toán.`,
+                  });
+                }
+                return res;
+              }}
+              onMergeAsAddendum={async (dupPoId, targetRootPoId) => {
+                if (!onMergeDuplicatePoAsInlineAddendum) {
+                  return { ok: false, error: 'Chưa kết nối thao tác gộp Phụ lục phát sinh.' };
+                }
+                const res = await onMergeDuplicatePoAsInlineAddendum(
+                  project.id,
+                  dupPoId,
+                  targetRootPoId
+                );
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã chuyển ${targetPo.poNumber} thành Phụ lục phát sinh gộp vào PO gốc và gộp gọn trên 1 dòng KT-02 duy nhất.`,
+                  });
+                }
+                return res;
+              }}
+              onMarkIndependent={async (poId, note) => {
+                if (!onMarkDuplicatePosIndependent) {
+                  return { ok: false, error: 'Chưa kết nối thao tác xác nhận 2 PO độc lập.' };
+                }
+                const res = await onMarkDuplicatePosIndependent(project.id, poId, note);
+                if (res.ok) {
+                  setFeedback({
+                    type: 'ok',
+                    text: `Đã xác nhận các PO của "${targetPo.partnerName}" là các gói độc lập hợp lệ và tắt nhãn cảnh báo trùng.`,
                   });
                 }
                 return res;

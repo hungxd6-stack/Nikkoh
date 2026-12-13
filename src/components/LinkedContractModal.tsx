@@ -47,6 +47,10 @@ interface LinkedContractModalProps {
   onCompleteContract: () =>
     | Promise<{ ok: boolean; error?: string }>
     | { ok: boolean; error?: string };
+  onSkipContract?: () =>
+    | Promise<{ ok: boolean; error?: string }>
+    | { ok: boolean; error?: string };
+  onAdvanceToDntt?: () => void;
   onAccountantApprovePrint?: () =>
     | Promise<{ ok: boolean; error?: string }>
     | { ok: boolean; error?: string };
@@ -67,6 +71,8 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   onClose,
   onSaveContract,
   onCompleteContract,
+  onSkipContract,
+  onAdvanceToDntt,
   onAccountantApprovePrint,
   onAccountantReturn,
   onOpenPo,
@@ -227,8 +233,33 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
     } else {
       setStatusMessage({
         type: 'ok',
-        text: 'Đã hoàn tất & gửi Hợp đồng sang Kế toán — Bạn có thể Xuất PDF sạch ngay (tự động xóa nền vàng #FEF08A).',
+        text: 'Đã hoàn tất & gửi Hợp đồng sang Kế toán — Tự động chuyển sang Thẻ ③ Phiếu ĐNTT.',
       });
+      if (onAdvanceToDntt) {
+        window.setTimeout(() => onAdvanceToDntt(), 250);
+      }
+    }
+  };
+
+  const handleSkipContract = async () => {
+    if (!onSkipContract) return;
+    setSaving(true);
+    setStatusMessage(null);
+    const res = await onSkipContract();
+    setSaving(false);
+    if (res && res.ok === false) {
+      setStatusMessage({
+        type: 'err',
+        text: res.error || 'Không thể bỏ qua Hợp đồng.',
+      });
+    } else {
+      setStatusMessage({
+        type: 'ok',
+        text: 'Đã xác nhận bỏ qua Hợp đồng — Đang chuyển thẳng sang Thẻ ③ Phiếu ĐNTT.',
+      });
+      if (onAdvanceToDntt) {
+        window.setTimeout(() => onAdvanceToDntt(), 180);
+      }
     }
   };
 
@@ -414,6 +445,34 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                   </button>
                 </>
               )}
+              {canManage &&
+                !isUnsavedDraft &&
+                !po.skipContract &&
+                (reviewStatus === 'DRAFT' || reviewStatus === 'RETURNED_TO_PURCHASING') && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="contract-complete-and-send-btn"
+                      disabled={saving}
+                      onClick={() => void handleSubmitToAccountant()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>✓ Hoàn tất Hợp đồng &amp; Gửi Kế toán</span>
+                    </button>
+                    {onSkipContract && (
+                      <button
+                        type="button"
+                        data-testid="contract-skip-to-dntt-btn"
+                        disabled={saving}
+                        onClick={() => void handleSkipContract()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <span>⏭️ Bỏ qua Hợp đồng (Chuyển thẳng sang ĐNTT)</span>
+                      </button>
+                    )}
+                  </>
+                )}
               {canAccountantApprove && !isApprovedForPrint && onAccountantReturn && !isUnsavedDraft && (
                 <button
                   type="button"

@@ -48,6 +48,8 @@ import {
   buildContractPdfFilename,
   computePoFinancials,
   formatPoDisplayNumber,
+  LABOR_TNCN_EXEMPT_THRESHOLD_VND,
+  resolveSmartInitialWorkspaceTab,
   UpsertPurchaseOrderPayload,
 } from '../utils/purchaseOrders';
 import {
@@ -77,7 +79,14 @@ import {
   canPurchasingResolveAudit,
   canRequestPurchasingAudit,
   getDuplicateVendorPoStats,
+  normalizeVendorNameForDuplicateCheck,
 } from '../utils/poDuplicateAudit';
+import {
+  canManageInlineAddendums,
+  computeInlineAddendumAmounts,
+  suggestNextInlineAddendumNumbers,
+  type InlineAddendumUpsertPayload,
+} from '../utils/poInlineAddendums';
 import { CurrencyInput } from './CurrencyInput';
 import {
   computePartnerAddendumKt02Summary,
@@ -91,6 +100,7 @@ import {
 import { LinkedContractModal } from './LinkedContractModal';
 import { PaidRedStamp } from './PaidRedStamp';
 import { PaymentRequestPdfModal } from './PaymentRequestPdfModal';
+import { PoInlineAddendumPdfModal } from './PoInlineAddendumPdfModal';
 import {
   InlinePoSupplementPanel,
   PoSupplementPatch,
@@ -195,6 +205,26 @@ interface UnifiedPoWorkspaceModalProps {
   onCompleteLinkedContract?: (
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSkipLinkedContract?: (
+    poId: string,
+    reason?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpsertInlineAddendum?: (
+    rootPoId: string,
+    payload: InlineAddendumUpsertPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSubmitInlineAddendumForDirector?: (
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveInlineAddendumByDirector?: (
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onCancelInlineAddendum?: (
+    rootPoId: string,
+    addendumId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantApproveContractPrint?: (
     poId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
@@ -268,7 +298,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   prefillContractor,
   prefillFieldProposal,
   restrictedPartnerTypes,
-  initialTab = 'PO',
+  initialTab,
   initialInstallmentId = null,
   canManage,
   canEditDntt,
@@ -298,6 +328,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onMarkInstallmentPaid,
   onUpdateLinkedContract,
   onCompleteLinkedContract,
+  onSkipLinkedContract,
+  onUpsertInlineAddendum,
+  onSubmitInlineAddendumForDirector,
+  onApproveInlineAddendumByDirector,
+  onCancelInlineAddendum,
   onAccountantApproveContractPrint,
   onAccountantReturnContract,
   onCreateAdHocPaymentRequest,
@@ -315,7 +350,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       checkCanEditOrDeletePoContract(currentUser, false, project, users) &&
       canManage
   );
-  const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(initialTab);
+  const [activeTab, setActiveTab] = useState<UnifiedRibbonTabId>(() =>
+    initialTab ?? resolveSmartInitialWorkspaceTab(editingPo, project.paymentRequests ?? [])
+  );
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
   );
@@ -346,8 +383,65 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     'VALID' | 'CANCEL' | null
   >(null);
 
+  // Pre-submit Duplicate Vendor Warning Modal state (khi lập PO mới bên ngoài trùng nhà thầu đã có PO)
+  const [duplicateSaveWarning, setDuplicateSaveWarning] = useState<{
+    payload: UpsertPurchaseOrderPayload;
+    matchedPos: PurchaseOrder[];
+    exactAmountMatch: boolean;
+  } | null>(null);
+  const [duplicateSaveBusy, setDuplicateSaveBusy] = useState(false);
+
+  // Tab ④ Inline PO Addendum & Contract Supplement form + PDF preview state
+  const [showInlineAddendumForm, setShowInlineAddendumForm] = useState(false);
+  const [editingInlineAddendumId, setEditingInlineAddendumId] = useState<string | null>(null);
+  const [inlineAddPoNumber, setInlineAddPoNumber] = useState('');
+  const [inlineAddContractNo, setInlineAddContractNo] = useState('');
+  const [inlineAddScope, setInlineAddScope] = useState('');
+  const [inlineAddSign, setInlineAddSign] = useState<1 | -1>(1);
+  const [inlineAddAbsPreTax, setInlineAddAbsPreTax] = useState<number>(0);
+  const [inlineAddVatPercent, setInlineAddVatPercent] = useState<number>(8);
+  const [inlineAddTncnExempt, setInlineAddTncnExempt] = useState<boolean>(true);
+  const [inlineAddNote, setInlineAddNote] = useState('');
+  const [inlineAddError, setInlineAddError] = useState<string | null>(null);
+  const [inlineAddBusy, setInlineAddBusy] = useState(false);
+  const [inlineAddActionBusyId, setInlineAddActionBusyId] = useState<string | null>(null);
+  const [previewInlineAddendumId, setPreviewInlineAddendumId] = useState<string | null>(null);
+
   const formActionRef = useRef<PurchaseOrderFormHandle | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Guarded Save PO: cảnh báo chống lập trùng nhà thầu khi tạo PO mới bên ngoài
+  const handleGuardedSavePo = async (
+    payload: UpsertPurchaseOrderPayload
+  ): Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }> => {
+    if (!editingPo && !payload.isIndependentPackage && (payload.partnerName || '').trim()) {
+      const normVendor = normalizeVendorNameForDuplicateCheck(payload.partnerName);
+      const matchedPos = (project.purchaseOrders ?? []).filter(
+        (p) =>
+          p.status !== 'CANCELLED' &&
+          normalizeVendorNameForDuplicateCheck(p.partnerName) === normVendor
+      );
+      if (matchedPos.length > 0) {
+        const draftTotal = Math.round(
+          (Number(payload.preTaxAmount) || 0) * (1 + (Number(payload.vatPercent) || 0) / 100)
+        );
+        const exactAmountMatch = matchedPos.some(
+          (p) => Math.abs(computePoFinancials(p).totalAmount - draftTotal) <= 1000
+        );
+        setDuplicateSaveWarning({
+          payload,
+          matchedPos,
+          exactAmountMatch,
+        });
+        return {
+          ok: false,
+          error:
+            'Phát hiện nhà thầu này đã có PO trong dự án — vui lòng chọn xử lý trong hộp thoại cảnh báo.',
+        };
+      }
+    }
+    return onSavePo(payload);
+  };
 
   // Sync editingPo updates from store into liveDraftPo metadata
   useEffect(() => {
@@ -812,7 +906,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       id: 'ADDENDUMS',
       testId: 'unified-tab-addendums',
       label: 'PHÁT SINH & PHỤ LỤC',
-      badge: relatedPartnerPos.length > 1 ? relatedPartnerPos.length : undefined,
+      badge: (() => {
+        const inlineCount = (effectivePo?.inlineAddendums ?? []).filter(
+          (a) => a.status !== 'CANCELLED'
+        ).length;
+        const totalBadge = inlineCount + Math.max(0, relatedPartnerPos.length - 1);
+        return totalBadge > 0 ? totalBadge : undefined;
+      })(),
       icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
       activeClass: 'bg-sky-700 text-white border-sky-800 shadow-sm',
     },
@@ -1367,7 +1467,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               prefillFieldProposal={prefillFieldProposal}
               restrictedPartnerTypes={restrictedPartnerTypes}
               onClose={onClose}
-              onSave={onSavePo}
+              onSave={handleGuardedSavePo}
               onCompletePo={onCompletePo}
               onMarkInstallmentPaid={onMarkInstallmentPaid}
               onRequestMissingInfo={onRequestMissingInfo}
@@ -1481,6 +1581,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   }
                   return onCompleteLinkedContract(editingPo.id);
                 }}
+                onSkipContract={
+                  !isPaidLocked && editingPo && onSkipLinkedContract
+                    ? () => onSkipLinkedContract(editingPo.id)
+                    : undefined
+                }
+                onAdvanceToDntt={() => {
+                  setActiveTab('DNTT');
+                  scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
                 onAccountantApprovePrint={
                   !isPaidLocked && editingPo && onAccountantApproveContractPrint
                     ? () => onAccountantApproveContractPrint(editingPo.id)
@@ -1493,16 +1602,31 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 }
               />
             ) : (
-              <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-2">
-                <FileCheck2 className="w-10 h-10 text-slate-400 mx-auto" />
+              <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-3">
+                <FileCheck2 className="w-10 h-10 text-emerald-600 mx-auto" />
                 <h3 className="text-sm font-bold text-slate-900">
-                  Không yêu cầu lập Hợp đồng
+                  {effectivePo.skipContract
+                    ? 'Đã bỏ qua bước Hợp đồng (Chỉ làm PO & ĐNTT)'
+                    : effectivePo.partnerType === 'LABOR'
+                    ? 'Miễn bắt buộc Hợp đồng Giao khoán (< 5.000.000 VNĐ)'
+                    : 'Không yêu cầu lập Hợp đồng'}
                 </h3>
                 <p className="text-xs text-slate-600">
-                  PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ{' '}
-                  <span className="font-semibold">5.000.000 VNĐ</span> trở xuống chỉ
-                  cần Đơn đặt hàng (PO) và Phiếu ĐNTT.
+                  {effectivePo.skipContract
+                    ? `Đã xác nhận bởi ${effectivePo.skipContractByName || 'Purchasing'} — Hồ sơ chuyển thẳng sang bước Phiếu ĐNTT.`
+                    : effectivePo.partnerType === 'LABOR'
+                    ? 'Gói Nhân công / Tổ thợ dưới 5.000.000 VNĐ được miễn lập HĐGKTG và miễn khấu trừ thuế TNCN.'
+                    : 'PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ 5.000.000 VNĐ trở xuống chỉ cần Đơn đặt hàng (PO) và Phiếu ĐNTT.'}
                 </p>
+                {!effectivePo.isPaidFromAdvance && (
+                  <button
+                    type="button"
+                    onClick={() => switchTab('DNTT')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <span>→ Chuyển sang Thẻ ③ Phiếu ĐNTT</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1815,29 +1939,128 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               effectivePo &&
               onProposeAddendumPo
           );
-          const canDirectAddendum = Boolean(
-            canDirectlyCreateAddendumPo(currentUser) &&
-              effectivePo &&
-              onCreateAddendumPo
+          const canManageInlineAdd = Boolean(
+            editingPo &&
+              rootPoForSummary &&
+              onUpsertInlineAddendum &&
+              canManageInlineAddendums(currentUser, project, users) &&
+              rootPoForSummary.status !== 'CANCELLED'
           );
+          const inlineAddendumsList = rootPoForSummary?.inlineAddendums ?? [];
+          const activeInlineAddendums = inlineAddendumsList.filter(
+            (a) => a.status !== 'CANCELLED'
+          );
+          const rootFin = rootPoForSummary ? computePoFinancials(rootPoForSummary) : null;
+          const isRootLabor = rootPoForSummary?.partnerType === 'LABOR';
+
+          // Tự động dò các đề xuất phát sinh ngoài hiện trường (PENDING_PURCHASING) cùng nhà thầu để điền sẵn
+          const pendingPartnerFieldProposals = rootPoForSummary
+            ? (project.fieldPoProposals ?? []).filter(
+                (prop) =>
+                  prop.status === 'PENDING_PURCHASING' &&
+                  normalizeVendorNameForDuplicateCheck(prop.partnerName) ===
+                    normalizeVendorNameForDuplicateCheck(rootPoForSummary.partnerName)
+              )
+            : [];
+
+          const openNewInlineAddendumForm = (prefillProp?: FieldPoProposal) => {
+            if (!rootPoForSummary) return;
+            const suggested = suggestNextInlineAddendumNumbers(rootPoForSummary);
+            const initAmt = prefillProp ? Math.abs(Math.round(prefillProp.amount || 0)) : 0;
+            setEditingInlineAddendumId(null);
+            setInlineAddPoNumber(suggested.addendumPoNumber);
+            setInlineAddContractNo(suggested.contractAddendumNumber);
+            setInlineAddScope(prefillProp?.workScope || '');
+            setInlineAddSign(1);
+            setInlineAddAbsPreTax(initAmt);
+            setInlineAddVatPercent(isRootLabor ? 0 : rootPoForSummary.vatPercent ?? 8);
+            setInlineAddTncnExempt(
+              isRootLabor && initAmt < LABOR_TNCN_EXEMPT_THRESHOLD_VND
+            );
+            setInlineAddNote(
+              prefillProp
+                ? `Từ đề xuất hiện trường của ${prefillProp.createdByName}`
+                : ''
+            );
+            setInlineAddError(null);
+            setShowInlineAddendumForm(true);
+          };
+
+          const previewCalc = rootPoForSummary
+            ? computeInlineAddendumAmounts(
+                inlineAddSign * Math.abs(Math.round(inlineAddAbsPreTax || 0)),
+                inlineAddVatPercent,
+                rootPoForSummary.partnerType,
+                isRootLabor ? inlineAddTncnExempt : undefined
+              )
+            : null;
+
+          const handleSubmitInlineAddendumForm = async (e: React.FormEvent) => {
+            e.preventDefault();
+            if (!rootPoForSummary || !onUpsertInlineAddendum) return;
+            setInlineAddError(null);
+            const signedPreTax = inlineAddSign * Math.abs(Math.round(inlineAddAbsPreTax || 0));
+            if (signedPreTax === 0) {
+              setInlineAddError('Giá trị phát sinh phải khác 0 VNĐ.');
+              return;
+            }
+            if (!inlineAddScope.trim()) {
+              setInlineAddError('Vui lòng nhập Nội dung / Phạm vi công việc phát sinh.');
+              return;
+            }
+            setInlineAddBusy(true);
+            try {
+              const res = await onUpsertInlineAddendum(rootPoForSummary.id, {
+                id: editingInlineAddendumId ?? undefined,
+                addendumPoNumber: inlineAddPoNumber.trim(),
+                contractAddendumNumber: inlineAddContractNo.trim() || undefined,
+                workScope: inlineAddScope.trim(),
+                preTaxAmount: signedPreTax,
+                vatPercent: isRootLabor ? (inlineAddTncnExempt ? 0 : 10) : inlineAddVatPercent,
+                isTncnExempt: isRootLabor ? inlineAddTncnExempt : undefined,
+                note: inlineAddNote.trim() || undefined,
+              });
+              if (!res.ok) {
+                setInlineAddError(res.error || 'Không thể lưu PO Phát sinh / Phụ lục HĐ.');
+                return;
+              }
+              setShowInlineAddendumForm(false);
+              setEditingInlineAddendumId(null);
+              setBanner({
+                type: 'ok',
+                text: `Đã lưu Phụ lục ${inlineAddPoNumber.trim()} trong hồ sơ PO gốc — Bấm "✓ Chốt & Gửi duyệt" để trình Giám đốc ký APPROVED.`,
+              });
+            } finally {
+              setInlineAddBusy(false);
+            }
+          };
 
           return (
           <div className="no-print max-w-6xl mx-auto my-4 px-3 sm:px-4 space-y-4">
+            {/* KHỐI 1: PO PHÁT SINH & PHỤ LỤC HỢP ĐỒNG NGAY TRONG HỒ SƠ PO GỐC */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-sky-50/70">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Danh sách PO &amp; Phụ lục phát sinh — {header.partnerTitle}
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    PO Phát sinh &amp; Phụ lục Hợp đồng — {header.partnerTitle}
                   </h3>
-                  <p className="text-xs text-slate-500">
-                    {relatedPartnerPos.length} đơn đặt hàng cùng đối tác
-                    {nextRouting && nextRouting.mode !== 'NEW_FIRST_PACKAGE'
-                      ? ` · ${nextRouting.badgeLabel}`
-                      : ''}
+                  <p className="text-xs text-slate-600">
+                    Mọi phát sinh tăng/giảm của nhà thầu được lập &amp; duyệt ngay tại đây và tự động cộng dồn vào <strong>1 dòng KT-02 duy nhất</strong>.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {canProposeAddendum && effectivePo && (
+                  {canManageInlineAdd && (
+                    <button
+                      type="button"
+                      data-testid="unified-create-inline-addendum-btn"
+                      onClick={() => openNewInlineAddendumForm(pendingPartnerFieldProposals[0])}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold cursor-pointer shadow-xs"
+                    >
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>+ Lập PO Phát sinh &amp; Phụ lục HĐ</span>
+                    </button>
+                  )}
+                  {canProposeAddendum && effectivePo && !canManageInlineAdd && (
                     <button
                       type="button"
                       data-testid="unified-propose-addendum-btn"
@@ -1848,26 +2071,530 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                       <span>Đề xuất Phát sinh</span>
                     </button>
                   )}
-                  {canDirectAddendum && effectivePo && (
+                </div>
+              </div>
+
+              {/* Thanh tổng hợp cộng dồn PO gốc + Phụ lục đã duyệt */}
+              {rootFin && (
+                <div
+                  data-testid="inline-addendum-rollup-summary"
+                  className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono-tabular"
+                >
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Giá trị PO gốc
+                    </div>
+                    <div className="font-bold text-slate-900">
+                      {formatVND(rootFin.totalAmount)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Phát sinh đã APPROVED ({rootFin.approvedAddendumsCount} PL)
+                    </div>
+                    <div
+                      className={`font-bold ${
+                        rootFin.approvedAddendumsTotal > 0
+                          ? 'text-sky-700'
+                          : rootFin.approvedAddendumsTotal < 0
+                          ? 'text-rose-700'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {rootFin.approvedAddendumsTotal > 0 ? '+' : ''}
+                      {formatVND(rootFin.approvedAddendumsTotal)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Tổng Giá trị HĐ &amp; Phụ lục
+                    </div>
+                    <div className="font-black text-emerald-700">
+                      {formatVND(rootFin.combinedTotalAmount)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-sans font-semibold text-slate-500">
+                      Đã chi lũy kế / Còn lại
+                    </div>
+                    <div className="font-bold text-slate-800">
+                      {formatVND(rootFin.paidTotal)} /{' '}
+                      <span className="text-sky-800">
+                        {formatVND(Math.max(0, rootFin.combinedTotalAmount - rootFin.paidTotal))}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Gợi ý tự điền nếu PM/Giám sát vừa gửi đề xuất phát sinh cùng nhà thầu */}
+              {canManageInlineAdd && pendingPartnerFieldProposals.length > 0 && !showInlineAddendumForm && (
+                <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="text-amber-950">
+                    <strong>Có {pendingPartnerFieldProposals.length} đề xuất phát sinh từ hiện trường</strong> cho nhà thầu này ({pendingPartnerFieldProposals[0].workScope} —{' '}
+                    <strong className="font-mono-tabular">
+                      {formatVND(pendingPartnerFieldProposals[0].amount)}
+                    </strong>
+                    ).
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openNewInlineAddendumForm(pendingPartnerFieldProposals[0])}
+                    className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Tự điền vào Form Phụ lục
+                  </button>
+                </div>
+              )}
+
+              {/* Form gọn lập/sửa PO Phát sinh & Phụ lục HĐ ngay trong Thẻ ④ */}
+              {showInlineAddendumForm && rootPoForSummary && (
+                <form
+                  onSubmit={handleSubmitInlineAddendumForm}
+                  data-testid="inline-addendum-form"
+                  className="p-4 bg-sky-50/40 border-b border-sky-200 space-y-3 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-extrabold text-sky-950 uppercase">
+                      {editingInlineAddendumId
+                        ? 'Chỉnh sửa PO Phát sinh & Phụ lục HĐ'
+                        : 'Lập mới PO Phát sinh & Phụ lục HĐ'}
+                    </h4>
                     <button
                       type="button"
-                      data-testid="unified-direct-addendum-btn"
-                      onClick={() => onCreateAddendumPo?.(effectivePo)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                      onClick={() => {
+                        setShowInlineAddendumForm(false);
+                        setEditingInlineAddendumId(null);
+                      }}
+                      className="text-slate-500 hover:text-slate-800 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Tạo PO phát sinh (GĐ chỉ định)</span>
+                      <X className="w-4 h-4" />
                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Mã PO Phát sinh *
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="inline-addendum-po-number-input"
+                        value={inlineAddPoNumber}
+                        onChange={(e) => setInlineAddPoNumber(e.target.value)}
+                        placeholder={`${rootPoForSummary.poNumber}-PS01`}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-semibold text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Số Phụ lục Hợp đồng (tùy chọn)
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="inline-addendum-contract-number-input"
+                        value={inlineAddContractNo}
+                        onChange={(e) => setInlineAddContractNo(e.target.value)}
+                        placeholder="VD: PLHĐ số 01/2026..."
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Nội dung / Phạm vi công việc phát sinh *
+                    </label>
+                    <textarea
+                      rows={2}
+                      data-testid="inline-addendum-scope-input"
+                      value={inlineAddScope}
+                      onChange={(e) => setInlineAddScope(e.target.value)}
+                      placeholder="VD: Phát sinh thêm hạng mục vách thạch cao khu vực lễ tân / Giảm trừ khối lượng sơn bả..."
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Loại điều chỉnh
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setInlineAddSign(1)}
+                          className={`py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                            inlineAddSign === 1
+                              ? 'bg-emerald-600 text-white border-emerald-700'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          + Phát sinh tăng
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInlineAddSign(-1)}
+                          className={`py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                            inlineAddSign === -1
+                              ? 'bg-rose-600 text-white border-rose-700'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          − Giảm trừ
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        {isRootLabor
+                          ? 'Giá trị thực trả Net (VNĐ) *'
+                          : 'Giá trị trước thuế VAT (VNĐ) *'}
+                      </label>
+                      <CurrencyInput
+                        value={inlineAddAbsPreTax}
+                        onChangeValue={(val) => {
+                          setInlineAddAbsPreTax(val);
+                          if (isRootLabor) {
+                            setInlineAddTncnExempt(val < LABOR_TNCN_EXEMPT_THRESHOLD_VND);
+                          }
+                        }}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      {isRootLabor ? (
+                        <label className="flex items-center gap-2 py-2 px-2.5 rounded-lg border border-slate-300 bg-white cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={inlineAddTncnExempt}
+                            onChange={(e) => setInlineAddTncnExempt(e.target.checked)}
+                            className="accent-emerald-600"
+                          />
+                          <span className="text-[11px] font-semibold text-slate-800">
+                            Miễn thuế TNCN (&lt; 5tr)
+                          </span>
+                        </label>
+                      ) : (
+                        <>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Thuế suất VAT
+                          </label>
+                          <select
+                            value={inlineAddVatPercent}
+                            onChange={(e) => setInlineAddVatPercent(Number(e.target.value))}
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-900"
+                          >
+                            <option value={0}>0% (Không VAT)</option>
+                            <option value={8}>8% VAT</option>
+                            <option value={10}>10% VAT</option>
+                          </select>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {previewCalc && (
+                    <div className="px-3 py-2 rounded-lg bg-white border border-sky-200 flex flex-wrap items-center justify-between gap-2 font-mono-tabular text-[11px]">
+                      <span>
+                        Trước thuế:{' '}
+                        <strong>
+                          {previewCalc.preTaxAmount > 0 ? '+' : ''}
+                          {formatVND(previewCalc.preTaxAmount)}
+                        </strong>
+                      </span>
+                      <span>
+                        {isRootLabor ? 'Thuế TNCN' : `VAT (${previewCalc.vatPercent}%)`}:{' '}
+                        <strong>
+                          {previewCalc.vatAmount > 0 ? '+' : ''}
+                          {formatVND(previewCalc.vatAmount)}
+                        </strong>
+                      </span>
+                      <span className="text-sky-900 font-black">
+                        Tổng sau thuế:{' '}
+                        {previewCalc.totalAmount > 0 ? '+' : ''}
+                        {formatVND(previewCalc.totalAmount)}
+                      </span>
+                    </div>
                   )}
-                  {currentUser.role === 'PURCHASING' && (
-                    <span
-                      data-testid="purchasing-addendum-lock-note"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-semibold"
+
+                  {inlineAddError && (
+                    <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800">
+                      {inlineAddError}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={inlineAddBusy}
+                      onClick={() => {
+                        setShowInlineAddendumForm(false);
+                        setEditingInlineAddendumId(null);
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
                     >
-                      <Lock className="w-3 h-3 shrink-0" />
-                      <span>Phát sinh phải có đề xuất từ PM / Giám sát</span>
-                    </span>
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="inline-addendum-save-btn"
+                      disabled={inlineAddBusy}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{inlineAddBusy ? 'Đang lưu...' : 'Lưu PO Phát sinh & Phụ lục'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Danh sách Phụ lục nội bộ (inlineAddendums) */}
+              {activeInlineAddendums.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  Chưa có Phụ lục / Phát sinh nào bên trong PO gốc này.
+                  {canManageInlineAdd && (
+                    <span> Bấm <strong>&quot;+ Lập PO Phát sinh &amp; Phụ lục HĐ&quot;</strong> ở góc phải để lập ngay mà không tạo dòng trùng.</span>
                   )}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {activeInlineAddendums.map((addItem) => {
+                    const isAddApproved = addItem.status === 'APPROVED';
+                    const isAddPendingDir = addItem.status === 'PENDING_DIRECTOR';
+                    const isAddDraft = addItem.status === 'DRAFT';
+                    const isBusyRow = inlineAddActionBusyId === addItem.id;
+                    return (
+                      <div
+                        key={addItem.id}
+                        data-testid={`inline-addendum-row-${addItem.id}`}
+                        className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          isAddApproved
+                            ? 'bg-emerald-50/35'
+                            : isAddPendingDir
+                            ? 'bg-amber-50/40'
+                            : 'bg-white'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono-tabular font-extrabold text-xs text-slate-900">
+                              {addItem.addendumPoNumber}
+                            </span>
+                            {addItem.contractAddendumNumber && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                                {addItem.contractAddendumNumber}
+                              </span>
+                            )}
+                            {isAddApproved ? (
+                              <span className="px-2 py-0.5 rounded border border-red-400 bg-red-50 text-red-700 text-[10px] font-black tracking-wide">
+                                ✓ APPROVED
+                              </span>
+                            ) : isAddPendingDir ? (
+                              <span className="px-2 py-0.5 rounded border border-amber-300 bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                ⏳ Chờ Giám đốc duyệt
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded border border-slate-300 bg-slate-100 text-slate-700 text-[10px] font-bold">
+                                Bản nháp
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-500 font-mono-tabular">
+                              · {formatDateShort(addItem.createdDate)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-800 font-medium">
+                            {addItem.workScope}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-tabular">
+                            <span
+                              className={`font-black ${
+                                addItem.totalAmount >= 0 ? 'text-sky-800' : 'text-rose-700'
+                              }`}
+                            >
+                              {addItem.totalAmount > 0 ? '+' : ''}
+                              {formatVND(addItem.totalAmount)}
+                            </span>
+                            <span className="text-slate-500">
+                              (Trước thuế: {formatVND(addItem.preTaxAmount)} ·{' '}
+                              {isRootLabor && addItem.isTncnExempt
+                                ? 'Miễn TNCN 0%'
+                                : `${isRootLabor ? 'TNCN' : 'VAT'} ${addItem.vatPercent}%`}
+                              )
+                            </span>
+                            {addItem.requesterSignature && (
+                              <span className="font-sans text-[10px] text-slate-500">
+                                Pur: <strong>{addItem.requesterSignature.userName}</strong>
+                              </span>
+                            )}
+                            {addItem.directorApproval && (
+                              <span className="font-sans text-[10px] text-emerald-700">
+                                GĐ: <strong>{addItem.directorApproval.userName}</strong>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`inline-addendum-pdf-btn-${addItem.id}`}
+                            onClick={() => setPreviewInlineAddendumId(addItem.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer"
+                          >
+                            <FileDown className="w-3 h-3" />
+                            <span>Xem / In PDF</span>
+                          </button>
+
+                          {isAddDraft && canManageInlineAdd && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingInlineAddendumId(addItem.id);
+                                setInlineAddPoNumber(addItem.addendumPoNumber);
+                                setInlineAddContractNo(addItem.contractAddendumNumber || '');
+                                setInlineAddScope(addItem.workScope);
+                                setInlineAddSign(addItem.preTaxAmount < 0 ? -1 : 1);
+                                setInlineAddAbsPreTax(Math.abs(addItem.preTaxAmount));
+                                setInlineAddVatPercent(addItem.vatPercent);
+                                setInlineAddTncnExempt(Boolean(addItem.isTncnExempt));
+                                setInlineAddNote(addItem.note || '');
+                                setInlineAddError(null);
+                                setShowInlineAddendumForm(true);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Sửa</span>
+                            </button>
+                          )}
+
+                          {isAddDraft &&
+                            canManageInlineAdd &&
+                            onSubmitInlineAddendumForDirector &&
+                            rootPoForSummary && (
+                              <button
+                                type="button"
+                                data-testid={`inline-addendum-submit-btn-${addItem.id}`}
+                                disabled={isBusyRow}
+                                onClick={async () => {
+                                  setInlineAddActionBusyId(addItem.id);
+                                  try {
+                                    const res = await onSubmitInlineAddendumForDirector(
+                                      rootPoForSummary.id,
+                                      addItem.id
+                                    );
+                                    if (!res.ok) {
+                                      setBanner({
+                                        type: 'err',
+                                        text: res.error || 'Không thể gửi duyệt Phụ lục.',
+                                      });
+                                    } else {
+                                      setBanner({
+                                        type: 'ok',
+                                        text: `Đã chốt & gửi duyệt Phụ lục ${addItem.addendumPoNumber} lên Giám đốc.`,
+                                      });
+                                    }
+                                  } finally {
+                                    setInlineAddActionBusyId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <Send className="w-3 h-3" />
+                                <span>✓ Chốt &amp; Gửi duyệt</span>
+                              </button>
+                            )}
+
+                          {!isAddApproved &&
+                            currentUser.role === 'SUPER_ADMIN' &&
+                            onApproveInlineAddendumByDirector &&
+                            rootPoForSummary && (
+                              <button
+                                type="button"
+                                data-testid={`inline-addendum-approve-btn-${addItem.id}`}
+                                disabled={isBusyRow}
+                                onClick={async () => {
+                                  setInlineAddActionBusyId(addItem.id);
+                                  try {
+                                    const res = await onApproveInlineAddendumByDirector(
+                                      rootPoForSummary.id,
+                                      addItem.id
+                                    );
+                                    if (!res.ok) {
+                                      setBanner({
+                                        type: 'err',
+                                        text: res.error || 'Không thể phê duyệt Phụ lục.',
+                                      });
+                                    } else {
+                                      setBanner({
+                                        type: 'ok',
+                                        text: `Đã phê duyệt APPROVED Phụ lục ${addItem.addendumPoNumber} và tự động cộng dồn vào 1 dòng KT-02 gốc.`,
+                                      });
+                                    }
+                                  } finally {
+                                    setInlineAddActionBusyId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>✓ Giám đốc APPROVED</span>
+                              </button>
+                            )}
+
+                          {(!isAddApproved || currentUser.role === 'SUPER_ADMIN') &&
+                            canManageInlineAdd &&
+                            onCancelInlineAddendum &&
+                            rootPoForSummary && (
+                              <button
+                                type="button"
+                                disabled={isBusyRow}
+                                onClick={async () => {
+                                  setInlineAddActionBusyId(addItem.id);
+                                  try {
+                                    const res = await onCancelInlineAddendum(
+                                      rootPoForSummary.id,
+                                      addItem.id
+                                    );
+                                    if (!res.ok) {
+                                      setBanner({
+                                        type: 'err',
+                                        text: res.error || 'Không thể hủy Phụ lục.',
+                                      });
+                                    }
+                                  } finally {
+                                    setInlineAddActionBusyId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* KHỐI 2: DANH SÁCH CÁC ĐƠN ĐẶT HÀNG (PO) CÙNG ĐỐI TÁC (TƯƠNG THÍCH DỮ LIỆU CŨ) */}
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Các Đơn đặt hàng (PO) cùng đối tác — {header.partnerTitle}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {relatedPartnerPos.length} đơn đặt hàng cùng đối tác
+                    {nextRouting && nextRouting.mode !== 'NEW_FIRST_PACKAGE'
+                      ? ` · ${nextRouting.badgeLabel}`
+                      : ''}
+                  </p>
                 </div>
               </div>
 
@@ -2882,6 +3609,154 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
           </div>
         </div>
       )}
+
+      {/* MODAL CẢNH BÁO CHẶN LẬP TRÙNG PO CÙNG NHÀ THẦU TRƯỚC KHI LƯU */}
+      {duplicateSaveWarning && (
+        <div
+          data-testid="pre-submit-duplicate-vendor-modal"
+          role="dialog"
+          aria-modal="true"
+          className="no-print fixed inset-0 z-[100] bg-slate-900/70 flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border-2 border-orange-400 max-w-lg w-full shadow-2xl overflow-hidden">
+            <div
+              className={`px-5 py-3.5 border-b flex items-center justify-between gap-2 ${
+                duplicateSaveWarning.exactAmountMatch
+                  ? 'bg-rose-50 border-rose-200'
+                  : 'bg-orange-50 border-orange-200'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle
+                  className={`w-5 h-5 shrink-0 ${
+                    duplicateSaveWarning.exactAmountMatch
+                      ? 'text-rose-600'
+                      : 'text-orange-600'
+                  }`}
+                />
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  {duplicateSaveWarning.exactAmountMatch
+                    ? '⚠️ CẢNH BÁO TRÙNG LẶP PO & TRÙNG SỐ TIỀN!'
+                    : '⚠️ Nhà thầu này đã có PO trong dự án'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDuplicateSaveWarning(null)}
+                className="p-1 rounded-lg text-slate-500 hover:bg-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700 leading-relaxed">
+              <p>
+                ⚠️ Nhà thầu{' '}
+                <strong className="text-slate-900">
+                  {duplicateSaveWarning.payload.partnerName}
+                </strong>{' '}
+                đã có PO gốc{' '}
+                <strong className="font-mono-tabular text-slate-900">
+                  {formatPoDisplayNumber(
+                    duplicateSaveWarning.matchedPos[0].poNumber,
+                    duplicateSaveWarning.matchedPos[0].revision
+                  )}
+                </strong>{' '}
+                (
+                <strong className="font-mono-tabular text-rose-700">
+                  {formatVND(
+                    computePoFinancials(duplicateSaveWarning.matchedPos[0]).totalAmount
+                  )}
+                </strong>
+                ) trong dự án này. Để tránh trùng lặp, vui lòng lập bổ sung bên trong{' '}
+                <strong>Thẻ ④ Phát sinh &amp; Phụ lục</strong> của PO gốc.
+              </p>
+
+              {duplicateSaveWarning.exactAmountMatch && (
+                <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-800">
+                  Cảnh báo mạnh: Số tiền bạn đang nhập trùng khớp với PO hiện có! Vui lòng kiểm tra kỹ để tránh tính chi phí 2 lần trên bảng KT-02.
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2 pt-2">
+                {onSelectPo && (
+                  <button
+                    type="button"
+                    data-testid="dup-warning-open-root-tab4-btn"
+                    onClick={() => {
+                      const rootTarget = duplicateSaveWarning.matchedPos[0];
+                      setDuplicateSaveWarning(null);
+                      onSelectPo(rootTarget, 'ADDENDUMS');
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                  >
+                    👉 Mở PO gốc &amp; Vào ngay Thẻ ④ Phát sinh
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="dup-warning-confirm-independent-btn"
+                  disabled={duplicateSaveBusy}
+                  onClick={async () => {
+                    setDuplicateSaveBusy(true);
+                    try {
+                      const res = await onSavePo({
+                        ...duplicateSaveWarning.payload,
+                        isIndependentPackage: true,
+                      });
+                      setDuplicateSaveWarning(null);
+                      if (res.ok && res.purchaseOrder) {
+                        setLiveDraftPo(res.purchaseOrder);
+                        setIsEditingMode(false);
+                        setBanner({
+                          type: 'ok',
+                          text: 'Đã lưu PO độc lập mới (đã đánh dấu gói độc lập, không cảnh báo trùng).',
+                        });
+                      } else if (!res.ok) {
+                        setBanner({
+                          type: 'err',
+                          text: res.error || 'Không thể lưu PO.',
+                        });
+                      }
+                    } finally {
+                      setDuplicateSaveBusy(false);
+                    }
+                  }}
+                  className="w-full py-2 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {duplicateSaveBusy
+                    ? 'Đang lưu...'
+                    : 'Xác nhận là PO Phát sinh / Gói độc lập mới'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* BẢN XEM TRƯỚC & IN PDF CHO PHỤ LỤC PHÁT SINH NỘI BỘ (TAB ④) */}
+      {previewInlineAddendumId && effectivePo && (() => {
+        const rootPo =
+          effectivePo.isAddendum && effectivePo.parentPoId
+            ? (project.purchaseOrders ?? []).find((p) => p.id === effectivePo.parentPoId) ??
+              effectivePo
+            : effectivePo;
+        const foundAddendum = (rootPo.inlineAddendums ?? []).find(
+          (a) => a.id === previewInlineAddendumId
+        );
+        if (!foundAddendum) return null;
+        return (
+          <PoInlineAddendumPdfModal
+            project={project}
+            rootPo={rootPo}
+            addendum={foundAddendum}
+            users={users}
+            companyLogoUrl={companyLogoUrl}
+            onClose={() => setPreviewInlineAddendumId(null)}
+          />
+        );
+      })()}
     </div>
   );
 

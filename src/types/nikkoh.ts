@@ -1461,6 +1461,32 @@ export interface HdgktgContractData {
   boqItems: ContractBoqItem[];
 }
 
+export interface PoInlineAddendum {
+  id: string;
+  addendumPoNumber: string;
+  contractAddendumNumber?: string;
+  workScope: string;
+  /** Giá trị trước thuế (+/- VNĐ: cho phép phát sinh tăng hoặc giảm) */
+  preTaxAmount: number;
+  vatPercent: number;
+  vatAmount: number;
+  /** Tổng giá trị sau thuế (+/- VNĐ) */
+  totalAmount: number;
+  /** Miễn thuế TNCN nếu tổ thợ < 5 triệu */
+  isTncnExempt?: boolean;
+  createdDate: string;
+  note?: string;
+  status: 'DRAFT' | 'PENDING_DIRECTOR' | 'APPROVED' | 'CANCELLED';
+  requesterSignature?: DocumentSignatureStamp;
+  directorApproval?: DocumentSignatureStamp;
+  /** Lưu vết nếu được gộp từ một PO trùng bên ngoài */
+  mergedFromPoId?: string;
+  createdById?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PurchaseOrder {
   id: string;
   poNumber: string;
@@ -1610,6 +1636,15 @@ export interface PurchaseOrder {
     resolvedAt?: string;
     resolvedByName?: string;
   };
+  /** Đánh dấu bỏ qua Hợp đồng (chỉ làm PO & ĐNTT cho vật tư nhỏ lẻ / không ký HĐ) */
+  skipContract?: boolean;
+  skipContractReason?: string;
+  skipContractByName?: string;
+  skipContractAt?: string;
+  /** Đánh dấu gói độc lập tách biệt (tắt cảnh báo trùng nhà thầu) */
+  isIndependentPackage?: boolean;
+  /** Danh sách PO Phát sinh & Phụ lục Hợp đồng lồng ngay trong Thẻ ④ của PO gốc */
+  inlineAddendums?: PoInlineAddendum[];
   /** Liên kết PO gốc khi lập PO phát sinh / Phụ lục hợp đồng */
   parentPoId?: string;
   isAddendum?: boolean;
@@ -1688,7 +1723,7 @@ export type NotificationTargetTab =
   | 'handover'
   | 'warranty';
 
-export type NotificationTargetSubTab = 'PO' | 'CONTRACT' | 'DNTT';
+export type NotificationTargetSubTab = 'PO' | 'CONTRACT' | 'DNTT' | 'ADDENDUMS';
 
 export interface AppNotification {
   id: string;

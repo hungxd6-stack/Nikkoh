@@ -161,9 +161,19 @@ import {
 import {
   applyCancelDuplicatePoAudit,
   applyConfirmPoAuditValid,
+  applyDirectCancelDuplicatePo,
+  applyMarkDuplicatePosIndependent,
+  applyMergeDuplicatePoAsInlineAddendum,
   applyRequestPurchasingAudit,
   applySuperAdminDeleteDuplicatePo,
 } from './utils/poDuplicateAudit';
+import {
+  applyApproveInlineAddendumByDirector,
+  applyCancelInlineAddendum,
+  applySubmitInlineAddendumForDirector,
+  applyUpsertInlineAddendum,
+  type InlineAddendumUpsertPayload,
+} from './utils/poInlineAddendums';
 import type { PoSupplementPatch } from './components/PoMissingInfoModal';
 import {
   softDeleteKt02Entry,
@@ -241,6 +251,7 @@ import {
   computePoFinancials,
   formatPoDisplayNumber,
   markPoInstallmentPaid,
+  skipLinkedContractOnPo,
   syncPurchaseOrderToKt02,
   updateLinkedContract,
   upsertPurchaseOrder,
@@ -4562,6 +4573,295 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleDirectCancelDuplicatePo = async (
+    projectId: string,
+    poId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyDirectCancelDuplicatePo(
+      project,
+      poId,
+      currentUser,
+      reason,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'ACCOUNTANT')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    dispatchAppNotification({
+      id: `n-po-dup-direct-cancel-${poId}-${Date.now()}`,
+      title: res.notificationTitle || `Đã gỡ bỏ PO trùng lặp — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `${currentUser.name} đã hủy & gỡ bỏ PO trùng lặp tại dự án ${project.name}.`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PM'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'expenses',
+      targetEntityId: poId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleMergeDuplicatePoAsInlineAddendum = async (
+    projectId: string,
+    duplicatePoId: string,
+    targetRootPoId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyMergeDuplicatePoAsInlineAddendum(
+      project,
+      duplicatePoId,
+      targetRootPoId,
+      currentUser,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    const targetIds = Array.from(
+      new Set(
+        [
+          project.leadPmId,
+          ...state.users
+            .filter((u) => u.role === 'SUPER_ADMIN' || u.role === 'ACCOUNTANT')
+            .map((u) => u.id),
+        ].filter(Boolean) as string[]
+      )
+    );
+
+    dispatchAppNotification({
+      id: `n-po-dup-merge-${duplicatePoId}-${Date.now()}`,
+      title: res.notificationTitle || `Gộp PO trùng thành Phụ lục — ${project.code}`,
+      message:
+        res.notificationMessage ||
+        `${currentUser.name} đã gộp PO trùng thành Phụ lục phát sinh tại dự án ${project.name}.`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PM'],
+      targetUserIds: targetIds,
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: targetRootPoId,
+      targetSubTab: 'ADDENDUMS',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleMarkDuplicatePosIndependent = async (
+    projectId: string,
+    poId: string,
+    note?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyMarkDuplicatePosIndependent(
+      project,
+      poId,
+      currentUser,
+      note,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleUpsertInlineAddendum = async (
+    projectId: string,
+    rootPoId: string,
+    payload: InlineAddendumUpsertPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyUpsertInlineAddendum(
+      project,
+      rootPoId,
+      payload,
+      currentUser,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleSubmitInlineAddendumForDirector = async (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applySubmitInlineAddendumForDirector(
+      project,
+      rootPoId,
+      addendumId,
+      currentUser,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-inline-add-submit-${addendumId}-${Date.now()}`,
+      title: res.notificationTitle || `Chờ Giám đốc duyệt Phụ lục phát sinh — ${project.code}`,
+      message: res.notificationMessage || `${currentUser.name} đã gửi duyệt Phụ lục phát sinh.`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN'],
+      targetUserIds: state.users.filter((u) => u.role === 'SUPER_ADMIN').map((u) => u.id),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: rootPoId,
+      targetSubTab: 'ADDENDUMS',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleApproveInlineAddendumByDirector = async (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyApproveInlineAddendumByDirector(
+      project,
+      rootPoId,
+      addendumId,
+      currentUser,
+      new Date().toISOString()
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-inline-add-approved-${addendumId}-${Date.now()}`,
+      title: res.notificationTitle || `Giám đốc APPROVED Phụ lục phát sinh — ${project.code}`,
+      message: res.notificationMessage || `Giám đốc ${currentUser.name} đã phê duyệt Phụ lục phát sinh.`,
+      type: 'success',
+      targetRoles: ['PURCHASING', 'ACCOUNTANT', 'PM'],
+      targetUserIds: state.users
+        .filter((u) => u.role === 'PURCHASING' || u.role === 'ACCOUNTANT')
+        .map((u) => u.id),
+      projectId,
+      targetTab: 'purchaseOrders',
+      targetEntityId: rootPoId,
+      targetSubTab: 'ADDENDUMS',
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleCancelInlineAddendum = async (
+    projectId: string,
+    rootPoId: string,
+    addendumId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = applyCancelInlineAddendum(
+      project,
+      rootPoId,
+      addendumId,
+      currentUser,
+      new Date().toISOString(),
+      state.users
+    );
+    if (!res.ok || !res.project) return { ok: false, error: res.error };
+
+    const dbRes = await updateDuAnDirect(res.project);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
+    }));
+    return { ok: true };
+  };
+
   const handleSuperAdminDeleteDuplicatePo = async (
     projectId: string,
     poId: string,
@@ -6314,6 +6614,42 @@ export default function App() {
       createdAt: new Date().toISOString(),
       read: false,
     });
+    return { ok: true };
+  };
+
+  const handleSkipLinkedContract = async (
+    projectId: string,
+    poId: string,
+    reason?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canManagePurchaseOrders(currentUser, project)) {
+      return { ok: false, error: 'Bạn không có quyền bỏ qua bước Hợp đồng.' };
+    }
+
+    const res = skipLinkedContractOnPo(
+      project.purchaseOrders ?? [],
+      currentUser,
+      poId,
+      reason
+    );
+    if (!res.ok || !res.purchaseOrders || !res.purchaseOrder) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      purchaseOrders: res.purchaseOrders,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
     return { ok: true };
   };
 
@@ -9490,10 +9826,18 @@ export default function App() {
               onRequestPurchasingAudit={handleRequestPurchasingAudit}
               onConfirmPoAuditValid={handleConfirmPoAuditValid}
               onCancelDuplicatePoAudit={handleCancelDuplicatePoAudit}
+              onDirectCancelDuplicatePo={handleDirectCancelDuplicatePo}
+              onMergeDuplicatePoAsInlineAddendum={handleMergeDuplicatePoAsInlineAddendum}
+              onMarkDuplicatePosIndependent={handleMarkDuplicatePosIndependent}
+              onUpsertInlineAddendum={handleUpsertInlineAddendum}
+              onSubmitInlineAddendumForDirector={handleSubmitInlineAddendumForDirector}
+              onApproveInlineAddendumByDirector={handleApproveInlineAddendumByDirector}
+              onCancelInlineAddendum={handleCancelInlineAddendum}
               onSuperAdminDeleteDuplicatePo={handleSuperAdminDeleteDuplicatePo}
               onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
               onUpdateLinkedContract={handleUpdateLinkedContract}
               onCompleteLinkedContract={handleCompleteLinkedContract}
+              onSkipLinkedContract={handleSkipLinkedContract}
               onAccountantApproveContractPrint={handleAccountantApproveContractPrint}
               onAccountantReturnContract={handleAccountantReturnContract}
               initialFocusPoId={workspaceFocusPoId}
