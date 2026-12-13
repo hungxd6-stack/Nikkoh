@@ -110,6 +110,7 @@ import {
   PurchaseOrderFormModal,
 } from './PurchaseOrderFormModal';
 import { PurchaseOrderPdfModal } from './PurchaseOrderPdfModal';
+import { DocumentStatusBadge, InfoTooltip } from './RowActionMenu';
 
 type UnifiedRibbonTabId =
   | UnifiedPoTabId
@@ -995,11 +996,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             type="button"
             data-testid="unified-po-close-btn"
             onClick={onClose}
-            aria-label="Thoát cửa sổ hồ sơ"
-            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg bg-slate-800 hover:bg-rose-700 text-white border border-slate-600 text-xs font-bold cursor-pointer transition-colors"
+            aria-label="Đóng cửa sổ hồ sơ"
+            title="Đóng (Esc)"
+            className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white border border-slate-700 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4 shrink-0" />
-            <span className="hidden sm:inline">Thoát</span>
           </button>
         </div>
       </header>
@@ -1092,40 +1093,39 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             </div>
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-slate-500 shrink-0 w-16">Trạng thái:</span>
-              <span
-                data-testid="unified-po-status-badge"
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold ${
+              <DocumentStatusBadge
+                testId="unified-po-status-badge"
+                size="sm"
+                tone={
                   isPoCancelled
-                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                    ? 'CANCELLED'
                     : isFullyPaidLocked
-                    ? 'bg-emerald-600 text-white'
+                    ? 'PAID'
+                    : effectivePo?.directorApproval
+                    ? 'APPROVED'
+                    : effectivePo?.status === 'COMPLETED' ||
+                      Boolean(effectivePo?.requesterSignature)
+                    ? 'PENDING'
+                    : 'DRAFT'
+                }
+                label={
+                  isPoCancelled
+                    ? '✕ ĐÃ HỦY BỎ'
+                    : isFullyPaidLocked
+                    ? '💰 ĐÃ THANH TOÁN'
                     : hasAnyPaidInstallment
-                    ? 'bg-amber-100 text-amber-900 border border-amber-400'
-                    : effectivePo?.status === 'COMPLETED'
-                    ? 'bg-sky-100 text-sky-900 border border-sky-300'
-                    : 'bg-amber-100 text-amber-900 border border-amber-300'
-                }`}
-              >
-                {isPoCancelled ? (
-                  <Ban className="w-2.5 h-2.5 shrink-0" />
-                ) : (
-                  isFullyPaidLocked && <Lock className="w-2.5 h-2.5 shrink-0" />
-                )}
-                {isPoCancelled
-                  ? 'ĐÃ HỦY BỎ'
-                  : isFullyPaidLocked
-                  ? 'Đã thanh toán 100%'
-                  : hasAnyPaidInstallment
-                  ? 'Đã thanh toán một phần'
-                  : effectivePo?.status === 'COMPLETED'
-                  ? 'Đã gửi Kế toán'
-                  : isUnsavedDraft
-                  ? 'Đang lập mới'
-                  : 'Bản nháp'}
-              </span>
+                    ? '💰 THANH TOÁN 1 PHẦN'
+                    : effectivePo?.directorApproval
+                    ? '✅ ĐÃ DUYỆT (APPROVED)'
+                    : effectivePo?.status === 'COMPLETED' ||
+                      Boolean(effectivePo?.requesterSignature)
+                    ? '⏳ CHỜ DUYỆT'
+                    : '📝 BẢN NHÁP'
+                }
+              />
               {!isPoEditActionLocked && isEditingMode && !isUnsavedDraft && (
-                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 text-[10px] font-bold">
-                  Đang chỉnh sửa
+                <span className="text-[11px] font-semibold text-indigo-700">
+                  · Đang sửa
                 </span>
               )}
             </div>
@@ -1505,12 +1505,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     ? (tier) => onApprovePoTier(editingPo.id, tier)
                     : undefined
                 }
-                canAdjustPo={Boolean(
-                  editingPo && onAdjustPo && canAdjustExistingPo(currentUser, editingPo)
-                )}
-                onOpenAdjustPo={
-                  editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
-                }
+                canAdjustPo={false}
                 isUnsavedDraft={isUnsavedDraft}
                 onClose={onClose}
               />
@@ -2957,66 +2952,36 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           {/* Nhóm trái: Nhập mới / Lưu / Sửa / Điều chỉnh PO / Hủy bỏ / Xóa */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {isPoCancelled ? (
-              <span
-                data-testid="unified-cancelled-lock-badge"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 text-xs font-bold whitespace-nowrap"
-              >
-                <Ban className="w-3.5 h-3.5 shrink-0" />
-                <span>Hồ sơ ĐÃ HỦY BỎ</span>
-              </span>
-            ) : isFullyPaidLocked || isActiveDnttPaid ? (
-              <span
-                data-testid="unified-paid-lock-badge"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold whitespace-nowrap"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {isFullyPaidLocked
-                    ? 'Đã thanh toán 100% — Đã khóa chỉnh sửa'
-                    : 'Đã thanh toán — Đã khóa sửa / xóa'}
-                </span>
-              </span>
-            ) : isPoDirectorApproved || isActiveDnttDirectorApproved ? (
-              <span
-                data-testid="unified-director-approved-lock-badge"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold whitespace-nowrap"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Giám đốc đã APPROVED — Đã khóa sửa / xóa</span>
-              </span>
-            ) : canEditOrDeletePoContract ? (
+            {!isPoCancelled && !isPoEditActionLocked && canEditOrDeletePoContract ? (
               <>
                 {onCreateNewPo && (
                   <button
                     type="button"
                     data-testid="unified-new-btn"
                     onClick={onCreateNewPo}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1 px-3 py-2 min-h-[36px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5 shrink-0" />
-                    <span>Nhập mới</span>
+                    <span>PO mới</span>
                   </button>
                 )}
 
-                {isEditingMode && (
+                {isEditingMode ? (
                   <button
                     type="button"
                     data-testid="unified-save-btn"
                     disabled={busyAction !== null}
                     onClick={() => void handleSaveDraftClick()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[36px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-60 whitespace-nowrap"
                   >
                     {busyAction === 'SAVE' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
                       <Save className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    <span>Lưu</span>
+                    <span>Lưu nháp</span>
                   </button>
-                )}
-
-                {!isEditingMode && (
+                ) : (
                   <button
                     type="button"
                     data-testid="unified-edit-btn"
@@ -3027,7 +2992,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                       }
                       scrollContainerRef.current?.scrollTo({ top: 0 });
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
                   >
                     <Pencil className="w-3.5 h-3.5 shrink-0" />
                     <span>Sửa</span>
@@ -3039,57 +3004,58 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   !hasAnyPaidInstallment &&
                   !hasAnyDnttDirectorApproved &&
                   onDeletePo && (
-                  !confirmDelete ? (
-                    <button
-                      type="button"
-                      data-testid="unified-po-delete-btn"
-                      onClick={() => setConfirmDelete(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>Xóa PO</span>
-                    </button>
-                  ) : (
-                    <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-lg whitespace-nowrap">
-                      <span className="text-rose-900 font-semibold text-[11px]">
-                        Xóa PO?
-                      </span>
+                    !confirmDelete ? (
                       <button
                         type="button"
-                        onClick={() => setConfirmDelete(false)}
-                        className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                        data-testid="unified-po-delete-btn"
+                        onClick={() => setConfirmDelete(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[36px] rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        Hủy
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Xóa</span>
                       </button>
-                      <button
-                        type="button"
-                        data-testid="unified-po-delete-confirm-btn"
-                        onClick={() => void onDeletePo(editingPo.id)}
-                        className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        Xóa ngay
-                      </button>
-                    </div>
-                  )
-                )}
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2.5 py-1 rounded-xl whitespace-nowrap">
+                        <span className="text-rose-900 font-semibold text-[11px]">
+                          Xóa PO?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Hủy
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="unified-po-delete-confirm-btn"
+                          onClick={() => void onDeletePo(editingPo.id)}
+                          className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Xóa ngay
+                        </button>
+                      </div>
+                    )
+                  )}
               </>
             ) : (
-              <span
-                data-testid="unified-readonly-role-badge"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-xs font-semibold whitespace-nowrap"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {canSupplementOnly
-                    ? 'Chờ bổ sung theo yêu cầu Purchasing'
-                    : isAccountant
-                    ? 'Kế toán: Xem, Track Changes & Xác nhận chi'
-                    : 'Chỉ xem & Tải PDF'}
-                </span>
-              </span>
+              editingPo &&
+              !isPoCancelled &&
+              onAdjustPo &&
+              canAdjustExistingPo(currentUser, editingPo) && (
+                <button
+                  type="button"
+                  data-testid="unified-adjust-po-btn"
+                  onClick={() => onAdjustPo(editingPo)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                  <span>Điều chỉnh (Lưu vết)</span>
+                </button>
+              )
             )}
 
-            {/* Nút 🔍 Yêu cầu Purchasing kiểm tra (Giám đốc / PM / Kế toán trên PO chưa hủy) */}
+            {/* Nút Kiểm tra trùng PO (khi có cờ hoặc cùng nhà thầu) */}
             {editingPo &&
               onRequestPurchasingAudit &&
               canRequestPurchasingAudit(currentUser, editingPo) && (
@@ -3097,33 +3063,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   type="button"
                   data-testid="unified-request-po-audit-btn"
                   onClick={() => onRequestPurchasingAudit(editingPo)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-xl border text-xs font-semibold cursor-pointer whitespace-nowrap ${
                     effectivePo?.needsPurchasingAudit || siblingActivePos.length > 0
-                      ? 'border-orange-400 bg-orange-50 hover:bg-orange-100 text-orange-950'
-                      : 'border-slate-300 bg-white hover:bg-orange-50 text-slate-800'
+                      ? 'border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-900'
+                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                   }`}
                 >
-                  <SearchCheck className="w-3.5 h-3.5 shrink-0 text-orange-700" />
+                  <SearchCheck className="w-3.5 h-3.5 shrink-0 text-orange-600" />
                   <span>
                     {effectivePo?.needsPurchasingAudit
-                      ? '🔍 Cập nhật yêu cầu kiểm tra'
-                      : '🔍 Yêu cầu Purchasing kiểm tra'}
+                      ? 'Cập nhật kiểm tra'
+                      : 'Yêu cầu kiểm tra'}
                   </span>
-                </button>
-              )}
-
-            {/* Nút ✏️ Điều chỉnh PO (Mở cho Purchasing / Kế toán / Giám đốc, kể cả PO đã APPROVED / Đã thanh toán) */}
-            {editingPo &&
-              onAdjustPo &&
-              canAdjustExistingPo(currentUser, editingPo) && (
-                <button
-                  type="button"
-                  data-testid="unified-adjust-po-btn"
-                  onClick={() => onAdjustPo(editingPo)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Pencil className="w-3.5 h-3.5 shrink-0" />
-                  <span>Điều chỉnh PO</span>
                 </button>
               )}
 
@@ -3305,44 +3256,47 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               )}
           </div>
 
-          {/* Nhóm giữa: 3 nút tải PDF độc lập (Luôn hiển thị) */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              data-testid="unified-pdf-po-btn"
-              disabled={!effectivePo || busyAction !== null}
-              onClick={() => triggerIndependentPdfPrint('PO')}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[36px] rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
-            >
-              <FileDown className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-              <span>Tải PDF: PO</span>
-            </button>
+          {/* Nhóm phải: Duy nhất 1 nút xuất PDF của tab đang mở + Hành động chính */}
+          <div className="flex items-center gap-2 shrink-0">
+            {activeTab === 'PO' && (
+              <button
+                type="button"
+                data-testid="unified-pdf-po-btn"
+                disabled={!effectivePo || busyAction !== null}
+                onClick={() => triggerIndependentPdfPrint('PO')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap shadow-xs"
+              >
+                <FileDown className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                <span>Tải PDF: PO</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              data-testid="unified-pdf-contract-btn"
-              disabled={!effectivePo || !header.needsContract || busyAction !== null}
-              onClick={() => triggerIndependentPdfPrint('CONTRACT')}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[36px] rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              <FileDown className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-              <span>Tải PDF: Hợp đồng</span>
-            </button>
+            {activeTab === 'CONTRACT' && (
+              <button
+                type="button"
+                data-testid="unified-pdf-contract-btn"
+                disabled={!effectivePo || !header.needsContract || busyAction !== null}
+                onClick={() => triggerIndependentPdfPrint('CONTRACT')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shadow-xs"
+              >
+                <FileDown className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span>Tải PDF: Hợp đồng</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              data-testid="unified-pdf-dntt-btn"
-              disabled={!livePaymentRequest || busyAction !== null}
-              onClick={() => triggerIndependentPdfPrint('DNTT')}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 min-h-[36px] rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-950 text-[11px] sm:text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-            >
-              <FileDown className="w-3.5 h-3.5 text-sky-700 shrink-0" />
-              <span>Tải PDF: ĐNTT</span>
-            </button>
-          </div>
+            {activeTab === 'DNTT' && (
+              <button
+                type="button"
+                data-testid="unified-pdf-dntt-btn"
+                disabled={!livePaymentRequest || busyAction !== null}
+                onClick={() => triggerIndependentPdfPrint('DNTT')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shadow-xs"
+              >
+                <FileDown className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                <span>Tải PDF: ĐNTT</span>
+              </button>
+            )}
 
-          {/* Nhóm phải: Hành động chính (Xác nhận Đã Thanh Toán sau APPROVED / Bổ sung) + Thoát */}
-          <div className="flex items-center gap-1.5 shrink-0">
             {!isPaidLocked &&
               isAccountant &&
               canConfirmPaid &&
@@ -3359,18 +3313,19 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   data-testid="unified-primary-action-btn"
                   disabled={busyAction !== null}
                   onClick={() => void handleAccountantPrimaryClick()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-55 whitespace-nowrap"
                 >
                   <Check className="w-4 h-4 shrink-0" />
-                  <span>Xác nhận Đã Thanh Toán</span>
+                  <span>Xác nhận Thanh toán</span>
                 </button>
               ) : (
                 <span
                   data-testid="unified-payment-locked-badge"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-800 text-[11px] font-bold whitespace-nowrap"
                 >
-                  <Lock className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                  <span>🔒 Chờ Giám đốc duyệt ĐNTT (APPROVED) mới được đi tiền</span>
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-blue-600" />
+                  <span>Chờ Giám đốc duyệt ĐNTT</span>
+                  <InfoTooltip text="Cần Giám đốc đóng dấu APPROVED trên ĐNTT trước khi Kế toán xác nhận đi tiền." />
                 </span>
               ))}
 
@@ -3379,22 +3334,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 type="button"
                 data-testid="unified-supplement-btn"
                 onClick={() => onOpenSupplementModal?.(editingPo)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer whitespace-nowrap"
               >
                 <Send className="w-3.5 h-3.5 shrink-0" />
-                <span>Gửi bổ sung cho Purchasing</span>
+                <span>Gửi bổ sung</span>
               </button>
             )}
-
-            <button
-              type="button"
-              data-testid="unified-footer-close-btn"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 px-3 py-2 min-h-[40px] sm:min-h-[36px] rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer whitespace-nowrap"
-            >
-              <X className="w-3.5 h-3.5 shrink-0" />
-              <span>Thoát</span>
-            </button>
           </div>
         </div>
       </footer>

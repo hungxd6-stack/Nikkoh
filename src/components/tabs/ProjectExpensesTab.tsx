@@ -124,6 +124,7 @@ import { CurrencyInput } from '../CurrencyInput';
 import { OtherExpenseDnttModal } from '../OtherExpenseDnttModal';
 import { PaymentStatusStamp, ThreeStepPoProgress } from '../PartnerDocumentTray';
 import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
+import { RowActionMenu, type RowActionItem } from '../RowActionMenu';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import type {
@@ -1735,11 +1736,11 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 type="button"
                 data-testid="import-kt02-excel-btn"
                 onClick={() => setShowKt02ImportModal(true)}
-                title="Import nhanh dữ liệu công nợ & thanh toán từ File Excel Form KT-02 (chỉ mở cho dự án đã qua ngày kết thúc)"
-                className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold leading-tight cursor-pointer"
+                title="Import nhanh dữ liệu công nợ & thanh toán từ File Excel Form KT-02"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer transition-colors whitespace-nowrap"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                <span>Import Excel KT-02</span>
+                <span>Import KT-02</span>
               </button>
             )}
 
@@ -1747,10 +1748,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               type="button"
               data-testid="export-kt02-excel-btn"
               onClick={handleExportKt02Excel}
-              className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold leading-tight cursor-pointer"
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                !canShowKt02Import
+                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
+                  : 'border border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+              }`}
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>Xuất Excel KT-02</span>
+              <span>Xuất Excel</span>
             </button>
           </div>
         </div>
@@ -2334,7 +2339,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             : isTransferredOut
                             ? 'bg-amber-50/70 text-slate-500 opacity-80'
                             : myKt02Reason
-                            ? 'border-l-4 border-l-rose-500 bg-rose-50/30 hover:bg-rose-50/60'
+                            ? 'bg-rose-50/40 hover:bg-rose-50/70'
                             : 'hover:bg-slate-50/80'
                         }`}
                       >
@@ -2659,111 +2664,109 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                           </div>
                         </td>
 
-                        {/* Col 4: Quản trị (🔍 Yêu cầu Pur kiểm tra | ⇄ Chuyển DA & 🗑️ Xóa | 🔒 Đã khóa khi ĐÃ THANH TOÁN) */}
-                        <td className="py-3 px-4 text-right">
+                        {/* Col 4: Hành động chính (nếu cần xử lý) + Menu ⋯ thao tác phụ */}
+                        <td className="py-3.5 px-4 text-right">
                           {isInactive ? (
                             <span className="text-[11px] text-slate-400">Lưu vết</span>
                           ) : (
-                            <div className="flex flex-col items-end gap-1.5">
-                              {canRequestAuditThisRow && linkedPo && (
-                                <button
-                                  type="button"
-                                  data-testid={`kt02-request-audit-btn-${entry.id}`}
-                                  onClick={() => setAuditRequestPoId(linkedPo.id)}
-                                  title="Yêu cầu Purchasing kiểm tra bất thường / nghi ngờ trùng lặp PO"
-                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[10px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                                    linkedPo.needsPurchasingAudit
-                                      ? 'border-rose-400 bg-rose-100 hover:bg-rose-200 text-rose-900'
-                                      : dupVendorPoCount >= 2
-                                      ? 'border-orange-400 bg-orange-100 hover:bg-orange-200 text-orange-950'
-                                      : 'border-slate-200 bg-white hover:bg-orange-50 hover:border-orange-300 text-slate-700'
-                                  }`}
-                                >
-                                  <span>
-                                    {linkedPo.needsPurchasingAudit
-                                      ? '🔍 Đang chờ Pur'
-                                      : '🔍 Yêu cầu Pur kiểm tra'}
-                                  </span>
-                                </button>
-                              )}
+                            (() => {
+                              const rowMenuItems: RowActionItem[] = [];
+                              if (
+                                dupVendorPoCount >= 2 &&
+                                linkedPo &&
+                                (onDirectCancelDuplicatePo ||
+                                  onMergeDuplicatePoAsInlineAddendum ||
+                                  onMarkDuplicatePosIndependent) &&
+                                canResolveDuplicatePo(currentUser, linkedPo, project, users)
+                              ) {
+                                rowMenuItems.push({
+                                  id: 'resolve-dup',
+                                  label: 'Xử lý trùng PO',
+                                  tone: 'warning',
+                                  onClick: () => setResolvingDuplicatePoId(linkedPo.id),
+                                });
+                              }
+                              if (canRequestAuditThisRow && linkedPo) {
+                                rowMenuItems.push({
+                                  id: 'request-audit',
+                                  label: linkedPo.needsPurchasingAudit
+                                    ? 'Cập nhật kiểm tra trùng'
+                                    : 'Yêu cầu kiểm tra trùng',
+                                  tone: linkedPo.needsPurchasingAudit ? 'warning' : 'default',
+                                  onClick: () => setAuditRequestPoId(linkedPo.id),
+                                });
+                              }
+                              if (canManageOrTransfer && onTransferKt02Entry) {
+                                rowMenuItems.push({
+                                  id: 'transfer',
+                                  label: 'Chuyển sang dự án khác',
+                                  icon: <ArrowRightLeft className="w-3.5 h-3.5" />,
+                                  onClick: () =>
+                                    openTransferModal({
+                                      kind: 'KT02',
+                                      id: entry.id,
+                                      title: `${entry.vendorName} — ${entry.workScope}`,
+                                      subtitle: entry.category,
+                                      amount: entryDisplayValue,
+                                    }),
+                                });
+                              }
+                              if (!isPaidLocked && canManageOrTransfer && onSoftDeleteKt02Entry) {
+                                rowMenuItems.push({
+                                  id: 'delete',
+                                  label: 'Xóa lưu vết',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  tone: 'danger',
+                                  onClick: () =>
+                                    openDeleteModal({
+                                      kind: 'KT02',
+                                      id: entry.id,
+                                      title: `${entry.vendorName} — ${entry.workScope}`,
+                                      subtitle: entry.category,
+                                      amount: entryDisplayValue,
+                                    }),
+                                });
+                              }
+                              if (entry.hasEditWarning) {
+                                rowMenuItems.push({
+                                  id: 'history',
+                                  label: 'Lịch sử chỉnh sửa',
+                                  icon: <History className="w-3.5 h-3.5" />,
+                                  onClick: () => setHistoryModalEntry(entry),
+                                });
+                              }
 
-                              {isPaidLocked ? (
+                              return (
                                 <div className="inline-flex items-center justify-end gap-1.5">
-                                  {canManageOrTransfer && onTransferKt02Entry && (
+                                  {myKt02Reason && (
                                     <button
                                       type="button"
-                                      data-testid={`kt02-transfer-btn-${entry.id}`}
-                                      onClick={() =>
-                                        openTransferModal({
-                                          kind: 'KT02',
-                                          id: entry.id,
-                                          title: `${entry.vendorName} — ${entry.workScope}`,
-                                          subtitle: entry.category,
-                                          amount: entryDisplayValue,
-                                        })
-                                      }
-                                      title="Điều chuyển chi phí sang dự án khác"
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-sky-50 hover:border-sky-300 text-slate-600 hover:text-sky-800 text-[11px] font-semibold cursor-pointer"
+                                      data-testid={`kt02-primary-cta-${entry.id}`}
+                                      onClick={() => handleOpenPartnerRecord(entry, pipeline)}
+                                      className="inline-flex items-center px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap cursor-pointer shadow-xs"
                                     >
-                                      <ArrowRightLeft className="w-3 h-3" />
+                                      Xử lý
                                     </button>
                                   )}
-                                  <span
-                                    data-testid={`kt02-locked-badge-${entry.id}`}
-                                    title="Đã thanh toán đủ 100% giá trị quyết toán — Khóa Sửa/Xóa vĩnh viễn"
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[11px] font-semibold whitespace-nowrap"
-                                  >
-                                    <Lock className="w-3 h-3 text-slate-500" />
-                                    <span>Đã khóa</span>
-                                  </span>
-                                </div>
-                              ) : canManageOrTransfer ? (
-                                <div className="inline-flex items-center justify-end gap-1.5">
-                                  {onTransferKt02Entry && (
-                                    <button
-                                      type="button"
-                                      data-testid={`kt02-transfer-btn-${entry.id}`}
-                                      onClick={() =>
-                                        openTransferModal({
-                                          kind: 'KT02',
-                                          id: entry.id,
-                                          title: `${entry.vendorName} — ${entry.workScope}`,
-                                          subtitle: entry.category,
-                                          amount: entryDisplayValue,
-                                        })
-                                      }
-                                      title="Chuyển sang dự án khác"
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                  {isPaidLocked && rowMenuItems.length === 0 ? (
+                                    <span
+                                      data-testid={`kt02-locked-badge-${entry.id}`}
+                                      title="Đã thanh toán đủ 100% — Đã khóa sửa/xóa"
+                                      className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-slate-100 text-slate-400"
                                     >
-                                      <ArrowRightLeft className="w-3 h-3" />
-                                      <span>Chuyển DA</span>
-                                    </button>
-                                  )}
-                                  {onSoftDeleteKt02Entry && (
-                                    <button
-                                      type="button"
-                                      data-testid={`kt02-delete-btn-${entry.id}`}
-                                      onClick={() =>
-                                        openDeleteModal({
-                                          kind: 'KT02',
-                                          id: entry.id,
-                                          title: `${entry.vendorName} — ${entry.workScope}`,
-                                          subtitle: entry.category,
-                                          amount: entryDisplayValue,
-                                        })
-                                      }
-                                      title="Xóa lưu vết"
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3 h-3" />
-                                      <span>Xóa</span>
-                                    </button>
+                                      <Lock className="w-3.5 h-3.5" />
+                                    </span>
+                                  ) : rowMenuItems.length > 0 ? (
+                                    <RowActionMenu
+                                      items={rowMenuItems}
+                                      testId={`kt02-row-menu-${entry.id}`}
+                                    />
+                                  ) : (
+                                    <span className="text-[11px] text-slate-300">—</span>
                                   )}
                                 </div>
-                              ) : !canRequestAuditThisRow ? (
-                                <span className="text-[11px] text-slate-300">—</span>
-                              ) : null}
-                            </div>
+                              );
+                            })()
                           )}
                         </td>
                       </tr>
@@ -2917,7 +2920,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         : isTransferredOut
                         ? 'bg-amber-50/70 opacity-80'
                         : myKt02Reason
-                        ? 'border-l-4 border-l-rose-500 bg-rose-50/30'
+                        ? 'bg-rose-50/40'
                         : 'bg-white'
                     }`}
                   >
@@ -3651,7 +3654,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       : isTransferredOut
                       ? 'border-amber-300 bg-amber-50/75'
                       : myOtherExpReason
-                      ? 'border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30'
+                      ? 'border-rose-200 bg-rose-50/40'
                       : 'border-slate-200 bg-white'
                   }`}
                 >

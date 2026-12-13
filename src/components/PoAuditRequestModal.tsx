@@ -177,18 +177,10 @@ export const PoAuditRequestModal: React.FC<PoAuditRequestModalProps> = ({
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
-              type="button"
-              onClick={onClose}
-              disabled={submitting}
-              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
               type="submit"
               data-testid="po-audit-submit-btn"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{submitting ? 'Đang gửi...' : 'Gửi Purchasing kiểm tra'}</span>

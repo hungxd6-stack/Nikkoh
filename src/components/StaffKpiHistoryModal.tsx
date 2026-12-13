@@ -178,16 +178,6 @@ export const StaffKpiHistoryModal: React.FC<StaffKpiHistoryModalProps> = ({
             )}
           </div>
         </div>
-
-        <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-5 py-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-          >
-            Đóng bảng review
-          </button>
-        </div>
       </div>
     </div>
   );

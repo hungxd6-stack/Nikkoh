@@ -117,6 +117,7 @@ import {
 import type { InlineAddendumUpsertPayload } from '../utils/poInlineAddendums';
 import { MissingInfoFieldKey } from '../utils/poProposalWorkflow';
 import type { PoSupplementPatch } from './PoMissingInfoModal';
+import { InfoTooltip } from './RowActionMenu';
 import {
   computeAdvanceReconciliation,
   type CreateFieldPoProposalPayload,
@@ -1601,17 +1602,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       {!isPartner && allMyProjectActions.length > 0 && (
         <div
           data-testid="workspace-top-my-actions-box"
-          className="no-print rounded-xl border border-rose-200 border-l-4 border-l-rose-600 bg-rose-50/40 px-4 py-3.5 space-y-2.5"
+          className="no-print rounded-xl border border-rose-200 bg-rose-50/40 px-4 py-3.5 space-y-2.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800">
-                🔴 Việc của tôi cần xử lý ({allMyProjectActions.length})
-              </span>
-              <span className="text-[11px] text-rose-700/90">
-                Chỉ hiển thị các đầu việc đang chờ tài khoản <strong>{currentUser.name}</strong> xử lý tại bước hiện tại
-              </span>
-            </div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800">
+              🔴 Việc của tôi cần xử lý ({allMyProjectActions.length})
+            </span>
             {allMyProjectActions.length > 3 && (
               <button
                 type="button"
@@ -1800,7 +1796,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           {overviewActions.length > 0 && (
             <div
               data-testid="overview-my-actions-strip"
-              className="rounded-xl border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+              className="rounded-xl border border-rose-200 bg-rose-50/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
             >
               <span className="inline-flex items-center gap-1.5 font-extrabold text-rose-800">
                 <span>🔴 Việc của tôi cần xử lý ({overviewActions.length})</span>
@@ -1831,7 +1827,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               id="alert-target-payment70"
               className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
                 payment70MyActionReason
-                  ? 'border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30'
+                  ? 'border-rose-200 bg-rose-50/40'
                   : 'border-slate-200 bg-slate-50/80'
               }`}
             >
@@ -2145,21 +2141,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+                <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-slate-900">
                       Thông số hợp đồng &amp; Dự toán công trình
                     </h3>
-                    {canEditProjectInfo && (
-                      <button
-                        type="button"
-                        onClick={() => setShowEditModal(true)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5 text-amber-600" />
-                        <span>Chỉnh sửa thông số &amp; Dự toán</span>
-                      </button>
-                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
@@ -2276,17 +2262,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     </div>
 
                     <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
-                      <p className="text-amber-900 font-semibold">
-                        Tổng dự toán chi phí dự kiến
+                      <p className="text-amber-900 font-semibold flex items-center gap-1">
+                        <span>Tổng dự toán chi phí dự kiến</span>
+                        {project.budgetMode === 'PROFIT_TARGET' && (
+                          <InfoTooltip
+                            content={`= Giá trúng thầu × (1 − ${project.expectedProfitMargin}%)`}
+                          />
+                        )}
                       </p>
                       <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                         {formatVND(initialBudgetTotal)}
                       </p>
-                      {project.budgetMode === 'PROFIT_TARGET' && (
-                        <p className="text-[11px] text-amber-800 mt-0.5">
-                          = Giá trúng thầu × (1 − {project.expectedProfitMargin}%)
-                        </p>
-                      )}
                     </div>
 
                     {!isAccountantHiddenRunningBonus && (
@@ -2352,26 +2338,26 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                             </p>
                           </div>
                           <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
-                            <p className="text-[11px] text-slate-400">
-                              Lợi nhuận Ròng Sau Thuế ({projectFinancials.corporateTaxRate}% TNDN)
+                            <p className="text-[11px] text-slate-400 flex items-center gap-1">
+                              <span>
+                                Lợi nhuận Ròng Sau Thuế ({projectFinancials.corporateTaxRate}% TNDN)
+                              </span>
+                              <InfoTooltip
+                                content={`Đã loại trừ VAT đầu ra (${projectFinancials.clientVatRatePercent}%), VAT đầu vào và Thuế TNDN (${projectFinancials.corporateTaxRate}%).`}
+                              />
                             </p>
                             {canSeeSensitive || isBonusSettled || currentUser.role === 'ACCOUNTANT' ? (
-                              <>
-                                <p
-                                  data-testid="overview-net-profit"
-                                  className={`text-sm font-extrabold font-mono-tabular mt-0.5 ${
-                                    projectFinancials.rawNetProfit >= 0
-                                      ? 'text-emerald-300'
-                                      : 'text-rose-300'
-                                  }`}
-                                >
-                                  {formatVND(projectFinancials.rawNetProfit)} (
-                                  {projectFinancials.netProfitMargin}%)
-                                </p>
-                                <p className="text-[10px] text-slate-400 mt-1">
-                                  Đã loại trừ VAT đầu ra ({projectFinancials.clientVatRatePercent}%), VAT đầu vào &amp; Thuế TNDN
-                                </p>
-                              </>
+                              <p
+                                data-testid="overview-net-profit"
+                                className={`text-sm font-extrabold font-mono-tabular mt-0.5 ${
+                                  projectFinancials.rawNetProfit >= 0
+                                    ? 'text-emerald-300'
+                                    : 'text-rose-300'
+                                }`}
+                              >
+                                {formatVND(projectFinancials.rawNetProfit)} (
+                                {projectFinancials.netProfitMargin}%)
+                              </p>
                             ) : (
                               <p className="text-xs font-semibold text-slate-400 mt-1">
                                 Chỉ Giám đốc, GĐDA &amp; Kế toán
@@ -3005,7 +2991,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               id="alert-target-bonus-payout"
               className={
                 bonusPayoutMyActionReason
-                  ? 'rounded-xl border-l-4 border-l-rose-500 bg-rose-50/30 p-2 space-y-2'
+                  ? 'rounded-xl border border-rose-200 bg-rose-50/40 p-2 space-y-2'
                   : undefined
               }
             >

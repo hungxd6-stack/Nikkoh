@@ -149,16 +149,6 @@ export const StaffProfileModal: React.FC<StaffProfileModalProps> = ({
             )}
           </div>
         </div>
-
-        <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-          >
-            Đóng
-          </button>
-        </div>
       </div>
     </div>
   );

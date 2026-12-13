@@ -607,14 +607,6 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
               <ChevronDown className="w-3.5 h-3.5" />
             )}
           </button>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-          >
-            Đã hiểu / Đóng
-          </button>
         </div>
       </div>
     </div>

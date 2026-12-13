@@ -473,14 +473,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </div>
               )}
 
-              {currentUser &&
-                !currentUser.signatureUrl &&
-                ((canRequesterSubmit && !po.requesterSignature) ||
-                  canDirectorApproveNow) && (
-                  <p className="text-[10.5px] text-amber-800">
-                    Mẹo: Tài khoản của bạn chưa tải ảnh chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên; chữ ký sẽ tự động hiện vào khung ký tên ngay sau khi lưu).
-                  </p>
-                )}
             </div>
           )}
 

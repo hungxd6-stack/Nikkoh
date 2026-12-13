@@ -179,36 +179,33 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   return (
     <div className="space-y-6">
       {/* Executive Welcome */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-amber-700">
-            {getRoleLabel(currentUser.role)} · Chế độ bảo mật Phương án A
+          <p className="text-xs font-semibold text-indigo-600">
+            {getRoleLabel(currentUser.role)} · {currentUser.name}
           </p>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1">
-            Tổng quan điều hành thi công Nikkoh
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
+            Tổng quan điều hành Nikkoh
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Hiển thị {visibleProjects.length} dự án thuộc phạm vi quyền hạn của {currentUser.name}.
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {currentUser.role === 'SUPER_ADMIN' && pendingUserApprovals > 0 && (
             <button
               type="button"
               onClick={() => onNavigateTab('accounts')}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
             >
               <Clock className="w-4 h-4" />
-              <span>{pendingUserApprovals} tài khoản chờ duyệt</span>
+              <span>{pendingUserApprovals} chờ duyệt</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => onNavigateTab('projects')}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
           >
-            <span>Danh sách dự án (3 Tab)</span>
+            <span>Dự án ({visibleProjects.length})</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -216,7 +213,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
 
       {/* 4 KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Đang thực hiện</span>
             <Building2 className="w-4 h-4 text-slate-400" />
@@ -229,26 +226,26 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </p>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Tổng giá trị HĐ đang thi công</span>
             <TrendingUp className="w-4 h-4 text-emerald-600" />
           </div>
           <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-2">
-            {showFinancialAggregate ? formatVND(totalActiveContract) : 'Phạm vi quản lý'}
+            {showFinancialAggregate ? formatVND(totalActiveContract) : '—'}
           </p>
           <p
             data-testid="dashboard-total-active-expenses"
-            className="text-xs text-slate-500 mt-1"
+            className="text-xs text-slate-500 font-mono-tabular mt-1"
           >
             {showFinancialAggregate
-              ? `Thực chi (4 nhóm): ${formatVND(totalActiveExpenses)}`
-              : 'Chi tiết tài chính hiển thị theo vai trò'}
+              ? `Thực chi: ${formatVND(totalActiveExpenses)}`
+              : 'Theo phân quyền'}
           </p>
         </div>
 
         {isSupervisor ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span>Tạm ứng &amp; Đề xuất của tôi</span>
               <Clock className="w-4 h-4 text-amber-600" />
@@ -257,11 +254,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               {myOpenAdvancesCount} tạm ứng
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              {myPendingProposalsCount} đề xuất Tổ thợ / VT chờ Purchasing
+              {myPendingProposalsCount} đề xuất chờ Purchasing
             </p>
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span>Cảnh báo tạm ứng (67%–70%)</span>
               <AlertTriangle className="w-4 h-4 text-amber-600" />
@@ -270,12 +267,12 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
               {advanceAlertProjects.length} dự án
             </p>
             <p className="text-xs text-slate-500 mt-1">
-              Cần lập hồ sơ đề nghị tạm ứng lần 2
+              Cần lập tạm ứng lần 2
             </p>
           </div>
         )}
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>Vật tư cận/trễ hạn (≤ 3 ngày)</span>
             <CheckCircle2 className="w-4 h-4 text-red-600" />
@@ -284,7 +281,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             {lateMaterialsCount} mã vật tư
           </p>
           <p className="text-xs text-slate-500 mt-1">
-            Theo dõi ngày đặt hàng + thời gian SX
+            Cần theo dõi cung ứng
           </p>
         </div>
       </div>
@@ -296,16 +293,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             data-testid="dashboard-pending-dntt-section"
             className="bg-white border border-rose-300 rounded-xl p-5 space-y-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600" />
-                <h3 className="text-sm font-bold text-rose-950">
-                  Có Đề nghị thanh toán (ĐNTT) mới cần Kế toán xử lý &amp; xác nhận ({pendingDnttItems.length})
-                </h3>
-              </div>
-              <span className="text-xs text-rose-700 font-medium">
-                Bấm mở ĐNTT để rà soát, điều chỉnh số tiền thực chi theo dòng tiền (nếu cần) &amp; xác nhận thanh toán
-              </span>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600" />
+              <h3 className="text-sm font-bold text-rose-950">
+                Đề nghị thanh toán (ĐNTT) chờ Kế toán xử lý ({pendingDnttItems.length})
+              </h3>
             </div>
             <div className="space-y-2.5">
               {pendingDnttItems.map(({ project: proj, request: req }) => (
@@ -358,18 +350,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
         openPayment70Projects.length > 0 && (
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Nhắc việc &amp; Tác vụ Hồ sơ Thanh toán 70% ({openPayment70Projects.length})
-                </h3>
-              </div>
-              <span className="text-xs text-slate-500">
-                {currentUser.role === 'ACCOUNTANT'
-                  ? 'Kế toán lập hồ sơ và bấm xác nhận hoàn thành để trình Giám đốc đóng cảnh báo'
-                  : 'Giám đốc xác nhận đóng cảnh báo sau khi Kế toán hoàn tất hồ sơ 70%'}
-              </span>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Hồ sơ Thanh toán 70% ({openPayment70Projects.length})
+              </h3>
             </div>
             <div className="space-y-3">
               {openPayment70Projects.map((p) => (
@@ -395,16 +380,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             data-testid="dashboard-two-stage-settlement-section"
             className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-indigo-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Nhắc lập Hồ sơ Quyết toán (Hợp đồng 2 đợt) ({twoStageSettlementProjects.length})
-                </h3>
-              </div>
-              <span className="text-xs text-slate-500">
-                Dự án không có đợt thanh toán trung gian lần 2 — nhắc quyết toán khi đạt 100% tiến độ hoặc đã nghiệm thu
-              </span>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-indigo-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Nhắc lập Hồ sơ Quyết toán ({twoStageSettlementProjects.length})
+              </h3>
             </div>
             <div className="space-y-2.5">
               {twoStageSettlementProjects.map(({ project: p, reminder }) => (
@@ -443,16 +423,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             data-testid="dashboard-warranty-expiry-section"
             className="bg-white border border-rose-200 rounded-xl p-5 space-y-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Cảnh báo Hết hạn Bảo hành &amp; Thu hồi Tiền Bảo hành ({expiringWarrantyProjects.length})
-                </h3>
-              </div>
-              <span className="text-xs text-slate-500">
-                Tự động nhắc trước 15 ngày hết hạn để Kế toán lập hồ sơ nghiệm thu &amp; thu hồi quỹ bảo hành
-              </span>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Hết hạn Bảo hành &amp; Thu hồi Quỹ ({expiringWarrantyProjects.length})
+              </h3>
             </div>
             <div className="space-y-3">
               {expiringWarrantyProjects.map((p) => (
@@ -478,16 +453,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             data-testid="dashboard-bank-guarantee-expiry-section"
             className="bg-white border border-amber-200 rounded-xl p-5 space-y-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Cảnh báo Chứng thư Bảo lãnh Bảo hành Ngân hàng ({expiringBankGuaranteeProjects.length})
-                </h3>
-              </div>
-              <span className="text-xs text-slate-500">
-                Theo dõi thời hạn giải tỏa chứng thư bảo lãnh bảo hành với ngân hàng
-              </span>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Chứng thư Bảo lãnh Bảo hành ({expiringBankGuaranteeProjects.length})
+              </h3>
             </div>
             <div className="space-y-2.5">
               {expiringBankGuaranteeProjects.map((p) => {
@@ -537,15 +507,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       {/* Charts Row */}
       <div className={`grid grid-cols-1 ${isSupervisor ? '' : 'lg:grid-cols-2'} gap-6`}>
         {!isSupervisor && (
-          <div className="bg-white border border-slate-200 rounded-xl p-6">
-            <div className="mb-4">
-              <h3 className="text-sm font-bold text-slate-900">
-                Giá trị Hợp đồng &amp; Chi phí thực tế (Triệu VNĐ)
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                So sánh theo các dự án đang thi công và đã hoàn thành thuộc quyền xem
-              </p>
-            </div>
+          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
+            <h3 className="text-sm font-bold text-slate-900 mb-4">
+              Giá trị Hợp đồng &amp; Chi phí thực tế (Triệu VNĐ)
+            </h3>
             {chartData.length === 0 ? (
               <div className="h-64 flex items-center justify-center text-xs text-slate-400">
                 Chưa có dữ liệu dự án để hiển thị biểu đồ.
@@ -571,15 +536,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
         )}
 
-        <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <div className="mb-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              Đối soát Tiến độ Kế hoạch vs Thực tế (%)
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tự động tổng hợp từ bảng đầu việc Gantt / MS Project
-            </p>
-          </div>
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
+          <h3 className="text-sm font-bold text-slate-900 mb-4">
+            Đối soát Tiến độ Kế hoạch vs Thực tế (%)
+          </h3>
           {chartData.length === 0 ? (
             <div className="h-64 flex items-center justify-center text-xs text-slate-400">
               Chưa có dữ liệu tiến độ để đối soát.

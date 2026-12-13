@@ -810,18 +810,11 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
           {fullTextMode === 'EDIT' ? (
             <div className="no-print min-w-[660px] mx-auto bg-white shadow-sm border border-amber-300 rounded-lg p-4 sm:p-6 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-                <span>
-                  Đang chỉnh sửa <strong>toàn văn Hợp đồng</strong> (font Times New Roman). Mọi thay đổi sẽ tự động lưu vết{' '}
-                  <span className="text-emerald-700 underline font-semibold">thêm xanh gạch chân</span> và{' '}
-                  <span className="text-rose-600 line-through font-semibold">xóa đỏ gạch ngang</span> trong Track Changes.
-                </span>
-                {trackChanges.hasChanges && (
-                  <span className="font-mono-tabular font-bold">
-                    +{trackChanges.insertCount} thêm · -{trackChanges.deleteCount} xóa
-                  </span>
-                )}
-              </div>
+              {trackChanges.hasChanges && (
+                <div className="flex items-center justify-end text-[11px] text-slate-600 font-mono-tabular font-semibold">
+                  +{trackChanges.insertCount} thêm · -{trackChanges.deleteCount} xóa
+                </div>
+              )}
               <textarea
                 data-testid="contract-fulltext-textarea"
                 value={customText}

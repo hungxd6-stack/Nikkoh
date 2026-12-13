@@ -384,17 +384,10 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
 
         <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
           <button
-            type="button"
-            onClick={onClose}
-            className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
-          >
-            Hủy
-          </button>
-          <button
             type="submit"
             disabled={saving || uploading}
             data-testid="quick-other-expense-submit-btn"
-            className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-60"
           >
             {saving ? 'Đang gửi...' : 'Gửi đề xuất Chi phí ngoài'}
           </button>

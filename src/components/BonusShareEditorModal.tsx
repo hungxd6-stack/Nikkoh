@@ -237,20 +237,13 @@ export const BonusShareEditorModal: React.FC<BonusShareEditorModalProps> = ({
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
             <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
               type="submit"
               disabled={!validation.isValid || draftShares.length === 0}
               data-testid="save-bonus-shares-btn"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-sm cursor-pointer transition-colors"
             >
               <Save className="w-4 h-4" />
-              <span>Lưu tỷ lệ chia thưởng (Đồng bộ hệ thống)</span>
+              <span>Lưu tỷ lệ chia thưởng</span>
             </button>
           </div>
         </form>

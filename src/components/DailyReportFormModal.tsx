@@ -1309,17 +1309,9 @@ export const DailyReportFormModal: React.FC<DailyReportFormModalProps> = ({
           <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
-            >
-              Đóng
-            </button>
-            <button
-              type="button"
               onClick={() => void handleSubmit({ preventDefault: () => {} } as React.FormEvent)}
               disabled={isSubmitting || Boolean(uploadingKey)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-700 hover:bg-red-800 disabled:bg-slate-400 text-white text-xs font-bold cursor-pointer shadow-xs"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-semibold cursor-pointer shadow-sm"
             >
               {isSubmitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

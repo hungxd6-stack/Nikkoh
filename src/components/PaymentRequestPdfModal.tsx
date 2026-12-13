@@ -1186,16 +1186,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
           )}
 
           {postEditedSet.size > 0 && (
-            <div className="no-print rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold">
-                  Phiếu ĐNTT đã chỉnh sửa sau khi Hoàn thành ({postEditedSet.size} mục)
-                </p>
-                <p className="text-[11px] mt-0.5">
-                  Các mục thay đổi đang được tô vàng để Giám đốc, Kế toán và Người tạo kiểm tra. Bấm &quot;Hoàn thành&quot; để chốt lại bản chính thức.
-                </p>
-              </div>
+            <div className="no-print rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-900 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span className="font-semibold">
+                Đã chỉnh sửa {postEditedSet.size} mục sau khi hoàn thành
+              </span>
             </div>
           )}
 
@@ -1848,11 +1843,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 </div>
               </div>
 
-              {!currentUser.signatureUrl && (canDirectorApproveNow || canAccountantSignNow) && (
-                <p className="text-[10.5px] text-amber-800">
-                  Mẹo: Tài khoản của bạn chưa có mẫu chữ ký điện tử (bấm nút <strong>Chữ ký</strong> trên thanh tiêu đề để tải lên &amp; tách nền tự động).
-                </p>
-              )}
             </div>
           )}
 

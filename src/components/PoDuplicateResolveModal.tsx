@@ -406,14 +406,6 @@ export const PoDuplicateResolveModal: React.FC<PoDuplicateResolveModalProps> = (
         <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
           <button
             type="button"
-            disabled={busy}
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
-          >
-            Đóng
-          </button>
-          <button
-            type="button"
             data-testid="dup-resolve-confirm-btn"
             disabled={busy}
             onClick={() => void handleConfirm()}

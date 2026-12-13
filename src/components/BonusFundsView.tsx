@@ -16,6 +16,7 @@ import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
 import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
 import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
+import { InfoTooltip } from './RowActionMenu';
 
 interface BonusFundsViewProps {
   projects: Project[];
@@ -168,20 +169,13 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
 
     return (
       <div className="space-y-5" data-testid="bonus-funds-personal-view">
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-600" />
-              <h1 className="text-lg font-bold text-slate-900">
-                Quỹ thưởng cá nhân — {currentUser.name}
-              </h1>
-            </div>
-            <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>
-                Bảo mật nghiêm ngặt: Chỉ hiển thị phần thưởng dự kiến / quyết toán của riêng bạn. Tỷ lệ % và tiền thưởng của các thành viên khác được ẩn hoàn toàn.
-              </span>
-            </p>
+        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Award className="w-5 h-5 text-amber-600" />
+            <h1 className="text-lg font-bold text-slate-900">
+              Quỹ thưởng cá nhân — {currentUser.name}
+            </h1>
+            <InfoTooltip content="Chỉ hiển thị phần thưởng dự kiến / quyết toán của riêng bạn. Tỷ lệ và tiền thưởng của các thành viên khác được bảo mật." />
           </div>
           <div className="px-4 py-2.5 rounded-lg border border-amber-200 bg-amber-50 text-right font-mono-tabular">
             <p className="font-sans text-[11px] text-amber-800">
@@ -289,20 +283,20 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   return (
     <div className="space-y-5" data-testid="bonus-funds-view">
       {/* Header + KPI strip */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <Award className="w-5 h-5 text-amber-600" />
-              <h1 className="text-lg font-bold text-slate-900">
-                Quỹ thưởng &amp; Quyết toán Chi thưởng Dự án
-              </h1>
-            </div>
-            <p className="text-xs text-slate-500 mt-1">
-              {isSuperAdmin
-                ? 'Chế độ Giám đốc: Theo dõi toàn bộ bảng chia thưởng dự án đang thi công và duyệt/giải ngân dự án đã hoàn thành.'
-                : 'Chế độ Kế toán: Tự động tiếp nhận Bảng Quyết Toán Chi Thưởng ngay khi dự án bấm "Hoàn thành & Bàn giao" hoặc chốt quyết toán.'}
-            </p>
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Award className="w-5 h-5 text-amber-600" />
+            <h1 className="text-lg font-bold text-slate-900">
+              Quỹ thưởng &amp; Quyết toán Dự án
+            </h1>
+            <InfoTooltip
+              content={
+                isSuperAdmin
+                  ? 'Theo dõi bảng chia thưởng dự án đang thi công và duyệt/giải ngân dự án đã hoàn thành theo Lợi nhuận Ròng Sau Thuế.'
+                  : 'Tự động tiếp nhận Bảng Quyết Toán Chi Thưởng khi dự án bấm Hoàn thành & Bàn giao.'
+              }
+            />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {(isSuperAdmin || isAccountant) && onSyncAllBonusSettlements && (
@@ -311,23 +305,19 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 data-testid="btn-sync-all-bonus-supabase"
                 disabled={syncingAll}
                 onClick={() => void handleSyncAll()}
-                title="Tính lại và ghi đè số liệu quyết toán (Lợi nhuận Ròng Sau Thuế chưa VAT · TNDN) cho toàn bộ dự án đã hoàn thành lên Supabase"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                title="Tính lại và đồng bộ số liệu quyết toán (Lợi nhuận Ròng Sau Thuế chưa VAT · TNDN) lên Supabase"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${syncingAll ? 'animate-spin' : ''}`} />
                 <span>
-                  {syncingAll
-                    ? 'Đang đồng bộ lên Supabase...'
-                    : 'Đồng bộ & Cập nhật lại số liệu quyết toán lên Supabase'}
+                  {syncingAll ? 'Đang đồng bộ...' : 'Đồng bộ quyết toán'}
                 </span>
               </button>
             )}
             {isAccountant && (
               <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                <span>
-                  Đang ẩn {runningProjects.length} dự án đang thi công (chưa hoàn thành)
-                </span>
+                <span>Ẩn {runningProjects.length} DA đang thi công</span>
               </div>
             )}
           </div>

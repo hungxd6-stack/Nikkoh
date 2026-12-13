@@ -184,18 +184,9 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             <NikkohLogo variant="dark" size="xs" layout="inline" />
 
             <div className="flex items-center gap-2 ml-auto">
-              {!isFirstLogin && onClose && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Hủy
-                </button>
-              )}
               <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[44px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 {isFirstLogin ? 'Lưu mật khẩu & Vào hệ thống' : 'Cập nhật mật khẩu'}
               </button>

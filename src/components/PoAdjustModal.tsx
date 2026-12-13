@@ -515,18 +515,10 @@ export const PoAdjustModal: React.FC<PoAdjustModalProps> = ({
           {/* Footer */}
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
             <button
-              type="button"
-              disabled={submitting}
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
               type="submit"
               data-testid="po-adjust-save-btn"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold cursor-pointer disabled:opacity-55"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm cursor-pointer disabled:opacity-55"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>

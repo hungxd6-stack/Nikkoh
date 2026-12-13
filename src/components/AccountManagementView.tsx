@@ -28,6 +28,7 @@ import { getArchiveRetentionInfo, normalizePhone } from '../utils/accounts';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { SignatureEditorModal } from './SignatureEditorModal';
 import { InlineSignatureField } from './InlineSignatureField';
+import { RowActionMenu, type RowActionItem } from './RowActionMenu';
 
 interface AccountManagementViewProps {
   currentUser: UserAccount;
@@ -336,25 +337,16 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Top Action Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-            Quản lý Nhân sự &amp; Tài khoản Bảo mật
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            {isSuperAdmin
-              ? 'Super Admin quản lý cấp phát tài khoản (Email/SĐT), chức vụ, mức lương, cấp lại mật khẩu và lưu trữ hồ sơ nghỉ việc 1 năm.'
-              : currentUser.role === 'PROJECT_DIRECTOR'
-              ? 'GĐDA được phép khởi tạo tài khoản PM và Giám sát công trình. Tài khoản sẽ chờ Giám đốc duyệt kích hoạt.'
-              : 'Danh bạ nhân sự các bộ phận thuộc Nikkoh. Bấm vào tên nhân sự để xem hồ sơ năng lực.'}
-          </p>
-        </div>
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+        <h2 className="text-lg sm:text-xl font-bold text-slate-900">
+          Nhân sự &amp; Tài khoản
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {isSuperAdmin && onUpdateCompanyLogo && (
-            <label className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap w-full sm:w-auto">
+            <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap w-full sm:w-auto">
               <Upload className="w-3.5 h-3.5 text-amber-700" />
-              <span>{isUploadingLogo ? 'Đang tải Logo...' : 'Tải lên Logo công ty'}</span>
+              <span>{isUploadingLogo ? 'Đang tải...' : 'Logo công ty'}</span>
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
@@ -372,13 +364,13 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 setDirectoryTab('active');
                 setShowCreateForm((v) => !v);
               }}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
             >
               <UserPlus className="w-4 h-4" />
               <span>
                 {currentUser.role === 'PROJECT_DIRECTOR'
-                  ? 'Đề xuất tạo PM / Giám sát'
-                  : 'Cấp tài khoản nhân sự mới'}
+                  ? '+ Đề xuất nhân sự'
+                  : '+ Tạo tài khoản'}
               </span>
             </button>
           )}
@@ -705,7 +697,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           )}
 
           {/* Active Staff List */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Shield className="w-4 h-4 text-slate-600" />
@@ -713,12 +705,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                   Nhân sự đang hoạt động ({activeUsers.length})
                 </h3>
               </div>
-              {!canSeeSalary && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Cột Lương &amp; Đánh giá bị ẩn theo bảo mật Phương án A</span>
-                </span>
-              )}
             </div>
 
             {/* Mobile Card View (< md) */}
@@ -937,76 +923,76 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                       </td>
                       {isSuperAdmin && (
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            {onUpdateUserSignature && (
-                              <button
-                                type="button"
-                                data-testid={`staff-signature-btn-${u.id}`}
-                                onClick={() => setSignatureTarget(u)}
-                                title={
-                                  u.signatureUrl
-                                    ? 'Xem / thay mẫu chữ ký điện tử (PO & ĐNTT)'
-                                    : 'Tải lên mẫu chữ ký điện tử (PO & ĐNTT)'
-                                }
-                                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                                  u.signatureUrl
-                                    ? 'border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
-                                    : 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900'
-                                }`}
-                              >
-                                <PenTool className="w-3 h-3" />
-                                <span>Chữ ký</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(u)}
-                              title="Chỉnh sửa vai trò, chức vụ, lương"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 cursor-pointer"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              <span>Sửa</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetTarget(u);
-                                setResetNewPass('Nikkoh@2026');
-                                setResetError('');
-                              }}
-                              title="Cấp lại mật khẩu tạm thời"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 cursor-pointer"
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              <span>Cấp lại MK</span>
-                            </button>
-                            {u.id !== currentUser.id && u.role !== 'SUPER_ADMIN' && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
+                          {(() => {
+                            const userMenuItems: RowActionItem[] = [
+                              {
+                                id: `edit-${u.id}`,
+                                label: 'Chỉnh sửa thông tin',
+                                icon: <Edit3 className="w-3.5 h-3.5" />,
+                                onClick: () => openEditModal(u),
+                              },
+                              {
+                                id: `reset-pw-${u.id}`,
+                                label: 'Cấp lại mật khẩu',
+                                icon: <KeyRound className="w-3.5 h-3.5" />,
+                                onClick: () => {
+                                  setResetTarget(u);
+                                  setResetNewPass('Nikkoh@2026');
+                                  setResetError('');
+                                },
+                              },
+                            ];
+                            if (u.id !== currentUser.id && u.role !== 'SUPER_ADMIN') {
+                              userMenuItems.push(
+                                {
+                                  id: `archive-${u.id}`,
+                                  label: 'Cho nghỉ việc (Lưu 1 năm)',
+                                  icon: <UserMinus className="w-3.5 h-3.5" />,
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onClick: () => {
                                     setArchiveTarget(u);
                                     setArchiveReason('Nghỉ việc theo thỏa thuận');
-                                  }}
-                                  title="Cho nghỉ việc & Lưu trữ 1 năm"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <UserMinus className="w-3 h-3" />
-                                  <span>Nghỉ việc</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setPermanentDeleteTarget(u)}
-                                  title="Xóa vĩnh viễn tài khoản khỏi hệ thống"
-                                  aria-label={`Xóa hẳn ${u.name}`}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Xóa hẳn</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
+                                  },
+                                },
+                                {
+                                  id: `perm-delete-${u.id}`,
+                                  label: 'Xóa vĩnh viễn',
+                                  icon: <Trash2 className="w-3.5 h-3.5" />,
+                                  danger: true,
+                                  onClick: () => setPermanentDeleteTarget(u),
+                                }
+                              );
+                            }
+                            return (
+                              <div className="inline-flex items-center gap-1.5">
+                                {onUpdateUserSignature && (
+                                  <button
+                                    type="button"
+                                    data-testid={`staff-signature-btn-${u.id}`}
+                                    onClick={() => setSignatureTarget(u)}
+                                    title={
+                                      u.signatureUrl
+                                        ? 'Xem / thay mẫu chữ ký điện tử'
+                                        : 'Tải lên mẫu chữ ký điện tử'
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                      u.signatureUrl
+                                        ? 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                                    }`}
+                                  >
+                                    <PenTool className="w-3 h-3" />
+                                    <span>Chữ ký</span>
+                                  </button>
+                                )}
+                                <RowActionMenu
+                                  items={userMenuItems}
+                                  ariaLabel={`Thao tác khác cho ${u.name}`}
+                                />
+                              </div>
+                            );
+                          })()}
                         </td>
                       )}
                     </tr>
@@ -1349,15 +1335,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
 
             <div className="flex justify-end gap-2 pt-2">
               <button
-                type="button"
-                onClick={() => setEditingUser(null)}
-                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 Lưu thay đổi
               </button>
@@ -1414,15 +1393,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
 
             <div className="flex justify-end gap-2 pt-2">
               <button
-                type="button"
-                onClick={() => setResetTarget(null)}
-                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 Xác nhận cấp lại mật khẩu
               </button>
@@ -1472,15 +1444,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
 
             <div className="flex justify-end gap-2 pt-2">
               <button
-                type="button"
-                onClick={() => setArchiveTarget(null)}
-                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
                 type="submit"
-                className="min-h-[44px] px-5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 Khóa tài khoản &amp; Lưu trữ 1 năm
               </button>
@@ -1530,15 +1495,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
 
             <div className="flex justify-end gap-2 pt-2">
               <button
-                type="button"
-                onClick={() => setPermanentDeleteTarget(null)}
-                className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Hủy
-              </button>
-              <button
                 type="submit"
-                className="min-h-[44px] inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Xóa hẳn vĩnh viễn</span>

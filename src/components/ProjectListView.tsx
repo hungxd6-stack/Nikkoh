@@ -8,8 +8,10 @@ import {
   Search,
   Trash2,
   UserCheck,
+  X,
   XCircle,
 } from 'lucide-react';
+import { RowActionMenu, type RowActionItem } from './RowActionMenu';
 import { Project, ProjectTabStatus, RoleId, UserAccount } from '../types/nikkoh';
 import {
   formatCountdown,
@@ -156,49 +158,38 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
     const allowEdit = Boolean(onEditProject && canEditProjectInfoAndBudget(currentUser, p));
     const allowDelete = Boolean(onDeleteProject && canDeleteProject(currentUser, p));
     if (!allowEdit && !allowDelete) return null;
-    return (
-      <div className="flex items-center gap-1.5">
-        {allowEdit && (
-          <button
-            type="button"
-            onClick={() => onEditProject?.(p.id)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-            title="Chỉnh sửa thông tin & dự toán dự án"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-            <span>Sửa</span>
-          </button>
-        )}
-        {allowDelete && (
-          <button
-            type="button"
-            onClick={() => setConfirmDeleteProject(p)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer"
-            title="Xóa vĩnh viễn dự án"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Xóa</span>
-          </button>
-        )}
-      </div>
-    );
+    const menuItems: RowActionItem[] = [];
+    if (allowEdit) {
+      menuItems.push({
+        id: `edit-${p.id}`,
+        label: 'Sửa dự án',
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onClick: () => onEditProject?.(p.id),
+      });
+    }
+    if (allowDelete) {
+      menuItems.push({
+        id: `delete-${p.id}`,
+        label: 'Xóa dự án',
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        dividerBefore: menuItems.length > 0,
+        onClick: () => setConfirmDeleteProject(p),
+      });
+    }
+    return <RowActionMenu items={menuItems} ariaLabel={`Thao tác khác cho ${p.code}`} />;
   };
 
   return (
     <div className="space-y-6">
       {/* Header & Search & Create CTA */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">
-              Quản lý Dự án Thi công (3 Trạng thái)
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Phân quyền xem &amp; điều phối bảo mật theo vai trò {getRoleLabel(currentUser.role)}.
-            </p>
-          </div>
+          <h2 className="text-xl font-bold text-slate-900">
+            Dự án Thi công
+          </h2>
 
-          <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
             <div className="relative flex-1 sm:flex-none">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -206,7 +197,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm mã, tên dự án, CĐT..."
-                className="pl-9 pr-3 py-2 min-h-[44px] text-xs border border-slate-300 rounded-lg w-full sm:w-60 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="pl-9 pr-3 py-2 min-h-[40px] text-xs border border-slate-200 rounded-xl w-full sm:w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
@@ -214,10 +205,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenCreateModal}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
               >
                 <FolderPlus className="w-4 h-4" />
-                <span>Khởi tạo dự án mới</span>
+                <span>+ Dự án mới</span>
               </button>
             )}
           </div>
@@ -228,37 +219,37 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('PENDING')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'PENDING'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Tab 1: Đang chờ nhận / Quest Board ({pendingProjects.length})
+            Chờ nhận ({pendingProjects.length})
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('ACTIVE')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'ACTIVE'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Tab 2: Đang thực hiện ({activeProjects.length})
+            Đang thực hiện ({activeProjects.length})
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('COMPLETED')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'COMPLETED'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Tab 3: Đã hoàn thành ({completedProjectsAll.length})
+            Đã hoàn thành ({completedProjectsAll.length})
           </button>
         </div>
       </div>
@@ -721,7 +712,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                   {myActions.length > 0 && (
                     <div
                       data-testid={`project-card-my-actions-box-${p.id}`}
-                      className="rounded-lg border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/40 p-3 space-y-2"
+                      className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 space-y-2"
                     >
                       <p className="text-[11px] font-extrabold text-rose-800">
                         🔴 Việc của tôi cần xử lý ({myActions.length})
@@ -928,7 +919,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         <p className="text-slate-600 mt-0.5">{p.client}</p>
                       </div>
                       {myActions.length > 0 && (
-                        <div className="rounded-lg border border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/40 p-2.5 space-y-1.5">
+                        <div className="rounded-lg border border-rose-200 bg-rose-50/40 p-2.5 space-y-1.5">
                           {myActions.slice(0, 1).map((act) => (
                             <div key={act.id} className="space-y-1">
                               <p className="font-bold text-rose-800">{act.reason}</p>
@@ -1093,32 +1084,35 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
         >
           <div className="w-full max-w-md rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
             <div className="p-5 space-y-3">
-              <div className="flex items-start gap-3">
-                <div className="rounded-lg bg-rose-100 p-2 text-rose-700 shrink-0">
-                  <AlertTriangle className="w-5 h-5" />
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="rounded-lg bg-rose-100 p-2 text-rose-700 shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Xác nhận xóa vĩnh viễn dự án?
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Hành động này sẽ xóa hoàn toàn dự án{' '}
+                      <strong>
+                        {confirmDeleteProject.code} · {confirmDeleteProject.name}
+                      </strong>{' '}
+                      cùng toàn bộ dữ liệu liên quan. Không thể hoàn tác.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Xác nhận xóa vĩnh viễn dự án?
-                  </h3>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Hành động này sẽ xóa hoàn toàn dự án{' '}
-                    <strong>
-                      {confirmDeleteProject.code} · {confirmDeleteProject.name}
-                    </strong>{' '}
-                    cùng toàn bộ chi phí, biên bản nghiệm thu và phiếu xuất kho liên quan trên Supabase. Không thể hoàn tác.
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteProject(null)}
+                  aria-label="Đóng"
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
             <div className="flex items-center justify-end gap-2 bg-slate-50 border-t border-slate-200 px-5 py-3">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteProject(null)}
-                className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                Hủy
-              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1126,7 +1120,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                   setConfirmDeleteProject(null);
                   onDeleteProject?.(id);
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Xóa vĩnh viễn</span>

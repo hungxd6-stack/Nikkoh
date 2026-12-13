@@ -439,17 +439,10 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
             </p>
             <div className="flex items-center gap-2 ml-auto">
               <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
-              >
-                Hủy bỏ
-              </button>
-              <button
                 type="submit"
                 disabled={candidates.all.length === 0}
                 data-testid="confirm-member-handover-btn"
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold shadow-sm cursor-pointer whitespace-nowrap"
               >
                 <UserMinus className="w-3.5 h-3.5" />
                 <span>Xác nhận Loại bỏ &amp; Bàn giao</span>

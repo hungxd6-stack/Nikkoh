@@ -289,38 +289,36 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   return (
     <div className="space-y-6">
       {/* Upload Bar & View Mode Switcher */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">
-              Quản lý Tiến độ &amp; Biểu đồ Gantt
-            </h3>
-          </div>
+          <h3 className="text-base font-bold text-slate-900">
+            Tiến độ &amp; Biểu đồ Gantt
+          </h3>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {!isPartner && (
               <>
                 <button
                   type="button"
                   onClick={handleDownloadSampleCsv}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Tải file mẫu CSV</span>
+                  <span>File mẫu</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleExportUpdatedScheduleExcel}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Xuất Tiến độ (.xlsx)</span>
+                  <span>Xuất Excel</span>
                 </button>
 
-                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Tải lên Tiến độ (.xlsx / .csv / .xml)</span>
+                  <span>Nhập tiến độ</span>
                   <input
                     type="file"
                     accept=".xlsx,.xls,.csv,.xml"
@@ -336,11 +334,11 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
               data-testid="export-schedule-pdf-btn"
               disabled={project.scheduleTasks.length === 0}
               onClick={() => setShowPdfReport(true)}
-              title="Xuất Báo cáo Tiến độ Thi công kèm biểu đồ Gantt & Đường tiến độ răng cưa chuẩn A4 ngang"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+              title="Xuất Báo cáo Tiến độ Thi công (PDF)"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed text-slate-800 text-xs font-semibold cursor-pointer"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Xuất báo cáo Tiến độ (PDF)</span>
+              <Printer className="w-3.5 h-3.5 text-amber-600" />
+              <span>Xuất PDF</span>
             </button>
 
             {canUpdateProgress && (
@@ -348,10 +346,10 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                 type="button"
                 disabled={project.scheduleTasks.length === 0}
                 onClick={() => setConfirmClearSchedule(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-300 bg-white hover:bg-red-50 disabled:opacity-45 disabled:cursor-not-allowed text-red-700 text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-45 disabled:cursor-not-allowed text-rose-700 text-xs font-semibold cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Xóa toàn bộ tiến độ</span>
+                <span>Xóa tiến độ</span>
               </button>
             )}
           </div>
@@ -442,12 +440,6 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
               </button>
             )}
           </div>
-
-          <span className="text-xs text-slate-500">
-            {canUpdateProgress
-              ? 'Được phép kéo thả thanh Gantt, chỉnh ngày và cập nhật % thực tế'
-              : 'Chế độ chỉ xem theo phân quyền'}
-          </span>
         </div>
       </div>
 
@@ -590,7 +582,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                           id={`alert-target-gantt-${task.id}`}
                           className={
                             myTaskReason
-                              ? 'border-l-4 border-l-rose-500 bg-rose-50/30'
+                              ? 'bg-rose-50/40'
                               : 'hover:bg-slate-50'
                           }
                         >
@@ -715,21 +707,16 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
       )}
 
       {/* Daily Progress Report (Nikkoh DAILY REPORT PDF + Full Persisted History) */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-5">
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
-          <div>
-            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Camera className="w-4 h-4 text-amber-600" />
-              <span>
-                Nhật ký Báo cáo Tiến độ Ngày — DAILY REPORT ({sortedDailyReports.length})
-              </span>
-            </h4>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Lưu trữ vĩnh viễn theo từng ngày trên Supabase (mới nhất ở trên cùng) kèm file PDF chuẩn Nikkoh để PM, GĐDA &amp; Giám đốc tra cứu mọi lúc.
-            </p>
-          </div>
+          <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Camera className="w-4 h-4 text-amber-600" />
+            <span>
+              Báo cáo Tiến độ Ngày ({sortedDailyReports.length})
+            </span>
+          </h4>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-xs">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs">
               <Calendar className="w-3.5 h-3.5 text-slate-500" />
               <input
                 type="date"
@@ -752,10 +739,10 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
               <button
                 type="button"
                 onClick={() => setShowDailyReportForm(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shadow-xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Lập Báo cáo ngày (PDF Nikkoh)</span>
+                <span>+ Báo cáo ngày</span>
               </button>
             )}
           </div>
@@ -838,10 +825,10 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                       <button
                         type="button"
                         onClick={() => setPreviewDailyReport(dr)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        <span>Xem / Tải PDF Daily Report</span>
+                        <span>Xuất PDF</span>
                       </button>
                       {dr.pdfUrl && (
                         <a

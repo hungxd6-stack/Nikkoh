@@ -573,10 +573,10 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              aria-label="Đóng"
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
-              <span>Đóng</span>
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>

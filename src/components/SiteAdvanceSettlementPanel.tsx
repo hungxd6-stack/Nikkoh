@@ -685,8 +685,8 @@ export const SiteAdvanceSettlementPanel: React.FC<
                 data-testid={`site-advance-card-${adv.id}`}
                 className={`rounded-xl border p-4 space-y-3 text-xs ${
                   myActionReason
-                    ? 'border-rose-200 border-l-4 border-l-rose-500 bg-rose-50/30'
-                    : 'border-slate-200 bg-white'
+                    ? 'border-rose-200 bg-rose-50/40'
+                    : 'border-slate-200/80 bg-white shadow-sm'
                 }`}
               >
                 {/* Header */}

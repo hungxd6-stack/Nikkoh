@@ -221,17 +221,8 @@ export const AccountantPaymentConfirmModal: React.FC<
           </div>
         </div>
 
-        {/* Footer 2 Buttons */}
-        <div className="flex flex-col-reverse gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-end sm:px-5">
-          <button
-            type="button"
-            disabled={busy}
-            data-testid="accountant-confirm-cancel-btn"
-            onClick={onCancel}
-            className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-          >
-            Hủy bỏ (Kiểm tra lại)
-          </button>
+        {/* Footer */}
+        <div className="flex items-center justify-end border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
           <button
             type="button"
             disabled={busy || !paidDate}
@@ -239,7 +230,7 @@ export const AccountantPaymentConfirmModal: React.FC<
             onClick={() =>
               void onConfirm({ paidDate, voucherNumber: voucherNumber.trim() })
             }
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-red-700 disabled:opacity-50 cursor-pointer"
           >
             <Check className="h-4 w-4" />
             <span>{busy ? 'Đang đóng dấu...' : 'Xác nhận Đã Thanh Toán'}</span>

@@ -654,14 +654,7 @@ export const Kt02ExcelImportModal: React.FC<Kt02ExcelImportModalProps> = ({
               ? 'Chống trùng lặp tự động: Dọn các bản ghi Import KT-02 cũ (giữ nguyên 100% dữ liệu nhập tay) trước khi ghi mới lên Supabase.'
               : 'Dữ liệu KT-02 sẽ được gắn tự động ngay khi khởi tạo dự án.'}
           </div>
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-            >
-              Hủy
-            </button>
+          <div className="flex items-center gap-2.5 ml-auto">
             <button
               type="button"
               disabled={
@@ -670,7 +663,7 @@ export const Kt02ExcelImportModal: React.FC<Kt02ExcelImportModalProps> = ({
                   !(applyClientContract && parseResult.clientContract.found))
               }
               onClick={handleConfirm}
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-45 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 shadow-sm disabled:opacity-45 transition-colors cursor-pointer"
             >
               <CheckCircle2 className="h-4 w-4 text-emerald-400" />
               {mode === 'create'

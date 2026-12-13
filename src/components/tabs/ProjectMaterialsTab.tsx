@@ -345,7 +345,7 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
     <div className="space-y-6">
 
       {/* Sub-navigation between the specialized modules */}
-      <div className="bg-white border border-slate-200 rounded-xl p-2 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
@@ -356,9 +356,7 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            {isPartner
-              ? `Danh sách Trình duyệt Mẫu & Shopdrawing (${project.samples.length})`
-              : `Phân hệ 2: Danh sách Trình duyệt Mẫu (${project.samples.length})`}
+            Trình duyệt mẫu ({project.samples.length})
           </button>
           <button
             type="button"
@@ -369,9 +367,7 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                 : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            {isPartner
-              ? `Bảng Vật liệu Hoàn thiện (${project.materials.length})`
-              : `Phân hệ 1: Bảng Vật liệu Hoàn thiện (${project.materials.length})`}
+            Vật liệu hoàn thiện ({project.materials.length})
           </button>
           {!isPartner && (
             <button
@@ -384,7 +380,7 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
               }`}
             >
               <Warehouse className="w-3.5 h-3.5" />
-              <span>Phân hệ 3: Kho Công Ty (KCT) &amp; Yêu cầu Xuất vật tư ({projectRequisitions.length})</span>
+              <span>Kho Công ty ({projectRequisitions.length})</span>
             </button>
           )}
         </div>
@@ -394,19 +390,19 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
             <button
               type="button"
               onClick={handleExportMaterialsExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Xuất Bảng Vật Liệu Hoàn Thiện (Excel/CSV)</span>
+              <span>Xuất Excel</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setShowPrintModal(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Xuất Danh Sách Trình Duyệt Mẫu (PDF / In ấn)</span>
+            <Printer className="w-3.5 h-3.5 text-amber-600" />
+            <span>Xuất PDF</span>
           </button>
         </div>
       </div>
@@ -478,10 +474,10 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                       setShowMaterialForm(true);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm vật liệu hoàn thiện</span>
+                  <span>Thêm vật liệu</span>
                 </button>
               )}
             </div>
@@ -665,7 +661,7 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                     <div
                       key={m.id}
                       id={`alert-target-material-${m.id}-mobile`}
-                      className={`p-4 space-y-2.5 ${timing.isLateOrAtRisk ? 'bg-red-50/85 border-l-4 border-l-red-500' : ''}`}
+                      className={`p-4 space-y-2.5 ${timing.isLateOrAtRisk ? 'bg-rose-50/70' : ''}`}
                     >
                       <div className="flex items-start gap-3">
                         {m.photoUrl ? (
@@ -926,19 +922,19 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowSampleForm((v) => !v)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Thêm mẫu trình duyệt</span>
+                    <span>Thêm mẫu</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setShowPrintModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Xem bản in A4 Ngang</span>
+                  <span>Bản in A4</span>
                 </button>
               </div>
             </div>
@@ -1070,9 +1066,9 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                     id={`alert-target-sample-${s.id}-mobile`}
                     className={`p-4 space-y-2.5 ${
                       alert.alertLevel === 'danger'
-                        ? 'bg-red-50/85 border-l-4 border-l-red-500'
+                        ? 'bg-rose-50/70'
                         : alert.alertLevel === 'warning'
-                        ? 'bg-amber-50/85 border-l-4 border-l-amber-500'
+                        ? 'bg-amber-50/70'
                         : ''
                     }`}
                   >

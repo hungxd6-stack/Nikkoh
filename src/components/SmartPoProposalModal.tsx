@@ -1659,21 +1659,14 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
           <div className="text-xs text-slate-500">
             Tự động lưu nháp trên máy · Tạo ngay <span className="font-semibold text-slate-800">PO Đề xuất</span>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-            >
-              Hủy
-            </button>
+          <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               data-testid="smart-po-submit-gui-btn"
               onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
               disabled={isSubmitting || isUploadingQuote || isRunningQuoteOcr}
               aria-label="GỬI đề xuất PO lên Purchasing"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-6 py-2 text-xs font-extrabold tracking-wide uppercase text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-6 py-2 text-xs font-semibold tracking-wide uppercase text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
             >
               {isSubmitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

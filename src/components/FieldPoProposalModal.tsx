@@ -1688,20 +1688,13 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
             <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
               type="submit"
               disabled={
                 saving ||
                 uploadingSide !== null ||
                 (isPaidFromAdvance && openAdvances.length === 0)
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-sm disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>

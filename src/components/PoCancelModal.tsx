@@ -149,18 +149,10 @@ export const PoCancelModal: React.FC<PoCancelModalProps> = ({
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
             <button
-              type="button"
-              disabled={submitting}
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-            >
-              Quay lại
-            </button>
-            <button
               type="submit"
               data-testid="po-cancel-confirm-btn"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-55"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold shadow-sm cursor-pointer disabled:opacity-55"
             >
               <Ban className="w-3.5 h-3.5" />
               <span>{submitting ? 'Đang hủy bỏ...' : 'Xác nhận Hủy bỏ'}</span>
