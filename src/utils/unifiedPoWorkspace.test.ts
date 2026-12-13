@@ -17,7 +17,7 @@ const mockProject = {
 
 const actor = { id: 'u1', name: 'Nguyễn Duy Hưng' };
 
-test('buildLivePurchaseOrderFromPayload exempts <5M Net (0% TNCN) and grosses up >=5M Net (10% TNCN) for LABOR', () => {
+test('buildLivePurchaseOrderFromPayload computes Net -> Gross + 10% TNCN live for LABOR', () => {
   const livePo = buildLivePurchaseOrderFromPayload(
     {
       poNumber: '2026.12.05. NK - NK-2026-001 - NC-001',
@@ -47,7 +47,7 @@ test('buildLivePurchaseOrderFromPayload exempts <5M Net (0% TNCN) and grosses up
           acceptanceCriteria: 'Phẳng đẹp',
         },
       ],
-      preTaxAmount: 4000000,
+      preTaxAmount: 4444444,
       vatPercent: 0,
       contractNumber: '05122026/HĐGKTG/NIKKOH-NC-001',
       installments: [
@@ -55,7 +55,7 @@ test('buildLivePurchaseOrderFromPayload exempts <5M Net (0% TNCN) and grosses up
           id: 'inst-1',
           label: 'Đợt 1',
           percent: 100,
-          amount: 4000000,
+          amount: 4444444,
           dueCondition: 'Sau nghiệm thu',
           paymentDays: 7,
           isPaid: false,
