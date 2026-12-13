@@ -1,13 +1,19 @@
 import {
   Kt02Entry,
   PoEditAuditLog,
+  PoInlineAddendum,
   Project,
   PurchaseOrder,
   UserAccount,
 } from '../types/nikkoh';
 import { formatVND } from './formatters';
-import { computePoFinancials, formatPoDisplayNumber } from './purchaseOrders';
+import {
+  computePoFinancials,
+  formatPoDisplayNumber,
+  syncPurchaseOrderToKt02,
+} from './purchaseOrders';
 import { isAccountantPoDelegated } from './permissions';
+import { suggestNextInlineAddendumNumbers } from './poInlineAddendums';
 
 export const DEFAULT_DUPLICATE_AUDIT_SUGGESTION =
   'Kiểm tra nghi ngờ trùng lặp PO cùng nhà thầu';
@@ -34,18 +40,20 @@ export function normalizeVendorNameForDuplicateCheck(
 export interface DuplicateVendorPoStats {
   countByNormalizedName: Map<string, number>;
   posByNormalizedName: Map<string, PurchaseOrder[]>;
-  getDuplicateCountForPo: (po: Pick<PurchaseOrder, 'status' | 'partnerName'> | null | undefined) => number;
+  getDuplicateCountForPo: (
+    po: Pick<PurchaseOrder, 'status' | 'partnerName' | 'isIndependentPackage'> | null | undefined
+  ) => number;
   getDuplicateCountForVendorName: (vendorName: string | undefined | null) => number;
-  getSiblingActivePos: (po: Pick<PurchaseOrder, 'id' | 'partnerName' | 'status'> | null | undefined) => PurchaseOrder[];
+  getSiblingActivePos: (
+    po: Pick<PurchaseOrder, 'id' | 'partnerName' | 'status' | 'isIndependentPackage'> | null | undefined
+  ) => PurchaseOrder[];
   totalDuplicateVendorGroups: number;
   pendingAuditCount: number;
 }
 
 /**
- * Thống kê các PO đang hoạt động (`status !== 'CANCELLED'`) có cùng tên nhà thầu
- * (so khớp không phân biệt hoa/thường và dấu cách thừa).
- * Không tự động xóa hay gộp đè — chỉ trả về số đếm để gắn nhãn cảnh báo trực quan
- * `⚠️ Có [N] PO cùng nhà thầu` khi N >= 2.
+ * Thống kê các PO đang hoạt động (`status !== 'CANCELLED'` và chưa xác nhận gói độc lập `isIndependentPackage !== true`)
+ * có cùng tên nhà thầu (so khớp không phân biệt hoa/thường và dấu cách thừa).
  */
 export function getDuplicateVendorPoStats(
   purchaseOrders: PurchaseOrder[] | undefined | null
@@ -59,6 +67,7 @@ export function getDuplicateVendorPoStats(
     if (po.needsPurchasingAudit) {
       pendingAuditCount += 1;
     }
+    if (po.isIndependentPackage) continue;
     const key = normalizeVendorNameForDuplicateCheck(po.partnerName);
     if (!key) continue;
     const list = posByNormalizedName.get(key) ?? [];
@@ -83,16 +92,16 @@ export function getDuplicateVendorPoStats(
   };
 
   const getDuplicateCountForPo = (
-    po: Pick<PurchaseOrder, 'status' | 'partnerName'> | null | undefined
+    po: Pick<PurchaseOrder, 'status' | 'partnerName' | 'isIndependentPackage'> | null | undefined
   ): number => {
-    if (!po || po.status === 'CANCELLED') return 0;
+    if (!po || po.status === 'CANCELLED' || po.isIndependentPackage) return 0;
     return getDuplicateCountForVendorName(po.partnerName);
   };
 
   const getSiblingActivePos = (
-    po: Pick<PurchaseOrder, 'id' | 'partnerName' | 'status'> | null | undefined
+    po: Pick<PurchaseOrder, 'id' | 'partnerName' | 'status' | 'isIndependentPackage'> | null | undefined
   ): PurchaseOrder[] => {
-    if (!po || po.status === 'CANCELLED') return [];
+    if (!po || po.status === 'CANCELLED' || po.isIndependentPackage) return [];
     const key = normalizeVendorNameForDuplicateCheck(po.partnerName);
     if (!key) return [];
     return (posByNormalizedName.get(key) ?? []).filter((other) => other.id !== po.id);
@@ -139,6 +148,25 @@ export function canPurchasingResolveAudit(
   if (!user || !po) return false;
   if (po.status === 'CANCELLED' || !po.needsPurchasingAudit) return false;
   if (user.role === 'PURCHASING') return true;
+  if (user.role === 'ACCOUNTANT' && project && isAccountantPoDelegated(project, users)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Quyền bấm nút `🛠️ Xử lý trùng` trên MỌI dòng đang hiển thị `⚠️ Có N PO cùng nhà thầu`
+ * (kể cả khi dòng đó đang ở trạng thái Đã thanh toán từ dữ liệu Import KT-02).
+ * Dành cho Purchasing (hoặc Kế toán kiêm nhiệm) và Giám đốc (`SUPER_ADMIN`).
+ */
+export function canResolveDuplicatePo(
+  user: Pick<UserAccount, 'role'> | null | undefined,
+  po: Pick<PurchaseOrder, 'status'> | null | undefined,
+  project?: Project,
+  users?: UserAccount[]
+): boolean {
+  if (!user || !po || po.status === 'CANCELLED') return false;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'PURCHASING') return true;
   if (user.role === 'ACCOUNTANT' && project && isAccountantPoDelegated(project, users)) {
     return true;
   }
@@ -516,3 +544,385 @@ export function applySuperAdminDeleteDuplicatePo(
     notificationMessage: `Giám đốc ${actor.name} đã xóa dòng PO trùng ${poDisplay} (${existing.partnerName}) tại dự án ${project.name} — Lý do: ${cleanReason}.`,
   };
 }
+
+export const DEFAULT_DIRECT_CANCEL_DUPLICATE_REASON =
+  'Gỡ bỏ bản ghi trùng lặp do Import KT-02 / Nhập trùng PO';
+
+/**
+ * Thao tác 1 (Modal `🛠️ Xử lý trùng`): Hủy & Gỡ bỏ PO bị nhập trùng (kể cả khi đang ở trạng thái Đã thanh toán từ Import KT-02).
+ * Dành cho Purchasing (hoặc Kế toán kiêm nhiệm) & Giám đốc (`SUPER_ADMIN`).
+ * Chuyển PO sang CANCELLED, tự động đánh dấu DELETED dòng KT-02 liên kết (trừ ngay khỏi tổng chi phí dự án),
+ * lưu vết lịch sử và gửi thông báo cho Giám đốc & Kế toán.
+ */
+export function applyDirectCancelDuplicatePo(
+  project: Project,
+  poId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  reason: string,
+  nowIso = new Date().toISOString(),
+  users?: UserAccount[]
+): PoAuditMutationResult {
+  const cleanReason = (reason || '').trim() || DEFAULT_DIRECT_CANCEL_DUPLICATE_REASON;
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng nhập lý do hủy bỏ PO trùng lặp (tối thiểu 3 ký tự).',
+    };
+  }
+  const existing = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy Đơn đặt hàng (PO) cần xử lý.' };
+  }
+  if (!canResolveDuplicatePo(actor, existing, project, users)) {
+    return {
+      ok: false,
+      error: 'Chỉ Purchasing (hoặc Kế toán kiêm nhiệm) và Giám đốc mới có quyền xử lý PO trùng lặp.',
+    };
+  }
+
+  const poDisplay = formatPoDisplayNumber(existing.poNumber, existing.revision);
+  const fin = computePoFinancials(existing);
+  const cancelledAmount =
+    fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
+      ? fin.finalSettlementAmount!
+      : fin.combinedTotalAmount;
+
+  const logItem: PoEditAuditLog = {
+    id: `po-dup-cancel-${Date.now()}`,
+    revisionNo: existing.revision ?? 0,
+    target: 'PO',
+    fieldKey: 'status',
+    fieldLabel: 'Hủy & Gỡ bỏ PO trùng lặp',
+    oldValue: `${existing.status} (${formatVND(cancelledAmount)})`,
+    newValue: `CANCELLED — ${cleanReason}`,
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+
+  const cancelledPo: PurchaseOrder = {
+    ...existing,
+    status: 'CANCELLED',
+    needsPurchasingAudit: false,
+    auditStatus: 'CANCELLED_DUPLICATE',
+    auditResolvedNote: cleanReason,
+    auditResolvedBy: actor.name,
+    auditResolvedById: actor.id,
+    auditResolvedAt: nowIso,
+    cancelledById: actor.id,
+    cancelledByName: actor.name,
+    cancelledByRole: actor.role,
+    cancelledAt: nowIso,
+    cancelReason: cleanReason,
+    postCompletionEditedFields: [],
+    contractPostCompletionEditedFields: [],
+    auditHistory: [
+      {
+        id: `audit-h-${Date.now()}`,
+        action: 'CANCELLED_DUPLICATE',
+        actorId: actor.id,
+        actorName: actor.name,
+        actorRole: actor.role,
+        note: cleanReason,
+        at: nowIso,
+      },
+      ...(existing.auditHistory ?? []),
+    ],
+    editHistory: [logItem, ...(existing.editHistory ?? [])],
+    updatedAt: nowIso,
+  };
+
+  const nextPos = (project.purchaseOrders ?? []).map((p) =>
+    p.id === poId ? cancelledPo : p
+  );
+  const nextPaymentRequests = (project.paymentRequests ?? []).filter(
+    (r) => !(r.poId === poId && r.status !== 'PAID')
+  );
+  const nextKt02Entries: Kt02Entry[] = (project.kt02Entries ?? []).map((entry) => {
+    const isLinked =
+      entry.purchaseOrderId === poId ||
+      (existing.linkedKt02EntryId && entry.id === existing.linkedKt02EntryId);
+    if (!isLinked) return entry;
+    return {
+      ...entry,
+      recordState: 'DELETED',
+      deletedById: actor.id,
+      deletedByName: actor.name,
+      deletedAt: nowIso,
+      deleteReason: `Gỡ bỏ PO trùng ${poDisplay}: ${cleanReason}`,
+      updatedAt: nowIso,
+    };
+  });
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      purchaseOrders: nextPos,
+      paymentRequests: nextPaymentRequests,
+      kt02Entries: nextKt02Entries,
+    },
+    updatedPo: cancelledPo,
+    requesterUserId: existing.auditRequestedById,
+    notificationTitle: `Đã gỡ bỏ PO trùng lặp ${poDisplay} — ${project.code}`,
+    notificationMessage: `${actor.name} đã hủy & gỡ bỏ PO trùng lặp ${poDisplay} (${existing.partnerName}, ${formatVND(cancelledAmount)}) và tự động trừ khỏi tổng chi phí KT-02 — Lý do: "${cleanReason}".`,
+  };
+}
+
+/**
+ * Thao tác 2 (Modal `🛠️ Xử lý trùng`): Chuyển PO này thành Phụ lục Phát sinh gộp vào Thẻ ④ của PO gốc.
+ * Tự động xóa/hủy dòng PO trùng bên ngoài & dòng KT-02 trùng, cộng dồn giá trị vào 1 dòng KT-02 duy nhất của PO gốc.
+ */
+export function applyMergeDuplicatePoAsInlineAddendum(
+  project: Project,
+  duplicatePoId: string,
+  targetRootPoId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role' | 'signatureUrl'>,
+  nowIso = new Date().toISOString(),
+  users?: UserAccount[]
+): PoAuditMutationResult {
+  if (duplicatePoId === targetRootPoId) {
+    return { ok: false, error: 'PO trùng và PO gốc đích không được giống nhau.' };
+  }
+  const dupPo = (project.purchaseOrders ?? []).find((p) => p.id === duplicatePoId);
+  const rootPo = (project.purchaseOrders ?? []).find((p) => p.id === targetRootPoId);
+  if (!dupPo || dupPo.status === 'CANCELLED') {
+    return { ok: false, error: 'Không tìm thấy PO cần chuyển thành phụ lục.' };
+  }
+  if (!rootPo || rootPo.status === 'CANCELLED') {
+    return { ok: false, error: 'Không tìm thấy PO gốc đang hoạt động để gộp vào.' };
+  }
+  if (!canResolveDuplicatePo(actor, dupPo, project, users)) {
+    return {
+      ok: false,
+      error: 'Chỉ Purchasing (hoặc Kế toán kiêm nhiệm) và Giám đốc mới có quyền gộp PO trùng thành Phụ lục.',
+    };
+  }
+
+  const dupFin = computePoFinancials(dupPo);
+  const suggested = suggestNextInlineAddendumNumbers(rootPo, nowIso);
+  const dupIsAlreadyPaidOrApproved =
+    Boolean(dupPo.directorApproval) ||
+    dupPo.installments.some((i) => i.isPaid) ||
+    (project.paymentRequests ?? []).some(
+      (r) => r.poId === dupPo.id && r.status === 'PAID'
+    );
+
+  const newAddendum: PoInlineAddendum = {
+    id: `po-inline-merge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    addendumPoNumber: suggested.addendumPoNumber,
+    contractAddendumNumber: suggested.contractAddendumNumber,
+    workScope:
+      (dupPo.workScope || '').trim() ||
+      `Gộp phát sinh từ ${formatPoDisplayNumber(dupPo.poNumber, dupPo.revision)}`,
+    preTaxAmount: dupFin.preTaxAmount,
+    vatPercent: dupPo.vatPercent,
+    vatAmount: dupFin.vatAmount,
+    totalAmount: dupFin.totalAmount,
+    isTncnExempt:
+      dupPo.partnerType === 'LABOR' && (dupPo.laborTncnTax ?? 0) === 0,
+    createdDate: dupPo.poDate || nowIso.slice(0, 10),
+    note: `Chuyển đổi từ PO ${formatPoDisplayNumber(dupPo.poNumber, dupPo.revision)} bởi ${actor.name}`,
+    status: dupIsAlreadyPaidOrApproved ? 'APPROVED' : 'DRAFT',
+    requesterSignature: dupPo.requesterSignature ?? {
+      userId: actor.id,
+      userName: actor.name,
+      roleLabel: actor.role,
+      signatureUrl: actor.signatureUrl,
+      signedAt: nowIso,
+    },
+    directorApproval: dupIsAlreadyPaidOrApproved
+      ? dupPo.directorApproval ?? {
+          userId: actor.id,
+          userName: actor.name,
+          roleLabel: actor.role,
+          signatureUrl: actor.signatureUrl,
+          signedAt: nowIso,
+        }
+      : undefined,
+    mergedFromPoId: dupPo.id,
+    createdById: actor.id,
+    createdByName: actor.name,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const dupDisplay = formatPoDisplayNumber(dupPo.poNumber, dupPo.revision);
+  const rootDisplay = formatPoDisplayNumber(rootPo.poNumber, rootPo.revision);
+
+  const updatedRootPo: PurchaseOrder = {
+    ...rootPo,
+    inlineAddendums: [...(rootPo.inlineAddendums ?? []), newAddendum],
+    needsPurchasingAudit: false,
+    editHistory: [
+      {
+        id: `po-merge-root-${Date.now()}`,
+        revisionNo: rootPo.revision ?? 0,
+        target: 'PO',
+        fieldKey: 'inlineAddendums',
+        fieldLabel: `Gộp PO ${dupDisplay} thành Phụ lục ${newAddendum.addendumPoNumber}`,
+        oldValue: `${(rootPo.inlineAddendums ?? []).length} phụ lục`,
+        newValue: `+${formatVND(newAddendum.totalAmount)} (${newAddendum.status})`,
+        editedBy: actor.name,
+        editedAt: nowIso,
+      },
+      ...(rootPo.editHistory ?? []),
+    ],
+    updatedAt: nowIso,
+  };
+
+  const cancelledDupPo: PurchaseOrder = {
+    ...dupPo,
+    status: 'CANCELLED',
+    needsPurchasingAudit: false,
+    auditStatus: 'CANCELLED_DUPLICATE',
+    auditResolvedNote: `Đã gộp thành Phụ lục ${newAddendum.addendumPoNumber} trong PO gốc ${rootDisplay}`,
+    auditResolvedBy: actor.name,
+    auditResolvedById: actor.id,
+    auditResolvedAt: nowIso,
+    cancelledById: actor.id,
+    cancelledByName: actor.name,
+    cancelledByRole: actor.role,
+    cancelledAt: nowIso,
+    cancelReason: `Đã chuyển thành Phụ lục ${newAddendum.addendumPoNumber} gộp vào PO gốc ${rootDisplay}`,
+    editHistory: [
+      {
+        id: `po-merge-dup-${Date.now()}`,
+        revisionNo: dupPo.revision ?? 0,
+        target: 'PO',
+        fieldKey: 'status',
+        fieldLabel: 'Gộp vào Phụ lục PO gốc',
+        oldValue: dupPo.status,
+        newValue: `CANCELLED → Gộp vào ${rootDisplay} (${newAddendum.addendumPoNumber})`,
+        editedBy: actor.name,
+        editedAt: nowIso,
+      },
+      ...(dupPo.editHistory ?? []),
+    ],
+    updatedAt: nowIso,
+  };
+
+  const nextPos = (project.purchaseOrders ?? []).map((p) => {
+    if (p.id === targetRootPoId) return updatedRootPo;
+    if (p.id === duplicatePoId) return cancelledDupPo;
+    return p;
+  });
+
+  const nextPaymentRequests = (project.paymentRequests ?? []).filter(
+    (r) => !(r.poId === duplicatePoId && r.status !== 'PAID')
+  );
+
+  // Đánh dấu DELETED dòng KT-02 trùng của dupPo
+  const kt02WithoutDup: Kt02Entry[] = (project.kt02Entries ?? []).map((entry) => {
+    const isLinkedDup =
+      entry.purchaseOrderId === duplicatePoId ||
+      (dupPo.linkedKt02EntryId && entry.id === dupPo.linkedKt02EntryId);
+    if (!isLinkedDup) return entry;
+    return {
+      ...entry,
+      recordState: 'DELETED',
+      deletedById: actor.id,
+      deletedByName: actor.name,
+      deletedAt: nowIso,
+      deleteReason: `Đã gộp PO ${dupDisplay} thành Phụ lục ${newAddendum.addendumPoNumber} trong PO gốc ${rootDisplay}`,
+      updatedAt: nowIso,
+    };
+  });
+
+  // Đồng bộ lại duy nhất 1 dòng KT-02 của PO gốc (cộng dồn variationAmount nếu phụ lục đã APPROVED)
+  const kt02Sync = syncPurchaseOrderToKt02(
+    updatedRootPo,
+    kt02WithoutDup,
+    actor,
+    nowIso,
+    nextPaymentRequests
+  );
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      purchaseOrders: nextPos,
+      paymentRequests: nextPaymentRequests,
+      kt02Entries: kt02Sync.entries,
+    },
+    updatedPo: updatedRootPo,
+    notificationTitle: `Gộp PO ${dupDisplay} vào Phụ lục ${rootDisplay} — ${project.code}`,
+    notificationMessage: `${actor.name} đã chuyển PO ${dupDisplay} (${dupPo.partnerName}, ${formatVND(dupFin.totalAmount)}) thành Phụ lục ${newAddendum.addendumPoNumber} bên trong PO gốc ${rootDisplay} và gộp gọn trên bảng KT-02.`,
+  };
+}
+
+/**
+ * Thao tác 3 (Modal `🛠️ Xử lý trùng`): Xác nhận 2 PO độc lập (Phát sinh / Gói riêng)
+ * -> Gắn cờ `isIndependentPackage = true` trên các PO cùng nhà thầu này để tắt nhãn cảnh báo `⚠️ Có N PO cùng nhà thầu`.
+ */
+export function applyMarkDuplicatePosIndependent(
+  project: Project,
+  poId: string,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  note?: string,
+  nowIso = new Date().toISOString(),
+  users?: UserAccount[]
+): PoAuditMutationResult {
+  const existing = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+  if (!existing || existing.status === 'CANCELLED') {
+    return { ok: false, error: 'Không tìm thấy PO cần xác nhận.' };
+  }
+  if (!canResolveDuplicatePo(actor, existing, project, users)) {
+    return {
+      ok: false,
+      error: 'Chỉ Purchasing (hoặc Kế toán kiêm nhiệm) và Giám đốc mới có quyền xác nhận 2 PO độc lập.',
+    };
+  }
+
+  const cleanNote =
+    (note || '').trim() ||
+    'Xác nhận các PO cùng nhà thầu là gói độc lập / phát sinh hợp lệ';
+  const vendorKey = normalizeVendorNameForDuplicateCheck(existing.partnerName);
+
+  let updatedPrimary: PurchaseOrder = existing;
+  const nextPos = (project.purchaseOrders ?? []).map((p) => {
+    if (p.status === 'CANCELLED') return p;
+    if (normalizeVendorNameForDuplicateCheck(p.partnerName) !== vendorKey) {
+      return p;
+    }
+    const nextItem: PurchaseOrder = {
+      ...p,
+      isIndependentPackage: true,
+      needsPurchasingAudit: false,
+      auditStatus: 'VERIFIED_VALID',
+      auditResolvedNote: cleanNote,
+      auditResolvedBy: actor.name,
+      auditResolvedById: actor.id,
+      auditResolvedAt: nowIso,
+      editHistory: [
+        {
+          id: `po-indep-${Date.now()}-${p.id.slice(-4)}`,
+          revisionNo: p.revision ?? 0,
+          target: 'PO',
+          fieldKey: 'isIndependentPackage',
+          fieldLabel: 'Xác nhận PO gói độc lập (Không trùng)',
+          oldValue: 'Cảnh báo cùng nhà thầu',
+          newValue: cleanNote,
+          editedBy: actor.name,
+          editedAt: nowIso,
+        },
+        ...(p.editHistory ?? []),
+      ],
+      updatedAt: nowIso,
+    };
+    if (p.id === poId) updatedPrimary = nextItem;
+    return nextItem;
+  });
+
+  return {
+    ok: true,
+    project: {
+      ...project,
+      purchaseOrders: nextPos,
+    },
+    updatedPo: updatedPrimary,
+    notificationTitle: `Xác nhận PO độc lập cho "${existing.partnerName}" — ${project.code}`,
+    notificationMessage: `${actor.name} đã xác nhận các PO của nhà thầu "${existing.partnerName}" là các gói độc lập / phát sinh hợp lệ và tắt cảnh báo trùng lặp.`,
+  };
+}
+

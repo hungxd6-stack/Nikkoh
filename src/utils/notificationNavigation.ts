@@ -44,6 +44,7 @@ const VALID_SUB_TABS = new Set<NotificationTargetSubTab>([
   'PO',
   'CONTRACT',
   'DNTT',
+  'ADDENDUMS',
 ]);
 
 function normalizeText(value: string | undefined | null): string {

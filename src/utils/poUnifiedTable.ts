@@ -17,6 +17,7 @@ import {
 import { isSiteSupervisor } from './permissions';
 import {
   computePoFinancials,
+  doesPoRequirePendingContractAction,
   formatPoDisplayNumber,
   getContractTemplateType,
   getEffectiveContractReviewStatus,
@@ -277,6 +278,12 @@ export function buildUnifiedPoTableRows(
         (po.isPaidFromAdvance && po.status === 'COMPLETED') ||
         (effectivePoTotal > 0 && fin.paidTotal >= effectivePoTotal));
 
+    const hasMovedToDntt =
+      Boolean(sentOrPaidDntt) || poDntts.some((r) => r.status !== 'DRAFT');
+    const contractPendingAction = doesPoRequirePendingContractAction(
+      po,
+      paymentRequests
+    );
     const purSentInfo = formatShortDayMonthRelative(
       po.purchasingSentAt || po.createdAt,
       nowRef
@@ -284,9 +291,7 @@ export function buildUnifiedPoTableRows(
     const purDone =
       isFullyPaidPo ||
       (po.status === 'COMPLETED' &&
-        (!fin.needsContract ||
-          contractRevStatus === 'PENDING_ACCOUNTANT' ||
-          contractRevStatus === 'APPROVED_FOR_PRINT') &&
+        !contractPendingAction &&
         (po.isPaidFromAdvance || Boolean(sentOrPaidDntt)));
     const purDoneInfo = formatShortDayMonthRelative(
       sentOrPaidDntt?.accountantSentAt ||
@@ -301,10 +306,19 @@ export function buildUnifiedPoTableRows(
         state: isFullyPaidPo || po.status === 'COMPLETED' ? 'done' : 'waiting',
       },
       {
-        label: fin.needsContract ? 'Hợp đồng' : '≤5tr',
-        state: !fin.needsContract
+        label: po.skipContract
+          ? 'Bỏ qua HĐ'
+          : fin.needsContract
+          ? 'Hợp đồng'
+          : po.partnerType === 'LABOR'
+          ? 'Miễn HĐ (<5tr)'
+          : '≤5tr',
+        state: !fin.needsContract || po.skipContract
           ? 'na'
           : isFullyPaidPo ||
+            hasMovedToDntt ||
+            po.contractStatus === 'COMPLETED' ||
+            Boolean(po.contractSubmittedToAccountantAt) ||
             contractRevStatus === 'APPROVED_FOR_PRINT' ||
             contractRevStatus === 'PENDING_ACCOUNTANT'
           ? 'done'

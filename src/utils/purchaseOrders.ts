@@ -26,10 +26,104 @@ export const DEFAULT_CCCD_ISSUE_PLACE = 'Cục Cảnh sát QLHC về TTXH';
 
 export function needsFormalContract(
   totalAfterVat: number,
-  partnerType?: PoPartnerType
+  partnerType?: PoPartnerType,
+  skipContract?: boolean
 ): boolean {
-  if (partnerType === 'LABOR') return true;
-  return Math.round(totalAfterVat) > PO_CONTRACT_THRESHOLD_VND;
+  if (skipContract) return false;
+  const rounded = Math.round(totalAfterVat);
+  // Gói Nhân công / Tổ thợ < 5.000.000 VNĐ được miễn bắt buộc lập Hợp đồng giao khoán (HĐGKTG)
+  if (partnerType === 'LABOR') {
+    return rounded >= PO_CONTRACT_THRESHOLD_VND;
+  }
+  return rounded > PO_CONTRACT_THRESHOLD_VND;
+}
+
+/**
+ * Kiểm tra PO có thực sự đang cần Purchasing hoàn thiện Hợp đồng gửi Kế toán hay không.
+ * TUYỆT ĐỐI trả về `false` nếu thỏa mãn 1 trong các điều kiện:
+ * 1. PO đã hủy hoặc đã thanh toán 100% (`remaining <= 0`).
+ * 2. PO đã chọn Bỏ qua Hợp đồng (`skipContract === true`) hoặc được miễn HĐ (VD: Tổ thợ < 5tr, NCC/Thầu phụ <= 5tr).
+ * 3. Hợp đồng đã gửi Kế toán (`contractStatus === 'COMPLETED'`, `contractSubmittedToAccountantAt`, `PENDING_ACCOUNTANT`, `APPROVED_FOR_PRINT`).
+ * 4. Hồ sơ đã chuyển sang bước lập/gửi/thanh toán ĐNTT hoặc đã chi từ Tạm ứng.
+ */
+export function doesPoRequirePendingContractAction(
+  po: PurchaseOrder | null | undefined,
+  paymentRequests: PaymentRequest[] = []
+): boolean {
+  if (!po || po.status === 'CANCELLED') return false;
+  if (po.skipContract) return false;
+  if (po.isPaidFromAdvance) return false;
+
+  const fin = computePoFinancials(po);
+  if (!fin.needsContract) return false;
+
+  const targetTotal =
+    fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
+      ? fin.finalSettlementAmount!
+      : fin.combinedTotalAmount;
+  const allInstPaid =
+    fin.installments.length > 0 && fin.installments.every((i) => i.isPaid);
+  if (allInstPaid || (targetTotal > 0 && fin.paidTotal >= targetTotal)) {
+    return false;
+  }
+
+  const revStatus = getEffectiveContractReviewStatus(po);
+  // Nếu Kế toán trả về yêu cầu sửa thì mới cần Purchasing xử lý lại
+  if (revStatus === 'RETURNED_TO_PURCHASING') return true;
+
+  // Đã gửi Kế toán hoặc đã hoàn tất HĐ -> KHÔNG sinh cảnh báo nữa
+  if (
+    po.contractStatus === 'COMPLETED' ||
+    Boolean(po.contractSubmittedToAccountantAt) ||
+    revStatus === 'PENDING_ACCOUNTANT' ||
+    revStatus === 'APPROVED_FOR_PRINT'
+  ) {
+    return false;
+  }
+
+  // Nếu hồ sơ đã chuyển sang bước ĐNTT (đã lập/gửi/chi ĐNTT) -> KHÔNG báo ngược lại bước HĐ
+  const poDntts = paymentRequests.filter((r) => r.poId === po.id);
+  const hasMovedToDntt =
+    poDntts.some((r) => r.status !== 'DRAFT') ||
+    fin.installments.some((i) => i.isPaid);
+  if (hasMovedToDntt) return false;
+
+  return true;
+}
+
+/**
+ * Tự động chọn đúng thẻ đang cần thao tác (`PO` | `CONTRACT` | `DNTT`) khi mở UnifiedPoWorkspaceModal:
+ * - PO chưa APPROVED (`DRAFT` hoặc chờ Giám đốc duyệt) -> Thẻ ① PO
+ * - PO đã APPROVED, cần HĐ và chưa gửi Kế toán -> Thẻ ② HỢP ĐỒNG
+ * - PO đã APPROVED và đã xong/miễn/bỏ qua HĐ (chưa thanh toán 100%) -> Thẻ ③ PHIẾU ĐNTT
+ */
+export function resolveSmartInitialWorkspaceTab(
+  po: PurchaseOrder | null | undefined,
+  paymentRequests: PaymentRequest[] = []
+): 'PO' | 'CONTRACT' | 'DNTT' {
+  if (!po || po.status === 'CANCELLED') return 'PO';
+  const fin = computePoFinancials(po);
+  const targetTotal =
+    fin.hasFinalSettlement && (fin.finalSettlementAmount ?? 0) > 0
+      ? fin.finalSettlementAmount!
+      : fin.combinedTotalAmount;
+  const isPaid100 =
+    (fin.installments.length > 0 && fin.installments.every((i) => i.isPaid)) ||
+    (targetTotal > 0 && fin.paidTotal >= targetTotal);
+  if (isPaid100) return 'PO';
+
+  const isPoApproved = Boolean(po.directorApproval);
+  if (!isPoApproved) return 'PO';
+
+  if (doesPoRequirePendingContractAction(po, paymentRequests)) {
+    return 'CONTRACT';
+  }
+
+  if (!po.isPaidFromAdvance) {
+    return 'DNTT';
+  }
+
+  return 'PO';
 }
 
 export interface LaborWorkItemInput {
@@ -486,6 +580,12 @@ export interface PoFinancialSummary {
   vatPercent: number;
   vatAmount: number;
   totalAmount: number;
+  /** Tổng số & giá trị các gói Phát sinh / Phụ lục đã được Giám đốc APPROVED trong Thẻ ④ */
+  approvedAddendumsCount: number;
+  approvedAddendumsPreTax: number;
+  approvedAddendumsTotal: number;
+  /** Tổng Giá trị Hợp đồng & Phụ lục (PO gốc + tổng các gói phát sinh đã APPROVED) */
+  combinedTotalAmount: number;
   totalInWords: string;
   needsContract: boolean;
   contractTemplateType: PoContractType;
@@ -509,11 +609,26 @@ export function computePoFinancials(po: Pick<
   | 'finalSettlementAmount'
   | 'warrantyMode'
   | 'warrantyRetentionPercent'
+  | 'skipContract'
+  | 'inlineAddendums'
 >): PoFinancialSummary {
   const preTaxAmount = Math.max(0, Math.round(Number(po.preTaxAmount) || 0));
   const vatPercent = Math.max(0, Math.min(50, Number(po.vatPercent) || 0));
   const vatAmount = Math.round((preTaxAmount * vatPercent) / 100);
   const totalAmount = preTaxAmount + vatAmount;
+  const approvedAddendums = (po.inlineAddendums ?? []).filter(
+    (a) => a.status === 'APPROVED'
+  );
+  const approvedAddendumsCount = approvedAddendums.length;
+  const approvedAddendumsPreTax = approvedAddendums.reduce(
+    (sum, a) => sum + Math.round(Number(a.preTaxAmount) || 0),
+    0
+  );
+  const approvedAddendumsTotal = approvedAddendums.reduce(
+    (sum, a) => sum + Math.round(Number(a.totalAmount) || 0),
+    0
+  );
+  const combinedTotalAmount = Math.max(0, totalAmount + approvedAddendumsTotal);
   const totalInWords = numberToVietnameseWords(totalAmount);
 
   const installments: ComputedPoInstallment[] = (po.installments ?? []).map((inst) => {
@@ -543,7 +658,9 @@ export function computePoFinancials(po: Pick<
     ? Math.round(po.finalSettlementAmount!)
     : undefined;
 
-  const baseForWarranty = hasFinalSettlement ? finalSettlementAmount! : totalAmount;
+  const baseForWarranty = hasFinalSettlement
+    ? finalSettlementAmount!
+    : combinedTotalAmount;
   const retentionPct =
     po.warrantyMode === 'RETENTION'
       ? Math.max(0, Math.min(30, Number(po.warrantyRetentionPercent) || 0))
@@ -563,8 +680,12 @@ export function computePoFinancials(po: Pick<
     vatPercent,
     vatAmount,
     totalAmount,
+    approvedAddendumsCount,
+    approvedAddendumsPreTax,
+    approvedAddendumsTotal,
+    combinedTotalAmount,
     totalInWords,
-    needsContract: needsFormalContract(totalAmount, po.partnerType),
+    needsContract: needsFormalContract(totalAmount, po.partnerType, po.skipContract),
     contractTemplateType: getContractTemplateType(po.partnerType),
     installments,
     plannedInstallmentsTotal,
@@ -866,6 +987,8 @@ export interface UpsertPurchaseOrderPayload {
   missingInfoRequest?: PurchaseOrder['missingInfoRequest'];
   parentPoId?: string;
   isAddendum?: boolean;
+  skipContract?: boolean;
+  isIndependentPackage?: boolean;
 }
 
 export interface PoMutationResult {
@@ -1044,7 +1167,7 @@ export function upsertPurchaseOrder(
           : undefined,
       contractNumber:
         payload.contractNumber.trim() ||
-        (needsFormalContract(totalAmount, payload.partnerType)
+        (needsFormalContract(totalAmount, payload.partnerType, payload.skipContract)
           ? suggestContractNumber(payload.poDate, payload.partnerType, cleanCode, existingPos.length + 1)
           : ''),
       installments: normalizedInstallments,
@@ -1067,10 +1190,12 @@ export function upsertPurchaseOrder(
       termsNote: payload.termsNote?.trim(),
       status: 'DRAFT',
       postCompletionEditedFields: [],
-      contractStatus: 'DRAFT',
+      contractStatus: payload.skipContract ? 'COMPLETED' : 'DRAFT',
       contractPostCompletionEditedFields: [],
-      contractReviewStatus: 'DRAFT',
-      contractApprovedForPrint: false,
+      contractReviewStatus: payload.skipContract ? 'APPROVED_FOR_PRINT' : 'DRAFT',
+      contractApprovedForPrint: Boolean(payload.skipContract),
+      skipContract: Boolean(payload.skipContract) || undefined,
+      isIndependentPackage: Boolean(payload.isIndependentPackage) || undefined,
       poCategory: mapPartnerTypeToPoCategory(payload.partnerType),
       purchasingSentAt: nowIso,
       paymentStages: normalizedInstallments,
@@ -1727,6 +1852,53 @@ export function submitLinkedContractToAccountant(
 }
 
 /**
+ * Purchasing chọn "⏭️ Bỏ qua Hợp đồng (Chuyển thẳng sang ĐNTT)" cho gói vật tư nhỏ/lẻ không ký hợp đồng.
+ * Đánh dấu `skipContract = true`, tắt ngay cảnh báo đỏ ở ngoài bảng & chuyển thẳng sang ĐNTT.
+ */
+export function skipLinkedContractOnPo(
+  existingPos: PurchaseOrder[],
+  actor: Pick<UserAccount, 'id' | 'name'>,
+  poId: string,
+  reason = 'Bỏ qua Hợp đồng — Chỉ lập PO & Phiếu ĐNTT',
+  nowIso = new Date().toISOString()
+): PoMutationResult {
+  const existing = existingPos.find((p) => p.id === poId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy PO liên kết.' };
+  }
+  const logItem: PoEditAuditLog = {
+    id: `po-skip-ctr-${Date.now()}`,
+    revisionNo: existing.revision ?? 0,
+    target: 'CONTRACT',
+    fieldKey: 'skipContract',
+    fieldLabel: 'Bỏ qua Hợp đồng (Chuyển thẳng ĐNTT)',
+    oldValue: existing.contractReviewStatus || 'DRAFT',
+    newValue: reason,
+    editedBy: actor.name,
+    editedAt: nowIso,
+  };
+  const updated: PurchaseOrder = {
+    ...existing,
+    skipContract: true,
+    skipContractReason: reason,
+    skipContractByName: actor.name,
+    skipContractAt: nowIso,
+    contractStatus: 'COMPLETED',
+    contractReviewStatus: 'APPROVED_FOR_PRINT',
+    contractApprovedForPrint: true,
+    contractReturnedReason: undefined,
+    contractPostCompletionEditedFields: [],
+    editHistory: [logItem, ...(existing.editHistory ?? [])],
+    updatedAt: nowIso,
+  };
+  return {
+    ok: true,
+    purchaseOrder: updated,
+    purchaseOrders: existingPos.map((p) => (p.id === poId ? updated : p)),
+  };
+}
+
+/**
  * Bước 2A (Kế toán): Xác nhận duyệt Hợp đồng — mở khóa nút Xuất file PDF sạch cho Purchasing.
  */
 export function accountantApproveContractForPrint(
@@ -1977,8 +2149,10 @@ export function syncPurchaseOrderToKt02(
     (sum, item) => sum + computePoFinancials(item).totalAmount,
     0
   );
+  const totalVariationPreTax = childVariationPreTax + fin.approvedAddendumsPreTax;
+  const totalAddendumsCount = childAddendums.length + fin.approvedAddendumsCount;
   const combinedSettledAmount = fin.hasFinalSettlement
-    ? fin.finalSettlementAmount! + childAddendumAfterTax
+    ? fin.finalSettlementAmount! + childAddendumAfterTax + fin.approvedAddendumsTotal
     : 0;
 
   const paidPoInstallments: Kt02Installment[] = [po, ...childAddendums].flatMap(
@@ -2026,7 +2200,7 @@ export function syncPurchaseOrderToKt02(
       preTaxAmount: fin.preTaxAmount,
       vatPercent: fin.vatPercent,
       variationAmount:
-        childAddendums.length > 0 ? childVariationPreTax : target.variationAmount,
+        totalAddendumsCount > 0 ? totalVariationPreTax : target.variationAmount,
       installments: mergedInstallments,
       isSettled: fin.hasFinalSettlement ? true : target.isSettled,
       settledAmount: fin.hasFinalSettlement
@@ -2057,7 +2231,7 @@ export function syncPurchaseOrderToKt02(
     preTaxAmount: fin.preTaxAmount,
     vatPercent: fin.vatPercent,
     tncnPercent: 0,
-    variationAmount: 0,
+    variationAmount: totalAddendumsCount > 0 ? totalVariationPreTax : 0,
     hasAdvance: fin.installments.length > 0,
     advancePercent: fin.installments[0]?.percent ?? 0,
     requestedAdvanceAmount: fin.installments[0]?.computedAmount ?? 0,

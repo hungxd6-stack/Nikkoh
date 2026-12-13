@@ -23,6 +23,7 @@ import { computeAdvanceReconciliation } from './siteSupervisorWorkflow';
 
 import {
   computePoFinancials,
+  doesPoRequirePendingContractAction,
   formatPoDisplayNumber,
   getContractTemplateType,
   getEffectiveContractReviewStatus,
@@ -419,11 +420,11 @@ export function evaluatePurchaseOrdersTabAlerts(
       });
     }
 
-    if (fin.needsContract && po.contractStatus === 'DRAFT') {
+    if (doesPoRequirePendingContractAction(po, allProjectDntts)) {
       alerts.push({
         id: `po-ctr-draft-${po.id}`,
         severity: 'warning',
-        title: `PO ${poDisplay} (> 5 triệu) chưa Hoàn thành ${contractCode}`,
+        title: `PO ${poDisplay} chưa Hoàn thành ${contractCode}`,
         detail: `${po.partnerName} · Cần hoàn thiện & xác nhận Hoàn thành hợp đồng ${po.contractNumber || contractCode}.`,
         targetDomId: `alert-target-po-${po.id}`,
       });
@@ -1080,7 +1081,7 @@ export interface RoleActionAlertItem {
   /** Danh sách ID nhân sự có thẩm quyền xử lý bước hiện tại (lọc đúng currentUser.id) */
   assigneeUserIds?: string[];
   /** Thẻ con cần mở sẵn bên trong UnifiedPoWorkspaceModal */
-  targetSubTab?: 'PO' | 'CONTRACT' | 'DNTT';
+  targetSubTab?: 'PO' | 'CONTRACT' | 'DNTT' | 'ADDENDUMS';
   /** Đường dẫn vị trí cụ thể: `Tab ... → Hồ sơ "..." → Nút [...]` */
   locationPath?: string;
   targetDomId: string;
@@ -1366,24 +1367,42 @@ export function evaluateRoleScopedTabActionItems(
         continue;
       }
 
-      if (
-        needsFormalContract(fin.totalAmount, po.partnerType) &&
-        (revStatus === 'RETURNED_TO_PURCHASING' || revStatus === 'DRAFT')
-      ) {
+      if (doesPoRequirePendingContractAction(po, allProjectDntts)) {
         result.purchaseOrders.push({
           id: `pur-ctr-doc-${po.id}`,
           tab: 'purchaseOrders',
           entityKind: 'PO',
           entityId: po.id,
           poId: po.id,
+          targetSubTab: 'CONTRACT',
           targetDomId: `alert-target-po-${po.id}`,
           reason:
             revStatus === 'RETURNED_TO_PURCHASING'
               ? 'Hợp đồng bị Kế toán trả về — Chờ Purchasing chỉnh sửa'
-              : 'PO > 5 triệu chưa hoàn thiện Hợp đồng gửi Kế toán',
+              : 'Hợp đồng chưa hoàn thiện gửi Kế toán',
           title: `Hoàn thiện hợp đồng PO ${poDisplay} (${po.partnerName})`,
+          locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${po.partnerName}" → Thẻ ② Hợp đồng → Nút [✓ Hoàn tất Hợp đồng & Gửi Kế toán]`,
           severity: revStatus === 'RETURNED_TO_PURCHASING' ? 'danger' : 'warning',
         });
+      }
+
+      // Phụ lục phát sinh (Tab ④) bản nháp chờ Purchasing chốt & gửi Giám đốc duyệt
+      for (const addItem of po.inlineAddendums ?? []) {
+        if (addItem.status === 'DRAFT') {
+          result.purchaseOrders.push({
+            id: `pur-inline-add-${addItem.id}`,
+            tab: 'purchaseOrders',
+            entityKind: 'PO',
+            entityId: po.id,
+            poId: po.id,
+            targetSubTab: 'ADDENDUMS',
+            targetDomId: `alert-target-po-${po.id}`,
+            reason: `Phụ lục ${addItem.addendumPoNumber} bản nháp — Chờ Purchasing chốt & gửi duyệt`,
+            title: `Gửi duyệt Phụ lục ${addItem.addendumPoNumber} (${po.partnerName})`,
+            locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${po.partnerName}" → Thẻ ④ Phát sinh & Phụ lục`,
+            severity: 'warning',
+          });
+        }
       }
     }
 
@@ -1557,12 +1576,12 @@ export function evaluateRoleScopedTabActionItems(
   } else if (role === 'PURCHASING') {
     collectPurchasingPoActions();
   } else if (role === 'ACCOUNTANT') {
-    // 1. Hợp đồng chờ Kế toán kiểm tra (bỏ qua PO đã thanh toán 100% hoặc đã hủy)
+    // 1. Hợp đồng chờ Kế toán kiểm tra (bỏ qua PO đã thanh toán 100%, đã hủy, bỏ qua HĐ hoặc miễn HĐ < 5tr)
     for (const po of activePos) {
-      if (settledOrCancelledPoIds.has(po.id)) continue;
+      if (settledOrCancelledPoIds.has(po.id) || po.skipContract) continue;
       const fin = computePoFinancials(po);
       if (
-        needsFormalContract(fin.totalAmount, po.partnerType) &&
+        needsFormalContract(fin.totalAmount, po.partnerType, po.skipContract) &&
         getEffectiveContractReviewStatus(po) === 'PENDING_ACCOUNTANT'
       ) {
         const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
@@ -1642,6 +1661,25 @@ export function evaluateRoleScopedTabActionItems(
           locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${po.partnerName}" → Nút [✓ Giám đốc Duyệt PO (APPROVED)]`,
           severity: 'danger',
         });
+      }
+
+      // Phụ lục phát sinh (Tab ④) đã gửi duyệt chờ Giám đốc ký APPROVED
+      for (const addItem of po.inlineAddendums ?? []) {
+        if (addItem.status === 'PENDING_DIRECTOR') {
+          result.purchaseOrders.push({
+            id: `dir-inline-add-${addItem.id}`,
+            tab: 'purchaseOrders',
+            entityKind: 'PO',
+            entityId: po.id,
+            poId: po.id,
+            targetSubTab: 'ADDENDUMS',
+            targetDomId: `alert-target-po-${po.id}`,
+            reason: `Phụ lục phát sinh ${addItem.addendumPoNumber} (${formatVND(addItem.totalAmount)}) chờ Giám đốc ký APPROVED`,
+            title: `Duyệt Phụ lục ${addItem.addendumPoNumber} (${po.partnerName})`,
+            locationPath: `Tab Đặt hàng (PO) → Hồ sơ "${po.partnerName}" → Thẻ ④ Phát sinh & Phụ lục`,
+            severity: 'danger',
+          });
+        }
       }
     }
 

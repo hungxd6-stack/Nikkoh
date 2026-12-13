@@ -16,7 +16,7 @@ import {
   UpsertPurchaseOrderPayload,
 } from './purchaseOrders';
 
-export type UnifiedPoTabId = 'PO' | 'CONTRACT' | 'DNTT';
+export type UnifiedPoTabId = 'PO' | 'CONTRACT' | 'DNTT' | 'ADDENDUMS';
 
 export function getPartnerTypeShortLabel(partnerType: PoPartnerType): string {
   switch (partnerType) {
@@ -63,7 +63,10 @@ export function resolveUnifiedPoHeader(
     ? formatPoDisplayNumber(po.poNumber, po.revision ?? 0)
     : 'Chưa cấp mã PO';
 
-  let amountSummary = `Tổng giá trị PO: ${formatVND(fin.totalAmount)}`;
+  let amountSummary =
+    fin.approvedAddendumsCount > 0
+      ? `Tổng HĐ (+${fin.approvedAddendumsCount} PL): ${formatVND(fin.combinedTotalAmount)}`
+      : `Tổng giá trị PO: ${formatVND(fin.totalAmount)}`;
   if (isLabor) {
     const laborNet =
       typeof po.laborTotalNet === 'number' && po.laborTotalNet >= 0
@@ -73,7 +76,10 @@ export function resolveUnifiedPoHeader(
       typeof po.laborTotalGross === 'number' && po.laborTotalGross >= 0
         ? po.laborTotalGross
         : fin.totalAmount;
-    amountSummary = `Net: ${formatVND(laborNet)} · Gross: ${formatVND(laborGross)}`;
+    amountSummary =
+      fin.approvedAddendumsCount > 0
+        ? `Tổng (+${fin.approvedAddendumsCount} PL): ${formatVND(fin.combinedTotalAmount)}`
+        : `Net: ${formatVND(laborNet)} · Gross: ${formatVND(laborGross)}`;
   }
 
   return {
@@ -154,6 +160,12 @@ export function buildLivePurchaseOrderFromPayload(
     contractReturnedReason: existingPo?.contractReturnedReason,
     contractReturnedByName: existingPo?.contractReturnedByName,
     contractReturnedAt: existingPo?.contractReturnedAt,
+    skipContract: payload.skipContract ?? existingPo?.skipContract,
+    skipContractReason: existingPo?.skipContractReason,
+    skipContractByName: existingPo?.skipContractByName,
+    skipContractAt: existingPo?.skipContractAt,
+    isIndependentPackage: payload.isIndependentPackage ?? existingPo?.isIndependentPackage,
+    inlineAddendums: existingPo?.inlineAddendums,
     hdtcData: existingPo?.hdtcData,
     hdgktgData: existingPo?.hdgktgData,
     installments: payload.installments ?? existingPo?.installments ?? [],
