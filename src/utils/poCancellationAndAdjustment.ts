@@ -906,23 +906,104 @@ export function applyPoAdjustmentWithRevision(
     changesSummary,
   };
 
-  const auditEntry: PoEditAuditLog = {
-    id: `po-adj-log-${Date.now()}`,
-    target: 'PO',
-    fieldKey: changedFields[0] || 'totalAmount',
-    fieldLabel: `Điều chỉnh PO (Rev.${String(nextRevision).padStart(2, '0')}) — ${cleanReason}`,
-    oldValue: formatVND(oldTotalAmount),
-    newValue: formatVND(newTotalAmount),
-    editedBy: actor.name,
-    editedAt: nowIso,
-    revisionNo: nextRevision,
+  const perFieldAuditEntries: PoEditAuditLog[] = [];
+  const pushFieldLog = (
+    fieldKey: string,
+    fieldLabel: string,
+    oldVal: string,
+    newVal: string
+  ) => {
+    if (oldVal === newVal) return;
+    perFieldAuditEntries.push({
+      id: `po-adj-log-${Date.now()}-${perFieldAuditEntries.length}-${fieldKey}`,
+      target: 'PO',
+      fieldKey,
+      fieldLabel,
+      oldValue: oldVal || '(Trống)',
+      newValue: newVal || '(Trống)',
+      editedBy: actor.name,
+      editedByRole: actor.role,
+      editedById: actor.id,
+      editedAt: nowIso,
+      revisionNo: nextRevision,
+    });
   };
+
+  if (nextPartnerName !== existing.partnerName) {
+    pushFieldLog('partnerName', 'Tên đối tác / Nhà cung cấp', existing.partnerName, nextPartnerName);
+  }
+  if (nextWorkScope !== existing.workScope) {
+    pushFieldLog('workScope', 'Phạm vi công việc', existing.workScope, nextWorkScope);
+  }
+  if (nextPreTax !== existing.preTaxAmount) {
+    pushFieldLog(
+      'preTaxAmount',
+      existing.partnerType === 'LABOR' ? 'Tổng giá trị Gross' : 'Giá trị trước thuế',
+      formatVND(existing.preTaxAmount),
+      formatVND(nextPreTax)
+    );
+  }
+  if (nextVatPercent !== existing.vatPercent) {
+    pushFieldLog('vatPercent', 'Thuế suất VAT', `${existing.vatPercent}%`, `${nextVatPercent}%`);
+  }
+  if (existing.partnerType === 'LABOR' && (nextLaborTncnTax ?? 0) !== oldTncnTax) {
+    pushFieldLog(
+      'laborTncnTax',
+      'Thuế TNCN khấu trừ tại nguồn',
+      formatVND(oldTncnTax),
+      formatVND(nextLaborTncnTax ?? 0)
+    );
+  }
+  if (
+    existing.partnerType === 'LABOR' &&
+    (nextLaborTotalNet ?? 0) !== (existing.laborTotalNet ?? 0)
+  ) {
+    pushFieldLog(
+      'laborTotalNet',
+      'Tổng tiền thực trả cho thợ (Net)',
+      formatVND(existing.laborTotalNet ?? 0),
+      formatVND(nextLaborTotalNet ?? 0)
+    );
+    pushFieldLog(
+      'laborWorkItems',
+      'Chi tiết hạng mục nhân công (Net/Gross)',
+      formatVND(existing.laborTotalNet ?? 0),
+      formatVND(nextLaborTotalNet ?? 0)
+    );
+  }
+  if (newTotalAmount !== oldTotalAmount) {
+    pushFieldLog(
+      'totalAmount',
+      'Tổng giá trị Hợp đồng / PO',
+      formatVND(oldTotalAmount),
+      formatVND(newTotalAmount)
+    );
+    pushFieldLog(
+      'installments',
+      'Giá trị phân bổ các đợt thanh toán',
+      formatVND(oldTotalAmount),
+      formatVND(newTotalAmount)
+    );
+  }
+  if (perFieldAuditEntries.length === 0) {
+    perFieldAuditEntries.push({
+      id: `po-adj-log-${Date.now()}`,
+      target: 'PO',
+      fieldKey: changedFields[0] || 'totalAmount',
+      fieldLabel: `Điều chỉnh PO (${cleanReason})`,
+      oldValue: formatVND(oldTotalAmount),
+      newValue: formatVND(newTotalAmount),
+      editedBy: actor.name,
+      editedByRole: actor.role,
+      editedById: actor.id,
+      editedAt: nowIso,
+      revisionNo: nextRevision,
+    });
+  }
 
   const mergedHighlightFields = Array.from(
     new Set([...(existing.postCompletionEditedFields ?? []), ...changedFields])
   );
-
-  const isMonetaryChanged = newTotalAmount !== oldTotalAmount;
 
   const updatedPo: PurchaseOrder = {
     ...existing,
@@ -938,14 +1019,14 @@ export function applyPoAdjustmentWithRevision(
     installments: nextInstallments,
     finalSettlementAmount: nextFinalSettlementAmount,
     hdgktgData: nextHdgktgData,
-    // Giữ nguyên chữ ký Purchasing & PM đã lưu trước đó; nếu giá trị PO thay đổi thì chuyển sang chờ Giám đốc duyệt lại bản Rev mới
+    // Giữ nguyên chữ ký Purchasing, PM & Giám đốc (APPROVED) khi điều chỉnh lưu vết để không khóa ngược Tab ĐNTT
     requesterSignature: existing.requesterSignature,
     pmApproval: existing.pmApproval,
-    directorApproval: isMonetaryChanged ? undefined : existing.directorApproval,
+    directorApproval: existing.directorApproval,
     postCompletionEditedFields: mergedHighlightFields,
     lastAdjustedFields: changedFields,
     poRevisions: [revisionRecord, ...(existing.poRevisions ?? [])],
-    editHistory: [auditEntry, ...(existing.editHistory ?? [])],
+    editHistory: [...perFieldAuditEntries, ...(existing.editHistory ?? [])],
     updatedAt: nowIso,
   };
 

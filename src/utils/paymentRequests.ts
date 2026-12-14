@@ -12,6 +12,7 @@ import { formatVND, getRoleLabel } from './formatters';
 import {
   canAdjustPaymentRequestAmount,
   canConfirmPaymentRequestPaid,
+  canUnlockPostPaymentAdjustment,
 } from './permissions';
 import {
   computePoFinancials,
@@ -56,6 +57,9 @@ export interface UpsertPaymentRequestPayload {
   beneficiaryName?: string;
   bankName?: string;
   requestDate?: string;
+  /** Cho phép Kế toán / Purchasing / Giám đốc điều chỉnh ngày thanh toán & số chứng từ sau khi Đã thanh toán */
+  paidDate?: string;
+  voucherNumber?: string;
   /** Trường hợp A: Giá trị nghiệm thu quyết toán thực tế của HĐ gốc (VNĐ). Truyền `null` để đặt lại theo HĐ gốc. */
   finalSettlementAmount?: number | null;
   /** Ghi chú căn cứ biên bản nghiệm thu khối lượng thực tế (Trường hợp A) */
@@ -588,7 +592,7 @@ export function syncPaymentRequestsWithPurchaseOrders(
 
 export function upsertPaymentRequestDetails(
   existingRequests: PaymentRequest[],
-  actor: Pick<UserAccount, 'id' | 'name'>,
+  actor: Pick<UserAccount, 'id' | 'name'> & Partial<Pick<UserAccount, 'role'>>,
   requestId: string,
   updates: UpsertPaymentRequestPayload,
   nowIso = new Date().toISOString(),
@@ -606,7 +610,10 @@ export function upsertPaymentRequestDetails(
         'Đơn đặt hàng (PO) này đã thanh toán bằng nguồn Tạm ứng công trường — KHÔNG lập hoặc chỉnh sửa ĐNTT.',
     };
   }
-  if (existing.status === 'PAID') {
+  const isPostPayUnlocked = canUnlockPostPaymentAdjustment(
+    actor.role ? { role: actor.role } : null
+  );
+  if (existing.status === 'PAID' && !isPostPayUnlocked) {
     return {
       ok: false,
       error: 'Phiếu Đề nghị thanh toán đã xác nhận thanh toán hoàn tất, không thể chỉnh sửa.',
@@ -661,25 +668,50 @@ export function upsertPaymentRequestDetails(
     updates.requestDate !== undefined
       ? updates.requestDate.trim() || existing.requestDate
       : existing.requestDate;
+  const nextPaidDate =
+    updates.paidDate !== undefined
+      ? updates.paidDate.trim() || existing.paidDate
+      : existing.paidDate;
+  const nextVoucherNumber =
+    updates.voucherNumber !== undefined
+      ? updates.voucherNumber.trim()
+      : existing.voucherNumber;
   const nextBasisType = updates.basisType ?? existing.basisType;
 
-  const isSubmittedStatus =
-    existing.status === 'COMPLETED' || existing.status === 'APPROVED_WAITING_PAYMENT';
+  let nextLaborNetAmount = existing.laborNetAmount;
+  let nextLaborGrossAmount = existing.laborGrossAmount;
+  let nextLaborTncnTaxAmount = existing.laborTncnTaxAmount;
+  if (
+    existing.isLaborTncnContract &&
+    updates.actualPaymentAmount !== undefined &&
+    nextActualPaymentAmount !== existing.actualPaymentAmount
+  ) {
+    const tncnRate = linkedPo ? resolveLaborTncnRateForPo(linkedPo) : 10;
+    const netRatio = Math.max(0.5, (100 - tncnRate) / 100);
+    nextLaborNetAmount = nextActualPaymentAmount;
+    nextLaborGrossAmount = Math.round(nextActualPaymentAmount / netRatio);
+    nextLaborTncnTaxAmount = Math.max(0, nextLaborGrossAmount - nextActualPaymentAmount);
+  }
+
+  const shouldTrackAudit =
+    existing.status !== 'DRAFT' || Boolean(existing.directorApproval);
   const changedFields: PaymentRequestEditLog[] = [];
   const editedKeys = new Set<string>(
-    isSubmittedStatus ? existing.postCompletionEditedFields : []
+    shouldTrackAudit ? existing.postCompletionEditedFields : []
   );
 
   const track = (key: string, label: string, oldVal: string, newVal: string) => {
-    if (oldVal !== newVal && isSubmittedStatus) {
+    if (oldVal !== newVal && shouldTrackAudit) {
       editedKeys.add(key);
       changedFields.push({
-        id: `pr-log-${Date.now()}-${changedFields.length}`,
+        id: `pr-log-${Date.now()}-${changedFields.length}-${key}`,
         fieldKey: key,
         fieldLabel: label,
         oldValue: oldVal || '(Trống)',
         newValue: newVal || '(Trống)',
         editedBy: actor.name,
+        editedByRole: actor.role,
+        editedById: actor.id,
         editedAt: nowIso,
       });
     }
@@ -723,6 +755,20 @@ export function upsertPaymentRequestDetails(
   track('beneficiaryName', 'Bên thụ hưởng', existing.beneficiaryName, nextBeneficiaryName);
   track('bankName', 'Tại Ngân hàng', existing.bankName, nextBankName);
   track('requestDate', 'Ngày lập ĐNTT', existing.requestDate, nextRequestDate);
+  if (existing.status === 'PAID' || existing.paidDate) {
+    track(
+      'paidDate',
+      'Ngày thanh toán thực tế',
+      existing.paidDate || '',
+      nextPaidDate || ''
+    );
+    track(
+      'voucherNumber',
+      'Số chứng từ / UNC',
+      existing.voucherNumber || '',
+      nextVoucherNumber || ''
+    );
+  }
 
   const updated: PaymentRequest = {
     ...existing,
@@ -735,11 +781,16 @@ export function upsertPaymentRequestDetails(
     installmentPercent: nextInstallmentPercent,
     requestedAmount: nextRequestedAmount,
     actualPaymentAmount: nextActualPaymentAmount,
+    laborNetAmount: nextLaborNetAmount,
+    laborGrossAmount: nextLaborGrossAmount,
+    laborTncnTaxAmount: nextLaborTncnTaxAmount,
     note: nextNote,
     bankAccountNumber: nextBankAccountNumber,
     beneficiaryName: nextBeneficiaryName,
     bankName: nextBankName,
     requestDate: nextRequestDate,
+    paidDate: nextPaidDate,
+    voucherNumber: nextVoucherNumber || undefined,
     postCompletionEditedFields: Array.from(editedKeys),
     editHistory: [...changedFields, ...existing.editHistory],
     updatedAt: nowIso,

@@ -7,7 +7,7 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { formatVND } from './formatters';
-import { isAccountantPoDelegated } from './permissions';
+import { canUnlockPostPaymentAdjustment } from './permissions';
 import {
   formatPoDisplayNumber,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
@@ -39,15 +39,10 @@ export interface InlineAddendumMutationResult {
 
 export function canManageInlineAddendums(
   user: Pick<UserAccount, 'role'> | null | undefined,
-  project?: Project,
-  users?: UserAccount[]
+  _project?: Project,
+  _users?: UserAccount[]
 ): boolean {
-  if (!user) return false;
-  if (user.role === 'SUPER_ADMIN' || user.role === 'PURCHASING') return true;
-  if (user.role === 'ACCOUNTANT' && project && isAccountantPoDelegated(project, users)) {
-    return true;
-  }
-  return false;
+  return canUnlockPostPaymentAdjustment(user);
 }
 
 export function suggestNextInlineAddendumNumbers(
@@ -172,7 +167,14 @@ export function applyUpsertInlineAddendum(
     ? existingList.find((a) => a.id === payload.id)
     : undefined;
 
-  if (existingItem && existingItem.status === 'APPROVED') {
+  if (existingItem && existingItem.status === 'CANCELLED') {
+    return {
+      ok: false,
+      error: 'Phụ lục phát sinh này đã hủy bỏ.',
+    };
+  }
+  const canAdjustApprovedAddendum = canUnlockPostPaymentAdjustment(actor);
+  if (existingItem && existingItem.status === 'APPROVED' && !canAdjustApprovedAddendum) {
     return {
       ok: false,
       error: 'Phụ lục phát sinh này đã được Giám đốc phê duyệt (APPROVED) và không thể chỉnh sửa trực tiếp.',
@@ -186,14 +188,84 @@ export function applyUpsertInlineAddendum(
     payload.isTncnExempt
   );
 
+  const nextAddendumPoNumber =
+    (payload.addendumPoNumber || '').trim() ||
+    existingItem?.addendumPoNumber ||
+    suggested.addendumPoNumber;
+  const nextContractAddendumNumber =
+    (payload.contractAddendumNumber ?? '').trim() || undefined;
+  const nextNote = (payload.note || '').trim() || undefined;
+
+  const perFieldLogs: PoEditAuditLog[] = [];
+  const editedFieldSet = new Set<string>(existingItem?.editedFields ?? []);
+  const shouldLogAddendumEdits = Boolean(existingItem);
+  const trackAddendumField = (
+    fieldKey: string,
+    fieldLabel: string,
+    oldVal: string,
+    newVal: string
+  ) => {
+    if (!shouldLogAddendumEdits || oldVal === newVal) return;
+    editedFieldSet.add(fieldKey);
+    perFieldLogs.push({
+      id: `po-ps-edit-${Date.now()}-${perFieldLogs.length}-${fieldKey}`,
+      revisionNo: rootPo.revision ?? 0,
+      target: 'PO',
+      fieldKey,
+      fieldLabel,
+      oldValue: oldVal || '(Trống)',
+      newValue: newVal || '(Trống)',
+      editedBy: actor.name,
+      editedByRole: actor.role,
+      editedById: actor.id,
+      editedAt: nowIso,
+    });
+  };
+
+  if (existingItem) {
+    trackAddendumField(
+      'addendumPoNumber',
+      'Số PO Phát sinh',
+      existingItem.addendumPoNumber,
+      nextAddendumPoNumber
+    );
+    trackAddendumField(
+      'contractAddendumNumber',
+      'Số Phụ lục Hợp đồng',
+      existingItem.contractAddendumNumber || '',
+      nextContractAddendumNumber || ''
+    );
+    trackAddendumField(
+      'workScope',
+      'Nội dung phát sinh',
+      existingItem.workScope,
+      cleanScope
+    );
+    trackAddendumField(
+      'preTaxAmount',
+      rootPo.partnerType === 'LABOR' ? 'Giá trị thực trả Net' : 'Giá trị trước thuế',
+      formatVND(existingItem.preTaxAmount),
+      formatVND(calc.preTaxAmount)
+    );
+    trackAddendumField(
+      'vatPercent',
+      rootPo.partnerType === 'LABOR' ? 'Thuế TNCN' : 'Thuế suất VAT',
+      `${existingItem.vatPercent}%`,
+      `${calc.vatPercent}%`
+    );
+    trackAddendumField(
+      'totalAmount',
+      'Tổng thành tiền phát sinh',
+      formatVND(existingItem.totalAmount),
+      formatVND(calc.totalAmount)
+    );
+    trackAddendumField('note', 'Ghi chú phụ lục', existingItem.note || '', nextNote || '');
+  }
+
   const addendum: PoInlineAddendum = {
     id: existingItem?.id || `po-inline-ps-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    addendumPoNumber:
-      (payload.addendumPoNumber || '').trim() ||
-      existingItem?.addendumPoNumber ||
-      suggested.addendumPoNumber,
-    contractAddendumNumber:
-      (payload.contractAddendumNumber ?? '').trim() || undefined,
+    addendumPoNumber: nextAddendumPoNumber,
+    contractAddendumNumber: nextContractAddendumNumber,
     workScope: cleanScope,
     preTaxAmount: calc.preTaxAmount,
     vatPercent: calc.vatPercent,
@@ -204,11 +276,17 @@ export function applyUpsertInlineAddendum(
       (payload.createdDate || '').trim() ||
       existingItem?.createdDate ||
       nowIso.slice(0, 10),
-    note: (payload.note || '').trim() || undefined,
+    note: nextNote,
     status: existingItem?.status ?? 'DRAFT',
     requesterSignature: existingItem?.requesterSignature,
     directorApproval: existingItem?.directorApproval,
     mergedFromPoId: existingItem?.mergedFromPoId,
+    editHistory:
+      perFieldLogs.length > 0
+        ? [...perFieldLogs, ...(existingItem?.editHistory ?? [])]
+        : existingItem?.editHistory,
+    editedFields:
+      editedFieldSet.size > 0 ? Array.from(editedFieldSet) : existingItem?.editedFields,
     createdById: existingItem?.createdById ?? actor.id,
     createdByName: existingItem?.createdByName ?? actor.name,
     createdAt: existingItem?.createdAt ?? nowIso,
@@ -219,22 +297,38 @@ export function applyUpsertInlineAddendum(
     ? existingList.map((a) => (a.id === existingItem.id ? addendum : a))
     : [...existingList, addendum];
 
-  const logItem: PoEditAuditLog = {
-    id: `po-ps-upsert-${Date.now()}`,
-    revisionNo: rootPo.revision ?? 0,
-    target: 'PO',
-    fieldKey: 'inlineAddendums',
-    fieldLabel: existingItem ? 'Cập nhật PO Phát sinh / Phụ lục HĐ' : 'Lập PO Phát sinh / Phụ lục HĐ',
-    oldValue: existingItem ? `${existingItem.addendumPoNumber} (${formatVND(existingItem.totalAmount)})` : '—',
-    newValue: `${addendum.addendumPoNumber} (${formatVND(addendum.totalAmount)})`,
-    editedBy: actor.name,
-    editedAt: nowIso,
-  };
+  const poLogsToPrepend: PoEditAuditLog[] =
+    perFieldLogs.length > 0
+      ? perFieldLogs.map((l) => ({
+          ...l,
+          id: `${l.id}-po`,
+          fieldKey: 'inlineAddendums',
+          fieldLabel: `${addendum.addendumPoNumber} · ${l.fieldLabel}`,
+        }))
+      : [
+          {
+            id: `po-ps-upsert-${Date.now()}`,
+            revisionNo: rootPo.revision ?? 0,
+            target: 'PO',
+            fieldKey: 'inlineAddendums',
+            fieldLabel: existingItem
+              ? 'Cập nhật PO Phát sinh / Phụ lục HĐ'
+              : 'Lập PO Phát sinh / Phụ lục HĐ',
+            oldValue: existingItem
+              ? `${existingItem.addendumPoNumber} (${formatVND(existingItem.totalAmount)})`
+              : '—',
+            newValue: `${addendum.addendumPoNumber} (${formatVND(addendum.totalAmount)})`,
+            editedBy: actor.name,
+            editedByRole: actor.role,
+            editedById: actor.id,
+            editedAt: nowIso,
+          },
+        ];
 
   const updatedPo: PurchaseOrder = {
     ...rootPo,
     inlineAddendums: nextAddendums,
-    editHistory: [logItem, ...(rootPo.editHistory ?? [])],
+    editHistory: [...poLogsToPrepend, ...(rootPo.editHistory ?? [])],
     updatedAt: nowIso,
   };
 
@@ -246,7 +340,8 @@ export function applyUpsertInlineAddendum(
     project.kt02Entries ?? [],
     actor,
     nowIso,
-    project.paymentRequests ?? []
+    project.paymentRequests ?? [],
+    nextPos
   );
 
   return {
@@ -258,8 +353,10 @@ export function applyUpsertInlineAddendum(
     },
     updatedPo,
     addendum,
-    notificationTitle: `Lập Phụ lục phát sinh ${addendum.addendumPoNumber} — ${project.code}`,
-    notificationMessage: `${actor.name} vừa lập Phụ lục phát sinh ${addendum.addendumPoNumber} (${formatVND(addendum.totalAmount)}) trong hồ sơ PO ${formatPoDisplayNumber(rootPo.poNumber, rootPo.revision)} (${rootPo.partnerName}).`,
+    notificationTitle: existingItem
+      ? `Điều chỉnh Phụ lục ${addendum.addendumPoNumber} — ${project.code}`
+      : `Lập Phụ lục phát sinh ${addendum.addendumPoNumber} — ${project.code}`,
+    notificationMessage: `${actor.name} vừa ${existingItem ? 'điều chỉnh' : 'lập'} Phụ lục phát sinh ${addendum.addendumPoNumber} (${formatVND(addendum.totalAmount)}) trong hồ sơ PO ${formatPoDisplayNumber(rootPo.poNumber, rootPo.revision)} (${rootPo.partnerName}).`,
   };
 }
 

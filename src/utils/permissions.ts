@@ -587,6 +587,22 @@ export function canEditOrDeletePoContract(
 }
 
 /**
+ * Mở khóa quyền điều chỉnh sau duyệt / sau thanh toán đối với:
+ * Kế toán (`ACCOUNTANT`), Purchasing (`PURCHASING`), Giám đốc (`SUPER_ADMIN`)
+ * trên PO, Phiếu ĐNTT (tất cả các đợt) và Phát sinh & Phụ lục.
+ */
+export function canUnlockPostPaymentAdjustment(
+  user?: Pick<UserAccount, 'role'> | null
+): boolean {
+  if (!user) return false;
+  return (
+    user.role === 'ACCOUNTANT' ||
+    user.role === 'PURCHASING' ||
+    user.role === 'SUPER_ADMIN'
+  );
+}
+
+/**
  * Kiểm tra quyền mở 1 hồ sơ PO trong Popup Full Màn Hình:
  * - Đối tác bên ngoài: chặn hoàn toàn.
  * - Giám sát công trình (`SITE_SUPERVISOR`): CHỈ được mở Tổ thợ (`LABOR`) và Vật tư ngoài (`SUPPLIER`),

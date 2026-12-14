@@ -196,6 +196,13 @@ export function normalizeProjectPOAndContracts(project: Project): Project {
         purchasingSentAt,
         accountantSentAt,
         editHistory: Array.isArray(po.editHistory) ? po.editHistory : [],
+        inlineAddendums: Array.isArray(po.inlineAddendums)
+          ? po.inlineAddendums.map((add) => ({
+              ...add,
+              editHistory: Array.isArray(add.editHistory) ? add.editHistory : undefined,
+              editedFields: Array.isArray(add.editedFields) ? add.editedFields : undefined,
+            }))
+          : po.inlineAddendums,
         missingFields:
           Array.isArray(po.missingFields) && po.missingFields.length > 0
             ? po.missingFields
