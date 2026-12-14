@@ -1265,6 +1265,8 @@ export interface PaymentRequestEditLog {
   oldValue: string;
   newValue: string;
   editedBy: string;
+  editedByRole?: RoleId;
+  editedById?: string;
   editedAt: string;
 }
 
@@ -1363,6 +1365,8 @@ export interface PoEditAuditLog {
   oldValue: string;
   newValue: string;
   editedBy: string;
+  editedByRole?: RoleId;
+  editedById?: string;
   editedAt: string;
   revisionNo: number;
 }
@@ -1481,6 +1485,9 @@ export interface PoInlineAddendum {
   directorApproval?: DocumentSignatureStamp;
   /** Lưu vết nếu được gộp từ một PO trùng bên ngoài */
   mergedFromPoId?: string;
+  /** Lịch sử chỉnh sửa từng trường của phụ lục phát sinh */
+  editHistory?: PoEditAuditLog[];
+  editedFields?: string[];
   createdById?: string;
   createdByName?: string;
   createdAt: string;

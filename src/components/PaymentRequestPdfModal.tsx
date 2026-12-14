@@ -1,9 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CheckCircle2,
-  History,
   Lock,
   Pencil,
   Plus,
@@ -30,6 +29,7 @@ import {
   canAccountantApproveContractPrint,
   canAdjustPaymentRequestAmount,
   canConfirmPaymentRequestPaid,
+  canUnlockPostPaymentAdjustment,
 } from '../utils/permissions';
 import { resolveLaborTncnRateForPo } from '../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
@@ -47,6 +47,7 @@ import {
   resolveDnttFooterSignatures,
 } from '../utils/documentApprovals';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
+import { AuditLogEntry, FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
 import { PaidRedStamp } from './PaidRedStamp';
 
 interface PaymentRequestPdfModalProps {
@@ -197,8 +198,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       !isDirectorApproved &&
       !isPaid
   );
+  const isPostPayAdjUnlocked = canUnlockPostPaymentAdjustment(currentUser);
   const canMutateDntt = Boolean(
-    canEdit && poApprovedForDntt && !isPaid && !isDirectorApproved
+    (canEdit || isPostPayAdjUnlocked) &&
+      poApprovedForDntt &&
+      (isPostPayAdjUnlocked || (!isPaid && !isDirectorApproved))
   );
   const isApprovedForPrint =
     Boolean(paymentRequest.accountantApprovedForPrint) ||
@@ -236,7 +240,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   const [returnReason, setReturnReason] = useState('');
 
   const [editMode, setEditMode] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -275,6 +278,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   );
   const [bankName, setBankName] = useState(paymentRequest.bankName);
   const [requestDate, setRequestDate] = useState(paymentRequest.requestDate);
+  const [paidDate, setPaidDate] = useState(paymentRequest.paidDate || '');
+  const [voucherNumber, setVoucherNumber] = useState(paymentRequest.voucherNumber || '');
 
   // Accountant payment confirmation inputs
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -301,6 +306,8 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     setBeneficiaryName(paymentRequest.beneficiaryName);
     setBankName(paymentRequest.bankName);
     setRequestDate(paymentRequest.requestDate);
+    setPaidDate(paymentRequest.paidDate || '');
+    setVoucherNumber(paymentRequest.voucherNumber || '');
     setAcctPayAmount(paymentRequest.actualPaymentAmount || paymentRequest.requestedAmount);
     setErrorMsg(null);
   }, [paymentRequest]);
@@ -324,11 +331,46 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     [paymentRequest.poSyncedFields]
   );
 
+  const getFieldAuditLogs = useCallback(
+    (fieldKeyOrKeys: string | string[]): AuditLogEntry[] => {
+      const keys = new Set(Array.isArray(fieldKeyOrKeys) ? fieldKeyOrKeys : [fieldKeyOrKeys]);
+      return (paymentRequest.editHistory ?? [])
+        .filter((l) => keys.has(l.fieldKey))
+        .map((l) => ({
+          id: l.id,
+          fieldKey: l.fieldKey,
+          fieldLabel: l.fieldLabel,
+          oldValue: l.oldValue,
+          newValue: l.newValue,
+          editedBy: l.editedBy,
+          editedByRole: l.editedByRole,
+          editedById: l.editedById,
+          editedAt: l.editedAt,
+        }));
+    },
+    [paymentRequest.editHistory]
+  );
+
+  const renderFieldPin = (
+    fieldKeyOrKeys: string | string[],
+    titleHint?: string,
+    testId?: string
+  ) => {
+    const logs = getFieldAuditLogs(fieldKeyOrKeys);
+    if (logs.length === 0) return null;
+    return (
+      <FieldAuditTriangleBadge
+        logs={logs}
+        users={users}
+        titleHint={titleHint}
+        testId={testId}
+        className="ml-1 -mt-0.5"
+      />
+    );
+  };
+
   const fieldHighlight = (fieldKey: string, isYellowDraftTemplate = false): string => {
     if (isPaid) return '';
-    if (postEditedSet.has(fieldKey)) {
-      return 'nikkoh-review-highlight border border-amber-400 print:border-0';
-    }
     if (!isApprovedForPrint && (isYellowDraftTemplate || isDraft || syncedSet.has(fieldKey))) {
       return 'nikkoh-review-highlight';
     }
@@ -427,7 +469,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
   const settlementBreakdown = useMemo(
     () =>
-      settlementDirty && !isPaid
+      settlementDirty && (!isPaid || isPostPayAdjUnlocked)
         ? computeFinalSettlementDnttBreakdown(project, linkedPo, paymentRequest, {
             actualBaseAcceptanceAmount: settlementInputAmount,
             volumeAdjustmentNote: settlementInputNote,
@@ -436,6 +478,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     [
       settlementDirty,
       isPaid,
+      isPostPayAdjUnlocked,
       project,
       linkedPo,
       paymentRequest,
@@ -446,10 +489,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
   );
 
   const canEditFinalSettlement =
-    !isPaid &&
+    (!isPaid || isPostPayAdjUnlocked) &&
     !isUnsavedDraft &&
     settlementBreakdown.isFinalStage &&
-    canEdit &&
+    (canEdit || isPostPayAdjUnlocked) &&
     (currentUser.role === 'PURCHASING' ||
       currentUser.role === 'ACCOUNTANT' ||
       currentUser.role === 'SUPER_ADMIN');
@@ -466,10 +509,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
     linkedPo && (showFinalSettlementTable || settlementBreakdown.isMultiInstallmentView)
   );
 
-  const displayedActualAmount = isPaid
-    ? paymentRequest.actualPaymentAmount
-    : editMode
+  const displayedActualAmount = editMode
     ? actualPaymentAmount
+    : isPaid
+    ? paymentRequest.actualPaymentAmount
     : showFinalSettlementTable
     ? settlementBreakdown.thisTimePayment
     : paymentRequest.actualPaymentAmount;
@@ -667,6 +710,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       beneficiaryName,
       bankName,
       requestDate,
+      ...(isPaid ? { paidDate, voucherNumber } : {}),
     });
     setSaving(false);
     if (!res.ok) {
@@ -674,7 +718,7 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       return;
     }
     setEditMode(false);
-    setSuccessMsg('Đã lưu thông tin Đề nghị thanh toán.');
+    setSuccessMsg('Đã lưu điều chỉnh Đề nghị thanh toán và đồng bộ bảng KT-02.');
   };
 
   const handleComplete = async () => {
@@ -807,25 +851,15 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              {paymentRequest.editHistory.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowHistory((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>Lịch sử ({paymentRequest.editHistory.length})</span>
-                </button>
-              )}
               {canMutateDntt && !editMode && !isUnsavedDraft && (
                 <button
                   type="button"
                   data-testid="dntt-edit-btn"
                   onClick={() => setEditMode(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer"
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  <span>Sửa nội dung ĐNTT</span>
+                  <span>Điều chỉnh</span>
                 </button>
               )}
               {canMutateDntt && editMode && (
@@ -955,17 +989,6 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {paymentRequest.editHistory.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowHistory((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold cursor-pointer whitespace-nowrap"
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>Lịch sử ({paymentRequest.editHistory.length})</span>
-                </button>
-              )}
-
               {canMutateDntt && (
                 <>
                   {editMode ? (
@@ -983,10 +1006,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       type="button"
                       data-testid="dntt-edit-btn"
                       onClick={() => setEditMode(true)}
-                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 text-xs font-bold cursor-pointer whitespace-nowrap"
                     >
                       <Pencil className="w-3.5 h-3.5" />
-                      <span>Chỉnh sửa</span>
+                      <span>Điều chỉnh</span>
                     </button>
                   )}
                 </>
@@ -1185,51 +1208,15 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             </div>
           )}
 
-          {postEditedSet.size > 0 && (
-            <div className="no-print rounded-lg border border-amber-200 bg-amber-50/80 px-3.5 py-2 text-xs text-amber-900 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span className="font-semibold">
-                Đã chỉnh sửa {postEditedSet.size} mục sau khi hoàn thành
-              </span>
-            </div>
-          )}
-
-          {showHistory && paymentRequest.editHistory.length > 0 && (
-            <div className="no-print rounded-lg border border-slate-200 bg-white p-3.5 space-y-2 text-xs">
-              <p className="font-bold text-slate-800">
-                Lịch sử chỉnh sửa &amp; Xác nhận thanh toán ĐNTT
-              </p>
-              <div className="max-h-40 overflow-y-auto space-y-1.5">
-                {paymentRequest.editHistory.map((log) => (
-                  <div
-                    key={log.id}
-                    className="rounded border border-slate-200 bg-slate-50 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <div>
-                      <span className="font-semibold text-slate-900">
-                        {log.fieldLabel}:
-                      </span>{' '}
-                      <span className="line-through text-rose-600">{log.oldValue}</span>{' '}
-                      → <span className="font-bold text-emerald-700">{log.newValue}</span>
-                    </div>
-                    <span className="text-[11px] text-slate-500 font-mono-tabular">
-                      {log.editedBy} · {new Date(log.editedAt).toLocaleString('vi-VN')}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* Inline Edit Panel (.no-print) */}
-          {editMode && !isPaid && (
+          {editMode && (
             <div className="no-print rounded-xl border border-amber-300 bg-white p-4 space-y-3 text-xs shadow-sm">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-bold text-slate-900">
-                  Chỉnh sửa nội dung Đề nghị thanh toán (ĐNTT)
+                  Điều chỉnh nội dung Đề nghị thanh toán (ĐNTT)
                 </p>
                 <span className="text-[11px] text-slate-500">
-                  Các thay đổi sau khi đã Hoàn thành sẽ được tô vàng &amp; lưu lịch sử
+                  Vị trí chỉnh sửa sẽ gắn biểu tượng ⚠️ lưu vết &amp; tự động đồng bộ KT-02
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1358,7 +1345,34 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
                   />
                 </div>
-                <div className="sm:col-span-3">
+                {isPaid && (
+                  <>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Ngày thanh toán thực tế
+                      </label>
+                      <input
+                        type="date"
+                        value={paidDate}
+                        onChange={(e) => setPaidDate(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Số chứng từ / UNC
+                      </label>
+                      <input
+                        type="text"
+                        value={voucherNumber}
+                        onChange={(e) => setVoucherNumber(e.target.value)}
+                        placeholder="VD: UNC-123"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono-tabular"
+                      />
+                    </div>
+                  </>
+                )}
+                <div className={isPaid ? 'sm:col-span-1' : 'sm:col-span-3'}>
                   <label className="block font-semibold text-slate-700 mb-1">Ghi chú</label>
                   <input
                     type="text"
@@ -1883,12 +1897,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                 ĐỀ NGHỊ THANH TOÁN
               </h3>
               {isPaid && (
-                <div className="mt-2 sm:mt-0 sm:absolute sm:right-0 sm:top-1/2 sm:-translate-y-1/2">
+                <div className="mt-2 sm:mt-0 sm:absolute sm:right-0 sm:top-1/2 sm:-translate-y-1/2 inline-flex items-start gap-1">
                   <PaidRedStamp
                     paidDate={paymentRequest.paidDate}
                     voucherNumber={paymentRequest.voucherNumber}
                     size="lg"
                   />
+                  {renderFieldPin(['paidDate', 'voucherNumber'], 'Thông tin đã thanh toán', 'dntt-audit-pin-paidStamp')}
                 </div>
               )}
             </div>
@@ -1896,34 +1911,41 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
             {/* Project / WorkScope Header Banner */}
             <div className="text-center mb-5">
               <span
-                className={`inline-block font-bold text-[14px] ${fieldHighlight(
+                className={`inline-flex items-start font-bold text-[14px] ${fieldHighlight(
                   'projectTitleHeader',
                   true
                 )}`}
               >
-                {projectTitleHeader}
+                <span>{projectTitleHeader}</span>
+                {renderFieldPin('projectTitleHeader', 'Hạng mục & Dự án', 'dntt-audit-pin-projectTitleHeader')}
               </span>
             </div>
 
             {/* Contract / Partner Basis */}
             <div className="space-y-1.5 mb-5">
               <p>
-                <span className={fieldHighlight('contractNumber', true)}>
-                  {isLaborContract
-                    ? 'Căn cứ vào Hợp đồng giao khoán số:'
-                    : basisType === 'CONTRACT'
-                    ? 'Căn cứ vào Hợp đồng:'
-                    : 'Căn cứ vào Đơn đặt hàng (PO):'}{' '}
-                  <strong>{contractNumber}</strong> — Ký ngày:{' '}
-                  <strong>{formatDateVN(contractDate)}</strong>
+                <span className={`inline-flex items-start ${fieldHighlight('contractNumber', true)}`}>
+                  <span>
+                    {isLaborContract
+                      ? 'Căn cứ vào Hợp đồng giao khoán số:'
+                      : basisType === 'CONTRACT'
+                      ? 'Căn cứ vào Hợp đồng:'
+                      : 'Căn cứ vào Đơn đặt hàng (PO):'}{' '}
+                    <strong>{contractNumber}</strong> — Ký ngày:{' '}
+                    <strong>{formatDateVN(contractDate)}</strong>
+                  </span>
+                  {renderFieldPin(['contractNumber', 'contractDate'], 'Số Hợp đồng / PO căn cứ', 'dntt-audit-pin-contractNumber')}
                 </span>
               </p>
               <p>
-                <span className={fieldHighlight('partnerName', true)}>
-                  Đề nghị công ty thanh toán cho:{' '}
-                  <strong className="uppercase">
-                    {isLaborContract ? `Ông/Bà ${partnerName}` : partnerName}
-                  </strong>
+                <span className={`inline-flex items-start ${fieldHighlight('partnerName', true)}`}>
+                  <span>
+                    Đề nghị công ty thanh toán cho:{' '}
+                    <strong className="uppercase">
+                      {isLaborContract ? `Ông/Bà ${partnerName}` : partnerName}
+                    </strong>
+                  </span>
+                  {renderFieldPin('partnerName', 'Đơn vị / Cá nhân nhận thanh toán', 'dntt-audit-pin-partnerName')}
                 </span>
               </p>
               <p className="text-slate-700">
@@ -2024,12 +2046,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ? 'TỔNG GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:'
                         : 'TỔNG GIÁ TRỊ HỢP ĐỒNG / QUYẾT TOÁN HIỆN TẠI:'}
                     </td>
-                    <td
-                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular ${
-                        postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {formatNumberPlain(settlementBreakdown.totalFinalSettlement)}
+                    <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular">
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(settlementBreakdown.totalFinalSettlement)}</span>
+                        {renderFieldPin('contractTotalAmount', 'Tổng giá trị Hợp đồng / Quyết toán', 'dntt-audit-pin-contractTotalAmount')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px] font-normal">
@@ -2163,16 +2184,24 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         true
                       )}`}
                     >
-                      {formatNumberPlain(displayedActualAmount)}
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        {renderFieldPin(['actualPaymentAmount', 'requestedAmount'], 'Giá trị thanh toán lần này', 'dntt-audit-pin-actualPaymentAmount')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
-                      {paymentRequest.accountantAdjustmentNote ||
-                        paymentRequest.adHocReason ||
-                        note ||
-                        (isLaborContract
-                          ? 'Số tiền thực chi cho tổ thợ (Net)'
-                          : `Tỷ lệ ${installmentPercent}%`)}
+                      <span className="inline-flex items-start">
+                        <span>
+                          {paymentRequest.accountantAdjustmentNote ||
+                            paymentRequest.adHocReason ||
+                            note ||
+                            (isLaborContract
+                              ? 'Số tiền thực chi cho tổ thợ (Net)'
+                              : `Tỷ lệ ${installmentPercent}%`)}
+                        </span>
+                        {renderFieldPin(['note', 'installmentPercent'], 'Ghi chú / Tỷ lệ đợt')}
+                      </span>
                     </td>
                   </tr>
 
@@ -2233,11 +2262,12 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </td>
                     <td
                       data-testid="dntt-labor-gross-cell"
-                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
-                        postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
-                      }`}
+                      className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold"
                     >
-                      {formatNumberPlain(displayedLaborGross)}
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(displayedLaborGross)}</span>
+                        {renderFieldPin('contractTotalAmount', 'Giá trị Gross')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
@@ -2274,28 +2304,27 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ({paymentRequest.installmentLabel})
                       </span>
                     </td>
-                    <td
-                      className={`border border-slate-800 px-2 py-2 text-center font-mono-tabular ${
-                        postEditedSet.has('installmentPercent') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {installmentPercent}%
+                    <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
+                      <span className="inline-flex items-start justify-center">
+                        <span>{installmentPercent}%</span>
+                        {renderFieldPin('installmentPercent', 'Tỷ lệ thanh toán (%)')}
+                      </span>
                     </td>
                     <td
                       data-testid="dntt-labor-net-cell"
-                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
-                        postEditedSet.has('requestedAmount') ? 'bg-amber-200' : ''
-                      }`}
+                      className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold"
                     >
-                      {formatNumberPlain(displayedActualAmount)}
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        {renderFieldPin('requestedAmount', 'Giá trị đề nghị đợt này')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
-                    <td
-                      className={`border border-slate-800 px-2.5 py-2 text-[11.5px] ${
-                        postEditedSet.has('note') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {note || 'Thực trả cho thợ (Net)'}
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      <span className="inline-flex items-start">
+                        <span>{note || 'Thực trả cho thợ (Net)'}</span>
+                        {renderFieldPin('note', 'Ghi chú')}
+                      </span>
                     </td>
                   </tr>
 
@@ -2312,7 +2341,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         true
                       )}`}
                     >
-                      {formatNumberPlain(displayedActualAmount)}
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        {renderFieldPin('actualPaymentAmount', 'Giá trị thanh toán lần này', 'dntt-audit-pin-actualPaymentAmount')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
@@ -2349,12 +2381,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
                       100%
                     </td>
-                    <td
-                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
-                        postEditedSet.has('contractTotalAmount') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {formatNumberPlain(contractTotalAmount)}
+                    <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(contractTotalAmount)}</span>
+                        {renderFieldPin('contractTotalAmount', 'Giá trị Hợp đồng (bao gồm VAT)', 'dntt-audit-pin-contractTotalAmount')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
@@ -2371,27 +2402,24 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         ({paymentRequest.installmentLabel})
                       </span>
                     </td>
-                    <td
-                      className={`border border-slate-800 px-2 py-2 text-center font-mono-tabular ${
-                        postEditedSet.has('installmentPercent') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {installmentPercent}%
+                    <td className="border border-slate-800 px-2 py-2 text-center font-mono-tabular">
+                      <span className="inline-flex items-start justify-center">
+                        <span>{installmentPercent}%</span>
+                        {renderFieldPin('installmentPercent', 'Tỷ lệ thanh toán (%)')}
+                      </span>
                     </td>
-                    <td
-                      className={`border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold ${
-                        postEditedSet.has('requestedAmount') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {formatNumberPlain(requestedAmount)}
+                    <td className="border border-slate-800 px-2.5 py-2 text-right font-mono-tabular font-semibold">
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(requestedAmount)}</span>
+                        {renderFieldPin('requestedAmount', 'Giá trị đề nghị đợt này')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2 text-center">VND</td>
-                    <td
-                      className={`border border-slate-800 px-2.5 py-2 text-[11.5px] ${
-                        postEditedSet.has('note') ? 'bg-amber-200' : ''
-                      }`}
-                    >
-                      {note}
+                    <td className="border border-slate-800 px-2.5 py-2 text-[11.5px]">
+                      <span className="inline-flex items-start">
+                        <span>{note}</span>
+                        {renderFieldPin('note', 'Ghi chú')}
+                      </span>
                     </td>
                   </tr>
 
@@ -2408,7 +2436,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                         true
                       )}`}
                     >
-                      {formatNumberPlain(displayedActualAmount)}
+                      <span className="inline-flex items-start justify-end">
+                        <span>{formatNumberPlain(displayedActualAmount)}</span>
+                        {renderFieldPin('actualPaymentAmount', 'Giá trị thanh toán lần này', 'dntt-audit-pin-actualPaymentAmount')}
+                      </span>
                     </td>
                     <td className="border border-slate-800 px-2 py-2.5 text-center">VND</td>
                     <td className="border border-slate-800 px-2.5 py-2.5 text-[11.5px] font-normal">
@@ -2442,7 +2473,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       'bankAccountNumber'
                     )}`}
                   >
-                    {bankAccountNumber || '—'}
+                    <span className="inline-flex items-start">
+                      <span>{bankAccountNumber || '—'}</span>
+                      {renderFieldPin('bankAccountNumber', 'Số tài khoản (VND)')}
+                    </span>
                   </td>
                 </tr>
                 <tr>
@@ -2454,7 +2488,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       'beneficiaryName'
                     )}`}
                   >
-                    {beneficiaryName || partnerName || '—'}
+                    <span className="inline-flex items-start">
+                      <span>{beneficiaryName || partnerName || '—'}</span>
+                      {renderFieldPin('beneficiaryName', 'Bên thụ hưởng')}
+                    </span>
                   </td>
                 </tr>
                 <tr>
@@ -2466,7 +2503,10 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                       'bankName'
                     )}`}
                   >
-                    {bankName || '—'}
+                    <span className="inline-flex items-start">
+                      <span>{bankName || '—'}</span>
+                      {renderFieldPin('bankName', 'Tại Ngân hàng')}
+                    </span>
                   </td>
                 </tr>
               </tbody>
@@ -2474,8 +2514,9 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
 
             {/* Date Line */}
             <div className="text-right italic mb-4 text-[12.5px]">
-              <span className={fieldHighlight('requestDate', true)}>
-                Ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}
+              <span className={`inline-flex items-start ${fieldHighlight('requestDate', true)}`}>
+                <span>Ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}</span>
+                {renderFieldPin('requestDate', 'Ngày lập ĐNTT')}
               </span>
             </div>
 

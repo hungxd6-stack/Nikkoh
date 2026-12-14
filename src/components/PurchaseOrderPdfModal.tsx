@@ -1,16 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Ban,
   CheckCircle2,
-  History,
   Pencil,
   Printer,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { Project, PurchaseOrder, UserAccount } from '../types/nikkoh';
-import { formatDateVN, formatVND, getRoleLabel } from '../utils/formatters';
+import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   computePoFinancials,
   formatPoDisplayNumber,
@@ -25,6 +24,7 @@ import {
 } from '../utils/documentApprovals';
 import { isPoSettledOrCancelled } from '../utils/poAddendumWorkflow';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
+import { AuditLogEntry, FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
 
@@ -175,22 +175,76 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     setTimeout(restore, 1500);
   };
 
-  const isEdited = (fieldKey: string) =>
-    po.postCompletionEditedFields.includes(fieldKey) ||
-    (po.lastAdjustedFields ?? []).includes(fieldKey);
-
-  const highlightClass = (fieldKey: string, extraDraftKeys = false): string => {
-    if (isEdited(fieldKey)) {
-      return 'bg-amber-50 px-1 rounded-xs border border-amber-300 print:bg-transparent print:border-0 print:px-0';
-    }
-    if (po.status === 'DRAFT' && extraDraftKeys) {
-      return 'bg-amber-50 px-1 rounded-xs print:bg-transparent print:px-0';
-    }
-    return '';
-  };
-
   const poRevisions = po.poRevisions ?? [];
   const isCancelledPo = po.status === 'CANCELLED';
+
+  const getFieldAuditLogs = useCallback(
+    (fieldKeyOrKeys: string | string[], fallbackLabel?: string): AuditLogEntry[] => {
+      const keys = Array.isArray(fieldKeyOrKeys) ? fieldKeyOrKeys : [fieldKeyOrKeys];
+      const keySet = new Set(keys);
+      const fromHistory: AuditLogEntry[] = (po.editHistory ?? [])
+        .filter((l) => l.target === 'PO' && keySet.has(l.fieldKey))
+        .map((l) => ({
+          id: l.id,
+          fieldKey: l.fieldKey,
+          fieldLabel: l.fieldLabel,
+          oldValue: l.oldValue,
+          newValue: l.newValue,
+          editedBy: l.editedBy,
+          editedByRole: l.editedByRole,
+          editedById: l.editedById,
+          editedAt: l.editedAt,
+          revisionNo: l.revisionNo,
+        }));
+
+      // Tương thích ngược với các bản ghi Supabase cũ chỉ lưu ở `poRevisions`
+      const coveredRevs = new Set(
+        fromHistory
+          .map((l) => l.revisionNo)
+          .filter((n): n is number => typeof n === 'number' && n > 0)
+      );
+      for (const rev of poRevisions) {
+        if (coveredRevs.has(rev.revisionNumber)) continue;
+        const matched = (rev.changedFields ?? []).some((f) => keySet.has(f));
+        if (!matched) continue;
+        fromHistory.push({
+          id: `${rev.id}-${keys[0]}`,
+          fieldKey: keys[0],
+          fieldLabel: fallbackLabel || rev.reason || `Rev.${String(rev.revisionNumber).padStart(2, '0')}`,
+          oldValue: formatVND(rev.oldTotalAmount),
+          newValue: formatVND(rev.newTotalAmount),
+          editedBy: rev.editedByName,
+          editedByRole: rev.editedByRole,
+          editedById: rev.editedById,
+          editedAt: rev.editedAt,
+          revisionNo: rev.revisionNumber,
+        });
+      }
+
+      return fromHistory;
+    },
+    [po.editHistory, poRevisions]
+  );
+
+  const highlightClass = (_fieldKey: string, _extraDraftKeys = false): string => '';
+
+  const renderFieldPin = (
+    fieldKeyOrKeys: string | string[],
+    titleHint?: string,
+    testId?: string
+  ) => {
+    const logs = getFieldAuditLogs(fieldKeyOrKeys, titleHint);
+    if (logs.length === 0) return null;
+    return (
+      <FieldAuditTriangleBadge
+        logs={logs}
+        users={users}
+        titleHint={titleHint}
+        testId={testId}
+        className="ml-1 -mt-0.5"
+      />
+    );
+  };
 
   const modalContent = (
     <div
@@ -413,7 +467,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
-                      <span>Điều chỉnh PO</span>
+                      <span>Điều chỉnh</span>
                     </button>
                   )}
 
@@ -511,81 +565,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
             </div>
           )}
 
-          {/* Lịch sử điều chỉnh PO (Rev.01, Rev.02...) */}
-          {poRevisions.length > 0 && (
-            <div
-              data-testid="po-revision-history-panel"
-              className="no-print max-w-[900px] mx-auto mb-3 rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 text-xs space-y-2 shadow-xs"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
-                  <History className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>Lịch sử điều chỉnh PO ({poRevisions.length} lần)</span>
-                </div>
-                <span className="text-[10.5px] font-semibold text-amber-800">
-                  Các ô thay đổi đang được tô nền vàng nhạt trên bản PO bên dưới
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {poRevisions.map((rev) => {
-                  const revTag = `Rev.${String(rev.revisionNumber).padStart(2, '0')}`;
-                  const editedTime = rev.editedAt
-                    ? `${rev.editedAt.slice(11, 16)} ${formatDateVN(rev.editedAt.slice(0, 10))}`
-                    : '';
-                  return (
-                    <div
-                      key={rev.id}
-                      data-testid={`po-revision-entry-${rev.revisionNumber}`}
-                      className="rounded-lg border border-amber-200 bg-white px-3 py-2 flex flex-wrap items-start justify-between gap-2"
-                    >
-                      <div className="space-y-0.5 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center rounded bg-amber-500 text-slate-950 px-1.5 py-0.5 text-[10px] font-extrabold font-mono-tabular">
-                            {revTag}
-                          </span>
-                          <span className="font-bold text-slate-900">
-                            {rev.editedByName}
-                          </span>
-                          <span className="text-[10.5px] text-slate-500">
-                            ({getRoleLabel(rev.editedByRole)}) · {editedTime}
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-800">
-                          Lý do: <strong>{rev.reason}</strong>
-                        </div>
-                        {rev.changesSummary && (
-                          <div className="text-[10.5px] text-slate-600">
-                            {rev.changesSummary}
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-right font-mono-tabular shrink-0">
-                        <div className="text-[11px] text-slate-500 line-through">
-                          {formatVND(rev.oldTotalAmount)}
-                        </div>
-                        <div className="text-xs font-extrabold text-slate-900">
-                          {formatVND(rev.newTotalAmount)}
-                        </div>
-                        <div
-                          className={`text-[10.5px] font-bold ${
-                            rev.deltaAmount < 0
-                              ? 'text-emerald-700'
-                              : rev.deltaAmount > 0
-                              ? 'text-rose-700'
-                              : 'text-slate-500'
-                          }`}
-                        >
-                          {rev.deltaAmount > 0
-                            ? `+${formatVND(rev.deltaAmount)}`
-                            : formatVND(rev.deltaAmount)}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          {/* Minimalist audit trail: per-field yellow triangle (⚠️) badges are pinned directly onto edited cells below */}
 
           <div
             data-testid="po-pdf-sheet"
@@ -630,31 +610,36 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 Vendor name and Address
               </div>
               <div className="p-2.5 space-y-1 text-[11.5px]">
-                <p className={`font-extrabold uppercase ${highlightClass('partnerName')}`}>
-                  {po.partnerName}
+                <p className={`font-extrabold uppercase inline-flex items-start ${highlightClass('partnerName')}`}>
+                  <span>{po.partnerName}</span>
+                  {renderFieldPin('partnerName', 'Tên đối tác', 'po-audit-pin-partnerName')}
                 </p>
                 {po.partnerAddress && (
-                  <p className={`text-slate-800 ${highlightClass('partnerAddress')}`}>
-                    {po.partnerAddress}
+                  <p className={`text-slate-800 flex items-start ${highlightClass('partnerAddress')}`}>
+                    <span>{po.partnerAddress}</span>
+                    {renderFieldPin('partnerAddress', 'Địa chỉ đối tác', 'po-audit-pin-partnerAddress')}
                   </p>
                 )}
                 <div className="pt-1 space-y-0.5 text-[11px]">
                   <p>
                     <span className="font-semibold">Attention:</span>{' '}
-                    <span className={highlightClass('partnerAttention')}>
-                      {po.partnerAttention || '—'}
+                    <span className={`inline-flex items-start ${highlightClass('partnerAttention')}`}>
+                      <span>{po.partnerAttention || '—'}</span>
+                      {renderFieldPin('partnerAttention', 'Người liên hệ')}
                     </span>
                   </p>
                   <p>
                     <span className="font-semibold">Email:</span>{' '}
-                    <span className={highlightClass('partnerEmail')}>
-                      {po.partnerEmail || '—'}
+                    <span className={`inline-flex items-start ${highlightClass('partnerEmail')}`}>
+                      <span>{po.partnerEmail || '—'}</span>
+                      {renderFieldPin('partnerEmail', 'Email')}
                     </span>
                   </p>
                   <p>
                     <span className="font-semibold">Mobile:</span>{' '}
-                    <span className={`font-mono-tabular ${highlightClass('partnerMobile')}`}>
-                      {po.partnerMobile || '—'}
+                    <span className={`font-mono-tabular inline-flex items-start ${highlightClass('partnerMobile')}`}>
+                      <span>{po.partnerMobile || '—'}</span>
+                      {renderFieldPin('partnerMobile', 'Số điện thoại')}
                     </span>
                   </p>
                   {po.partnerType === 'LABOR' ? (
@@ -662,17 +647,21 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       {po.partnerDob && (
                         <p>
                           <span className="font-semibold">Ngày sinh:</span>{' '}
-                          <span className={`font-mono-tabular ${highlightClass('partnerDob')}`}>
-                            {po.partnerDob}
+                          <span className={`font-mono-tabular inline-flex items-start ${highlightClass('partnerDob')}`}>
+                            <span>{po.partnerDob}</span>
+                            {renderFieldPin('partnerDob', 'Ngày sinh')}
                           </span>
                         </p>
                       )}
                       <p>
                         <span className="font-semibold">CCCD / MST cá nhân:</span>{' '}
-                        <span className={`font-mono-tabular ${highlightClass('partnerIdCard')}`}>
-                          {po.partnerIdCard || '—'}
-                          {po.partnerIdCardDate ? ` (Cấp ${po.partnerIdCardDate}` : ''}
-                          {po.partnerIdCardPlace ? ` tại ${po.partnerIdCardPlace})` : po.partnerIdCardDate ? ')' : ''}
+                        <span className={`font-mono-tabular inline-flex items-start ${highlightClass('partnerIdCard')}`}>
+                          <span>
+                            {po.partnerIdCard || '—'}
+                            {po.partnerIdCardDate ? ` (Cấp ${po.partnerIdCardDate}` : ''}
+                            {po.partnerIdCardPlace ? ` tại ${po.partnerIdCardPlace})` : po.partnerIdCardDate ? ')' : ''}
+                          </span>
+                          {renderFieldPin('partnerIdCard', 'CCCD / MST cá nhân')}
                         </span>
                       </p>
                     </>
@@ -680,8 +669,9 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     po.partnerTaxCode && (
                       <p>
                         <span className="font-semibold">MST / ĐKDN:</span>{' '}
-                        <span className={`font-mono-tabular ${highlightClass('partnerTaxCode')}`}>
-                          {po.partnerTaxCode}
+                        <span className={`font-mono-tabular inline-flex items-start ${highlightClass('partnerTaxCode')}`}>
+                          <span>{po.partnerTaxCode}</span>
+                          {renderFieldPin('partnerTaxCode', 'Mã số thuế')}
                         </span>
                       </p>
                     )
@@ -698,22 +688,19 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       DATE/ NGÀY:
                     </td>
                     <td
-                      className={`border border-slate-400 px-2 py-1.5 font-mono-tabular font-semibold ${highlightClass('poDate')}`}
+                      className={`border border-slate-400 px-2 py-1.5 font-mono-tabular font-semibold relative ${highlightClass('poDate')}`}
                     >
-                      {formatDateVN(po.poDate)}
+                      <span className="inline-flex items-start">
+                        <span>{formatDateVN(po.poDate)}</span>
+                        {renderFieldPin('poDate', 'Ngày lập PO', 'po-audit-pin-poDate')}
+                      </span>
                     </td>
                   </tr>
                   <tr>
                     <td className="border border-slate-400 bg-slate-50 px-2 py-1.5 font-semibold">
                       PO NO.:
                     </td>
-                    <td
-                      className={`border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold ${
-                        (po.revision ?? 0) > 0
-                          ? 'bg-amber-50 text-amber-950 print:bg-transparent print:text-slate-900'
-                          : ''
-                      }`}
-                    >
+                    <td className="border border-slate-400 px-2 py-1.5 font-mono-tabular font-bold">
                       {poDisplay}
                     </td>
                   </tr>
@@ -749,9 +736,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               <div className="grid grid-cols-12 gap-2">
                 <span className="col-span-5 font-bold uppercase">PHẠM VI CÔNG VIỆC:</span>
                 <span
-                  className={`col-span-7 font-extrabold uppercase ${highlightClass('workScope')}`}
+                  className={`col-span-7 font-extrabold uppercase inline-flex items-start ${highlightClass('workScope')}`}
                 >
-                  {po.workScope}
+                  <span>{po.workScope}</span>
+                  {renderFieldPin('workScope', 'Phạm vi công việc', 'po-audit-pin-workScope')}
                 </span>
               </div>
 
@@ -775,25 +763,21 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           <td className="border border-slate-400 px-2 py-1 font-medium">{item.name}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center font-mono-tabular">{item.quantity}</td>
                           <td className="border border-slate-400 px-1.5 py-1 text-center">{item.unit}</td>
-                          <td
-                            className={`border border-slate-400 px-2 py-1 text-right font-mono-tabular ${
-                              isEdited('laborTotalNet') || isEdited('laborWorkItems')
-                                ? 'bg-amber-50 font-bold text-amber-950 print:bg-transparent print:text-slate-900'
-                                : ''
-                            }`}
-                          >
-                            {item.netAmount.toLocaleString('en-US')}
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular relative">
+                            <span>{item.netAmount.toLocaleString('en-US')}</span>
+                            {idx === 0 &&
+                              renderFieldPin(
+                                ['laborWorkItems', 'laborTotalNet'],
+                                'Hạng mục nhân công (Net)'
+                              )}
                           </td>
-                          <td
-                            className={`border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold ${
-                              isEdited('totalAmount') ||
-                              isEdited('laborTncnTax') ||
-                              isEdited('laborWorkItems')
-                                ? 'bg-amber-50 font-bold text-amber-950 print:bg-transparent print:text-slate-900'
-                                : ''
-                            }`}
-                          >
-                            {item.grossAmount.toLocaleString('en-US')}
+                          <td className="border border-slate-400 px-2 py-1 text-right font-mono-tabular font-semibold relative">
+                            <span>{item.grossAmount.toLocaleString('en-US')}</span>
+                            {idx === 0 &&
+                              renderFieldPin(
+                                ['laborWorkItems', 'totalAmount'],
+                                'Hạng mục nhân công (Gross)'
+                              )}
                           </td>
                         </tr>
                       ))}
@@ -810,9 +794,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </span>
                     <span className="col-span-2 text-slate-600">VND</span>
                     <span
-                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('laborTotalNet')}`}
+                      className={`col-span-5 text-right font-mono-tabular font-bold inline-flex items-start justify-end ${highlightClass('laborTotalNet')}`}
                     >
-                      {po.laborTotalNet.toLocaleString('en-US')}
+                      <span>{po.laborTotalNet.toLocaleString('en-US')}</span>
+                      {renderFieldPin('laborTotalNet', 'Tổng tiền thực trả (Net)', 'po-audit-pin-laborTotalNet')}
                     </span>
                   </div>
                   <div className="grid grid-cols-12 gap-2 items-baseline">
@@ -825,9 +810,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     <span className="col-span-2 text-slate-600">VND</span>
                     <span
                       data-testid="po-pdf-labor-tncn"
-                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('laborTncnTax')}`}
+                      className={`col-span-5 text-right font-mono-tabular font-bold inline-flex items-start justify-end ${highlightClass('laborTncnTax')}`}
                     >
-                      {(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet).toLocaleString('en-US')}
+                      <span>{(po.laborTncnTax ?? fin.totalAmount - po.laborTotalNet).toLocaleString('en-US')}</span>
+                      {renderFieldPin('laborTncnTax', 'Thuế TNCN', 'po-audit-pin-laborTncnTax')}
                     </span>
                   </div>
                 </>
@@ -839,9 +825,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </span>
                     <span className="col-span-2 text-slate-600">VND</span>
                     <span
-                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('preTaxAmount')}`}
+                      className={`col-span-5 text-right font-mono-tabular font-bold inline-flex items-start justify-end ${highlightClass('preTaxAmount')}`}
                     >
-                      {fin.preTaxAmount.toLocaleString('en-US')}
+                      <span>{fin.preTaxAmount.toLocaleString('en-US')}</span>
+                      {renderFieldPin('preTaxAmount', 'Giá trị trước thuế', 'po-audit-pin-preTaxAmount')}
                     </span>
                   </div>
 
@@ -851,9 +838,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </span>
                     <span className="col-span-2 text-slate-600">VND</span>
                     <span
-                      className={`col-span-5 text-right font-mono-tabular font-bold ${highlightClass('vatPercent')}`}
+                      className={`col-span-5 text-right font-mono-tabular font-bold inline-flex items-start justify-end ${highlightClass('vatPercent')}`}
                     >
-                      {fin.vatAmount.toLocaleString('en-US')}
+                      <span>{fin.vatAmount.toLocaleString('en-US')}</span>
+                      {renderFieldPin('vatPercent', 'Thuế suất VAT', 'po-audit-pin-vatPercent')}
                     </span>
                   </div>
                 </>
@@ -868,16 +856,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 <span className="col-span-2 font-bold">VND</span>
                 <span
                   data-testid="po-pdf-total-amount"
-                  className={`col-span-5 text-right font-mono-tabular font-extrabold text-[13px] ${
-                    isEdited('preTaxAmount') ||
-                    isEdited('vatPercent') ||
-                    isEdited('totalAmount') ||
-                    isEdited('laborTncnTax')
-                      ? 'bg-amber-50 px-1 rounded-xs border border-amber-300 print:bg-transparent print:border-0'
-                      : ''
-                  }`}
+                  className="col-span-5 text-right font-mono-tabular font-extrabold text-[13px] inline-flex items-start justify-end"
                 >
-                  {fin.totalAmount.toLocaleString('en-US')}
+                  <span>{fin.totalAmount.toLocaleString('en-US')}</span>
+                  {renderFieldPin(
+                    ['totalAmount', 'preTaxAmount', 'vatPercent', 'laborTncnTax'],
+                    'Tổng giá trị PO',
+                    'po-audit-pin-totalAmount'
+                  )}
                 </span>
               </div>
 
@@ -889,11 +875,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               <div className="grid grid-cols-12 gap-2 pt-1.5">
                 <span className="col-span-5 font-bold uppercase">SỐ HỢP ĐỒNG:</span>
                 <span
-                  className={`col-span-7 font-bold font-mono-tabular ${highlightClass('contractNumber')}`}
+                  className={`col-span-7 font-bold font-mono-tabular inline-flex items-start ${highlightClass('contractNumber')}`}
                 >
-                  {fin.needsContract
-                    ? po.contractNumber || 'Chờ cấp số hợp đồng'
-                    : 'Không áp dụng (Giá trị ≤ 5.000.000 VNĐ)'}
+                  <span>
+                    {fin.needsContract
+                      ? po.contractNumber || 'Chờ cấp số hợp đồng'
+                      : 'Không áp dụng (Giá trị ≤ 5.000.000 VNĐ)'}
+                  </span>
+                  {renderFieldPin('contractNumber', 'Số Hợp đồng', 'po-audit-pin-contractNumber')}
                 </span>
               </div>
 
@@ -908,20 +897,24 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </div>
               )}
 
-              {fin.installments.map((inst) => (
+              {fin.installments.map((inst, instIdx) => (
                 <div key={inst.id} className="grid grid-cols-12 gap-2">
                   <span className="col-span-5 font-bold uppercase">
                     GIÁ TRỊ THANH TOÁN {inst.label.toUpperCase()}:
                   </span>
                   <span
-                    className={`col-span-7 ${highlightClass('installments')}`}
+                    className={`col-span-7 inline-flex flex-wrap items-start ${highlightClass('installments')}`}
                   >
-                    <strong className="font-mono-tabular">
-                      {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
-                    </strong>{' '}
-                    <span className="italic">
-                      ( Bằng chữ: {inst.amountInWords} )
+                    <span>
+                      <strong className="font-mono-tabular">
+                        {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                      </strong>{' '}
+                      <span className="italic">
+                        ( Bằng chữ: {inst.amountInWords} )
+                      </span>
                     </span>
+                    {instIdx === 0 &&
+                      renderFieldPin('installments', 'Các đợt thanh toán', 'po-audit-pin-installments')}
                     {inst.isPaid && (
                       <PaidRedStamp
                         paidDate={inst.paidDate}
@@ -941,9 +934,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:
                     </span>
                     <span
-                      className={`col-span-7 font-mono-tabular font-bold ${highlightClass('finalSettlementAmount')}`}
+                      className={`col-span-7 font-mono-tabular font-bold inline-flex items-start ${highlightClass('finalSettlementAmount')}`}
                     >
-                      {fin.finalSettlementAmount!.toLocaleString('vi-VN')} VNĐ
+                      <span>{fin.finalSettlementAmount!.toLocaleString('vi-VN')} VNĐ</span>
+                      {renderFieldPin('finalSettlementAmount', 'Giá trị quyết toán cuối cùng')}
                     </span>
                   </div>
                   <div className="grid grid-cols-12 gap-2">
@@ -964,60 +958,62 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
               <div className="grid grid-cols-12 gap-2 pt-1">
                 <span className="col-span-5 font-bold uppercase">SỐ TK:</span>
-                <span
-                  className={`col-span-7 font-bold ${
-                    isEdited('bankAccountNumber') || isEdited('bankName')
-                      ? 'bg-amber-200 px-1 rounded-xs border border-amber-400'
-                      : ''
-                  }`}
-                >
-                  {po.bankAccountNumber || '—'}{' '}
-                  {po.bankName ? `TẠI NH ${po.bankName}` : ''}
+                <span className="col-span-7 font-bold inline-flex items-start">
+                  <span>
+                    {po.bankAccountNumber || '—'}{' '}
+                    {po.bankName ? `TẠI NH ${po.bankName}` : ''}
+                  </span>
+                  {renderFieldPin(['bankAccountNumber', 'bankName'], 'Tài khoản / Ngân hàng')}
                 </span>
               </div>
 
               <div className="grid grid-cols-12 gap-2">
                 <span className="col-span-5 font-bold uppercase">TÊN TK:</span>
                 <span
-                  className={`col-span-7 font-bold uppercase ${highlightClass('bankAccountHolder')}`}
+                  className={`col-span-7 font-bold uppercase inline-flex items-start ${highlightClass('bankAccountHolder')}`}
                 >
-                  {po.bankAccountHolder || '—'}
+                  <span>{po.bankAccountHolder || '—'}</span>
+                  {renderFieldPin('bankAccountHolder', 'Tên tài khoản')}
                 </span>
               </div>
 
               <div className="grid grid-cols-12 gap-2">
                 <span className="col-span-5 font-bold uppercase">NGÀY BẮT ĐẦU:</span>
                 <span
-                  className={`col-span-7 font-mono-tabular font-semibold ${highlightClass('startDate')}`}
+                  className={`col-span-7 font-mono-tabular font-semibold inline-flex items-start ${highlightClass('startDate')}`}
                 >
-                  {formatDateVN(po.startDate)}
+                  <span>{formatDateVN(po.startDate)}</span>
+                  {renderFieldPin('startDate', 'Ngày bắt đầu')}
                 </span>
               </div>
 
               <div className="grid grid-cols-12 gap-2">
                 <span className="col-span-5 font-bold uppercase">NGÀY KẾT THÚC:</span>
                 <span
-                  className={`col-span-7 font-mono-tabular font-semibold ${highlightClass('endDate')}`}
+                  className={`col-span-7 font-mono-tabular font-semibold inline-flex items-start ${highlightClass('endDate')}`}
                 >
-                  {formatDateVN(po.endDate)}
+                  <span>{formatDateVN(po.endDate)}</span>
+                  {renderFieldPin('endDate', 'Ngày kết thúc')}
                 </span>
               </div>
 
               <div className="grid grid-cols-12 gap-2">
                 <span className="col-span-5 font-bold uppercase">GIỮ LẠI BẢO HÀNH:</span>
                 <span
-                  className={`col-span-7 font-semibold ${highlightClass('warrantyMode')}`}
+                  className={`col-span-7 font-semibold inline-flex items-start ${highlightClass('warrantyMode')}`}
                 >
-                  {getWarrantyModeLabel(po.warrantyMode, po.warrantyRetentionPercent)}
+                  <span>{getWarrantyModeLabel(po.warrantyMode, po.warrantyRetentionPercent)}</span>
+                  {renderFieldPin('warrantyMode', 'Chế độ giữ lại bảo hành')}
                 </span>
               </div>
 
               <div className="grid grid-cols-12 gap-2">
                 <span className="col-span-5 font-bold uppercase">BẢO HÀNH:</span>
                 <span
-                  className={`col-span-7 font-semibold ${highlightClass('warrantyMonths')}`}
+                  className={`col-span-7 font-semibold inline-flex items-start ${highlightClass('warrantyMonths')}`}
                 >
-                  {po.warrantyMonths} tháng kể từ ngày nghiệm thu bàn giao
+                  <span>{po.warrantyMonths} tháng kể từ ngày nghiệm thu bàn giao</span>
+                  {renderFieldPin('warrantyMonths', 'Thời hạn bảo hành')}
                 </span>
               </div>
             </div>
@@ -1029,18 +1025,22 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               TERMS OF PAYMENT/ ĐIỀU KIỆN THANH TOÁN
             </div>
             <div className="p-3 space-y-2 text-[11.5px]">
-              {fin.installments.map((inst) => (
+              {fin.installments.map((inst, instIdx) => (
                 <div
                   key={inst.id}
                   data-testid={`po-term-installment-${inst.id}`}
                   className={`flex items-center justify-between gap-3 ${highlightClass('installments')}`}
                 >
-                  <p className="flex-1 min-w-0">
-                    - <strong>{inst.label}</strong> ({inst.percent}% —{' '}
-                    <span className="font-mono-tabular font-semibold">
-                      {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                  <p className="flex-1 min-w-0 inline-flex flex-wrap items-start">
+                    <span>
+                      - <strong>{inst.label}</strong> ({inst.percent}% —{' '}
+                      <span className="font-mono-tabular font-semibold">
+                        {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                      </span>
+                      ): {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
                     </span>
-                    ): {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
+                    {instIdx === 0 &&
+                      renderFieldPin('installments', 'Điều kiện thanh toán các đợt')}
                   </p>
                   {inst.isPaid && (
                     <PaidRedStamp

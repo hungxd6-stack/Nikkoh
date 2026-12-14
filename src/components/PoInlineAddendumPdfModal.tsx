@@ -10,6 +10,7 @@ import {
 import { formatVND } from '../utils/formatters';
 import { computePoFinancials, formatPoDisplayNumber } from '../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
+import { FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
 
 interface PoInlineAddendumPdfModalProps {
   project: Project;
@@ -40,6 +41,8 @@ export const PoInlineAddendumPdfModal: React.FC<PoInlineAddendumPdfModalProps> =
   const rootDisplay = formatPoDisplayNumber(rootPo.poNumber, rootPo.revision);
   const isLabor = rootPo.partnerType === 'LABOR';
   const isApproved = addendum.status === 'APPROVED' && Boolean(addendum.directorApproval);
+  const getAddFieldLogs = (key: string) =>
+    (addendum.editHistory ?? []).filter((l) => l.fieldKey === key);
 
   const resolveSignatureUrl = (
     stamp?: { userId?: string; signatureUrl?: string }
@@ -135,12 +138,24 @@ export const PoInlineAddendumPdfModal: React.FC<PoInlineAddendumPdfModalProps> =
               </div>
             </div>
             <div className="text-right text-[11px]">
-              <div className="font-mono-tabular font-extrabold text-sm text-slate-900">
-                {addendum.addendumPoNumber}
+              <div className="font-mono-tabular font-extrabold text-sm text-slate-900 inline-flex items-start justify-end">
+                <span>{addendum.addendumPoNumber}</span>
+                <FieldAuditTriangleBadge
+                  logs={getAddFieldLogs('addendumPoNumber')}
+                  users={users}
+                  titleHint="Số PO Phát sinh"
+                  className="ml-1 -mt-0.5"
+                />
               </div>
               {addendum.contractAddendumNumber && (
-                <div className="font-semibold text-slate-700">
-                  {addendum.contractAddendumNumber}
+                <div className="font-semibold text-slate-700 inline-flex items-start justify-end">
+                  <span>{addendum.contractAddendumNumber}</span>
+                  <FieldAuditTriangleBadge
+                    logs={getAddFieldLogs('contractAddendumNumber')}
+                    users={users}
+                    titleHint="Số Phụ lục Hợp đồng"
+                    className="ml-1 -mt-0.5"
+                  />
                 </div>
               )}
               <div className="text-slate-500">
@@ -222,25 +237,69 @@ export const PoInlineAddendumPdfModal: React.FC<PoInlineAddendumPdfModalProps> =
               <tr>
                 <td className="border border-slate-300 py-2.5 px-3 text-center">1</td>
                 <td className="border border-slate-300 py-2.5 px-3 whitespace-pre-wrap">
-                  <div className="font-semibold text-slate-900">{addendum.workScope}</div>
+                  <div className="font-semibold text-slate-900 inline-flex items-start">
+                    <span>{addendum.workScope}</span>
+                    <FieldAuditTriangleBadge
+                      logs={getAddFieldLogs('workScope')}
+                      users={users}
+                      titleHint="Nội dung phát sinh"
+                      className="ml-1 -mt-0.5"
+                    />
+                  </div>
                   {addendum.note && (
-                    <div className="text-[11px] text-slate-500 mt-1">
-                      Ghi chú: {addendum.note}
+                    <div className="text-[11px] text-slate-500 mt-1 inline-flex items-start">
+                      <span>Ghi chú: {addendum.note}</span>
+                      <FieldAuditTriangleBadge
+                        logs={getAddFieldLogs('note')}
+                        users={users}
+                        titleHint="Ghi chú phụ lục"
+                        className="ml-1 -mt-0.5"
+                      />
                     </div>
                   )}
                 </td>
                 <td className="border border-slate-300 py-2.5 px-3 text-right font-mono-tabular">
-                  {addendum.preTaxAmount > 0 ? '+' : ''}
-                  {formatVND(addendum.preTaxAmount)}
+                  <span className="inline-flex items-start justify-end">
+                    <span>
+                      {addendum.preTaxAmount > 0 ? '+' : ''}
+                      {formatVND(addendum.preTaxAmount)}
+                    </span>
+                    <FieldAuditTriangleBadge
+                      logs={getAddFieldLogs('preTaxAmount')}
+                      users={users}
+                      titleHint={isLabor ? 'Giá trị thực trả Net' : 'Giá trị trước thuế'}
+                      className="ml-1 -mt-0.5"
+                    />
+                  </span>
                 </td>
                 <td className="border border-slate-300 py-2.5 px-3 text-right font-mono-tabular">
-                  {isLabor && addendum.isTncnExempt
-                    ? 'Miễn (0%)'
-                    : `${addendum.vatPercent}% (${formatVND(addendum.vatAmount)})`}
+                  <span className="inline-flex items-start justify-end">
+                    <span>
+                      {isLabor && addendum.isTncnExempt
+                        ? 'Miễn (0%)'
+                        : `${addendum.vatPercent}% (${formatVND(addendum.vatAmount)})`}
+                    </span>
+                    <FieldAuditTriangleBadge
+                      logs={getAddFieldLogs('vatPercent')}
+                      users={users}
+                      titleHint={isLabor ? 'Thuế TNCN' : 'Thuế suất VAT'}
+                      className="ml-1 -mt-0.5"
+                    />
+                  </span>
                 </td>
                 <td className="border border-slate-300 py-2.5 px-3 text-right font-mono-tabular font-bold text-slate-900">
-                  {addendum.totalAmount > 0 ? '+' : ''}
-                  {formatVND(addendum.totalAmount)}
+                  <span className="inline-flex items-start justify-end">
+                    <span>
+                      {addendum.totalAmount > 0 ? '+' : ''}
+                      {formatVND(addendum.totalAmount)}
+                    </span>
+                    <FieldAuditTriangleBadge
+                      logs={getAddFieldLogs('totalAmount')}
+                      users={users}
+                      titleHint="Tổng thành tiền phát sinh"
+                      className="ml-1 -mt-0.5"
+                    />
+                  </span>
                 </td>
               </tr>
             </tbody>

@@ -65,6 +65,7 @@ import {
   canInitiatePoOrAddendumProposal,
   canManagePaymentRequests,
   canPmOrSupervisorSupplementPo,
+  canUnlockPostPaymentAdjustment,
   canUserOpenPoInWorkspace,
 } from '../utils/permissions';
 import {
@@ -116,6 +117,13 @@ import {
   PurchaseOrderFormModal,
 } from './PurchaseOrderFormModal';
 import { PurchaseOrderPdfModal } from './PurchaseOrderPdfModal';
+import {
+  collectPoRowAuditLogs,
+  FieldAuditTriangleBadge,
+  formatAuditRoleLabel,
+  formatAuditTimestamp,
+  sortAuditLogsNewestFirst,
+} from './FieldAuditTriangleBadge';
 import { DocumentStatusBadge, InfoTooltip } from './RowActionMenu';
 
 type UnifiedRibbonTabId =
@@ -510,8 +518,9 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     effectivePo && editingPo && isPoFullyPaid(effectivePo, paymentRequests)
   );
   const isPaidLocked = isFullyPaidLocked;
+  const isPostPayAdjustmentUnlocked = canUnlockPostPaymentAdjustment(currentUser);
 
-  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) hoặc PO đã hủy -> khóa cứng sửa / xóa ở cấp PO
+  // Khi Giám đốc đã bấm APPROVED (trên PO hoặc ĐNTT) hoặc PO đã hủy -> khóa cứng sửa / xóa ở cấp PO (riêng 3 vai trò Kế toán/Purchasing/Giám đốc được mở khóa Điều chỉnh lưu vết)
   const isPoCancelled = effectivePo?.status === 'CANCELLED';
   const isPoDirectorApproved = Boolean(
     effectivePo && editingPo && effectivePo.directorApproval
@@ -598,12 +607,8 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     checkCanEditOrDeletePoContract(currentUser, isFullyPaidLocked, project, users) &&
     canManage;
 
-  // Purchasing, Kế toán và Giám đốc luôn được cập nhật ĐNTT các đợt chưa chi (kể cả khi Đợt 1 đã chi)
-  const canEditUnpaidDnttByRole =
-    !isFullyPaidLocked &&
-    (currentUser.role === 'PURCHASING' ||
-      currentUser.role === 'ACCOUNTANT' ||
-      currentUser.role === 'SUPER_ADMIN');
+  // Purchasing, Kế toán và Giám đốc luôn được cập nhật/điều chỉnh ĐNTT (kể cả khi đã APPROVED hoặc Đã thanh toán)
+  const canEditUnpaidDnttByRole = isPostPayAdjustmentUnlocked;
 
   // PM (leadPmId) & Giám sát (chỉ LABOR/SUPPLIER do mình đề xuất) CHỈ được nhập liệu đúng các ô Purchasing đã bấm BỔ SUNG
   const canSupplementOnly = Boolean(
@@ -1773,7 +1778,15 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     ? (tier) => onApprovePoTier(editingPo.id, tier)
                     : undefined
                 }
-                canAdjustPo={false}
+                canAdjustPo={
+                  !isPoCancelled &&
+                  !isUnsavedDraft &&
+                  Boolean(onAdjustPo) &&
+                  canAdjustExistingPo(currentUser, effectivePo)
+                }
+                onOpenAdjustPo={
+                  editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
+                }
                 isUnsavedDraft={isUnsavedDraft}
                 isPrStage={isPrStage}
                 submitBlockedReason={poSubmitBlockedReason}
@@ -1993,42 +2006,52 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                         ? '↩ Trả lại'
                         : 'Nháp';
 
+                      const instLogs = matchedPr?.editHistory ?? [];
                       return (
-                        <button
-                          key={inst.id}
-                          type="button"
-                          data-testid={`dntt-installment-tab-${inst.id}`}
-                          onClick={() => setSelectedInstallmentId(inst.id)}
-                          className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border inline-flex items-center gap-1.5 ${
-                            active
-                              ? instIsPaid
-                                ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                        <div key={inst.id} className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            data-testid={`dntt-installment-tab-${inst.id}`}
+                            onClick={() => setSelectedInstallmentId(inst.id)}
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors border inline-flex items-center gap-1.5 ${
+                              active
+                                ? instIsPaid
+                                  ? 'bg-rose-700 text-white border-rose-800 shadow-xs'
+                                  : instIsApproved
+                                  ? 'bg-red-600 text-white border-red-700 shadow-xs'
+                                  : 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                                : instIsPaid
+                                ? 'bg-rose-50 text-rose-900 border-rose-200 hover:bg-rose-100'
                                 : instIsApproved
-                                ? 'bg-red-600 text-white border-red-700 shadow-xs'
-                                : 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
-                              : instIsPaid
-                              ? 'bg-rose-50 text-rose-900 border-rose-200 hover:bg-rose-100'
-                              : instIsApproved
-                              ? 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100'
-                              : instIsWaitingDirector || instIsPending
-                              ? 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
-                              : instIsReturned
-                              ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {(instIsPaid || instIsApproved) && (
-                            <Lock className="w-2.5 h-2.5 shrink-0" />
-                          )}
-                          <span>{inst.label || `Đợt ${idx + 1}`}</span>
-                          <span
-                            className={`text-[10px] font-bold tracking-tight ${
-                              active ? 'opacity-95' : 'opacity-85'
+                                ? 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100'
+                                : instIsWaitingDirector || instIsPending
+                                ? 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+                                : instIsReturned
+                                ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                             }`}
                           >
-                            ({statusChip})
-                          </span>
-                        </button>
+                            {!isPostPayAdjustmentUnlocked && (instIsPaid || instIsApproved) && (
+                              <Lock className="w-2.5 h-2.5 shrink-0" />
+                            )}
+                            <span>{inst.label || `Đợt ${idx + 1}`}</span>
+                            <span
+                              className={`text-[10px] font-bold tracking-tight ${
+                                active ? 'opacity-95' : 'opacity-85'
+                              }`}
+                            >
+                              ({statusChip})
+                            </span>
+                          </button>
+                          {instLogs.length > 0 && (
+                            <FieldAuditTriangleBadge
+                              logs={instLogs}
+                              users={users}
+                              titleHint={inst.label || `Đợt ${idx + 1}`}
+                              testId={`dntt-installment-audit-pin-${inst.id}`}
+                            />
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -2053,10 +2076,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               const poUnlockedForThisDntt = isPoUnlocked || isActiveDnttPaid;
               const canEditCurrentDntt =
                 poUnlockedForThisDntt &&
-                !isActiveDnttPaid &&
-                !isFullyPaidLocked &&
-                !isActiveDnttDirectorApproved &&
-                (canEditUnpaidDnttByRole || (canEditOrDeletePoContract && canEditDntt));
+                ((!isActiveDnttPaid &&
+                  !isFullyPaidLocked &&
+                  !isActiveDnttDirectorApproved &&
+                  (canEditUnpaidDnttByRole || (canEditOrDeletePoContract && canEditDntt))) ||
+                  isPostPayAdjustmentUnlocked);
               return (
               <PaymentRequestPdfModal
                 embedded
@@ -2071,7 +2095,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 onOpenPo={() => setActiveTab('PO')}
                 onClose={onClose}
                 onSaveDetails={async (reqId, updates) => {
-                  if (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved) {
+                  if (
+                    !isPostPayAdjustmentUnlocked &&
+                    (isActiveDnttPaid || isFullyPaidLocked || isActiveDnttDirectorApproved)
+                  ) {
                     return {
                       ok: false,
                       error: isFullyPaidLocked
@@ -2289,11 +2316,18 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 setInlineAddError(res.error || 'Không thể lưu PO Phát sinh / Phụ lục HĐ.');
                 return;
               }
+              const wasEditedExisting = Boolean(editingInlineAddendumId);
+              const editedExisting = wasEditedExisting
+                ? activeInlineAddendums.find((a) => a.id === editingInlineAddendumId)
+                : undefined;
               setShowInlineAddendumForm(false);
               setEditingInlineAddendumId(null);
               setBanner({
                 type: 'ok',
-                text: `Đã lưu Phụ lục ${inlineAddPoNumber.trim()} trong hồ sơ PO gốc — Bấm "✓ Chốt & Gửi duyệt" để trình Giám đốc ký APPROVED.`,
+                text:
+                  wasEditedExisting && editedExisting?.status !== 'DRAFT'
+                    ? `Đã lưu điều chỉnh Phụ lục ${inlineAddPoNumber.trim()} và tự động đồng bộ số liệu KT-02.`
+                    : `Đã lưu Phụ lục ${inlineAddPoNumber.trim()} trong hồ sơ PO gốc — Bấm "✓ Chốt & Gửi duyệt" để trình Giám đốc ký APPROVED.`,
               });
             } finally {
               setInlineAddBusy(false);
@@ -2645,12 +2679,26 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                       >
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono-tabular font-extrabold text-xs text-slate-900">
-                              {addItem.addendumPoNumber}
+                            <span className="inline-flex items-center gap-1 font-mono-tabular font-extrabold text-xs text-slate-900">
+                              <span>{addItem.addendumPoNumber}</span>
+                              <FieldAuditTriangleBadge
+                                logs={(addItem.editHistory ?? []).filter(
+                                  (l) => l.fieldKey === 'addendumPoNumber'
+                                )}
+                                users={users}
+                                titleHint="Mã PO Phát sinh"
+                              />
                             </span>
                             {addItem.contractAddendumNumber && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
-                                {addItem.contractAddendumNumber}
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
+                                <span>{addItem.contractAddendumNumber}</span>
+                                <FieldAuditTriangleBadge
+                                  logs={(addItem.editHistory ?? []).filter(
+                                    (l) => l.fieldKey === 'contractAddendumNumber'
+                                  )}
+                                  users={users}
+                                  titleHint="Số Phụ lục HĐ"
+                                />
                               </span>
                             )}
                             {isAddApproved ? (
@@ -2670,24 +2718,51 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                               · {formatDateShort(addItem.createdDate)}
                             </span>
                           </div>
-                          <div className="text-xs text-slate-800 font-medium">
-                            {addItem.workScope}
+                          <div className="inline-flex items-center gap-1 text-xs text-slate-800 font-medium">
+                            <span>{addItem.workScope}</span>
+                            <FieldAuditTriangleBadge
+                              logs={(addItem.editHistory ?? []).filter(
+                                (l) => l.fieldKey === 'workScope'
+                              )}
+                              users={users}
+                              titleHint="Nội dung công việc"
+                            />
                           </div>
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono-tabular">
                             <span
-                              className={`font-black ${
+                              className={`inline-flex items-center gap-1 font-black ${
                                 addItem.totalAmount >= 0 ? 'text-sky-800' : 'text-rose-700'
                               }`}
                             >
-                              {addItem.totalAmount > 0 ? '+' : ''}
-                              {formatVND(addItem.totalAmount)}
+                              <span>
+                                {addItem.totalAmount > 0 ? '+' : ''}
+                                {formatVND(addItem.totalAmount)}
+                              </span>
+                              <FieldAuditTriangleBadge
+                                logs={(addItem.editHistory ?? []).filter(
+                                  (l) => l.fieldKey === 'totalAmount'
+                                )}
+                                users={users}
+                                titleHint="Tổng giá trị sau thuế"
+                              />
                             </span>
-                            <span className="text-slate-500">
-                              (Trước thuế: {formatVND(addItem.preTaxAmount)} ·{' '}
-                              {isRootLabor && addItem.isTncnExempt
-                                ? 'Miễn TNCN 0%'
-                                : `${isRootLabor ? 'TNCN' : 'VAT'} ${addItem.vatPercent}%`}
-                              )
+                            <span className="inline-flex items-center gap-1 text-slate-500">
+                              <span>
+                                (Trước thuế: {formatVND(addItem.preTaxAmount)} ·{' '}
+                                {isRootLabor && addItem.isTncnExempt
+                                  ? 'Miễn TNCN 0%'
+                                  : `${isRootLabor ? 'TNCN' : 'VAT'} ${addItem.vatPercent}%`}
+                                )
+                              </span>
+                              <FieldAuditTriangleBadge
+                                logs={(addItem.editHistory ?? []).filter(
+                                  (l) =>
+                                    l.fieldKey === 'preTaxAmount' ||
+                                    l.fieldKey === 'vatPercent'
+                                )}
+                                users={users}
+                                titleHint="Giá trị trước thuế / Thuế suất"
+                              />
                             </span>
                             {addItem.requesterSignature && (
                               <span className="font-sans text-[10px] text-slate-500">
@@ -2700,6 +2775,19 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                               </span>
                             )}
                           </div>
+                          {(addItem.note ||
+                            (addItem.editHistory ?? []).some((l) => l.fieldKey === 'note')) && (
+                            <div className="inline-flex items-center gap-1 text-[11px] text-slate-600 italic">
+                              <span>Ghi chú: {addItem.note || '—'}</span>
+                              <FieldAuditTriangleBadge
+                                logs={(addItem.editHistory ?? []).filter(
+                                  (l) => l.fieldKey === 'note'
+                                )}
+                                users={users}
+                                titleHint="Ghi chú"
+                              />
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -2713,9 +2801,11 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                             <span>Xem / In PDF</span>
                           </button>
 
-                          {isAddDraft && canManageInlineAdd && (
+                          {canManageInlineAdd &&
+                            (isAddDraft || isPostPayAdjustmentUnlocked) && (
                             <button
                               type="button"
+                              data-testid={`inline-addendum-edit-btn-${addItem.id}`}
                               onClick={() => {
                                 setEditingInlineAddendumId(addItem.id);
                                 setInlineAddPoNumber(addItem.addendumPoNumber);
@@ -2729,10 +2819,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                                 setInlineAddError(null);
                                 setShowInlineAddendumForm(true);
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer"
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                                isAddDraft
+                                  ? 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
+                                  : 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                              }`}
                             >
                               <Pencil className="w-3 h-3" />
-                              <span>Sửa</span>
+                              <span>{isAddDraft ? 'Sửa' : 'Điều chỉnh'}</span>
                             </button>
                           )}
 
@@ -2977,7 +3071,14 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                               {formatDateShort(poItem.poDate)}
                             </td>
                             <td className="py-2.5 px-4 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap">
-                              {formatVND(itemFin.totalAmount)}
+                              <span className="inline-flex items-center justify-end gap-1">
+                                <span>{formatVND(itemFin.totalAmount)}</span>
+                                <FieldAuditTriangleBadge
+                                  logs={collectPoRowAuditLogs(poItem, paymentRequests)}
+                                  users={users}
+                                  titleHint={poItem.poNumber}
+                                />
+                              </span>
                             </td>
                             <td className="py-2.5 px-4 text-right font-mono-tabular text-emerald-700 whitespace-nowrap">
                               {formatVND(itemPaid)}
@@ -3116,7 +3217,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 </div>
               ) : (
                 <ul className="divide-y divide-slate-100 text-xs">
-                  {effectivePo.editHistory.map((log, i) => (
+                  {sortAuditLogsNewestFirst(effectivePo.editHistory).map((log, i) => (
                     <li
                       key={log.id || i}
                       className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2"
@@ -3125,6 +3226,17 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                         <span className="font-bold text-slate-900">
                           {log.editedBy || 'Hệ thống'}
                         </span>
+                        {(() => {
+                          const roleText = formatAuditRoleLabel(
+                            log.editedByRole,
+                            log.editedById,
+                            users,
+                            log.editedBy
+                          );
+                          return roleText ? (
+                            <span className="text-slate-500"> · ({roleText})</span>
+                          ) : null;
+                        })()}
                         <span className="text-slate-600">
                           {' '}
                           — Sửa {log.fieldLabel}:{' '}
@@ -3138,7 +3250,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                         </span>
                       </div>
                       <span className="font-mono-tabular text-[11px] text-slate-500 shrink-0">
-                        {formatDateShort(log.editedAt)}
+                        {formatAuditTimestamp(log.editedAt)}
                       </span>
                     </li>
                   ))}
@@ -3320,7 +3432,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   <Pencil className="w-3.5 h-3.5 shrink-0" />
-                  <span>Điều chỉnh (Lưu vết)</span>
+                  <span>Điều chỉnh</span>
                 </button>
               )
             )}

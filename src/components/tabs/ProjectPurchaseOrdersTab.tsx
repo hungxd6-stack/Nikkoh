@@ -121,6 +121,7 @@ import { RowActionMenu, type RowActionItem } from '../RowActionMenu';
 import { SmartPoProposalModal } from '../SmartPoProposalModal';
 import { evaluateRoleScopedTabActionItems } from '../../utils/projectAlerts';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
+import { FieldAuditTriangleBadge, collectPoRowAuditLogs } from '../FieldAuditTriangleBadge';
 import { UnifiedPoWorkspaceModal } from '../UnifiedPoWorkspaceModal';
 
 interface ProjectPurchaseOrdersTabProps {
@@ -1951,11 +1952,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             </span>
                             <span>·</span>
                             <span
-                              className={`font-mono-tabular font-semibold ${
+                              className={`inline-flex items-center gap-1 font-mono-tabular font-semibold ${
                                 isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-700'
                               }`}
                             >
-                              {formatVND(row.totalAmount)}
+                              <span>{formatVND(row.totalAmount)}</span>
+                              {po && (
+                                <FieldAuditTriangleBadge
+                                  logs={collectPoRowAuditLogs(po, paymentRequests)}
+                                  users={users}
+                                  titleHint="Lịch sử điều chỉnh"
+                                  testId={`po-row-audit-pin-${row.id}`}
+                                />
+                              )}
                             </span>
                           </div>
                           <div className={`text-xs mt-0.5 line-clamp-1 ${isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-600'}`}>
@@ -2032,7 +2041,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                   id: 'adjust',
                                   label: needsUnder5mTncnFix
                                     ? 'Điều chỉnh TNCN 0%'
-                                    : 'Điều chỉnh (Lưu vết)',
+                                    : 'Điều chỉnh',
                                   icon: <Pencil className="w-3.5 h-3.5" />,
                                   tone: needsUnder5mTncnFix ? 'warning' : 'default',
                                   onClick: () => setAdjustingPoId(po.id),
@@ -2515,11 +2524,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         </div>
                       </div>
                       <div
-                        className={`text-right shrink-0 font-mono-tabular font-bold text-sm ${
+                        className={`text-right shrink-0 font-mono-tabular font-bold text-sm inline-flex items-center gap-1 ${
                           isCancelledRow ? 'text-slate-400 line-through' : 'text-slate-900'
                         }`}
                       >
-                        {formatVND(row.totalAmount)}
+                        <span>{formatVND(row.totalAmount)}</span>
+                        {po && (
+                          <FieldAuditTriangleBadge
+                            logs={collectPoRowAuditLogs(po, paymentRequests)}
+                            users={users}
+                            titleHint="Lịch sử điều chỉnh"
+                            testId={`po-mobile-audit-pin-${row.id}`}
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -2591,7 +2608,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                             }`}
                           >
                             <Pencil className="w-3 h-3" />
-                            <span>{needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh PO'}</span>
+                            <span>{needsUnder5mTncnFix ? 'Điều chỉnh TNCN 0%' : 'Điều chỉnh'}</span>
                           </button>
                         )}
                         {canSuperAdminDeleteDupThisRow && po && (

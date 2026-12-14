@@ -5103,7 +5103,9 @@ export default function App() {
     payload: PoAdjustmentPayload
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
-    const project = state.projects.find((p) => p.id === projectId);
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const res = applyPoAdjustmentWithRevision(project, poId, currentUser, payload);
@@ -5114,6 +5116,7 @@ export default function App() {
     const dbRes = await updateDuAnDirect(res.project);
     if (!dbRes.ok) return { ok: false, error: dbRes.error };
 
+    latestProjectsByIdRef.current[projectId] = res.project;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? res.project! : p)),
@@ -5311,7 +5314,11 @@ export default function App() {
       latestProjectsByIdRef.current[projectId] ??
       state.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
-    if (!canManagePaymentRequests(currentUser, project)) {
+    const isUnlockedAdjRole =
+      currentUser.role === 'ACCOUNTANT' ||
+      currentUser.role === 'PURCHASING' ||
+      currentUser.role === 'SUPER_ADMIN';
+    if (!isUnlockedAdjRole && !canManagePaymentRequests(currentUser, project)) {
       return {
         ok: false,
         error: 'Bạn không có quyền chỉnh sửa Đề nghị thanh toán (ĐNTT).',
@@ -5320,7 +5327,7 @@ export default function App() {
 
     const synced = syncPaymentRequestsWithPurchaseOrders(project, currentUser);
     const existingReq = synced.paymentRequests.find((r) => r.id === requestId);
-    if (existingReq?.directorApproval) {
+    if (existingReq?.directorApproval && !isUnlockedAdjRole) {
       return {
         ok: false,
         error: 'Phiếu ĐNTT đã được Giám đốc phê duyệt (APPROVED) và đã khóa chỉnh sửa.',
@@ -5340,72 +5347,112 @@ export default function App() {
 
     let nextPurchaseOrders = synced.purchaseOrders;
     let nextKt02Entries = project.kt02Entries ?? [];
+    const targetReq = res.paymentRequest;
+    const targetPo = nextPurchaseOrders.find((p) => p.id === targetReq.poId);
+    const nowIso = new Date().toISOString();
 
-    // Trường hợp A: Cập nhật Giá trị Nghiệm thu Quyết toán Thực tế ngay tại Phiếu ĐNTT Đợt Quyết toán
-    // -> Lưu vào PO gốc, cập nhật số tiền đợt cuối (nếu chưa chi) & tự động đồng bộ KT-02
-    if (
-      updates.finalSettlementAmount !== undefined ||
-      updates.finalSettlementNote !== undefined
-    ) {
-      const targetReq = res.paymentRequest;
-      const targetPo = nextPurchaseOrders.find((p) => p.id === targetReq.poId);
-      if (targetPo) {
-        const rootPo =
-          targetPo.isAddendum && targetPo.parentPoId
-            ? nextPurchaseOrders.find((p) => p.id === targetPo.parentPoId) ?? targetPo
-            : targetPo;
-        const isClearingSettlement = updates.finalSettlementAmount === null;
-        const nextSettlementAmt = isClearingSettlement
+    if (targetPo) {
+      const rootPo =
+        targetPo.isAddendum && targetPo.parentPoId
+          ? nextPurchaseOrders.find((p) => p.id === targetPo.parentPoId) ?? targetPo
+          : targetPo;
+
+      const isClearingSettlement = updates.finalSettlementAmount === null;
+      const hasSettlementUpdate =
+        updates.finalSettlementAmount !== undefined ||
+        updates.finalSettlementNote !== undefined;
+
+      const nextSettlementAmt = hasSettlementUpdate
+        ? isClearingSettlement
           ? undefined
           : typeof updates.finalSettlementAmount === 'number' &&
             Number.isFinite(updates.finalSettlementAmount) &&
             updates.finalSettlementAmount >= 0
           ? Math.round(updates.finalSettlementAmount)
-          : rootPo.finalSettlementAmount;
-        const nextSettlementNote =
-          updates.finalSettlementNote !== undefined
-            ? updates.finalSettlementNote.trim() || undefined
-            : isClearingSettlement
-            ? undefined
-            : rootPo.finalSettlementNote;
+          : rootPo.finalSettlementAmount
+        : rootPo.finalSettlementAmount;
 
-        const nowIso = new Date().toISOString();
-        const updatedRootPo: PurchaseOrder = {
-          ...rootPo,
-          finalSettlementAmount: nextSettlementAmt,
-          finalSettlementNote: nextSettlementNote,
-          installments:
-            rootPo.id === targetPo.id &&
-            typeof updates.requestedAmount === 'number' &&
-            updates.requestedAmount >= 0
-              ? rootPo.installments.map((inst) =>
-                  inst.id === targetReq.installmentId && !inst.isPaid
-                    ? { ...inst, amount: Math.round(updates.requestedAmount!) }
-                    : inst
-                )
-              : rootPo.installments,
-          updatedAt: nowIso,
-        };
-        nextPurchaseOrders = nextPurchaseOrders.map((p) =>
-          p.id === updatedRootPo.id ? updatedRootPo : p
-        );
+      const nextSettlementNote = hasSettlementUpdate
+        ? updates.finalSettlementNote !== undefined
+          ? updates.finalSettlementNote.trim() || undefined
+          : isClearingSettlement
+          ? undefined
+          : rootPo.finalSettlementNote
+        : rootPo.finalSettlementNote;
 
-        const kt02Sync = syncPurchaseOrderToKt02(
-          updatedRootPo,
-          nextKt02Entries,
-          currentUser,
-          nowIso,
-          res.paymentRequests,
-          nextPurchaseOrders
-        );
-        nextKt02Entries = isClearingSettlement
-          ? kt02Sync.entries.map((entry) =>
-              entry.id === kt02Sync.entryId
-                ? { ...entry, isSettled: false, settledAmount: 0, updatedAt: nowIso }
-                : entry
-            )
-          : kt02Sync.entries;
-      }
+      // Đồng bộ số tiền / tỷ lệ / ngày thanh toán / số UNC từ ĐNTT về đúng đợt trên PO (kể cả đợt ĐÃ THANH TOÁN)
+      const instAmountForPo =
+        targetReq.isLaborTncnContract &&
+        typeof targetReq.laborGrossAmount === 'number' &&
+        targetReq.laborGrossAmount > 0
+          ? targetReq.laborGrossAmount
+          : targetReq.status === 'PAID'
+          ? targetReq.actualPaymentAmount
+          : updates.actualPaymentAmount !== undefined
+          ? targetReq.actualPaymentAmount
+          : updates.requestedAmount !== undefined
+          ? targetReq.requestedAmount
+          : undefined;
+
+      const syncInstallmentsOnPo = (poItem: PurchaseOrder): PurchaseOrder => ({
+        ...poItem,
+        finalSettlementAmount:
+          poItem.id === rootPo.id ? nextSettlementAmt : poItem.finalSettlementAmount,
+        finalSettlementNote:
+          poItem.id === rootPo.id ? nextSettlementNote : poItem.finalSettlementNote,
+        installments:
+          poItem.id === targetPo.id
+            ? poItem.installments.map((inst) => {
+                const isTargetInst =
+                  inst.id === targetReq.installmentId ||
+                  inst.linkedPaymentRequestId === targetReq.id;
+                if (!isTargetInst) return inst;
+                return {
+                  ...inst,
+                  amount:
+                    typeof instAmountForPo === 'number'
+                      ? Math.round(instAmountForPo)
+                      : inst.amount,
+                  percent:
+                    updates.installmentPercent !== undefined
+                      ? targetReq.installmentPercent
+                      : inst.percent,
+                  paidDate:
+                    updates.paidDate !== undefined
+                      ? targetReq.paidDate || inst.paidDate
+                      : inst.paidDate,
+                  voucherNumber:
+                    updates.voucherNumber !== undefined
+                      ? targetReq.voucherNumber
+                      : inst.voucherNumber,
+                };
+              })
+            : poItem.installments,
+        updatedAt: nowIso,
+      });
+
+      nextPurchaseOrders = nextPurchaseOrders.map((p) =>
+        p.id === rootPo.id || p.id === targetPo.id ? syncInstallmentsOnPo(p) : p
+      );
+
+      const updatedRootPo =
+        nextPurchaseOrders.find((p) => p.id === rootPo.id) ?? rootPo;
+
+      const kt02Sync = syncPurchaseOrderToKt02(
+        updatedRootPo,
+        nextKt02Entries,
+        currentUser,
+        nowIso,
+        res.paymentRequests,
+        nextPurchaseOrders
+      );
+      nextKt02Entries = isClearingSettlement
+        ? kt02Sync.entries.map((entry) =>
+            entry.id === kt02Sync.entryId
+              ? { ...entry, isSettled: false, settledAmount: 0, updatedAt: nowIso }
+              : entry
+          )
+        : kt02Sync.entries;
     }
 
     const syncedPosWithDntt = syncDnttListOntoPurchaseOrders(
@@ -5435,10 +5482,10 @@ export default function App() {
         .join('; ');
       dispatchAppNotification({
         id: `n-dntt-edit-${requestId}-${Date.now()}`,
-        title: `Chỉnh sửa ĐNTT sau Hoàn thành (${req.requestNumber}) — ${project.code}`,
-        message: `${currentUser.name} đã sửa ĐNTT cho "${req.partnerName}" (${req.installmentLabel}): ${diffSummary}.`,
+        title: `Điều chỉnh ĐNTT (${req.requestNumber}) — ${project.code}`,
+        message: `${currentUser.name} đã điều chỉnh ĐNTT cho "${req.partnerName}" (${req.installmentLabel}): ${diffSummary}.`,
         type: 'warning',
-        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
+        targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT', 'PURCHASING'],
         targetUserIds: [project.createdById].filter(Boolean),
         projectId,
         targetTab: 'purchaseOrders',

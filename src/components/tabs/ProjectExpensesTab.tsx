@@ -127,6 +127,10 @@ import { PaymentRequestPdfModal } from '../PaymentRequestPdfModal';
 import { RowActionMenu, type RowActionItem } from '../RowActionMenu';
 import { SiteAdvanceSettlementPanel } from '../SiteAdvanceSettlementPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
+import {
+  collectPoRowAuditLogs,
+  FieldAuditTriangleBadge,
+} from '../FieldAuditTriangleBadge';
 import type {
   CreateFieldPoProposalPayload,
   CreateSiteAdvancePayload,
@@ -2587,6 +2591,17 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                                 <AlertTriangle className="w-3.5 h-3.5" />
                               </button>
                             )}
+                            {!isInactive && linkedPo && (
+                              <FieldAuditTriangleBadge
+                                logs={collectPoRowAuditLogs(
+                                  linkedPo,
+                                  project.paymentRequests ?? []
+                                )}
+                                users={users}
+                                titleHint={entry.vendorName}
+                                testId={`kt02-po-audit-pin-${entry.id}`}
+                              />
+                            )}
                             <span
                               className={`text-xs font-bold ${
                                 isInactive ? 'line-through text-slate-400' : ''
@@ -3034,6 +3049,17 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                         >
                           <AlertTriangle className="w-3.5 h-3.5" />
                         </button>
+                      )}
+                      {!isInactive && linkedPo && (
+                        <FieldAuditTriangleBadge
+                          logs={collectPoRowAuditLogs(
+                            linkedPo,
+                            project.paymentRequests ?? []
+                          )}
+                          users={users}
+                          titleHint={entry.vendorName}
+                          testId={`kt02-mobile-po-audit-pin-${entry.id}`}
+                        />
                       )}
                     </div>
 

@@ -171,6 +171,7 @@ import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
 import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
+import { PoAdjustModal } from './PoAdjustModal';
 import { PoAuditRequestModal } from './PoAuditRequestModal';
 import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
 import type { UnifiedPoTabId } from '../utils/unifiedPoWorkspace';
@@ -1048,6 +1049,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     initialFocusPaymentRequestId ?? null
   );
   const [workspaceAuditRequestPoId, setWorkspaceAuditRequestPoId] = useState<string | null>(
+    null
+  );
+  const [workspaceAdjustingPoId, setWorkspaceAdjustingPoId] = useState<string | null>(
     null
   );
   const [expenseWorkspaceTarget, setExpenseWorkspaceTarget] = useState<{
@@ -3594,7 +3598,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           canEditOrDeletePoContract(currentUser, isFullyPaidLocked, project, users) &&
           canManagePoModal;
         const canEditDnttRole =
-          !isFullyPaidLocked &&
           canManagePaymentRequests(currentUser, project) &&
           (currentUser.role === 'PURCHASING' ||
             currentUser.role === 'ACCOUNTANT' ||
@@ -3643,6 +3646,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     await onDeletePurchaseOrder(project.id, poId);
                     setExpenseWorkspaceTarget(null);
                   }
+                : undefined
+            }
+            onAdjustPo={
+              onAdjustPurchaseOrder
+                ? (po) => setWorkspaceAdjustingPoId(po.id)
                 : undefined
             }
             onRequestPurchasingAudit={
@@ -3794,6 +3802,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               const res = await onRequestPurchasingAudit(project.id, poId, auditNote);
               if (res.ok) {
                 setWorkspaceAuditRequestPoId(null);
+              }
+              return res;
+            }}
+          />
+        );
+      })()}
+      {workspaceAdjustingPoId && onAdjustPurchaseOrder && (() => {
+        const targetPo = (project.purchaseOrders ?? []).find(
+          (p) => p.id === workspaceAdjustingPoId
+        );
+        if (!targetPo) return null;
+        return (
+          <PoAdjustModal
+            po={targetPo}
+            onClose={() => setWorkspaceAdjustingPoId(null)}
+            onSaveAdjustment={async (payload) => {
+              const res = await onAdjustPurchaseOrder(project.id, targetPo.id, payload);
+              if (res.ok) {
+                setWorkspaceAdjustingPoId(null);
               }
               return res;
             }}
