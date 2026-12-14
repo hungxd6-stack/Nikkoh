@@ -3543,7 +3543,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="font-bold text-slate-900">
-                    Hóa đơn / Biên lai / Chứng từ đính kèm (nikkoh_files){' '}
+                    Hóa đơn / Biên lai / Chứng từ đính kèm{' '}
                     {otherExpFlowType === 'PERSONAL_REIMBURSEMENT' && (
                       <span className="text-rose-700">* Bắt buộc với TH3</span>
                     )}
@@ -4273,7 +4273,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                     <div className="rounded-lg border border-purple-300 bg-purple-50 p-3 space-y-2.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold text-purple-950">
-                          Tải bổ sung chứng từ hoàn ứng lên nikkoh_files
+                          Tải bổ sung chứng từ hoàn ứng
                         </span>
                         <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 text-white font-semibold cursor-pointer">
                           <Upload className="w-3.5 h-3.5" />

@@ -177,15 +177,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   );
 
   return (
-    <div className="space-y-6">
-      {/* Executive Welcome */}
-      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Compact HUD Executive Bar */}
+      <div className="hud-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold text-indigo-600">
+          <p className="text-xs font-bold text-indigo-600">
             {getRoleLabel(currentUser.role)} · {currentUser.name}
           </p>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 mt-0.5">
-            Tổng quan điều hành Nikkoh
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5">
+            Tổng quan điều hành
           </h1>
         </div>
 
@@ -194,7 +194,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
             <button
               type="button"
               onClick={() => onNavigateTab('accounts')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold hover:bg-amber-100 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
             >
               <Clock className="w-4 h-4" />
               <span>{pendingUserApprovals} chờ duyệt</span>
@@ -203,7 +203,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           <button
             type="button"
             onClick={() => onNavigateTab('projects')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-primary text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>Dự án ({visibleProjects.length})</span>
             <ArrowRight className="w-4 h-4" />
@@ -211,78 +211,136 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         </div>
       </div>
 
-      {/* 4 KPI Strip */}
+      {/* 4 Floating HUD KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
+        <div className="hud-card-interactive p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
             <span>Đang thực hiện</span>
-            <Building2 className="w-4 h-4 text-slate-400" />
+            <Building2 className="w-4 h-4 text-emerald-600" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 font-mono-tabular mt-2">
-            {activeProjects.length} công trình
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            {pendingProjects.length} chờ nhận · {completedProjects.length} đã hoàn thành
-          </p>
+          <div>
+            <p className="text-2xl font-extrabold text-slate-900 font-mono-tabular">
+              {activeProjects.length} công trình
+            </p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {pendingProjects.length} chờ nhận · {completedProjects.length} hoàn thành
+            </p>
+          </div>
+          <div className="hud-track h-1.5">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-500"
+              style={{
+                width: `${
+                  visibleProjects.length > 0
+                    ? Math.max(10, Math.round((activeProjects.length / visibleProjects.length) * 100))
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
         </div>
 
-        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Tổng giá trị HĐ đang thi công</span>
-            <TrendingUp className="w-4 h-4 text-emerald-600" />
+        <div className="hud-card-interactive p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+            <span>Tổng HĐ đang thi công</span>
+            <TrendingUp className="w-4 h-4 text-indigo-600" />
           </div>
-          <p className="text-xl font-bold text-slate-900 font-mono-tabular mt-2">
-            {showFinancialAggregate ? formatVND(totalActiveContract) : '—'}
-          </p>
-          <p
-            data-testid="dashboard-total-active-expenses"
-            className="text-xs text-slate-500 font-mono-tabular mt-1"
-          >
-            {showFinancialAggregate
-              ? `Thực chi: ${formatVND(totalActiveExpenses)}`
-              : 'Theo phân quyền'}
-          </p>
+          <div>
+            <p className="text-xl font-extrabold text-slate-900 font-mono-tabular">
+              {showFinancialAggregate ? formatVND(totalActiveContract) : '—'}
+            </p>
+            <p
+              data-testid="dashboard-total-active-expenses"
+              className="text-xs text-slate-500 font-mono-tabular mt-0.5"
+            >
+              {showFinancialAggregate
+                ? `Thực chi: ${formatVND(totalActiveExpenses)}`
+                : 'Theo phân quyền'}
+            </p>
+          </div>
+          <div className="hud-track h-1.5">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-sky-400"
+              style={{
+                width: `${
+                  showFinancialAggregate && totalActiveContract > 0
+                    ? Math.min(100, Math.max(10, Math.round((totalActiveExpenses / totalActiveContract) * 100)))
+                    : 20
+                }%`,
+              }}
+            />
+          </div>
         </div>
 
         {isSupervisor ? (
-          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Tạm ứng &amp; Đề xuất của tôi</span>
+          <div className="hud-card-interactive p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+              <span>Tạm ứng &amp; Đề xuất</span>
               <Clock className="w-4 h-4 text-amber-600" />
             </div>
-            <p className="text-2xl font-bold text-amber-700 font-mono-tabular mt-2">
-              {myOpenAdvancesCount} tạm ứng
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              {myPendingProposalsCount} đề xuất chờ Purchasing
-            </p>
+            <div>
+              <p className="text-2xl font-extrabold text-amber-700 font-mono-tabular">
+                {myOpenAdvancesCount} tạm ứng
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {myPendingProposalsCount} đề xuất chờ Purchasing
+              </p>
+            </div>
+            <div className="hud-track h-1.5">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500"
+                style={{
+                  width: `${Math.min(100, Math.max(15, (myOpenAdvancesCount + myPendingProposalsCount) * 20))}%`,
+                }}
+              />
+            </div>
           </div>
         ) : (
-          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-            <div className="flex items-center justify-between text-xs text-slate-500">
+          <div className="hud-card-interactive p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
               <span>Cảnh báo tạm ứng (67%–70%)</span>
               <AlertTriangle className="w-4 h-4 text-amber-600" />
             </div>
-            <p className="text-2xl font-bold text-amber-700 font-mono-tabular mt-2">
-              {advanceAlertProjects.length} dự án
-            </p>
-            <p className="text-xs text-slate-500 mt-1">
-              Cần lập tạm ứng lần 2
-            </p>
+            <div>
+              <p className="text-2xl font-extrabold text-amber-700 font-mono-tabular">
+                {advanceAlertProjects.length} dự án
+              </p>
+              <p className="text-xs text-slate-500 mt-0.5">Cần lập tạm ứng lần 2</p>
+            </div>
+            <div className="hud-track h-1.5">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500"
+                style={{
+                  width: `${advanceAlertProjects.length > 0 ? Math.min(100, Math.max(25, advanceAlertProjects.length * 25)) : 12}%`,
+                }}
+              />
+            </div>
           </div>
         )}
 
-        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Vật tư cận/trễ hạn (≤ 3 ngày)</span>
-            <CheckCircle2 className="w-4 h-4 text-red-600" />
+        <div className="hud-card-interactive p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+            <span>Vật tư cận/trễ hạn</span>
+            <CheckCircle2 className="w-4 h-4 text-rose-600" />
           </div>
-          <p className="text-2xl font-bold text-red-600 font-mono-tabular mt-2">
-            {lateMaterialsCount} mã vật tư
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Cần theo dõi cung ứng
-          </p>
+          <div>
+            <p className="text-2xl font-extrabold text-rose-600 font-mono-tabular">
+              {lateMaterialsCount} mã vật tư
+            </p>
+            <p className="text-xs text-slate-500 mt-0.5">Cảnh báo ≤ 3 ngày</p>
+          </div>
+          <div className="hud-track h-1.5">
+            <div
+              className={`h-full rounded-full ${
+                lateMaterialsCount > 0
+                  ? 'bg-gradient-to-r from-rose-500 to-orange-500'
+                  : 'bg-gradient-to-r from-emerald-400 to-teal-500'
+              }`}
+              style={{
+                width: `${lateMaterialsCount > 0 ? Math.min(100, Math.max(20, lateMaterialsCount * 15)) : 100}%`,
+              }}
+            />
+          </div>
         </div>
       </div>
 
@@ -291,19 +349,19 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         pendingDnttItems.length > 0 && (
           <div
             data-testid="dashboard-pending-dntt-section"
-            className="bg-white border border-rose-300 rounded-xl p-5 space-y-3"
+            className="hud-card border-rose-200 p-5 space-y-3"
           >
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-600" />
-              <h3 className="text-sm font-bold text-rose-950">
-                Đề nghị thanh toán (ĐNTT) chờ Kế toán xử lý ({pendingDnttItems.length})
+              <h3 className="text-sm font-extrabold text-rose-950">
+                Đề nghị thanh toán (ĐNTT) chờ xử lý ({pendingDnttItems.length})
               </h3>
             </div>
             <div className="space-y-2.5">
               {pendingDnttItems.map(({ project: proj, request: req }) => (
                 <div
                   key={req.id}
-                  className="rounded-lg border border-rose-200 bg-rose-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
                 >
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -323,7 +381,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       )}
                     </div>
                     <p className="text-rose-950">
-                      <strong>{req.installmentLabel}</strong> ({req.installmentPercent}%) — Số tiền đề nghị:{' '}
+                      <strong>{req.installmentLabel}</strong> ({req.installmentPercent}%) —{' '}
                       <strong className="font-mono-tabular text-rose-800">
                         {formatVND(req.actualPaymentAmount || req.requestedAmount)}
                       </strong>
@@ -336,7 +394,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                         ? onOpenProjectPurchaseOrders(proj.id, req.poId, req.id)
                         : onOpenProject(proj.id)
                     }
-                    className="px-3.5 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl hud-btn-rose text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Mở ĐNTT &amp; Xác nhận chi
                   </button>
@@ -349,10 +407,10 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       {/* Urgent 70% Payment Alerts for Accountant & Super Admin */}
       {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
         openPayment70Projects.length > 0 && (
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="hud-card p-5 space-y-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600" />
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 className="text-sm font-extrabold text-slate-900">
                 Hồ sơ Thanh toán 70% ({openPayment70Projects.length})
               </h3>
             </div>
@@ -373,16 +431,16 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
         )}
 
-      {/* Settlement Reminders for 2-Stage Contracts (no intermediate stage 2) at 100% / Handover */}
+      {/* Settlement Reminders for 2-Stage Contracts */}
       {(currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
         twoStageSettlementProjects.length > 0 && (
           <div
             data-testid="dashboard-two-stage-settlement-section"
-            className="bg-white border border-indigo-200 rounded-xl p-5 space-y-3"
+            className="hud-card border-indigo-200 p-5 space-y-3"
           >
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-indigo-600" />
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 className="text-sm font-extrabold text-slate-900">
                 Nhắc lập Hồ sơ Quyết toán ({twoStageSettlementProjects.length})
               </h3>
             </div>
@@ -397,7 +455,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       {p.code} · {p.name}
                     </p>
                     <p className="text-indigo-900">
-                      {reminder.reason} Còn lại cần thu CĐT:{' '}
+                      {reminder.reason} Còn thu CĐT:{' '}
                       <strong className="font-mono-tabular">
                         {formatVND(reminder.remainingAmount)}
                       </strong>
@@ -406,7 +464,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenProject(p.id)}
-                    className="px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    className="px-3.5 py-2 rounded-xl hud-btn-primary text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Mở dự án &amp; Quyết toán
                   </button>
@@ -505,15 +563,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         )}
 
       {/* Charts Row */}
-      <div className={`grid grid-cols-1 ${isSupervisor ? '' : 'lg:grid-cols-2'} gap-6`}>
+      <div className={`grid grid-cols-1 ${isSupervisor ? '' : 'lg:grid-cols-2'} gap-5`}>
         {!isSupervisor && (
-          <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-            <h3 className="text-sm font-bold text-slate-900 mb-4">
+          <div className="hud-card p-5">
+            <h3 className="text-sm font-extrabold text-slate-900 mb-4">
               Giá trị Hợp đồng &amp; Chi phí thực tế (Triệu VNĐ)
             </h3>
             {chartData.length === 0 ? (
               <div className="h-64 flex items-center justify-center text-xs text-slate-400">
-                Chưa có dữ liệu dự án để hiển thị biểu đồ.
+                Chưa có dữ liệu dự án.
               </div>
             ) : (
               <div className="h-64">
@@ -524,11 +582,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                     <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
                     <Tooltip
                       formatter={(val: unknown) => `${new Intl.NumberFormat('vi-VN').format(Number(val))} Tr ₫`}
-                      contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E2E8F0' }}
+                      contentStyle={{ fontSize: 12, borderRadius: 10, borderColor: '#E2E8F0' }}
                     />
                     <Legend wrapperStyle={{ fontSize: 12 }} />
-                    <Bar dataKey="contract" name="Giá trị HĐ" fill="#0F172A" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="expense" name="Chi phí sau thuế" fill="#D97706" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="contract" name="Giá trị HĐ" fill="#4F46E5" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="expense" name="Chi phí sau thuế" fill="#F59E0B" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -536,13 +594,13 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           </div>
         )}
 
-        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5">
-          <h3 className="text-sm font-bold text-slate-900 mb-4">
+        <div className="hud-card p-5">
+          <h3 className="text-sm font-extrabold text-slate-900 mb-4">
             Đối soát Tiến độ Kế hoạch vs Thực tế (%)
           </h3>
           {chartData.length === 0 ? (
             <div className="h-64 flex items-center justify-center text-xs text-slate-400">
-              Chưa có dữ liệu tiến độ để đối soát.
+              Chưa có dữ liệu tiến độ.
             </div>
           ) : (
             <div className="h-64">
@@ -553,11 +611,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                   <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#475569' }} />
                   <Tooltip
                     formatter={(val: unknown) => `${val}%`}
-                    contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E2E8F0' }}
+                    contentStyle={{ fontSize: 12, borderRadius: 10, borderColor: '#E2E8F0' }}
                   />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar dataKey="plannedPct" name="% Kế hoạch" fill="#64748B" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="actualPct" name="% Thực tế" fill="#16A34A" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="plannedPct" name="% Kế hoạch" fill="#64748B" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="actualPct" name="% Thực tế" fill="#10B981" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -566,23 +624,23 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       </div>
 
       {/* Active Projects Quick Access */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-900">
-            Công trình đang thi công cần theo dõi ({activeProjects.length})
+      <div className="hud-card overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h3 className="text-sm font-extrabold text-slate-900">
+            Công trình đang thi công ({activeProjects.length})
           </h3>
           <button
             type="button"
             onClick={() => onNavigateTab('quest')}
-            className="text-xs font-semibold text-amber-700 hover:text-amber-800 cursor-pointer"
+            className="px-3 py-1.5 rounded-xl hud-btn-neutral text-xs font-bold text-amber-700 cursor-pointer"
           >
-            Xem Bảng nhận nhiệm vụ ({pendingProjects.length})
+            Nhận nhiệm vụ ({pendingProjects.length})
           </button>
         </div>
 
         {activeProjects.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            Không có dự án đang thi công nào thuộc danh sách phụ trách của tài khoản này.
+            Chưa có dự án đang thi công.
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -595,24 +653,24 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                 <div
                   key={p.id}
                   data-testid={`dashboard-project-row-${p.id}`}
-                  className="px-6 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50 transition-colors"
+                  className="px-5 py-4 flex flex-wrap items-center justify-between gap-4 hover:bg-slate-50/80 transition-colors"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-xs text-slate-500">
-                      <span className="font-mono-tabular font-semibold text-slate-700">{p.code}</span>
+                      <span className="font-mono-tabular font-bold text-slate-800">{p.code}</span>
                       <span>·</span>
                       <span>{p.client}</span>
                       {p.isDirectPM && (
                         <>
                           <span>·</span>
-                          <span className="text-amber-700 font-semibold">Giao thẳng PM</span>
+                          <span className="text-amber-700 font-bold">Giao thẳng PM</span>
                         </>
                       )}
                     </div>
-                    <p className="text-sm font-bold text-slate-900 mt-0.5">{p.name}</p>
+                    <p className="text-sm font-extrabold text-slate-900 mt-0.5">{p.name}</p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-6 text-xs">
+                  <div className="flex flex-wrap items-center gap-5 text-xs">
                     {!isSupervisor && (
                       <div>
                         <p className="text-slate-400">Thực chi (4 nhóm)</p>
@@ -627,21 +685,21 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
                       </div>
                     )}
                     <div>
-                      <p className="text-slate-400">Tiến độ thực tế</p>
+                      <p className="text-slate-400">Tiến độ</p>
                       <p className="font-mono-tabular font-bold text-slate-900">
                         {sched.avgActualProgress}% / {sched.avgPlannedProgress}%
                       </p>
                     </div>
                     <div>
-                      <p className="text-slate-400">Vật tư cảnh báo</p>
-                      <p className={`font-mono-tabular font-bold ${lateMats > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                      <p className="text-slate-400">Vật tư</p>
+                      <p className={`font-mono-tabular font-bold ${lateMats > 0 ? 'text-rose-600' : 'text-emerald-700'}`}>
                         {lateMats} mã
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => onOpenProject(p.id)}
-                      className="px-3.5 py-2 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white hover:border-slate-900 text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer"
                     >
                       Mở chi tiết
                     </button>

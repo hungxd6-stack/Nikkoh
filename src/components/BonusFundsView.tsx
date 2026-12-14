@@ -181,17 +181,17 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
 
     return (
       <div className="space-y-5" data-testid="bonus-funds-personal-view">
-        <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="hud-card p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <Award className="w-5 h-5 text-amber-600" />
-            <h1 className="text-lg font-bold text-slate-900">
+            <h1 className="text-lg font-extrabold text-slate-900">
               Quỹ thưởng cá nhân — {currentUser.name}
             </h1>
-            <InfoTooltip content="Chỉ hiển thị tiền thưởng của các dự án đã hoàn thành quyết toán & đóng dự án. Tỷ lệ và tiền thưởng của các thành viên khác luôn được bảo mật." />
+            <InfoTooltip content="Chỉ hiển thị tiền thưởng của các dự án đã hoàn thành quyết toán & đóng dự án." />
           </div>
-          <div className="px-4 py-2.5 rounded-lg border border-amber-200 bg-amber-50 text-right font-mono-tabular">
+          <div className="px-4 py-2.5 rounded-xl border border-amber-200 bg-amber-50 text-right font-mono-tabular">
             <p className="font-sans text-[11px] text-amber-800">
-              Tổng thưởng Net đã công bố ({settledPersonalRows.length} DA đã đóng)
+              Tổng thưởng Net ({settledPersonalRows.length} DA đã đóng)
             </p>
             <p className="text-base font-extrabold text-amber-900">
               {formatVND(totalMyEstimated)}
@@ -200,7 +200,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
         </div>
 
         {personalRows.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
+          <div className="hud-card p-10 text-center text-xs text-slate-500">
             Bạn chưa được phân bổ tỷ lệ thưởng trên dự án nào.
           </div>
         ) : (
@@ -209,7 +209,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
               {personalRows.map(({ project, settled, personal, isPaid }) => (
                 <div
                   key={project.id}
-                  className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 text-xs"
+                  className="hud-card-interactive p-4 space-y-3 text-xs"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -318,18 +318,18 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   return (
     <div className="space-y-5" data-testid="bonus-funds-view">
       {/* Header + KPI strip */}
-      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 space-y-4">
+      <div className="hud-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <Award className="w-5 h-5 text-amber-600" />
-            <h1 className="text-lg font-bold text-slate-900">
+            <h1 className="text-lg font-extrabold text-slate-900">
               Quỹ thưởng &amp; Quyết toán Dự án
             </h1>
             <InfoTooltip
               content={
                 isSuperAdmin
-                  ? 'Theo dõi bảng chia thưởng dự án đang thi công và duyệt/giải ngân dự án đã hoàn thành theo Lợi nhuận Ròng Sau Thuế.'
-                  : 'Tự động tiếp nhận Bảng Quyết Toán Chi Thưởng khi dự án bấm Hoàn thành & Bàn giao.'
+                  ? 'Quỹ thưởng dự án đang chạy & quyết toán dự án đã hoàn thành.'
+                  : 'Bảng Quyết Toán Chi Thưởng dự án đã hoàn thành.'
               }
             />
           </div>
@@ -340,8 +340,8 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                 data-testid="btn-sync-all-bonus-supabase"
                 disabled={syncingAll}
                 onClick={() => void handleSyncAll()}
-                title="Tính lại và đồng bộ số liệu quyết toán (Lợi nhuận Ròng Sau Thuế chưa VAT · TNDN) lên Supabase"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+                title="Tính lại và đồng bộ số liệu quyết toán lên Supabase"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-primary text-xs font-bold cursor-pointer disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${syncingAll ? 'animate-spin' : ''}`} />
                 <span>
@@ -412,15 +412,15 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
         </div>
 
         {/* Sub-tabs */}
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
+        <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100">
           <button
             type="button"
             data-testid="bonus-tab-pending"
             onClick={() => setFilterTab('PENDING_PAYOUT')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer border transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all ${
               visibleTab === 'PENDING_PAYOUT'
-                ? 'bg-amber-600 text-white border-amber-700'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                ? 'hud-btn-amber'
+                : 'hud-btn-neutral'
             }`}
           >
             <span>Chờ chi thưởng</span>
@@ -433,10 +433,10 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
             type="button"
             data-testid="bonus-tab-paid"
             onClick={() => setFilterTab('PAID')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer border transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all ${
               visibleTab === 'PAID'
-                ? 'bg-emerald-600 text-white border-emerald-700'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                ? 'hud-btn-emerald'
+                : 'hud-btn-neutral'
             }`}
           >
             <span>Đã chi thưởng</span>
@@ -450,14 +450,14 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
               type="button"
               data-testid="bonus-tab-in-progress"
               onClick={() => setFilterTab('IN_PROGRESS')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer border transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-all ${
                 visibleTab === 'IN_PROGRESS'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  ? 'hud-btn-slate'
+                  : 'hud-btn-neutral'
               }`}
             >
               <Lock className="w-3 h-3" />
-              <span>Đang thi công (Riêng Giám đốc)</span>
+              <span>Đang thi công (Giám đốc)</span>
               <span className="font-mono-tabular px-1.5 py-0.2 rounded bg-black/15 text-[10px]">
                 {runningProjects.length}
               </span>

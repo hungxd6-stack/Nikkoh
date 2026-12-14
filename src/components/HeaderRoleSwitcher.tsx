@@ -9,7 +9,6 @@ import {
   Info,
   KeyRound,
   LogOut,
-  Mail,
   PenTool,
   Users,
   X,
@@ -197,31 +196,31 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
           </button>
         </div>
       )}
-      <header className="h-16 bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
+      <header className="h-16 hud-header-bar px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
         {/* Zone 1: Official Header Logo (visible on compact/desktop) + Breadcrumb */}
         <div className="min-w-0 flex-1 flex items-center gap-3 text-xs sm:text-sm">
           <div className="hidden md:flex lg:hidden items-center shrink-0">
-            <NikkohLogo variant="dark" size="xs" layout="inline" customLogoUrl={companyLogoUrl} />
+            <NikkohLogo variant="light" size="xs" layout="inline" customLogoUrl={companyLogoUrl} />
           </div>
           <div className="hidden lg:flex items-center gap-2 shrink-0">
-            <NikkohLogo variant="dark" size="xs" layout="inline" customLogoUrl={companyLogoUrl} />
-            <span className="text-slate-300">/</span>
+            <NikkohLogo variant="light" size="xs" layout="inline" customLogoUrl={companyLogoUrl} />
+            <span className="text-slate-300/60">/</span>
           </div>
-          <span className="font-semibold text-slate-900 truncate">{breadcrumb}</span>
+          <span className="font-extrabold text-white truncate">{breadcrumb}</span>
         </div>
 
         {/* Zone 2 & 3: Active Staff Switcher + Notifs + Change Password + Logout */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           {currentUser.role === 'SUPER_ADMIN' && activeUsers.length > 1 && (
-            <div className="hidden xl:flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
-              <Users className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <div className="hidden xl:flex items-center gap-1.5 bg-white/15 border border-white/25 rounded-xl px-2.5 py-1.5">
+              <Users className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <div className="relative">
                 <select
                   id="member-switcher-select"
                   aria-label="Chuyển xem góc nhìn nhân sự đang hoạt động"
                   value={currentUser.id}
                   onChange={(e) => onSelectUserId(e.target.value)}
-                  className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-xs font-medium text-slate-800 focus:outline-none cursor-pointer max-w-[180px] truncate"
+                  className="appearance-none bg-transparent pr-5 pl-0.5 py-0.5 text-xs font-bold text-white focus:outline-none cursor-pointer max-w-[180px] truncate [&>option]:text-slate-900"
                 >
                   {activeUsers.map((u) => (
                     <option key={u.id} value={u.id}>
@@ -229,7 +228,7 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-0 top-1/2 -translate-y-1/2" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-200 pointer-events-none absolute right-0 top-1/2 -translate-y-1/2" />
               </div>
             </div>
           )}
@@ -243,13 +242,13 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
               aria-expanded={showNotifMenu}
               aria-haspopup="dialog"
               data-testid="notification-bell-btn"
-              className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
+              className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hud-btn-blue3d cursor-pointer"
             >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
                 <span
                   data-testid="notification-unread-badge"
-                  className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center font-mono-tabular"
+                  className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
                 >
                   {unreadCount}
                 </span>
@@ -261,26 +260,26 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
                 role="dialog"
                 aria-label="Hộp thoại thông báo hệ thống"
                 data-testid="notification-popover"
-                className="absolute right-0 mt-2 w-[calc(100vw-1.5rem)] max-w-96 bg-white border border-slate-200 rounded-xl shadow-xl z-50 overflow-hidden"
+                className="absolute right-0 mt-2 w-[calc(100vw-1.5rem)] max-w-[420px] bg-[#f1f5f9] border-2 border-[#cbd5e1] rounded-2xl shadow-2xl z-50 overflow-hidden"
               >
-                <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                <div className="px-4 py-3 hud-header-bar flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-semibold text-slate-900">
+                      <span className="text-sm font-extrabold text-white">
                         Thông báo ({visibleNotifs.length})
                       </span>
                       {unreadCount > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-red-700 text-[10px] font-bold font-mono-tabular">
-                          {unreadCount} mới
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold font-mono-tabular">
+                          {unreadCount}
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-500 truncate">
+                    <p className="text-[11px] text-slate-200 truncate">
                       {getRoleLabel(currentUser.role)}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {unreadCount > 0 && (
                       <button
                         type="button"
@@ -296,11 +295,11 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
                             unreadIds.forEach((id) => onMarkNotificationRead(id));
                           }
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer whitespace-nowrap transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-[11px] font-bold text-white cursor-pointer whitespace-nowrap transition-colors"
                         title="Đánh dấu toàn bộ thông báo đang hiển thị là đã đọc"
                       >
                         <CheckCheck className="w-3.5 h-3.5 shrink-0" />
-                        <span>Đánh dấu tất cả đã đọc</span>
+                        <span>Đã đọc hết</span>
                       </button>
                     )}
                     <button
@@ -309,7 +308,7 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
                       onClick={() => setShowNotifMenu(false)}
                       aria-label="Đóng hộp thoại thông báo"
                       title="Đóng (Esc)"
-                      className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors"
+                      className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/15 cursor-pointer transition-colors"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -360,79 +359,73 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
                   </div>
                 </div>
 
-                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                <div className="max-h-80 overflow-y-auto p-2.5 space-y-2">
                   {visibleNotifs.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500">
-                      Chưa có thông báo mới cho vai trò này.
+                      Chưa có thông báo mới.
                     </div>
                   ) : (
                     visibleNotifs.map((n) => {
-                      const recipientCount = n.emailRecipients?.length ?? 0;
+                      const handleOpenNotif = () => {
+                        setShowNotifMenu(false);
+                        if (!n.read) {
+                          onMarkNotificationRead(n.id);
+                        }
+                        if (onSelectNotification) {
+                          onSelectNotification(n);
+                        } else if (n.projectId) {
+                          onSelectProjectFromNotification(n.projectId);
+                        }
+                      };
                       return (
-                        <button
+                        <div
                           key={n.id}
-                          type="button"
-                          onClick={() => {
-                            setShowNotifMenu(false);
-                            if (!n.read) {
-                              onMarkNotificationRead(n.id);
-                            }
-                            if (onSelectNotification) {
-                              onSelectNotification(n);
-                            } else if (n.projectId) {
-                              onSelectProjectFromNotification(n.projectId);
-                            }
-                          }}
-                          className={`w-full text-left p-3.5 hover:bg-slate-50 transition-colors flex items-start gap-3 cursor-pointer ${
-                            n.read ? 'opacity-70' : 'bg-amber-50/40'
+                          onClick={handleOpenNotif}
+                          className={`rounded-xl border px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer transition-colors ${
+                            n.read
+                              ? 'bg-white/80 border-[#cbd5e1] opacity-75 hover:bg-white'
+                              : 'bg-white border-blue-300 shadow-xs hover:border-blue-400'
                           }`}
                         >
-                          {n.type === 'danger' ? (
-                            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                          ) : n.type === 'warning' ? (
-                            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                          ) : n.type === 'success' ? (
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                          ) : (
-                            <Info className="w-4 h-4 text-slate-600 shrink-0 mt-0.5" />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="text-xs font-semibold text-slate-900">{n.title}</p>
-                              {!n.read && (
-                                <span
-                                  aria-label="Chưa đọc"
-                                  className="w-2 h-2 rounded-full bg-red-500 shrink-0 mt-1"
-                                />
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <span className="w-8 h-8 rounded-lg bg-[#f1f5f9] border border-[#cbd5e1] flex items-center justify-center shrink-0">
+                              {n.type === 'danger' ? (
+                                <AlertTriangle className="w-4 h-4 text-rose-600" />
+                              ) : n.type === 'warning' ? (
+                                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                              ) : n.type === 'success' ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              ) : (
+                                <Info className="w-4 h-4 text-[#3b4b72]" />
                               )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-extrabold text-slate-900 truncate">
+                                {n.title}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {n.message}
+                              </p>
                             </div>
-                            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                              {n.message}
-                            </p>
-                            {(n.emailStatus || n.pushedToDevice) && (
-                              <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
-                                {n.emailStatus === 'SENT' && (
-                                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                                    <Mail className="w-3 h-3" />
-                                    Email đã gửi ({recipientCount} người)
-                                  </span>
-                                )}
-                                {n.emailStatus === 'FALLBACK_LOGGED' && recipientCount > 0 && (
-                                  <span className="inline-flex items-center gap-1 font-medium text-slate-600">
-                                    <Mail className="w-3 h-3 text-amber-600" />
-                                    Email ghi nhận ({recipientCount} người)
-                                  </span>
-                                )}
-                                {n.pushedToDevice && (
-                                  <span className="inline-flex items-center gap-1 font-medium text-blue-700">
-                                    <BellRing className="w-3 h-3" />
-                                    Đã đẩy thiết bị
-                                  </span>
-                                )}
-                              </div>
-                            )}
                           </div>
-                        </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenNotif();
+                            }}
+                            className="relative shrink-0 px-3 py-1.5 rounded-lg hud-btn-blue3d text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                          >
+                            Mở
+                            {!n.read && (
+                              <span
+                                aria-label="Chưa đọc"
+                                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-600 border border-white"
+                              />
+                            )}
+                          </button>
+                        </div>
                       );
                     })
                   )}
@@ -450,13 +443,13 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
               aria-label="Mẫu chữ ký điện tử"
               title={
                 currentUser.signatureUrl
-                  ? 'Xem / cập nhật mẫu chữ ký điện tử cá nhân (PO & ĐNTT)'
-                  : 'Tải lên mẫu chữ ký điện tử cá nhân (PO & ĐNTT)'
+                  ? 'Xem / cập nhật chữ ký điện tử'
+                  : 'Tải lên chữ ký điện tử'
               }
-              className={`inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                 currentUser.signatureUrl
-                  ? 'border-emerald-200 bg-emerald-50/60 hover:bg-emerald-50 text-emerald-800'
-                  : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                  ? 'border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 shadow-[0_2px_0_#a7f3d0]'
+                  : 'hud-btn-neutral'
               }`}
             >
               <PenTool className="w-3.5 h-3.5 shrink-0" />
@@ -469,20 +462,20 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
             type="button"
             onClick={onOpenChangePassword}
             aria-label="Đổi mật khẩu"
-            title="Đổi mật khẩu cá nhân"
-            className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+            title="Đổi mật khẩu"
+            className="inline-flex items-center gap-1.5 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer"
           >
-            <KeyRound className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span className="hidden sm:inline">Đổi mật khẩu</span>
           </button>
 
           {/* Active Account Info & Logout */}
-          <div className="flex items-center gap-2 pl-1.5 sm:pl-2.5 border-l border-slate-200">
+          <div className="flex items-center gap-2 pl-1.5 sm:pl-2.5 border-l border-white/20">
             <div className="hidden md:block text-right">
-              <p className="text-xs font-semibold text-slate-900 whitespace-nowrap">
+              <p className="text-xs font-extrabold text-white whitespace-nowrap">
                 {currentUser.name}
               </p>
-              <p className="text-[11px] text-slate-500 whitespace-nowrap">
+              <p className="text-[11px] text-slate-200 whitespace-nowrap">
                 {currentUser.position || getRoleShortLabel(currentUser.role)}
               </p>
             </div>
@@ -491,7 +484,7 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
               onClick={onLogout}
               aria-label="Đăng xuất"
               title="Đăng xuất"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hud-btn-neutral cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -501,27 +494,25 @@ export const HeaderRoleSwitcher: React.FC<HeaderRoleSwitcherProps> = ({
 
       {/* Subtle Push Notification Activation Bar (only when permission === 'default') */}
       {pushPermission === 'default' && !pushBannerDismissed && (
-        <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 text-amber-950 min-w-0">
-            <BellRing className="w-4 h-4 text-amber-700 shrink-0" />
-            <span className="truncate sm:whitespace-normal">
-              Nhận cảnh báo tức thời khi có nhiệm vụ mới 24h, duyệt chi Form KT-02 hoặc trễ tiến độ vật tư.
-            </span>
+        <div className="bg-amber-50 border-b border-amber-200 px-3 sm:px-6 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-amber-950 min-w-0 font-semibold">
+            <BellRing className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span className="truncate">Bật thông báo đẩy nhận cảnh báo tức thời</span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={requestingPush}
               onClick={() => void handleEnableDevicePush()}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer min-h-[34px]"
+              className="px-3 py-1 rounded-lg hud-btn-slate text-[11px] font-bold cursor-pointer"
             >
-              {requestingPush ? 'Đang kích hoạt...' : 'Bật thông báo đẩy trên thiết bị'}
+              {requestingPush ? 'Đang bật...' : 'Bật thông báo'}
             </button>
             <button
               type="button"
               onClick={() => setPushBannerDismissed(true)}
               aria-label="Ẩn thanh bật thông báo đẩy"
-              className="p-1.5 rounded-lg text-amber-800 hover:bg-amber-100 cursor-pointer"
+              className="p-1 rounded-lg text-amber-800 hover:bg-amber-100 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>

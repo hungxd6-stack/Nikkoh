@@ -742,7 +742,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>+ Báo cáo ngày</span>
+                <span>Báo cáo ngày</span>
               </button>
             )}
           </div>

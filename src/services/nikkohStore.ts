@@ -30,6 +30,7 @@ import {
   ProjectClosureException,
   ProjectContractor,
   ProjectDefectItem,
+  ProjectInitiationData,
   ProjectMemberHandoverRecord,
   ProjectRevenueBonusConfig,
   ProjectWorkflowStage,
@@ -429,6 +430,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _closureException?: ProjectClosureException;
   _profitThresholdPercent?: number;
   _excessProfitTeamSharePercent?: number;
+  _initiationData?: ProjectInitiationData;
 };
 
 interface DuAnRow {
@@ -578,6 +580,7 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(typeof p.excessProfitTeamSharePercent === 'number'
         ? { _excessProfitTeamSharePercent: p.excessProfitTeamSharePercent }
         : {}),
+      ...(p.initiationData ? { _initiationData: p.initiationData } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -634,6 +637,7 @@ function fromDuAnRow(
     _closureException,
     _profitThresholdPercent,
     _excessProfitTeamSharePercent,
+    _initiationData,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -761,6 +765,10 @@ function fromDuAnRow(
     closureException:
       _closureException && typeof _closureException === 'object'
         ? _closureException
+        : undefined,
+    initiationData:
+      _initiationData && typeof _initiationData === 'object'
+        ? _initiationData
         : undefined,
     expenses,
     contractVariations,

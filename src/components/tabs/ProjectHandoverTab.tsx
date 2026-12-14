@@ -54,6 +54,7 @@ import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import type { NotificationDeepLinkActionKind } from '../../utils/notificationNavigation';
 import { getVerifiedProjectMemberIds } from '../../utils/projectTeamSanitizer';
 import { PROJECT_BONUS_LOCKED_NOTICE } from '../../utils/projectClosureAudit';
+import { isPoFullyPaid } from '../../utils/poAddendumWorkflow';
 
 export const SEVEN_CONSTRUCTION_CATEGORIES = [
   'Phá dỡ & Che chắn',
@@ -228,6 +229,9 @@ interface ProjectHandoverTabProps {
   deepLinkActionKind?: NotificationDeepLinkActionKind;
   deepLinkNonce?: number;
   onConsumeDeepLink?: () => void;
+  focusSection?: 'ALL' | 'ACCEPTANCE_DEFECT' | 'SETTLEMENT' | 'PROFIT_BONUS';
+  onJumpToClientCashflow?: () => void;
+  onJumpToExpensesTab?: () => void;
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -268,7 +272,16 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   deepLinkActionKind,
   deepLinkNonce,
   onConsumeDeepLink,
+  focusSection = 'ALL',
+  onJumpToClientCashflow,
+  onJumpToExpensesTab,
 }) => {
+  const showAcceptanceDefect =
+    focusSection === 'ALL' || focusSection === 'ACCEPTANCE_DEFECT';
+  const showQuickWarranty = focusSection === 'ALL';
+  const showSettlementView = focusSection === 'SETTLEMENT';
+  const showProfitBonusSection =
+    focusSection === 'ALL' || focusSection === 'PROFIT_BONUS';
   const isPartner = isExternalPartner(currentUser);
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
@@ -448,24 +461,32 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
 
   const isSupervisor = currentUser.role === 'SITE_SUPERVISOR';
 
+  const activePosForSettlement = (project.purchaseOrders ?? []).filter(
+    (p) => p.status !== 'CANCELLED'
+  );
+  const settledPosCount = activePosForSettlement.filter(
+    (p) => p.status === 'COMPLETED' || isPoFullyPaid(p, project.paymentRequests ?? [])
+  ).length;
+
   return (
     <div className="space-y-6">
-
       {/* PHẦN 2: DANH SÁCH LỖI TỒN ĐỌNG NGHIỆM THU (DEFECT LIST / SNAGGING LIST) */}
-      <DefectListSection
-        project={project}
-        currentUser={currentUser}
-        users={users}
-        companyLogoUrl={companyLogoUrl}
-        deepLinkDefectId={
-          deepLinkActionKind === 'OPEN_DEFECT' ? deepLinkEntityId ?? null : null
-        }
-        deepLinkNonce={deepLinkActionKind === 'OPEN_DEFECT' ? deepLinkNonce : undefined}
-        onConsumeDeepLink={onConsumeDeepLink}
-        onCreateDefect={onCreateDefect}
-        onMarkDefectFixed={onMarkDefectFixed}
-        onReviewDefect={onReviewDefect}
-      />
+      {showAcceptanceDefect && (
+        <DefectListSection
+          project={project}
+          currentUser={currentUser}
+          users={users}
+          companyLogoUrl={companyLogoUrl}
+          deepLinkDefectId={
+            deepLinkActionKind === 'OPEN_DEFECT' ? deepLinkEntityId ?? null : null
+          }
+          deepLinkNonce={deepLinkActionKind === 'OPEN_DEFECT' ? deepLinkNonce : undefined}
+          onConsumeDeepLink={onConsumeDeepLink}
+          onCreateDefect={onCreateDefect}
+          onMarkDefectFixed={onMarkDefectFixed}
+          onReviewDefect={onReviewDefect}
+        />
+      )}
 
       {uploadError && (
         <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
@@ -475,6 +496,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
       )}
 
       {/* SECTION 1: NGHIỆM THU VẬT TƯ ĐẦU VÀO & 7 HẠNG MỤC THI CÔNG */}
+      {showAcceptanceDefect && (
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
@@ -485,8 +507,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Đồng bộ trực tiếp bảng <span className="font-mono-tabular">nghiem_thu</span> trên Supabase và lưu ảnh biên bản vào Storage{' '}
-              <span className="font-mono-tabular">nikkoh_files</span>.
+              Lập và ký duyệt biên bản nghiệm thu kèm hình ảnh hiện trường cho từng hạng mục.
             </p>
           </div>
 
@@ -951,9 +972,10 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* SECTION 2: SỰ CỐ & BẢO HÀNH CÔNG TRÌNH (Nội bộ) */}
-      {!isPartner && (
+      {!isPartner && showQuickWarranty && (
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
           <div>
@@ -964,8 +986,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-1">
-              Ghi nhận các lỗi phát sinh sau thi công/bàn giao kèm ảnh hiện trạng lưu trữ trên{' '}
-              <span className="font-mono-tabular">nikkoh_files</span>.
+              Ghi nhận các lỗi phát sinh sau thi công/bàn giao kèm ảnh hiện trạng.
             </p>
           </div>
 
@@ -1168,8 +1189,169 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
       </div>
       )}
 
+      {/* FOCUSED SETTLEMENT VIEW (STAGE 3 — QUYẾT TOÁN HĐ) */}
+      {!isPartner && showSettlementView && (
+        <div
+          id="alert-target-settlement"
+          data-testid="stage3-settlement-panel"
+          className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                Quyết toán Hợp đồng Nhà thầu &amp; Chủ đầu tư
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Đối chiếu quyết toán PO nhà thầu, dòng tiền CĐT và mốc hoàn tất hồ sơ quyết toán.
+              </p>
+            </div>
+            {project.stage !== 'COMPLETED' && currentUser.role === 'SUPER_ADMIN' ? (
+              <button
+                type="button"
+                data-testid="handover-close-project-btn"
+                onClick={() =>
+                  onOpenProjectClosureModal
+                    ? onOpenProjectClosureModal()
+                    : onCompleteProjectHandover(project.id)
+                }
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-sm"
+              >
+                <Lock className="w-4 h-4" />
+                <span>🔒 Đóng &amp; Chốt Quyết Toán Dự Án</span>
+              </button>
+            ) : project.stage === 'COMPLETED' ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-extrabold text-emerald-700">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Đã chốt quyết toán ({formatDateVN(project.completedDate)})</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-600">
+                <Lock className="w-3.5 h-3.5" />
+                <span>Chờ Giám đốc kiểm tra 4 điều kiện &amp; Đóng dự án</span>
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
+              <p className="font-bold text-slate-500 uppercase text-[10px]">
+                Quyết toán Hợp đồng CĐT
+              </p>
+              <p className="text-base font-extrabold text-slate-900 font-mono-tabular">
+                {formatVND(projectFinancials.effectiveContractValue)}
+              </p>
+              <p className="text-[11px] text-slate-600 font-mono-tabular">
+                Hợp đồng hiệu lực sau phụ lục
+              </p>
+              {onJumpToClientCashflow && (
+                <button
+                  type="button"
+                  onClick={onJumpToClientCashflow}
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-extrabold text-blue-700 hover:underline cursor-pointer"
+                >
+                  <span>Mở Dòng tiền CĐT &amp; Phụ lục →</span>
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
+              <p className="font-bold text-slate-500 uppercase text-[10px]">
+                Quyết toán Nhà thầu / PO
+              </p>
+              <p className="text-base font-extrabold text-slate-900 font-mono-tabular">
+                {settledPosCount}/{activePosForSettlement.length} PO hoàn tất
+              </p>
+              <p className="text-[11px] text-slate-600 font-mono-tabular">
+                Thực chi: {formatVND(projectFinancials.totalActualSpent)} · Dự chi:{' '}
+                {formatVND(projectFinancials.totalProjectedPayable)}
+              </p>
+              {onJumpToExpensesTab && (
+                <button
+                  type="button"
+                  onClick={onJumpToExpensesTab}
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-extrabold text-blue-700 hover:underline cursor-pointer"
+                >
+                  <span>Mở Chi phí KT-02 để chốt QT →</span>
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5">
+              <p className="font-bold text-slate-500 uppercase text-[10px]">
+                Mốc hạn hồ sơ Quyết toán
+              </p>
+              <p className="text-base font-extrabold text-slate-900 font-mono-tabular">
+                {formatDateVN(bonusSummary.settlementDueDate)}
+              </p>
+              <p className="text-[11px] text-slate-600 font-mono-tabular">
+                {bonusSummary.settlementDelayDays > 0
+                  ? `Đang chậm ${bonusSummary.settlementDelayMonths} tháng`
+                  : 'Đúng tiến độ quyết toán'}
+              </p>
+            </div>
+          </div>
+
+          {(currentUser.role === 'SUPER_ADMIN' ||
+            currentUser.role === 'ACCOUNTANT' ||
+            canManageTeam) && (
+            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+              <div>
+                <label
+                  htmlFor="settlement-due-days-focused"
+                  className="block font-semibold text-slate-700 mb-1"
+                >
+                  Thời hạn quyết toán sau bàn giao (ngày)
+                </label>
+                <input
+                  id="settlement-due-days-focused"
+                  type="number"
+                  min={7}
+                  max={180}
+                  value={project.settlementDueDays ?? 30}
+                  onChange={(e) =>
+                    onUpdateSettlementDates(
+                      project.id,
+                      Math.max(1, Number(e.target.value)),
+                      project.settlementCompletedDate ?? ''
+                    )
+                  }
+                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono-tabular"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settlement-completed-date-focused"
+                  className="block font-semibold text-slate-700 mb-1"
+                >
+                  Ngày hoàn tất quyết toán thực tế
+                </label>
+                <input
+                  id="settlement-completed-date-focused"
+                  type="date"
+                  value={project.settlementCompletedDate ?? ''}
+                  onChange={(e) =>
+                    onUpdateSettlementDates(
+                      project.id,
+                      project.settlementDueDays ?? 30,
+                      e.target.value
+                    )
+                  }
+                  className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg font-mono-tabular"
+                />
+              </div>
+              <div className="flex flex-col justify-center">
+                <p className="text-slate-500">Ngày hoàn thành / đóng dự án</p>
+                <p className="font-mono-tabular font-bold text-slate-900 mt-0.5">
+                  {project.completedDate ? formatDateVN(project.completedDate) : 'Chưa chốt'}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* SECTION 3: NGHIỆM THU BÀN GIAO & QUỸ THƯỞNG DỰ ÁN (Chỉ nội bộ Nikkoh) */}
-      {!isPartner && (
+      {!isPartner && showProfitBonusSection && (
       <div
         id="alert-target-settlement"
         className="bg-white border border-slate-200 rounded-xl p-6 space-y-6"

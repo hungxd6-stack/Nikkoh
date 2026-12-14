@@ -23,11 +23,6 @@ import {
 } from '../types/nikkoh';
 import { formatDateVN, formatVND, getRoleShortLabel } from '../utils/formatters';
 import {
-  COMPANY_ADDRESS,
-  COMPANY_LEGAL_NAME,
-  COMPANY_TAX_ID,
-} from '../utils/companyInfo';
-import {
   calculateWarehouseSummary,
   canApproveMaterialRequisition,
   canApproveWarehouseInventoryEdit,
@@ -323,33 +318,27 @@ export const CompanyWarehouseView: React.FC<CompanyWarehouseViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header Banner */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-wrap items-start justify-between gap-4">
+      <div className="hud-card p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-amber-700">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-700">
             <Warehouse className="w-4 h-4" />
-            <span>KHO VẬT TƯ TRUNG TÂM CÔNG TY (KCT)</span>
+            <span>KHO VẬT TƯ TRUNG TÂM (KCT)</span>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1">
-            Quản lý Kho Vật Tư &amp; Điều phối Xuất Kho Dự án
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-1">
+            Kho Vật Tư &amp; Điều phối Xuất Kho
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            {COMPANY_LEGAL_NAME} · {COMPANY_ADDRESS} · MST:{' '}
-            <span className="font-mono-tabular font-semibold text-slate-700">
-              {COMPANY_TAX_ID}
-            </span>
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={handleExportWarehouseExcel}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Xuất Tồn kho KCT (Excel)</span>
+            <span>Xuất Excel</span>
           </button>
           {canManageInventory && (
             <button
@@ -358,10 +347,10 @@ export const CompanyWarehouseView: React.FC<CompanyWarehouseViewProps> = ({
                 setSubTab('inventory');
                 setShowAddForm((v) => !v);
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-primary text-xs font-bold cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Thêm vật tư vào Kho KCT</span>
+              <span>Thêm vật tư KCT</span>
             </button>
           )}
         </div>
@@ -396,16 +385,13 @@ export const CompanyWarehouseView: React.FC<CompanyWarehouseViewProps> = ({
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center justify-between text-xs text-slate-500">
+        <div className="hud-card-interactive p-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
             <span>Tổng mã vật tư KCT</span>
             <Package className="w-4 h-4 text-slate-400" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 font-mono-tabular mt-2">
+          <p className="text-2xl font-extrabold text-slate-900 font-mono-tabular mt-2">
             {summary.totalSkuCount} mã SKU
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            Đang lưu kho &amp; sẵn sàng cấp phát dự án
           </p>
         </div>
 
@@ -679,260 +665,165 @@ export const CompanyWarehouseView: React.FC<CompanyWarehouseViewProps> = ({
               </div>
             </div>
 
-            {/* Mobile Card View (< md) */}
-            <div className="md:hidden divide-y divide-slate-100">
+            {/* Minimalist Horizontal HUD Cards — Inventory */}
+            <div className="p-3.5 sm:p-4 space-y-2.5 bg-[#f8fafc]">
               {filteredItems.length === 0 ? (
-                <div className="py-10 px-4 text-center text-xs text-slate-500">
+                <div className="py-12 px-4 text-center text-xs text-slate-500 bg-white rounded-2xl border border-dashed border-[#cbd5e1]">
                   Không tìm thấy vật tư phù hợp trong Kho Công Ty (KCT).
                 </div>
               ) : (
                 filteredItems.map((item) => {
                   const isLow = item.stockQuantity <= item.minStockThreshold;
                   const isPendingApproval = item.approvalStatus === 'Chờ Giám đốc phê duyệt';
+                  const stockRatio =
+                    item.minStockThreshold > 0
+                      ? Math.min(100, Math.round((item.stockQuantity / (item.minStockThreshold * 2)) * 100))
+                      : item.stockQuantity > 0
+                      ? 100
+                      : 0;
+
                   return (
                     <div
                       key={item.id}
-                      className={`p-4 space-y-3 ${
+                      data-testid={`warehouse-item-card-${item.id}`}
+                      className={`rounded-2xl border px-4 py-3.5 transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 shadow-xs ${
                         isPendingApproval
-                          ? 'bg-amber-50/70'
+                          ? 'bg-amber-50/70 border-amber-300'
                           : isLow
-                          ? 'bg-red-50/70'
-                          : ''
+                          ? 'bg-rose-50/50 border-rose-300'
+                          : 'bg-white border-[#cbd5e1] hover:border-blue-400'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-mono-tabular text-xs font-bold text-slate-900">
+                      {/* Left: SKU + Name + Meta */}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#3b4b72] text-white font-mono-tabular text-[10px] font-extrabold tracking-wide shrink-0">
                             {item.sku}
                           </span>
-                          <p className="text-sm font-bold text-slate-900 mt-0.5">{item.name}</p>
-                          <p className="text-[11px] text-slate-500 mt-0.5">{item.category}</p>
+                          <span className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-600 shrink-0">
+                            {item.category}
+                          </span>
                           {isPendingApproval && (
-                            <p className="text-[11px] font-bold text-amber-800 mt-1">
-                              Chờ Giám đốc phê duyệt
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-100 border border-amber-300 text-[10px] font-extrabold text-amber-900">
+                              ⏳ CHỜ DUYỆT
                               {item.pendingAddQuantity !== undefined
-                                ? ` (+${item.pendingAddQuantity} ${item.unit}, ĐG: ${formatVND(item.pendingUnitPrice ?? item.unitPrice)})`
+                                ? ` (+${item.pendingAddQuantity} ${item.unit})`
                                 : ''}
-                            </p>
+                            </span>
+                          )}
+                          {isLow && !isPendingApproval && (
+                            <span className="px-2 py-0.5 rounded-lg bg-rose-100 border border-rose-300 text-[10px] font-extrabold text-rose-800">
+                              Sắp hết hàng
+                            </span>
                           )}
                         </div>
-                        <div className="text-right shrink-0">
-                          <span
-                            className={`font-mono-tabular text-sm font-bold ${
-                              isLow ? 'text-red-700' : 'text-slate-900'
-                            }`}
-                          >
-                            {item.stockQuantity} {item.unit}
-                          </span>
-                          <p className="text-[11px] text-slate-500">
-                            ĐM: {item.minStockThreshold} {item.unit}
+                        <p className="text-sm font-extrabold text-slate-900 truncate">
+                          {item.name}
+                        </p>
+                        <p className="text-[11px] font-medium text-slate-500 truncate">
+                          {item.warehouseLocation || 'Kho trung tâm'} · NCC: {item.supplier || '—'}
+                        </p>
+                      </div>
+
+                      {/* Middle: Compact Horizontal Stock & Value Strip */}
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-4 shrink-0">
+                        <div className="w-36 space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                            <span className="text-slate-500 font-semibold">Tồn kho</span>
+                            <span
+                              className={`font-extrabold ${
+                                isLow ? 'text-rose-700' : 'text-slate-900'
+                              }`}
+                            >
+                              {item.stockQuantity} {item.unit}
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+                            {stockRatio > 0 && (
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: `${stockRatio}%`,
+                                  backgroundImage: isLow
+                                    ? 'linear-gradient(90deg, #f43f5e 0%, #f59e0b 100%)'
+                                    : 'linear-gradient(90deg, #10b981 0%, #3b82f6 100%)',
+                                }}
+                              />
+                            )}
+                          </div>
+                          <p className="text-[10px] font-mono-tabular text-slate-400">
+                            Định mức: {item.minStockThreshold} {item.unit}
+                          </p>
+                        </div>
+
+                        <div className="text-right min-w-[118px] border-l border-slate-200 pl-3.5">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Giá trị tồn
+                          </p>
+                          <p className="text-sm font-extrabold text-slate-900 font-mono-tabular">
+                            {formatVND(item.stockQuantity * item.unitPrice)}
+                          </p>
+                          <p className="text-[10px] font-mono-tabular text-slate-500">
+                            ĐG: {formatVND(item.unitPrice)}
                           </p>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-lg border border-slate-100">
-                        <div>
-                          <span className="text-slate-400 block">Đơn giá xuất</span>
-                          <span className="font-mono-tabular font-semibold text-slate-900">
-                            {formatVND(item.unitPrice)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-slate-400 block">Giá trị tồn</span>
-                          <span className="font-mono-tabular font-bold text-slate-900">
-                            {formatVND(item.stockQuantity * item.unitPrice)}
-                          </span>
-                        </div>
-                        <div className="col-span-2">
-                          <span className="text-slate-500">
-                            {item.warehouseLocation} · NCC: {item.supplier}
-                          </span>
-                        </div>
+                      {/* Right: Action Buttons */}
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {isPendingApproval && canApproveWarehouseEdit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onApproveWarehouseItemEdit(item.id);
+                              setFeedbackBanner({
+                                type: 'success',
+                                text: `Đã duyệt áp dụng cập nhật KCT cho mã ${item.sku}.`,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Duyệt áp dụng</span>
+                          </button>
+                        )}
+                        {canManageInventory && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRestockTarget(item);
+                              setRestockQty(currentUser.role === 'ACCOUNTANT' ? 0 : 20);
+                              setRestockPrice(item.unitPrice);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#cbd5e1] bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 cursor-pointer"
+                          >
+                            <ArrowDownToLine className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>
+                              {currentUser.role === 'ACCOUNTANT' ? 'Đề xuất sửa/nhập' : 'Nhập kho'}
+                            </span>
+                          </button>
+                        )}
+                        {activeVisibleProjects.length > 0 && !isPendingApproval && (
+                          <button
+                            type="button"
+                            onClick={() => openRequestModal(item)}
+                            disabled={item.stockQuantity <= 0}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-blue3d disabled:opacity-40 text-xs font-extrabold cursor-pointer"
+                          >
+                            <ArrowUpFromLine className="w-3.5 h-3.5" />
+                            <span>Sử dụng</span>
+                          </button>
+                        )}
                       </div>
-
-                      {(canManageInventory || activeVisibleProjects.length > 0 || (isPendingApproval && canApproveWarehouseEdit)) && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          {isPendingApproval && canApproveWarehouseEdit && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onApproveWarehouseItemEdit(item.id);
-                                setFeedbackBanner({
-                                  type: 'success',
-                                  text: `Đã duyệt áp dụng cập nhật KCT cho mã ${item.sku}.`,
-                                });
-                              }}
-                              className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Duyệt áp dụng KCT</span>
-                            </button>
-                          )}
-                          {canManageInventory && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRestockTarget(item);
-                                setRestockQty(currentUser.role === 'ACCOUNTANT' ? 0 : 20);
-                                setRestockPrice(item.unitPrice);
-                              }}
-                              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 cursor-pointer"
-                            >
-                              <ArrowDownToLine className="w-3.5 h-3.5 text-emerald-700" />
-                              <span>
-                                {currentUser.role === 'ACCOUNTANT' ? 'Đề xuất sửa/nhập' : 'Nhập kho'}
-                              </span>
-                            </button>
-                          )}
-                          {activeVisibleProjects.length > 0 && !isPendingApproval && (
-                            <button
-                              type="button"
-                              onClick={() => openRequestModal(item)}
-                              disabled={item.stockQuantity <= 0}
-                              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 disabled:bg-slate-300 text-white text-xs font-semibold cursor-pointer"
-                            >
-                              <ArrowUpFromLine className="w-3.5 h-3.5" />
-                              <span>Sử dụng</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 })
               )}
             </div>
-
-            {/* Desktop Table View (>= md) */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-3 px-4">Mã SKU</th>
-                    <th className="py-3 px-4">Tên vật tư &amp; Nhóm</th>
-                    <th className="py-3 px-4 text-right">Tồn kho KCT</th>
-                    <th className="py-3 px-4 text-right">Đơn giá xuất</th>
-                    <th className="py-3 px-4 text-right">Giá trị tồn</th>
-                    <th className="py-3 px-4">Vị trí / Nhà cung cấp</th>
-                    <th className="py-3 px-4 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredItems.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-500">
-                        Không tìm thấy vật tư phù hợp trong Kho Công Ty (KCT).
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredItems.map((item) => {
-                      const isLow = item.stockQuantity <= item.minStockThreshold;
-                      const isPendingApproval = item.approvalStatus === 'Chờ Giám đốc phê duyệt';
-                      return (
-                        <tr
-                          key={item.id}
-                          className={
-                            isPendingApproval
-                              ? 'bg-amber-50/70 hover:bg-amber-50'
-                              : isLow
-                              ? 'bg-red-50/60 hover:bg-red-50'
-                              : 'hover:bg-slate-50'
-                          }
-                        >
-                          <td className="py-3 px-4 font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
-                            {item.sku}
-                          </td>
-                          <td className="py-3 px-4 max-w-[260px]">
-                            <p className="font-semibold text-slate-900">{item.name}</p>
-                            <p className="text-[11px] text-slate-500 mt-0.5">{item.category}</p>
-                            {isPendingApproval && (
-                              <p className="text-[11px] font-bold text-amber-800 mt-0.5">
-                                Chờ Giám đốc phê duyệt
-                                {item.proposedBy ? ` (${item.proposedBy})` : ''}
-                                {item.pendingAddQuantity !== undefined
-                                  ? ` · +${item.pendingAddQuantity} ${item.unit}, ĐG: ${formatVND(item.pendingUnitPrice ?? item.unitPrice)}`
-                                  : ''}
-                              </p>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <span
-                              className={`font-mono-tabular font-bold text-sm ${
-                                isLow ? 'text-red-700' : 'text-slate-900'
-                              }`}
-                            >
-                              {item.stockQuantity} {item.unit}
-                            </span>
-                            <p className="text-[11px] text-slate-500">
-                              Định mức: {item.minStockThreshold} {item.unit}
-                            </p>
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono-tabular text-slate-700 whitespace-nowrap">
-                            {formatVND(item.unitPrice)}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap">
-                            {formatVND(item.stockQuantity * item.unitPrice)}
-                          </td>
-                          <td className="py-3 px-4 max-w-[220px]">
-                            <p className="text-slate-800">{item.warehouseLocation}</p>
-                            <p className="text-[11px] text-slate-500">NCC: {item.supplier}</p>
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                            {isPendingApproval && canApproveWarehouseEdit && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onApproveWarehouseItemEdit(item.id);
-                                  setFeedbackBanner({
-                                    type: 'success',
-                                    text: `Đã duyệt áp dụng cập nhật KCT cho mã ${item.sku}.`,
-                                  });
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                <span>Duyệt áp dụng KCT</span>
-                              </button>
-                            )}
-                            {canManageInventory && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setRestockTarget(item);
-                                  setRestockQty(currentUser.role === 'ACCOUNTANT' ? 0 : 20);
-                                  setRestockPrice(item.unitPrice);
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-800 cursor-pointer"
-                              >
-                                <ArrowDownToLine className="w-3 h-3 text-emerald-700" />
-                                <span>
-                                  {currentUser.role === 'ACCOUNTANT' ? 'Đề xuất sửa/nhập' : 'Nhập kho'}
-                                </span>
-                              </button>
-                            )}
-                            {activeVisibleProjects.length > 0 && !isPendingApproval && (
-                              <button
-                                type="button"
-                                onClick={() => openRequestModal(item)}
-                                disabled={item.stockQuantity <= 0}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                <ArrowUpFromLine className="w-3 h-3" />
-                                <span>Sử dụng</span>
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
           </div>
         )}
 
-        {/* SUB-TAB 2: REQUISITION WORKFLOW */}
+        {/* SUB-TAB 2: REQUISITION WORKFLOW — MINIMALIST HORIZONTAL HUD CARDS */}
         {subTab === 'requisitions' && (
           <div>
             <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -952,204 +843,122 @@ export const CompanyWarehouseView: React.FC<CompanyWarehouseViewProps> = ({
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] text-slate-500">
-                Quy trình: Nhân sự bấm &quot;Sử dụng&quot; → Thông báo Purchasing, Kế toán &amp; Quản lý cao nhất → GĐDA / PM dự án nhỏ / Giám đốc bấm &quot;Phê duyệt&quot; để trừ tồn kho KCT &amp; ghi nhận chi phí dự án.
-              </p>
             </div>
 
-            {/* Mobile Card View Requisitions (< md) */}
-            <div className="md:hidden divide-y divide-slate-100">
+            <div className="p-3.5 sm:p-4 space-y-2.5 bg-[#f8fafc]">
               {filteredRequisitions.length === 0 ? (
-                <div className="py-10 px-4 text-center text-xs text-slate-500">
+                <div className="py-12 px-4 text-center text-xs text-slate-500 bg-white rounded-2xl border border-dashed border-[#cbd5e1]">
                   Chưa có phiếu yêu cầu xuất kho nào trong mục này.
                 </div>
               ) : (
                 filteredRequisitions.map((req) => {
                   const proj = projects.find((p) => p.id === req.projectId);
                   const canApprove = canApproveMaterialRequisition(currentUser, proj);
+                  const isApproved = req.status === 'Đã duyệt xuất kho';
+                  const isRejected = req.status === 'Từ chối';
                   return (
-                    <div key={req.id} className="p-4 space-y-2.5 text-xs">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="font-mono-tabular font-bold text-slate-900">{req.code}</p>
-                          <p className="text-[11px] text-slate-500 font-mono-tabular">
-                            Yêu cầu: {formatDateVN(req.requestedAt)} · Cần tại CT:{' '}
-                            <strong>{req.neededAtSiteTime}</strong>
+                    <div
+                      key={req.id}
+                      className={`rounded-2xl border px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 shadow-xs ${
+                        isApproved
+                          ? 'bg-white border-emerald-200'
+                          : isRejected
+                          ? 'bg-rose-50/40 border-rose-200'
+                          : 'bg-white border-amber-300'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-lg bg-[#3b4b72] text-white font-mono-tabular text-[10px] font-extrabold">
+                            {req.code}
+                          </span>
+                          {proj ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenProject(proj.id)}
+                              className="px-2 py-0.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-extrabold hover:underline cursor-pointer"
+                            >
+                              {proj.code} · {proj.name}
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500">
+                              Dự án #{req.projectId}
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-lg border text-[10px] font-extrabold ${
+                              isApproved
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                : isRejected
+                                ? 'bg-rose-50 border-rose-300 text-rose-700'
+                                : 'bg-amber-50 border-amber-300 text-amber-800'
+                            }`}
+                          >
+                            {isApproved
+                              ? '✅ ĐÃ DUYỆT'
+                              : isRejected
+                              ? 'TỪ CHỐI'
+                              : '⏳ CHỜ DUYỆT'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-extrabold text-slate-900">
+                          {req.itemName}{' '}
+                          <span className="font-mono-tabular text-blue-700">
+                            ({req.quantity} {req.unit})
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-600">
+                          {req.requestedByName} ({getRoleShortLabel(req.requestedByRole)}) ·{' '}
+                          {req.purposeAndArea} · Cần tại CT:{' '}
+                          <strong className="font-mono-tabular text-slate-800">
+                            {req.neededAtSiteTime}
+                          </strong>
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 shrink-0">
+                        <div className="text-right">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Giá trị xuất
+                          </p>
+                          <p className="text-sm font-extrabold text-slate-900 font-mono-tabular">
+                            {formatVND(req.totalAmount)}
+                          </p>
+                          <p className="text-[10px] font-mono-tabular text-slate-500">
+                            {formatDateVN(req.requestedAt)}
                           </p>
                         </div>
-                        <span
-                          className={`font-semibold ${
-                            req.status === 'Đã duyệt xuất kho'
-                              ? 'text-emerald-700'
-                              : req.status === 'Từ chối'
-                              ? 'text-red-700'
-                              : 'text-amber-700'
-                          }`}
-                        >
-                          {req.status}
-                        </span>
+
+                        {req.status === 'Chờ duyệt xuất kho' && canApprove && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleApproveClick(req.id)}
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Phê duyệt</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRejectRequisition(
+                                  req.id,
+                                  'Cân đối lại khối lượng xuất kho KCT'
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Từ chối</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <p className="font-semibold text-slate-900">
-                        {req.itemName} ({req.quantity} {req.unit})
-                      </p>
-                      <p className="font-mono-tabular font-bold text-slate-900">
-                        {formatVND(req.totalAmount)}
-                      </p>
-                      <p className="text-slate-600">{req.purposeAndArea}</p>
-                      {req.status === 'Chờ duyệt xuất kho' && canApprove && (
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handleApproveClick(req.id)}
-                            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Phê duyệt</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onRejectRequisition(
-                                req.id,
-                                'Cân đối lại khối lượng xuất kho KCT'
-                              )
-                            }
-                            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg border border-red-300 text-red-700 font-semibold cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>Từ chối</span>
-                          </button>
-                        </div>
-                      )}
                     </div>
                   );
                 })
               )}
-            </div>
-
-            {/* Desktop Table View Requisitions (>= md) */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-3 px-4">Mã phiếu &amp; Ngày</th>
-                    <th className="py-3 px-4">Dự án nhận vật tư</th>
-                    <th className="py-3 px-4">Vật tư KCT &amp; Số lượng</th>
-                    <th className="py-3 px-4 text-right">Giá trị xuất (trước VAT)</th>
-                    <th className="py-3 px-4">Người yêu cầu &amp; Mục đích</th>
-                    <th className="py-3 px-4">Trạng thái</th>
-                    <th className="py-3 px-4 text-right">Phê duyệt / Xuất kho</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredRequisitions.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-500">
-                        Chưa có phiếu yêu cầu xuất kho nào trong mục này.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredRequisitions.map((req) => {
-                      const proj = projects.find((p) => p.id === req.projectId);
-                      const canApprove = canApproveMaterialRequisition(currentUser, proj);
-                      return (
-                        <tr key={req.id} className="hover:bg-slate-50">
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <p className="font-mono-tabular font-bold text-slate-900">{req.code}</p>
-                            <p className="text-[11px] text-slate-500 font-mono-tabular">
-                              {formatDateVN(req.requestedAt)}
-                            </p>
-                            <p className="text-[11px] text-amber-800 font-medium mt-0.5">
-                              Cần tại CT: {req.neededAtSiteTime}
-                            </p>
-                          </td>
-                          <td className="py-3 px-4 max-w-[210px]">
-                            {proj ? (
-                              <button
-                                type="button"
-                                onClick={() => onOpenProject(proj.id)}
-                                className="text-left hover:underline cursor-pointer"
-                              >
-                                <span className="font-mono-tabular font-bold text-amber-800 block">
-                                  {proj.code}
-                                </span>
-                                <span className="font-semibold text-slate-900">{proj.name}</span>
-                              </button>
-                            ) : (
-                              <span className="text-slate-500">Dự án #{req.projectId}</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 max-w-[230px]">
-                            <p className="font-semibold text-slate-900">{req.itemName}</p>
-                            <p className="font-mono-tabular text-[11px] text-slate-600 mt-0.5">
-                              {req.itemSku} · SL:{' '}
-                              <strong className="text-slate-900">
-                                {req.quantity} {req.unit}
-                              </strong>
-                            </p>
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono-tabular font-bold text-slate-900 whitespace-nowrap">
-                            {formatVND(req.totalAmount)}
-                          </td>
-                          <td className="py-3 px-4 max-w-[230px]">
-                            <p className="font-semibold text-slate-800">
-                              {req.requestedByName} ({getRoleShortLabel(req.requestedByRole)})
-                            </p>
-                            <p className="text-[11px] text-slate-600 mt-0.5">
-                              {req.purposeAndArea}
-                            </p>
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <span
-                              className={`inline-block font-semibold text-xs ${
-                                req.status === 'Đã duyệt xuất kho'
-                                  ? 'text-emerald-700'
-                                  : req.status === 'Từ chối'
-                                  ? 'text-red-700'
-                                  : 'text-amber-700'
-                              }`}
-                            >
-                              {req.status}
-                            </span>
-                            {req.approvedByName && (
-                              <p className="text-[11px] text-slate-500 mt-0.5">
-                                Duyệt: {req.approvedByName} ({formatDateVN(req.approvedAt)})
-                              </p>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                            {req.status === 'Chờ duyệt xuất kho' && canApprove && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleApproveClick(req.id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  <span>Phê duyệt</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onRejectRequisition(
-                                      req.id,
-                                      'Cân đối lại khối lượng xuất kho KCT'
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <XCircle className="w-3 h-3" />
-                                  <span>Từ chối</span>
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
             </div>
           </div>
         )}

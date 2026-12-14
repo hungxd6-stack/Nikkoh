@@ -1044,6 +1044,85 @@ export interface Project {
   questClosedBy?: string;
   /** Xác nhận ngoại lệ của Giám đốc khi đóng dự án sớm (VD: đang chờ thu hồi tiền bảo hành) */
   closureException?: ProjectClosureException;
+  /** Dữ liệu Giai đoạn 1: Khởi tạo dự án (Hợp đồng CĐT, Hồ sơ ĐK thi công, Đặt cọc tòa nhà, Chuẩn bị mặt bằng) */
+  initiationData?: ProjectInitiationData;
+}
+
+export interface ProjectInitiationAttachment {
+  id: string;
+  name: string;
+  url: string;
+  uploadedAt: string;
+  uploadedByName?: string;
+}
+
+export type InitiationContractStatus =
+  | 'NEGOTIATING'
+  | 'DRAFTING'
+  | 'PENDING_SIGN'
+  | 'SIGNED';
+
+export type InitiationPermitStatus =
+  | 'NOT_STARTED'
+  | 'PREPARING'
+  | 'SUBMITTED'
+  | 'APPROVED';
+
+export type InitiationDepositStatus =
+  | 'NOT_REQUIRED'
+  | 'PENDING_PAYMENT'
+  | 'PAID_HELD'
+  | 'REFUNDED';
+
+export interface InitiationSitePrepItem {
+  id: string;
+  key: 'SITE_HANDOVER' | 'HOARDING' | 'SITE_MEASUREMENT' | 'SHOP_DRAWING' | 'TEMP_MEP' | 'CUSTOM';
+  title: string;
+  status: 'TODO' | 'IN_PROGRESS' | 'DONE';
+  dueDate?: string;
+  completedDate?: string;
+  ownerName?: string;
+  note?: string;
+}
+
+export interface ProjectInitiationData {
+  clientContract?: {
+    status: InitiationContractStatus;
+    contractNumber?: string;
+    expectedSignDate?: string;
+    signedDate?: string;
+    contactPerson?: string;
+    note?: string;
+    attachments?: ProjectInitiationAttachment[];
+  };
+  buildingPermit?: {
+    buildingManagementName?: string;
+    buildingContact?: string;
+    registrationStatus: InitiationPermitStatus;
+    permitStatus: InitiationPermitStatus;
+    insuranceStatus: InitiationPermitStatus;
+    expectedPermitDate?: string;
+    permitNumber?: string;
+    note?: string;
+    attachments?: ProjectInitiationAttachment[];
+  };
+  buildingDeposit?: {
+    status: InitiationDepositStatus;
+    amount: number;
+    recipientName?: string;
+    paidDate?: string;
+    refundDueDate?: string;
+    refundedDate?: string;
+    receiptUrl?: string;
+    receiptName?: string;
+    note?: string;
+  };
+  sitePrep?: {
+    items: InitiationSitePrepItem[];
+    updatedAt?: string;
+  };
+  updatedAt?: string;
+  updatedByName?: string;
 }
 
 export interface ProjectClosureException {

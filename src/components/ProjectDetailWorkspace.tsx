@@ -1,15 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowRight,
   Award,
+  Building2,
   Calendar,
   CheckCircle2,
+  ChevronLeft,
   ClipboardCheck,
+  Coins,
+  FileSignature,
+  FileText,
+  Flag,
+  FolderKanban,
+  Hammer,
+  HardHat,
+  Landmark,
+  LayoutGrid,
   Lock,
   Package,
   Pencil,
+  Plus,
+  Receipt,
+  Rocket,
+  Scale,
+  ShieldCheck,
   ShoppingCart,
   SlidersHorizontal,
   Trash2,
@@ -40,6 +55,7 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
+  ProjectInitiationData,
   ProjectRevenueBonusConfig,
   PurchaseOrder,
   RoleId,
@@ -193,7 +209,12 @@ import { ProjectMaterialsTab } from './tabs/ProjectMaterialsTab';
 import { ProjectPurchaseOrdersTab } from './tabs/ProjectPurchaseOrdersTab';
 import { ProjectScheduleTab } from './tabs/ProjectScheduleTab';
 import { ProjectHandoverTab } from './tabs/ProjectHandoverTab';
+import {
+  ProjectInitiationTab,
+  type InitiationSubTabId,
+} from './tabs/ProjectInitiationTab';
 import { ProjectWarrantyTab } from './tabs/ProjectWarrantyTab';
+import { ProjectHudSiteSchematic } from './ProjectHudOverviewCanvas';
 
 interface ProjectDetailWorkspaceProps {
   project: Project;
@@ -844,6 +865,10 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     patch: ProjectBonusConfigPatch
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveInitiationData?: (
+    projectId: string,
+    data: ProjectInitiationData
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -1012,6 +1037,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateRevenueBonusConfig,
   onUpdateProjectTaxConfig,
   onUpdateProjectBonusConfig,
+  onSaveInitiationData,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -1051,7 +1077,31 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     ? (partnerVisibleTabs?.[0] as DetailTab) ?? 'warranty'
     : initialTab ?? 'overview';
 
+  const resolveStageFromDetailTab = (
+    tab: DetailTab
+  ): 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close' => {
+    if (tab === 'overview') return 'overview';
+    if (
+      tab === 'purchaseOrders' ||
+      tab === 'expenses' ||
+      tab === 'materials' ||
+      tab === 'schedule' ||
+      tab === 'dailyReports'
+    ) {
+      return 'stage2_exec';
+    }
+    return 'stage3_close';
+  };
+
   const [activeTab, setActiveTab] = useState<DetailTab>(defaultTabForUser);
+  const [activeStage, setActiveStage] = useState<
+    'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close'
+  >(() => (isExternalClient ? 'overview' : resolveStageFromDetailTab(defaultTabForUser)));
+  const [stage1SubTab, setStage1SubTab] = useState<InitiationSubTabId>('init_contract');
+  const [stage2ShowClientCashflow, setStage2ShowClientCashflow] = useState(false);
+  const [stage3SubTab, setStage3SubTab] = useState<
+    'handover_defect' | 'warranty' | 'handover_settlement' | 'handover_profit'
+  >(() => (defaultTabForUser === 'warranty' ? 'warranty' : 'handover_defect'));
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showBonusShareModal, setShowBonusShareModal] = useState(false);
@@ -1080,6 +1130,84 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const [localActionDeepLink, setLocalActionDeepLink] =
     useState<NotificationDeepLinkRequest | null>(null);
   const [showAllTopActions, setShowAllTopActions] = useState(false);
+  const [overviewSection, setOverviewSection] = useState<
+    'schematic' | 'payments' | 'financials' | 'team'
+  >('schematic');
+  const [quickProposalMenuOpen, setQuickProposalMenuOpen] = useState(false);
+
+  const navigateToDetailTab = (
+    tab: DetailTab,
+    opts?: {
+      clientCashflow?: boolean;
+      stage3Sub?:
+        | 'handover_defect'
+        | 'warranty'
+        | 'handover_settlement'
+        | 'handover_profit';
+      overviewSub?: 'schematic' | 'payments' | 'financials' | 'team';
+    }
+  ) => {
+    setActiveTab(tab);
+    if (isExternalClient) return;
+    if (opts?.clientCashflow) {
+      setActiveStage('stage2_exec');
+      setStage2ShowClientCashflow(true);
+      setActiveTab('expenses');
+      return;
+    }
+    setStage2ShowClientCashflow(false);
+    if (tab === 'overview') {
+      setActiveStage('overview');
+      setOverviewSection(opts?.overviewSub ?? 'schematic');
+      return;
+    }
+    if (
+      tab === 'purchaseOrders' ||
+      tab === 'expenses' ||
+      tab === 'materials' ||
+      tab === 'schedule' ||
+      tab === 'dailyReports'
+    ) {
+      setActiveStage('stage2_exec');
+      return;
+    }
+    setActiveStage('stage3_close');
+    if (opts?.stage3Sub) {
+      setStage3SubTab(opts.stage3Sub);
+    } else if (tab === 'warranty') {
+      setStage3SubTab('warranty');
+    } else {
+      setStage3SubTab('handover_defect');
+    }
+  };
+
+  const navigateToStage = (
+    stage: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close'
+  ) => {
+    setActiveStage(stage);
+    setStage2ShowClientCashflow(false);
+    if (stage === 'overview') {
+      setActiveTab('overview');
+      setOverviewSection('schematic');
+    } else if (stage === 'stage1_init') {
+      setActiveTab('overview');
+    } else if (stage === 'stage2_exec') {
+      if (
+        activeTab !== 'purchaseOrders' &&
+        activeTab !== 'expenses' &&
+        activeTab !== 'materials' &&
+        activeTab !== 'schedule'
+      ) {
+        setActiveTab('purchaseOrders');
+      }
+    } else if (stage === 'stage3_close') {
+      if (stage3SubTab === 'warranty') {
+        setActiveTab('warranty');
+      } else {
+        setActiveTab('handover');
+      }
+    }
+  };
   const activeDeepLink = localActionDeepLink ?? notificationDeepLink ?? null;
   const handleClearAnyDeepLink = () => {
     setLocalActionDeepLink(null);
@@ -1134,7 +1262,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       }
       return;
     }
-    setActiveTab(initialTab ?? 'overview');
+    const target = initialTab ?? 'overview';
+    setActiveTab(target);
+    setActiveStage(resolveStageFromDetailTab(target));
+    setStage2ShowClientCashflow(false);
+    setOverviewSection('schematic');
+    if (target === 'warranty') {
+      setStage3SubTab('warranty');
+    } else if (target === 'handover') {
+      setStage3SubTab('handover_defect');
+    }
   }, [
     project.id,
     initialTab,
@@ -1157,7 +1294,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       }
       return;
     }
-    setActiveTab(desiredTab);
+    if (
+      desiredTab === 'handover' &&
+      notificationDeepLink.targetEntityId === 'alert-target-bonus-payout'
+    ) {
+      navigateToDetailTab('handover', { stage3Sub: 'handover_profit' });
+    } else {
+      navigateToDetailTab(desiredTab);
+    }
   }, [notificationDeepLink?.nonce, project.id, isExternalClient]);
 
   // External client tab-isolation guard ONLY (never affects internal Nikkoh staff)
@@ -1169,10 +1313,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   }, [isExternalClient, partnerVisibleTabs, activeTab]);
 
   useEffect(() => {
-    if (!isPartner && activeTab === 'expenses') {
+    if (!isPartner && activeStage === 'stage2_exec' && activeTab === 'expenses') {
       void onRefreshProjectExpenses?.(project.id);
     }
-  }, [activeTab, project.id, isPartner]);
+  }, [activeStage, activeTab, project.id, isPartner]);
 
   const isSupervisor = isSiteSupervisor(currentUser);
   const isPurchasingOnly =
@@ -1278,13 +1422,39 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   const handleJumpToRoleAction = (item: RoleActionAlertItem) => {
     const deepLink = buildDeepLinkFromRoleAction(project.id, item);
-    setActiveTab(deepLink.targetTab as DetailTab);
     setLocalActionDeepLink(deepLink);
-    if (item.tab === 'overview' && item.targetDomId) {
-      window.setTimeout(() => {
-        scrollToAndHighlightDomId(item.targetDomId!);
-      }, 150);
+    setShowAllTopActions(false);
+    if (item.tab === 'overview') {
+      if (item.entityKind === 'PAYMENT_70' || item.targetDomId === 'alert-target-payment70') {
+        navigateToDetailTab('expenses', { clientCashflow: true });
+      } else if (
+        item.entityKind === 'BONUS_PAYOUT' ||
+        item.targetDomId === 'alert-target-bonus-payout'
+      ) {
+        navigateToDetailTab('handover', { stage3Sub: 'handover_profit' });
+      } else if (item.targetDomId?.startsWith('alert-target-quest-')) {
+        navigateToDetailTab('overview', { overviewSub: 'team' });
+      } else {
+        navigateToDetailTab('overview', { overviewSub: 'schematic' });
+      }
+      if (item.targetDomId) {
+        window.setTimeout(() => {
+          scrollToAndHighlightDomId(item.targetDomId!);
+        }, 160);
+      }
+      return;
     }
+    if (item.tab === 'handover') {
+      const targetSub =
+        item.entityKind === 'BONUS_PAYOUT'
+          ? 'handover_profit'
+          : item.targetDomId === 'alert-target-settlement'
+          ? 'handover_settlement'
+          : 'handover_defect';
+      navigateToDetailTab('handover', { stage3Sub: targetSub });
+      return;
+    }
+    navigateToDetailTab(deepLink.targetTab as DetailTab);
   };
   const payment70MyActionReason = overviewActions.find(
     (a) => a.entityKind === 'PAYMENT_70'
@@ -1444,583 +1614,820 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   );
   const currentSupervisor = teamUsers.find((u) => u.role === 'SITE_SUPERVISOR');
 
+  const stageBadgeCounts = {
+    stage1_init: tabPendingCounts.overview,
+    stage2_exec:
+      tabPendingCounts.purchaseOrders +
+      tabPendingCounts.expenses +
+      tabPendingCounts.materials +
+      tabPendingCounts.schedule,
+    stage3_close: tabPendingCounts.handover + tabPendingCounts.warranty,
+  };
+
+  const rightStageDockItems = [
+    {
+      id: 'overview' as const,
+      shortLabel: 'Tổng quan',
+      stageCode: '',
+      icon: LayoutGrid,
+      badge: 0,
+    },
+    {
+      id: 'stage1_init' as const,
+      shortLabel: 'Khởi tạo',
+      stageCode: '01',
+      icon: Rocket,
+      badge: stageBadgeCounts.stage1_init,
+    },
+    {
+      id: 'stage2_exec' as const,
+      shortLabel: 'Thực hiện',
+      stageCode: '02',
+      icon: Hammer,
+      badge: stageBadgeCounts.stage2_exec,
+    },
+    {
+      id: 'stage3_close' as const,
+      shortLabel: 'Kết thúc',
+      stageCode: '03',
+      icon: Flag,
+      badge: stageBadgeCounts.stage3_close,
+    },
+  ] as const;
+
+  const clientDockTabs = (
+    [
+      { id: 'overview' as const, shortLabel: 'Tổng quan', icon: LayoutGrid },
+      { id: 'materials' as const, shortLabel: 'Vật liệu', icon: Package },
+      { id: 'schedule' as const, shortLabel: 'Tiến độ', icon: Calendar },
+      { id: 'dailyReports' as const, shortLabel: 'Báo cáo', icon: FileText },
+      { id: 'handover' as const, shortLabel: 'Defect', icon: ClipboardCheck },
+      { id: 'warranty' as const, shortLabel: 'Bảo hành', icon: ShieldCheck },
+    ] as const
+  ).filter((t) => (visibleWorkspaceTabs as readonly string[]).includes(t.id));
+
+  const dockTabs = clientDockTabs;
+  const topPriorityAction = allMyProjectActions[0] ?? null;
+  const isProjectOpenCanvas =
+    !isPartner &&
+    activeStage === 'overview' &&
+    activeTab === 'overview' &&
+    overviewSection === 'schematic';
+
+  const leftContextualSubTabs = useMemo(() => {
+    if (isPartner || activeStage === 'overview') return [];
+    if (activeStage === 'stage1_init') {
+      return [
+        {
+          id: 'init_contract',
+          label: 'Hợp đồng CĐT',
+          icon: FileSignature,
+          badge: 0,
+          active: stage1SubTab === 'init_contract',
+          onSelect: () => setStage1SubTab('init_contract'),
+        },
+        {
+          id: 'init_permit',
+          label: 'Hồ sơ ĐK thi công',
+          icon: Building2,
+          badge: 0,
+          active: stage1SubTab === 'init_permit',
+          onSelect: () => setStage1SubTab('init_permit'),
+        },
+        {
+          id: 'init_deposit',
+          label: 'Đặt cọc & Tạm ứng',
+          icon: Landmark,
+          badge: 0,
+          active: stage1SubTab === 'init_deposit',
+          onSelect: () => setStage1SubTab('init_deposit'),
+        },
+        {
+          id: 'init_siteprep',
+          label: 'Chuẩn bị mặt bằng',
+          icon: HardHat,
+          badge: 0,
+          active: stage1SubTab === 'init_siteprep',
+          onSelect: () => setStage1SubTab('init_siteprep'),
+        },
+      ];
+    }
+    if (activeStage === 'stage2_exec') {
+      return [
+        {
+          id: 'purchaseOrders',
+          label: 'Đặt hàng (PO)',
+          icon: ShoppingCart,
+          badge: tabPendingCounts.purchaseOrders,
+          active: !stage2ShowClientCashflow && activeTab === 'purchaseOrders',
+          onSelect: () => {
+            setStage2ShowClientCashflow(false);
+            setActiveTab('purchaseOrders');
+          },
+        },
+        {
+          id: 'expenses',
+          label: isRestrictedExpensesTabViewer(currentUser, project)
+            ? 'Tạm ứng & Chi phí'
+            : 'Chi phí (KT-02)',
+          icon: Receipt,
+          badge: tabPendingCounts.expenses,
+          active: !stage2ShowClientCashflow && activeTab === 'expenses',
+          onSelect: () => {
+            setStage2ShowClientCashflow(false);
+            setActiveTab('expenses');
+          },
+        },
+        ...(canSeeClientPaymentBlock
+          ? [
+              {
+                id: 'clientCashflow',
+                label: 'Dòng tiền CĐT',
+                icon: Coins,
+                badge: payment70MyActionReason ? 1 : 0,
+                active: stage2ShowClientCashflow,
+                onSelect: () => {
+                  setStage2ShowClientCashflow(true);
+                  setActiveTab('expenses');
+                },
+              },
+            ]
+          : []),
+        {
+          id: 'materials',
+          label: 'Vật tư & Mẫu',
+          icon: Package,
+          badge: tabPendingCounts.materials,
+          active: !stage2ShowClientCashflow && activeTab === 'materials',
+          onSelect: () => {
+            setStage2ShowClientCashflow(false);
+            setActiveTab('materials');
+          },
+        },
+        {
+          id: 'schedule',
+          label: 'Tiến độ & Báo cáo',
+          icon: Calendar,
+          badge: tabPendingCounts.schedule,
+          active: !stage2ShowClientCashflow && activeTab === 'schedule',
+          onSelect: () => {
+            setStage2ShowClientCashflow(false);
+            setActiveTab('schedule');
+          },
+        },
+      ];
+    }
+    // stage3_close
+    return [
+      {
+        id: 'handover_defect',
+        label: 'Nghiệm thu & Defect',
+        icon: ClipboardCheck,
+        badge: defectStats.pendingReview,
+        active: stage3SubTab === 'handover_defect' && activeTab === 'handover',
+        onSelect: () => {
+          setStage3SubTab('handover_defect');
+          setActiveTab('handover');
+        },
+      },
+      {
+        id: 'warranty',
+        label: 'Bảo hành & Bảo trì',
+        icon: ShieldCheck,
+        badge: tabPendingCounts.warranty,
+        active: stage3SubTab === 'warranty' || activeTab === 'warranty',
+        onSelect: () => {
+          setStage3SubTab('warranty');
+          setActiveTab('warranty');
+        },
+      },
+      {
+        id: 'handover_settlement',
+        label: 'Quyết toán HĐ',
+        icon: Scale,
+        badge: 0,
+        active: stage3SubTab === 'handover_settlement' && activeTab === 'handover',
+        onSelect: () => {
+          setStage3SubTab('handover_settlement');
+          setActiveTab('handover');
+        },
+      },
+      {
+        id: 'handover_profit',
+        label: 'Lợi nhuận & Thưởng',
+        icon: Award,
+        badge: bonusPayoutMyActionReason ? 1 : 0,
+        active: stage3SubTab === 'handover_profit' && activeTab === 'handover',
+        onSelect: () => {
+          setStage3SubTab('handover_profit');
+          setActiveTab('handover');
+        },
+      },
+    ];
+  }, [
+    isPartner,
+    activeStage,
+    stage1SubTab,
+    stage2ShowClientCashflow,
+    stage3SubTab,
+    activeTab,
+    tabPendingCounts,
+    currentUser,
+    project,
+    canSeeClientPaymentBlock,
+    payment70MyActionReason,
+    bonusPayoutMyActionReason,
+    defectStats.pendingReview,
+  ]);
+
+  const activeStageHeading = (() => {
+    if (activeStage === 'stage1_init') return '01. Khởi tạo dự án';
+    if (activeStage === 'stage2_exec') return '02. Thực hiện dự án';
+    if (activeStage === 'stage3_close') return '03. Kết thúc dự án';
+    return 'Tổng quan dự án';
+  })();
+
+  const activeProjectPopupTitle = (() => {
+    if (activeStage === 'stage1_init') {
+      if (stage1SubTab === 'init_contract') return '01. Khởi tạo · Hợp đồng CĐT';
+      if (stage1SubTab === 'init_permit') return '01. Khởi tạo · Hồ sơ ĐK thi công';
+      if (stage1SubTab === 'init_deposit') return '01. Khởi tạo · Đặt cọc & Tạm ứng';
+      return '01. Khởi tạo · Chuẩn bị mặt bằng';
+    }
+    if (activeStage === 'stage2_exec') {
+      if (stage2ShowClientCashflow) return '02. Thực hiện · Dòng tiền CĐT & Phụ lục HĐ';
+      if (activeTab === 'purchaseOrders') return '02. Thực hiện · Đặt hàng (PO) & Hợp đồng';
+      if (activeTab === 'expenses') {
+        return isRestrictedExpensesTabViewer(currentUser, project)
+          ? '02. Thực hiện · Tạm ứng & Chi phí ngoài'
+          : '02. Thực hiện · Chi phí (KT-02)';
+      }
+      if (activeTab === 'materials') return '02. Thực hiện · Vật tư & Mẫu';
+      if (activeTab === 'schedule') return '02. Thực hiện · Tiến độ & Báo cáo ngày';
+    }
+    if (activeStage === 'stage3_close') {
+      if (stage3SubTab === 'warranty' || activeTab === 'warranty') {
+        return '03. Kết thúc · Bảo hành & Bảo trì';
+      }
+      if (stage3SubTab === 'handover_settlement') return '03. Kết thúc · Quyết toán HĐ';
+      if (stage3SubTab === 'handover_profit') return '03. Kết thúc · Lợi nhuận & Thưởng';
+      return '03. Kết thúc · Nghiệm thu & Defect';
+    }
+    if (activeTab === 'overview') {
+      if (overviewSection === 'payments') return 'Dòng tiền CĐT & Hồ sơ 70%';
+      if (overviewSection === 'financials') {
+        return isSupervisor || isPurchasingOnly
+          ? 'Chỉ số Vận hành Dự án'
+          : 'Tài chính & Quỹ thưởng';
+      }
+      if (overviewSection === 'team') return `Đội ngũ & Tài khoản (${teamUsers.length})`;
+      return 'Tổng quan Dự án';
+    }
+    return project.name;
+  })();
+
+  const renderDirectorQuickButtons = () => {
+    if (isPartner) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        {project.stage === 'COMPLETED' ? (
+          !isSupervisor &&
+          !isPurchasingOnly && (
+            <button
+              type="button"
+              data-testid="header-bonus-cashflow-btn"
+              onClick={() => setShowBonusPopup(true)}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <Wallet className="w-3.5 h-3.5 shrink-0" />
+              <span>Quỹ thưởng đã chốt</span>
+            </button>
+          )
+        ) : (
+          <>
+            {currentUser.role === 'SUPER_ADMIN' ? (
+              <button
+                type="button"
+                data-testid="header-director-bonus-preview-btn"
+                onClick={() => setShowBonusPopup(true)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <span>💰 Quỹ thưởng tạm tính</span>
+              </button>
+            ) : (
+              !isSupervisor &&
+              !isPurchasingOnly && (
+                <span
+                  data-testid="header-bonus-locked-badge"
+                  title={PROJECT_BONUS_LOCKED_NOTICE}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-xl bg-slate-800/80 border border-slate-600/70 text-slate-100 text-[11px] font-bold whitespace-nowrap"
+                >
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Quỹ thưởng đang khóa</span>
+                </span>
+              )
+            )}
+            {currentUser.role === 'SUPER_ADMIN' && (
+              <button
+                type="button"
+                data-testid="header-close-project-btn"
+                onClick={() => setShowClosureModal(true)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>🔒 Đóng &amp; Chốt Quyết Toán</span>
+              </button>
+            )}
+          </>
+        )}
+        {canEditProjectInfo && (
+          <button
+            type="button"
+            onClick={() => setShowEditModal(true)}
+            className="inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            <Pencil className="w-3.5 h-3.5 shrink-0" />
+            <span>Sửa</span>
+          </button>
+        )}
+        {allowDelete && (
+          <button
+            type="button"
+            onClick={() => setShowDeleteConfirm(true)}
+            className="inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-rose text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Xóa</span>
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderOverviewSubTabs = () => (
+    <div className="flex flex-wrap items-center gap-2">
+      {(
+        [
+          { id: 'schematic' as const, label: 'Sơ đồ & Mặt bằng' },
+          ...(canSeeClientPaymentBlock
+            ? [{ id: 'payments' as const, label: 'Dòng tiền CĐT' }]
+            : []),
+          {
+            id: 'financials' as const,
+            label:
+              isSupervisor || isPurchasingOnly
+                ? 'Chỉ số Vận hành'
+                : 'Tài chính & Quỹ thưởng',
+          },
+          { id: 'team' as const, label: `Đội ngũ (${teamUsers.length})` },
+        ] as const
+      ).map((sub) => {
+        const isActiveSub = overviewSection === sub.id;
+        const showPaymentBadge =
+          sub.id === 'payments' && Boolean(payment70MyActionReason);
+        const showBonusBadge =
+          sub.id === 'financials' && Boolean(bonusPayoutMyActionReason);
+        return (
+          <button
+            key={sub.id}
+            type="button"
+            data-testid={`overview-subtab-${sub.id}`}
+            onClick={() => setOverviewSection(sub.id)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all ${
+              isActiveSub ? 'hud-btn-blue3d' : 'hud-btn-neutral'
+            }`}
+          >
+            <span>{sub.label}</span>
+            {(showPaymentBadge || showBonusBadge) && (
+              <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
-    <div className="space-y-6">
-      {/* Top Project Header */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
+    <div className="space-y-4 pb-4">
+      {/* EXTERNAL CLIENT PORTAL HEADER ONLY */}
+      {isPartner && (
+        <div className="no-print hud-header-bar rounded-2xl px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {!hideBackButton && (
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 mb-1 cursor-pointer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Quay lại Danh sách dự án</span>
+                <ChevronLeft className="w-4 h-4" />
+                <span>Quay lại</span>
               </button>
             )}
-
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="font-mono-tabular font-bold text-slate-800">
-                {project.code}
-              </span>
-              <span>·</span>
-              <span>{project.client}</span>
-              <span>·</span>
-              <span>{project.location}</span>
-              {!isPartner && project.isAutoSmallProject && (
-                <>
-                  <span>·</span>
-                  <span className="font-semibold text-amber-700">
-                    Dự án nhỏ (&lt; 1 tỷ)
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-extrabold text-white truncate">
+                {project.name}
+              </h1>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-200/90 font-mono-tabular">
+                <span className="font-bold text-white">{project.code}</span>
+                <span>·</span>
+                <span className="truncate max-w-[180px] sm:max-w-xs">{project.client}</span>
+                <span>·</span>
+                <span>
+                  {formatDateVN(project.startDate)} – {formatDateVN(project.endDate)}
+                </span>
+                {currentUser.partnerAccessStage === 'WARRANTY_ONLY' && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-100 font-sans font-bold">
+                    Bảo hành Công trình
                   </span>
-                </>
-              )}
-              {!isPartner && project.isDirectPM && (
-                <>
-                  <span>·</span>
-                  <span className="font-semibold text-amber-700">
-                    Giao thẳng PM (Không cần GĐDA)
-                  </span>
-                </>
-              )}
-              {isPartner && currentUser.partnerAccessStage === 'WARRANTY_ONLY' && (
-                <>
-                  <span>·</span>
-                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-semibold">
-                    Chế độ Bảo hành Công trình
-                  </span>
-                </>
-              )}
-            </div>
-
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-              {project.name}
-            </h1>
-          </div>
-
-          <div className="w-full sm:w-auto sm:text-right space-y-2">
-            <div>
-              {showFinancialTotals && (
-                <>
-                  <p className="text-xs text-slate-500">Giá trị hợp đồng hiện tại</p>
-                  <p className="text-xl font-bold text-slate-900 font-mono-tabular">
-                    {formatVND(effectiveContract)}
-                  </p>
-                </>
-              )}
-              <p className="text-xs text-slate-500 font-mono-tabular mt-0.5">
-                Tiến độ HĐ: {formatDateVN(project.startDate)} –{' '}
-                {formatDateVN(project.endDate)}
-              </p>
-            </div>
-            {!isPartner && (
-              <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full sm:w-auto">
-                {project.stage === 'COMPLETED' ? (
-                  !isSupervisor &&
-                  !isPurchasingOnly && (
-                    <button
-                      type="button"
-                      data-testid="header-bonus-cashflow-btn"
-                      onClick={() => setShowBonusPopup(true)}
-                      className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
-                    >
-                      <Wallet className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                      <span className="truncate">Quỹ thưởng đã chốt</span>
-                    </button>
-                  )
-                ) : (
-                  <>
-                    {currentUser.role === 'SUPER_ADMIN' ? (
-                      <button
-                        type="button"
-                        data-testid="header-director-bonus-preview-btn"
-                        onClick={() => setShowBonusPopup(true)}
-                        className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
-                      >
-                        <span className="truncate">💰 Quỹ thưởng tạm tính (Giám đốc)</span>
-                      </button>
-                    ) : (
-                      !isSupervisor &&
-                      !isPurchasingOnly && (
-                        <span
-                          data-testid="header-bonus-locked-badge"
-                          title={PROJECT_BONUS_LOCKED_NOTICE}
-                          className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] sm:text-xs font-semibold text-center leading-tight"
-                        >
-                          <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                          <span className="truncate">Quỹ thưởng đang khóa</span>
-                        </span>
-                      )
-                    )}
-                    {currentUser.role === 'SUPER_ADMIN' && (
-                      <button
-                        type="button"
-                        data-testid="header-close-project-btn"
-                        onClick={() => setShowClosureModal(true)}
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
-                      >
-                        <Lock className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">🔒 Đóng &amp; Chốt Quyết Toán Dự Án</span>
-                      </button>
-                    )}
-                  </>
-                )}
-                {canEditProjectInfo && (
-                  <button
-                    type="button"
-                    onClick={() => setShowEditModal(true)}
-                    className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
-                  >
-                    <Pencil className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                    <span className="truncate">Sửa dự án</span>
-                  </button>
-                )}
-                {allowDelete && (
-                  <button
-                    type="button"
-                    onClick={() => setShowDeleteConfirm(true)}
-                    className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Xóa dự án</span>
-                  </button>
                 )}
               </div>
-            )}
+            </div>
           </div>
         </div>
+      )}
 
-        {/* Workspace Sub-Navigation Tabs: Single horizontal swipeable row on mobile/tablet */}
-        <div className="pt-3 border-t border-slate-100 flex flex-nowrap overflow-x-auto no-scrollbar items-center gap-1.5 -mx-1 px-1">
-          {isExternalClient
-            ? (
-                [
-                  { id: 'overview' as const, label: 'Tổng quan Dự án' },
-                  { id: 'materials' as const, label: 'Bảng Vật liệu' },
-                  { id: 'schedule' as const, label: 'Tiến độ Thi công' },
-                  { id: 'dailyReports' as const, label: 'Báo cáo Ngày' },
-                  { id: 'handover' as const, label: 'Defect' },
-                  { id: 'warranty' as const, label: 'Bảo hành Công trình' },
-                ] as const
-              )
-                .filter((t) => (visibleWorkspaceTabs as readonly string[]).includes(t.id))
-                .map((t) => {
-                  const pendingCount =
-                    (tabPendingCounts as Record<string, number>)[t.id] ?? 0;
-                  const isActive = activeTab === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      data-testid={`workspace-tab-${t.id}`}
-                      onClick={() => setActiveTab(t.id)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        isActive
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span>{t.label}</span>
-                      {pendingCount > 0 && (
-                        <span
-                          data-testid={`workspace-tab-badge-${t.id}`}
-                          className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
-                        >
-                          {pendingCount > 99 ? '99+' : pendingCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })
-            : (
-                [
-                  { id: 'overview' as const, label: 'Tổng quan & Đội ngũ' },
-                  {
-                    id: 'purchaseOrders' as const,
-                    label: isSupervisor
-                      ? 'Đặt hàng (PO) & Đề xuất'
-                      : 'Đặt hàng (PO) & Hợp đồng',
-                  },
-                  {
-                    id: 'expenses' as const,
-                    label: isRestrictedExpensesTabViewer(currentUser, project)
-                      ? 'Tạm ứng & Hoàn ứng'
-                      : 'Chi phí & Công nợ (KT-02)',
-                  },
-                  { id: 'materials' as const, label: 'Vật tư & Trình duyệt Mẫu' },
-                  { id: 'schedule' as const, label: 'Tiến độ thi công' },
-                  {
-                    id: 'handover' as const,
-                    label: isSupervisor
-                      ? 'Nghiệm thu & Bàn giao'
-                      : 'Nghiệm thu & Chia thưởng',
-                  },
-                  { id: 'warranty' as const, label: 'Bảo hành' },
-                ] as const
-              ).map((t) => {
-                const pendingCount =
-                  (tabPendingCounts as Record<string, number>)[t.id] ?? 0;
-                const isActive = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    data-testid={`workspace-tab-${t.id}`}
-                    onClick={() => setActiveTab(t.id)}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    <span>{t.label}</span>
-                    {pendingCount > 0 && (
-                      <span
-                        data-testid={`workspace-tab-badge-${t.id}`}
-                        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold leading-none font-mono-tabular shadow-xs"
-                      >
-                        {pendingCount > 99 ? '99+' : pendingCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-        </div>
-      </div>
-
-      {/* TOP PERSONALIZED ACTION ALERT BOX — Định danh đúng assigneeUserId + Vị trí + Nhảy thẳng 1 click */}
-      {!isPartner && allMyProjectActions.length > 0 && (
-        <div
-          data-testid="workspace-top-my-actions-box"
-          className="no-print rounded-xl border border-rose-200 bg-rose-50/40 px-4 py-3.5 space-y-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800">
-              🔴 Việc của tôi cần xử lý ({allMyProjectActions.length})
-            </span>
-            {allMyProjectActions.length > 3 && (
-              <button
-                type="button"
-                onClick={() => setShowAllTopActions((v) => !v)}
-                className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
-              >
-                {showAllTopActions
-                  ? 'Thu gọn bớt'
-                  : `Xem tất cả ${allMyProjectActions.length} việc`}
-              </button>
-            )}
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-            {(showAllTopActions
-              ? allMyProjectActions
-              : allMyProjectActions.slice(0, 4)
-            ).map((item) => (
-              <div
-                key={item.id}
-                data-testid={`workspace-top-action-item-${item.id}`}
-                className="rounded-lg border border-rose-200 bg-white px-3 py-2.5 flex items-center justify-between gap-3"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <p className="text-xs font-bold text-slate-900 truncate">
-                    {item.title}
-                  </p>
-                  <p className="text-[11px] font-semibold text-rose-700">
-                    {item.reason}
-                  </p>
-                  {item.locationPath && (
-                    <p className="text-[10px] text-slate-600 leading-snug">
-                      📍 Vị trí: {item.locationPath}
+      {/* OPEN CENTER CANVAS OR STAGE WORKSPACE */}
+      <div
+        className={
+          isPartner
+            ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
+            : `space-y-4 transition-[padding] duration-200 ${
+                activeStage !== 'overview' ? 'md:pl-52' : ''
+              }`
+        }
+      >
+        <div className={isPartner ? 'flex-1 min-w-0 space-y-4' : 'min-w-0 space-y-4'}>
+          {/* INTERNAL STAFF: OPEN CENTER OVERVIEW (NO LEFT SUB-TABS) */}
+          {!isPartner && isProjectOpenCanvas && (
+            <div className="space-y-4">
+              <div className="bg-white/85 backdrop-blur-md border border-[#cbd5e1] rounded-2xl px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <span className="px-2.5 py-1 rounded-xl bg-[#3b4b72] text-white text-xs font-extrabold font-mono-tabular shrink-0">
+                    {project.code}
+                  </span>
+                  <div className="min-w-0">
+                    <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                      {project.name}
+                    </h1>
+                    <p className="text-[11px] font-medium text-slate-500 truncate">
+                      {project.client} · {formatDateVN(project.startDate)} – {formatDateVN(project.endDate)}
                     </p>
-                  )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  data-testid={`workspace-top-action-jump-${item.id}`}
-                  onClick={() => handleJumpToRoleAction(item)}
-                  className="shrink-0 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                >
-                  👉 Đi tới vị trí xử lý ngay
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 1: OVERVIEW & TEAM */}
-      {activeTab === 'overview' && isExternalClient && (
-        <div data-testid="client-portal-overview" className="space-y-5">
-          {/* Client-Safe Minimalist Project Summary */}
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  Tổng quan Tiến độ &amp; Tài liệu Dự án
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Chào Anh/Chị <strong>{currentUser.name}</strong> ({getRoleLabel(currentUser.role)}) · Liên hệ điều phối:{' '}
-                  <strong>
-                    {leadPmUser
-                      ? `PM ${leadPmUser.name}${leadPmUser.phone ? ` (${leadPmUser.phone})` : ''}`
-                      : 'Ban Quản lý Dự án Nikkoh'}
-                  </strong>{' '}
-                  · Hotline Nikkoh: <strong className="font-mono-tabular">{NIKKOH_HOTLINE_DISPLAY}</strong>
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-              {partnerVisibleTabs?.includes('materials') && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Bảng Vật liệu &amp; Mẫu (A3 Đứng)</span>
-                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                    {(project.materials ?? []).length} vật liệu
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    {(project.samples ?? []).filter((s) => s.status === 'Đã duyệt - Approved').length}/
-                    {(project.samples ?? []).length} mẫu trình đã duyệt
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('materials')}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                  >
-                    <span>Mở Bảng Vật liệu &amp; Tải PDF</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-
-              {partnerVisibleTabs?.includes('schedule') && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Tiến độ Thi công (A3 Ngang)</span>
-                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                    {supervisorOverviewStats.avgProgress}%
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Biểu đồ Gantt &amp; Đường tiến độ răng cưa
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('schedule')}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                  >
-                    <span>Xem Biểu đồ Tiến độ &amp; Tải PDF</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-
-              {partnerVisibleTabs?.includes('dailyReports') && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Báo cáo Ngày (A4 Đứng)</span>
-                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                    {(project.dailyReports ?? []).length} báo cáo
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Daily Report kèm ảnh tiến độ hiện trường
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('dailyReports')}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                  >
-                    <span>Xem Báo cáo Ngày &amp; Tải PDF</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-
-              {partnerVisibleTabs?.includes('handover') && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Defect (Nghiệm thu lỗi)</span>
-                  <p className="text-2xl font-bold font-mono-tabular text-slate-900">
-                    {defectStats.closedApproved}/{defectStats.total}
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    {defectStats.pendingReview > 0
-                      ? `${defectStats.pendingReview} mục đã sửa — chờ duyệt`
-                      : 'Lỗi tồn đọng đã nghiệm thu đạt'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('handover')}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                  >
-                    <span>Mở Tab Defect &amp; Review ảnh</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-
-              {partnerVisibleTabs?.includes('warranty') && (
-                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                  <span className="font-semibold text-slate-500">Bảo hành Công trình</span>
-                  <p className="text-base font-bold text-slate-900 mt-1">
-                    {warrantyEval.statusLabel}
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    {warrantyEval.totalIncidentsCount} phiếu bảo hành
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('warranty')}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8B2626] hover:underline cursor-pointer"
-                  >
-                    <span>Mở Bảo hành Công trình</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* ONLY CLIENT_OWNER sees the 1-Bar Dynamic Contract Payment Timeline (hidden for CLIENT_DESIGNER & CLIENT_CONSULTANT) */}
-          {partnerCanSeeClientMoney && <ClientPaymentTimelineBar project={project} />}
-        </div>
-      )}
-
-      {activeTab === 'overview' && !isPartner && (
-        <div className="space-y-5">
-          {/* Quick-jump strip for role-scoped Overview actions */}
-          {overviewActions.length > 0 && (
-            <div
-              data-testid="overview-my-actions-strip"
-              className="rounded-xl border border-rose-200 bg-rose-50/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs"
-            >
-              <span className="inline-flex items-center gap-1.5 font-extrabold text-rose-800">
-                <span>🔴 Việc của tôi cần xử lý ({overviewActions.length})</span>
-              </span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {overviewActions.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`overview-my-action-chip-${item.id}`}
-                    onClick={() => {
-                      if (item.targetDomId) {
-                        scrollToAndHighlightDomId(item.targetDomId);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 rounded-full border border-rose-300 bg-white hover:bg-rose-100 px-3 py-1 text-[11px] font-bold text-rose-900 transition-colors cursor-pointer"
-                  >
-                    <span>{item.reason}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Project waiting director approval target banner */}
-          {project.stage === 'WAITING_DIRECTOR_APPROVAL' && (
-            <div
-              id="alert-target-project-approval"
-              className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div className="text-amber-950">
-                <p className="font-bold">
-                  Dự án đang chờ Giám đốc công ty phê duyệt khởi tạo
-                </p>
-                <p className="mt-0.5 text-amber-800">
-                  Sau khi Giám đốc công ty phê duyệt ở Bảng nhận nhiệm vụ, hệ thống sẽ mở phân công nhân sự chính thức.
-                </p>
-              </div>
-              {currentUser.role === 'SUPER_ADMIN' && (
-                <button
-                  type="button"
-                  onClick={onBack}
-                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Quay lại Bảng nhận nhiệm vụ để phê duyệt
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* 70% Payment Workflow Card inside Overview (hidden for SITE_SUPERVISOR & PURCHASING) */}
-          {canSeeClientPaymentBlock && payment70.isUrgentOpen && (
-            <div
-              id="alert-target-payment70"
-              className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
-                payment70MyActionReason
-                  ? 'border-rose-200 bg-rose-50/40'
-                  : 'border-slate-200 bg-slate-50/80'
-              }`}
-            >
-              <div className={`text-xs ${payment70MyActionReason ? 'text-rose-900' : 'text-slate-800'}`}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-bold">
-                    Hồ sơ Thanh toán 70% ({formatVND(payment70.payment70ValueVnd)})
+                  <button
+                    type="button"
+                    data-testid="overview-subtab-team"
+                    onClick={() => setOverviewSection('team')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl hud-btn-neutral text-xs font-extrabold cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Đội ngũ ({teamUsers.length})</span>
+                  </button>
+                  {renderDirectorQuickButtons()}
+                </div>
+              </div>
+
+              {project.stage === 'WAITING_DIRECTOR_APPROVAL' && (
+                <div
+                  id="alert-target-project-approval"
+                  className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <p className="font-bold text-amber-950">
+                    Dự án đang chờ Giám đốc phê duyệt khởi tạo
                   </p>
-                  {payment70MyActionReason && (
-                    <span
-                      data-testid="overview-payment70-my-action-badge"
-                      className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                  {currentUser.role === 'SUPER_ADMIN' && (
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      className="px-3.5 py-2 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer"
                     >
-                      🔴 Việc của bạn: {payment70MyActionReason}
-                    </span>
+                      Mở Bảng nhận nhiệm vụ
+                    </button>
                   )}
                 </div>
-                <p className={`mt-0.5 ${payment70MyActionReason ? 'text-rose-800' : 'text-slate-600'}`}>
-                  {payment70.triggerReasons.join(' · ')}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {currentUser.role === 'ACCOUNTANT' &&
-                  payment70.status === 'ALERT_OPEN' &&
-                  onAccountantConfirmPayment70 && (
-                    <button
-                      type="button"
-                      onClick={() => void onAccountantConfirmPayment70(project.id)}
-                      className="px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
-                    >
-                      Xác nhận đã xong hồ sơ 70%
-                    </button>
-                  )}
-                {currentUser.role === 'SUPER_ADMIN' &&
-                  payment70.status === 'ACCOUNTANT_CONFIRMED' &&
-                  onDirectorClosePayment70 && (
-                    <button
-                      type="button"
-                      onClick={() => void onDirectorClosePayment70(project.id)}
-                      className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
-                    >
-                      Giám đốc xác nhận &amp; Đóng cảnh báo
-                    </button>
-                  )}
-              </div>
-            </div>
-          )}
+              )}
 
-          {/* CENTERPIECE: Theo dõi Dòng tiền Chủ đầu tư (CĐT) — hiển thị cho Giám đốc, GĐDA, PM, Người tạo, Kế toán; ẩn hoàn toàn với Giám sát & Purchasing */}
-          {canSeeClientPaymentBlock && (
-            <div data-testid="overview-client-payment-section">
-              <ClientPaymentTrackingPanel
+              <ProjectHudSiteSchematic
                 project={project}
-                currentUser={currentUser}
-                collapsible={false}
-                defaultCollapsed={false}
-                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-                onConfirmClientPaymentStage={onConfirmClientPaymentStage}
-                onRevokeClientPaymentStage={onRevokeClientPaymentStage}
-                onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+                users={users}
+                acceptanceRecords={acceptanceRecords}
+                canSeeClientPaymentBlock={canSeeClientPaymentBlock}
+                showFinancialTotals={showFinancialTotals}
+                canSeeSensitive={canSeeSensitive}
+                isSupervisor={isSupervisor}
+                isPurchasingOnly={isPurchasingOnly}
+                clientPaymentSummary={clientPaymentSummary}
+                projectFinancials={projectFinancials}
+                avgProgress={supervisorOverviewStats.avgProgress}
+                defectStats={defectStats}
+                stageBadges={stageBadgeCounts}
+                onSelectStage={(stage) => navigateToStage(stage)}
+                onOpenTeamPanel={() => setOverviewSection('team')}
+                onOpenClientCashflow={() =>
+                  navigateToDetailTab('expenses', { clientCashflow: true })
+                }
+                onNavigateTab={(t) => navigateToDetailTab(t)}
               />
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left: Role-specific Overview Card */}
-            <div className="lg:col-span-2 space-y-5">
+          {/* CLIENT PORTAL OR INTERNAL STAGE / SUB-TAB SHELL */}
+          {(isPartner || !isProjectOpenCanvas) && (
+            <section
+              aria-label={isPartner ? project.name : activeProjectPopupTitle}
+              className={
+                isPartner
+                  ? 'space-y-4'
+                  : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-2xl overflow-hidden'
+              }
+            >
+              {!isPartner && (
+                <div className="no-print hud-header-bar px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      data-testid="hud-project-popup-back-btn"
+                      onClick={() => navigateToStage('overview')}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                      <span>Tổng quan</span>
+                    </button>
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
+                        {activeProjectPopupTitle}
+                      </h2>
+                      <p className="text-[11px] text-slate-200/90 font-mono-tabular truncate">
+                        {project.code} · {project.name}
+                      </p>
+                    </div>
+                  </div>
+                  {renderDirectorQuickButtons()}
+                </div>
+              )}
+
+              {/* MOBILE CONTEXTUAL SUB-TAB BAR (visible < md when inside Stage 1/2/3) */}
+              {!isPartner && leftContextualSubTabs.length > 0 && (
+                <div className="no-print md:hidden px-3 pt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {leftContextualSubTabs.map((sub) => {
+                    const SubIcon = sub.icon;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={sub.onSelect}
+                        className={`relative shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all ${
+                          sub.active
+                            ? 'hud-btn-blue3d'
+                            : 'bg-white border border-[#cbd5e1] text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <SubIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="whitespace-nowrap">{sub.label}</span>
+                        {sub.badge > 0 && (
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center font-mono-tabular">
+                            {sub.badge > 99 ? '99+' : sub.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className={isPartner ? 'space-y-4' : 'p-3 sm:p-5 space-y-4'}>
+                {/* TAB 1: OVERVIEW & TEAM (EXTERNAL CLIENT PORTAL) */}
+                {activeTab === 'overview' && isExternalClient && (
+                  <div data-testid="client-portal-overview" className="space-y-4">
+                    <div className="hud-surface-cool p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#cbd5e1] pb-3">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Tổng quan Tiến độ &amp; Tài liệu Dự án
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      <strong>{currentUser.name}</strong> ({getRoleLabel(currentUser.role)}) ·{' '}
+                      {leadPmUser
+                        ? `PM ${leadPmUser.name}${leadPmUser.phone ? ` (${leadPmUser.phone})` : ''}`
+                        : 'Ban QLDA Nikkoh'}{' '}
+                      · Hotline <strong className="font-mono-tabular">{NIKKOH_HOTLINE_DISPLAY}</strong>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  {partnerVisibleTabs?.includes('materials') && (
+                    <div className="p-4 rounded-xl border border-[#cbd5e1] bg-white space-y-2">
+                      <span className="font-bold text-slate-600">Bảng Vật liệu &amp; Mẫu (A3 Đứng)</span>
+                      <p className="text-2xl font-extrabold font-mono-tabular text-slate-900">
+                        {(project.materials ?? []).length} vật liệu
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('materials')}
+                        className="px-3 py-1.5 rounded-lg hud-btn-blue3d text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span>Mở Bảng Vật liệu</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {partnerVisibleTabs?.includes('schedule') && (
+                    <div className="p-4 rounded-xl border border-[#cbd5e1] bg-white space-y-2">
+                      <span className="font-bold text-slate-600">Tiến độ Thi công (A3 Ngang)</span>
+                      <p className="text-2xl font-extrabold font-mono-tabular text-slate-900">
+                        {supervisorOverviewStats.avgProgress}%
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('schedule')}
+                        className="px-3 py-1.5 rounded-lg hud-btn-blue3d text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span>Xem Biểu đồ Tiến độ</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {partnerVisibleTabs?.includes('dailyReports') && (
+                    <div className="p-4 rounded-xl border border-[#cbd5e1] bg-white space-y-2">
+                      <span className="font-bold text-slate-600">Báo cáo Ngày (A4 Đứng)</span>
+                      <p className="text-2xl font-extrabold font-mono-tabular text-slate-900">
+                        {(project.dailyReports ?? []).length} báo cáo
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('dailyReports')}
+                        className="px-3 py-1.5 rounded-lg hud-btn-blue3d text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span>Xem Báo cáo Ngày</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {partnerVisibleTabs?.includes('handover') && (
+                    <div className="p-4 rounded-xl border border-[#cbd5e1] bg-white space-y-2">
+                      <span className="font-bold text-slate-600">Defect (Nghiệm thu lỗi)</span>
+                      <p className="text-2xl font-extrabold font-mono-tabular text-slate-900">
+                        {defectStats.closedApproved}/{defectStats.total}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('handover')}
+                        className="px-3 py-1.5 rounded-lg hud-btn-blue3d text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span>Mở Tab Defect</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+
+                  {partnerVisibleTabs?.includes('warranty') && (
+                    <div className="p-4 rounded-xl border border-[#cbd5e1] bg-white space-y-2">
+                      <span className="font-bold text-slate-600">Bảo hành Công trình</span>
+                      <p className="text-base font-extrabold text-slate-900 mt-1">
+                        {warrantyEval.statusLabel}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('warranty')}
+                        className="px-3 py-1.5 rounded-lg hud-btn-blue3d text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span>Mở Bảo hành</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {partnerCanSeeClientMoney && <ClientPaymentTimelineBar project={project} />}
+            </div>
+                )}
+
+                {/* STAGE 1: KHỞI TẠO DỰ ÁN (4 TAB BÊN TRÁI) */}
+                {!isPartner && activeStage === 'stage1_init' && (
+                  <ProjectInitiationTab
+                    project={project}
+                    currentUser={currentUser}
+                    activeSubTab={stage1SubTab}
+                    onSaveInitiationData={onSaveInitiationData}
+                    onOpenClientCashflowTab={
+                      canSeeClientPaymentBlock
+                        ? () => navigateToDetailTab('expenses', { clientCashflow: true })
+                        : undefined
+                    }
+                  />
+                )}
+
+                {activeStage === 'overview' && activeTab === 'overview' && !isPartner && (
+                  <div className="space-y-4">
+                    {renderOverviewSubTabs()}
+                    {project.stage === 'WAITING_DIRECTOR_APPROVAL' && (
+                      <div
+                        id="alert-target-project-approval"
+                        className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                      >
+                        <p className="font-bold text-amber-950">
+                          Dự án đang chờ Giám đốc phê duyệt khởi tạo
+                        </p>
+                        {currentUser.role === 'SUPER_ADMIN' && (
+                          <button
+                            type="button"
+                            onClick={onBack}
+                            className="px-3.5 py-2 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer"
+                          >
+                            Mở Bảng nhận nhiệm vụ
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+              {/* 70% Payment Workflow Card & CĐT Payment Tracking inside Payments Sub-tab */}
+              {overviewSection === 'payments' && canSeeClientPaymentBlock && (
+                <div className="space-y-4">
+                  {payment70.isUrgentOpen && (
+                    <div
+                      id="alert-target-payment70"
+                      className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                        payment70MyActionReason
+                          ? 'border-rose-200 bg-rose-50/40'
+                          : 'border-[#cbd5e1] bg-[#f1f5f9]'
+                      }`}
+                    >
+                      <div className={`text-xs ${payment70MyActionReason ? 'text-rose-900' : 'text-slate-800'}`}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-bold">
+                            Hồ sơ Thanh toán 70% ({formatVND(payment70.payment70ValueVnd)})
+                          </p>
+                          {payment70MyActionReason && (
+                            <span
+                              data-testid="overview-payment70-my-action-badge"
+                              className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900"
+                            >
+                              🔴 Việc của bạn: {payment70MyActionReason}
+                            </span>
+                          )}
+                        </div>
+                        <p className={`mt-0.5 ${payment70MyActionReason ? 'text-rose-800' : 'text-slate-600'}`}>
+                          {payment70.triggerReasons.join(' · ')}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {currentUser.role === 'ACCOUNTANT' &&
+                          payment70.status === 'ALERT_OPEN' &&
+                          onAccountantConfirmPayment70 && (
+                            <button
+                              type="button"
+                              onClick={() => void onAccountantConfirmPayment70(project.id)}
+                              className="px-3.5 py-2 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer"
+                            >
+                              Xác nhận xong hồ sơ 70%
+                            </button>
+                          )}
+                        {currentUser.role === 'SUPER_ADMIN' &&
+                          payment70.status === 'ACCOUNTANT_CONFIRMED' &&
+                          onDirectorClosePayment70 && (
+                            <button
+                              type="button"
+                              onClick={() => void onDirectorClosePayment70(project.id)}
+                              className="px-3.5 py-2 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer"
+                            >
+                              Giám đốc xác nhận
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div data-testid="overview-client-payment-section">
+                    <ClientPaymentTrackingPanel
+                      project={project}
+                      currentUser={currentUser}
+                      collapsible={false}
+                      defaultCollapsed={false}
+                      onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                      onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+                      onRevokeClientPaymentStage={onRevokeClientPaymentStage}
+                      onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {overviewSection === 'financials' && (
+                <div className="space-y-5">
               {isSupervisor ? (
                 <div
                   data-testid="supervisor-site-overview-card"
-                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+                  className="hud-card p-6 space-y-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900">
+                      <h3 className="text-sm font-extrabold text-slate-900">
                         Bảng Điều hành Công trường — Giám sát
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
@@ -2032,7 +2439,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                     {/* 1. Tiến độ thi công */}
-                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col justify-between gap-2">
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/80 flex flex-col justify-between gap-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-slate-600 flex items-center gap-1.5">
                           <Calendar className="w-3.5 h-3.5 text-slate-500" />
@@ -2040,24 +2447,30 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         </span>
                         {supervisorOverviewStats.delayedTasksCount > 0 && (
                           <span className="text-[11px] font-bold text-rose-700">
-                            {supervisorOverviewStats.delayedTasksCount} hạng mục chậm
+                            {supervisorOverviewStats.delayedTasksCount} chậm
                           </span>
                         )}
                       </div>
-                      <div>
-                        <p className="text-xl font-bold text-slate-900 font-mono-tabular">
+                      <div className="space-y-1.5">
+                        <p className="text-xl font-extrabold text-slate-900 font-mono-tabular">
                           {supervisorOverviewStats.avgProgress}%
                         </p>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          {supervisorOverviewStats.scheduleCount} hạng mục trong tiến độ thi công
+                        <div className="hud-track h-1.5">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-500"
+                            style={{ width: `${Math.min(100, Math.max(4, supervisorOverviewStats.avgProgress))}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {supervisorOverviewStats.scheduleCount} hạng mục
                         </p>
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveTab('schedule')}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer w-fit"
+                        onClick={() => navigateToDetailTab('schedule')}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 hover:underline cursor-pointer w-fit"
                       >
-                        <span>Mở Tab Tiến độ thi công</span>
+                        <span>Mở Tab Tiến độ</span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
                     </div>
@@ -2085,7 +2498,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveTab('materials')}
+                        onClick={() => navigateToDetailTab('materials')}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer w-fit"
                       >
                         <span>Mở Tab Vật tư &amp; Trình duyệt Mẫu</span>
@@ -2117,7 +2530,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveTab('expenses')}
+                        onClick={() => navigateToDetailTab('expenses')}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer w-fit"
                       >
                         <span>Mở Bảng Tạm ứng &amp; Hoàn ứng</span>
@@ -2150,7 +2563,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       <div className="flex flex-wrap items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setActiveTab('handover')}
+                          onClick={() => navigateToDetailTab('handover')}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 hover:underline cursor-pointer"
                         >
                           <span>Nghiệm thu hiện trường</span>
@@ -2158,7 +2571,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setActiveTab('purchaseOrders')}
+                          onClick={() => navigateToDetailTab('purchaseOrders')}
                           className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 hover:underline cursor-pointer"
                         >
                           <span>Đặt hàng PO ngoài</span>
@@ -2171,26 +2584,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               ) : isPurchasingOnly ? (
                 <div
                   data-testid="purchasing-po-overview-card"
-                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+                  className="hud-card p-6 space-y-5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                         <ShoppingCart className="w-4 h-4 text-amber-600" />
-                        <span>Thống kê Đầu việc Đặt hàng (PO) &amp; Hợp đồng — Purchasing</span>
+                        <span>Đặt hàng (PO) &amp; Hợp đồng — Purchasing</span>
                       </h3>
                       <p className="text-xs text-slate-500 mt-0.5">
-                        {project.location || '—'} · Tiến độ dự án:{' '}
-                        {formatDateVN(project.startDate)} → {formatDateVN(project.endDate)}
+                        {project.location || '—'} · {formatDateVN(project.startDate)} → {formatDateVN(project.endDate)}
                       </p>
                     </div>
                     <button
                       type="button"
                       data-testid="purchasing-overview-jump-po-btn"
-                      onClick={() => setActiveTab('purchaseOrders')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      onClick={() => navigateToDetailTab('purchaseOrders')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-slate text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      <span>Mở Tab Đặt hàng (PO) &amp; Hợp đồng</span>
+                      <span>Mở Tab Đặt hàng (PO)</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -2332,7 +2744,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setActiveTab('warranty')}
+                        onClick={() => navigateToDetailTab('warranty')}
                         className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Mở Tab Bảo hành
@@ -2547,7 +2959,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   )}
                 </div>
               )}
+                </div>
+              )}
 
+              {overviewSection === 'team' && (
+                <div className="space-y-4">
               {/* Open 24h Quest Slots inside Overview (hidden when isQuestClosed or for SITE_SUPERVISOR unless claiming own slot) */}
               {!project.isQuestClosed &&
                 project.questSlots.some((s) => {
@@ -2700,10 +3116,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   </div>
                 </div>
               )}
-            </div>
 
-            {/* Right: Team & Replacement */}
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5 h-fit">
+            {/* Team & Replacement */}
+            <div className="bg-white border border-[#cbd5e1] rounded-2xl p-5 space-y-5 h-fit">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-slate-600" />
@@ -3133,30 +3548,25 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               )}
             </div>
-          </div>
+                </div>
+              )}
 
-          {!isPartner &&
+          {overviewSection === 'financials' &&
+            !isPartner &&
             !isBonusSettled &&
             !isSupervisor &&
             !isPurchasingOnly &&
             currentUser.role !== 'SUPER_ADMIN' && (
               <div
                 data-testid="overview-bonus-locked-banner"
-                className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950"
+                className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 flex items-center gap-2.5 text-xs text-amber-950"
               >
-                <div className="flex items-start gap-2.5">
-                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-bold">{PROJECT_BONUS_LOCKED_NOTICE}</p>
-                    <p className="text-[11px] text-amber-900/90 mt-0.5">
-                      Giá trị quỹ thưởng tổng và phần thưởng từng cá nhân chỉ được mở khóa sau khi dự án hoàn tất quyết toán và được Giám đốc bấm Đóng Dự Án.
-                    </p>
-                  </div>
-                </div>
+                <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                <p className="font-bold">{PROJECT_BONUS_LOCKED_NOTICE}</p>
               </div>
             )}
 
-          {canSeeTransparencyPool && (
+          {overviewSection === 'financials' && canSeeTransparencyPool && (
             <div className="space-y-4">
               <BonusPoolTransparencyCard
                 project={project}
@@ -3290,7 +3700,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
           )}
 
-          {isBonusSettled && canSeeFullTeamBonus && resolvedBonusSettlement && (
+          {overviewSection === 'financials' &&
+            isBonusSettled &&
+            canSeeFullTeamBonus &&
+            resolvedBonusSettlement && (
             <div
               id="alert-target-bonus-payout"
               className={
@@ -3326,16 +3739,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           )}
 
           {/* PHẦN 1: QUẢN LÝ TÀI KHOẢN KHÁCH HÀNG & ĐỐI TÁC DỰ ÁN (SUPER_ADMIN, GĐDA & Người tạo) */}
-          <ProjectPartnersPanel
-            project={project}
-            currentUser={currentUser}
-            users={users}
-            onCreatePartnerAccount={onCreatePartnerAccount}
-            onUpdatePartnerAccessStage={onUpdatePartnerAccessStage}
-            onResetPartnerPin={onResetPartnerPin}
-            onDeletePartnerAccount={onDeletePartnerAccount}
-            onToggleAllowClientDefectTab={onToggleAllowClientDefectTab}
-          />
+          {overviewSection === 'team' && (
+            <ProjectPartnersPanel
+              project={project}
+              currentUser={currentUser}
+              users={users}
+              onCreatePartnerAccount={onCreatePartnerAccount}
+              onUpdatePartnerAccessStage={onUpdatePartnerAccessStage}
+              onResetPartnerPin={onResetPartnerPin}
+              onDeletePartnerAccount={onDeletePartnerAccount}
+              onToggleAllowClientDefectTab={onToggleAllowClientDefectTab}
+            />
+          )}
         </div>
       )}
 
@@ -3414,12 +3829,82 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
-          onJumpToExpensesTab={() => setActiveTab('expenses')}
+          onJumpToExpensesTab={() => navigateToDetailTab('expenses')}
         />
       )}
 
+      {/* STAGE 2 SUB-TAB 3: DÒNG TIỀN CĐT & PHỤ LỤC HỢP ĐỒNG */}
+      {!isPartner &&
+        activeStage === 'stage2_exec' &&
+        stage2ShowClientCashflow &&
+        canSeeClientPaymentBlock && (
+          <div className="space-y-4" data-testid="stage2-client-cashflow-panel">
+            {payment70.isUrgentOpen && (
+              <div
+                id="alert-target-payment70"
+                className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                  payment70MyActionReason
+                    ? 'border-rose-200 bg-rose-50/40'
+                    : 'border-[#cbd5e1] bg-white'
+                }`}
+              >
+                <div className={`text-xs ${payment70MyActionReason ? 'text-rose-900' : 'text-slate-800'}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-bold">
+                      Hồ sơ Thanh toán 70% ({formatVND(payment70.payment70ValueVnd)})
+                    </p>
+                    {payment70MyActionReason && (
+                      <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-100 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-900">
+                        🔴 Việc của bạn: {payment70MyActionReason}
+                      </span>
+                    )}
+                  </div>
+                  <p className={`mt-0.5 ${payment70MyActionReason ? 'text-rose-800' : 'text-slate-600'}`}>
+                    {payment70.triggerReasons.join(' · ')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {currentUser.role === 'ACCOUNTANT' &&
+                    payment70.status === 'ALERT_OPEN' &&
+                    onAccountantConfirmPayment70 && (
+                      <button
+                        type="button"
+                        onClick={() => void onAccountantConfirmPayment70(project.id)}
+                        className="px-3.5 py-2 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer"
+                      >
+                        Xác nhận xong hồ sơ 70%
+                      </button>
+                    )}
+                  {currentUser.role === 'SUPER_ADMIN' &&
+                    payment70.status === 'ACCOUNTANT_CONFIRMED' &&
+                    onDirectorClosePayment70 && (
+                      <button
+                        type="button"
+                        onClick={() => void onDirectorClosePayment70(project.id)}
+                        className="px-3.5 py-2 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer"
+                      >
+                        Giám đốc xác nhận
+                      </button>
+                    )}
+                </div>
+              </div>
+            )}
+
+            <ClientPaymentTrackingPanel
+              project={project}
+              currentUser={currentUser}
+              collapsible={false}
+              defaultCollapsed={false}
+              onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+              onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+              onRevokeClientPaymentStage={onRevokeClientPaymentStage}
+              onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+            />
+          </div>
+        )}
+
       {/* TAB 3: EXPENSES & FORM KT-02 (Tuyệt đối ẩn với Khách hàng / Đối tác) */}
-      {!isPartner && activeTab === 'expenses' && (
+      {!isPartner && !stage2ShowClientCashflow && activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
           allProjects={allProjects ?? [project]}
@@ -3492,7 +3977,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onDirectCancelDuplicatePo={onDirectCancelDuplicatePo}
           onMergeDuplicatePoAsInlineAddendum={onMergeDuplicatePoAsInlineAddendum}
           onMarkDuplicatePosIndependent={onMarkDuplicatePosIndependent}
-          onJumpToWarrantyTab={() => setActiveTab('warranty')}
+          onJumpToWarrantyTab={() => navigateToDetailTab('warranty')}
           onOpenPoWorkspace={(opts) => {
             const foundPo = (project.purchaseOrders ?? []).find((p) => p.id === opts.poId);
             setExpenseWorkspaceTarget({
@@ -3519,7 +4004,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 if (ctr) setPendingContractorForPo(ctr);
               }
             }
-            setActiveTab('purchaseOrders');
+            navigateToDetailTab('purchaseOrders');
           }}
         />
       )}
@@ -3692,7 +4177,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
             onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
             onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
-            onOpenWarrantyTab={() => setActiveTab('warranty')}
+            onOpenWarrantyTab={() => navigateToDetailTab('warranty')}
+            focusSection={
+              stage3SubTab === 'handover_settlement'
+                ? 'SETTLEMENT'
+                : stage3SubTab === 'handover_profit'
+                ? 'PROFIT_BONUS'
+                : 'ACCEPTANCE_DEFECT'
+            }
+            onJumpToClientCashflow={
+              canSeeClientPaymentBlock
+                ? () => navigateToDetailTab('expenses', { clientCashflow: true })
+                : undefined
+            }
+            onJumpToExpensesTab={() => navigateToDetailTab('expenses')}
             canEditDepartedBonus={canHandoverMembers}
             onUpdateDepartedBonusDecision={(pid, handoverRecordId, decision, note) => {
               const res = onUpdateDepartedBonusDecision?.(
@@ -3747,6 +4245,330 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onClientConfirmWarrantyIncident={onClientConfirmWarrantyIncident}
         />
       )}
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* CLIENT PORTAL INLINE DOCK */}
+        {isPartner && (
+          <aside
+            aria-label="Thanh công cụ chức năng dự án"
+            className="no-print w-full lg:w-[88px] shrink-0 lg:sticky lg:top-4 flex lg:flex-col items-stretch lg:items-center gap-2.5 overflow-x-auto no-scrollbar pb-1 lg:pb-0"
+          >
+            {dockTabs.map((t) => {
+              const Icon = t.icon;
+              const pendingCount = (tabPendingCounts as Record<string, number>)[t.id] ?? 0;
+              const isActive = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-testid={`workspace-tab-${t.id}`}
+                  onClick={() => setActiveTab(t.id)}
+                  className={`relative w-[78px] shrink-0 rounded-2xl px-2 py-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                    isActive ? 'hud-dock-tile-active' : 'hud-dock-tile'
+                  }`}
+                >
+                  <Icon className="w-5 h-5 shrink-0" />
+                  <span className="text-[10px] font-extrabold leading-tight text-center line-clamp-2">
+                    {t.shortLabel}
+                  </span>
+                  {pendingCount > 0 && (
+                    <span
+                      data-testid={`workspace-tab-badge-${t.id}`}
+                      className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
+                    >
+                      {pendingCount > 99 ? '99+' : pendingCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </aside>
+        )}
+      </div>
+
+      {/* INTERNAL STAFF: LEFT CONTEXTUAL SUB-TABS (Hidden on Tổng quan, Auto-Open for Stages 01/02/03) */}
+      {!isPartner && leftContextualSubTabs.length > 0 && (
+        <aside
+          aria-label="Tab chi tiết theo giai đoạn"
+          data-testid="hud-left-contextual-subtabs"
+          className="no-print fixed left-3 top-1/2 -translate-y-1/2 z-30 hidden md:flex flex-col gap-1.5 w-48 rounded-2xl bg-white/95 backdrop-blur-md border-2 border-[#cbd5e1] shadow-xl p-2"
+        >
+          <div className="px-2 py-1 border-b border-slate-200 mb-0.5">
+            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#3b4b72] truncate">
+              {activeStageHeading}
+            </p>
+          </div>
+          {leftContextualSubTabs.map((sub) => {
+            const SubIcon = sub.icon;
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                data-testid={`left-subtab-${sub.id}`}
+                onClick={sub.onSelect}
+                className={`relative w-full text-left px-2.5 py-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-extrabold cursor-pointer transition-all ${
+                  sub.active
+                    ? 'bg-gradient-to-r from-[#2563eb] to-[#3b82f6] text-white shadow-md'
+                    : 'bg-[#f8fafc] hover:bg-blue-50/80 text-slate-700 border border-slate-200/80'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <SubIcon
+                    className={`w-4 h-4 shrink-0 ${
+                      sub.active ? 'text-white' : 'text-[#3b4b72]'
+                    }`}
+                  />
+                  <span className="truncate">{sub.label}</span>
+                </span>
+                {sub.badge > 0 && (
+                  <span
+                    data-testid={`left-subtab-badge-${sub.id}`}
+                    className="shrink-0 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
+                  >
+                    {sub.badge > 99 ? '99+' : sub.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </aside>
+      )}
+
+      {/* INTERNAL STAFF: FIXED RIGHT FLOATING 3-STAGE DOCK */}
+      {!isPartner && (
+        <>
+          <aside
+            aria-label="3 giai đoạn vòng đời dự án"
+            data-testid="hud-right-stage-dock"
+            className="no-print fixed right-3 top-1/2 -translate-y-1/2 z-40 hidden md:flex flex-col items-center gap-2.5 py-1 pr-0.5"
+          >
+            {rightStageDockItems.map((st) => {
+              const Icon = st.icon;
+              const isActive = activeStage === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-testid={`workspace-stage-${st.id}`}
+                  onClick={() => navigateToStage(st.id)}
+                  className={`relative w-[68px] h-[66px] shrink-0 rounded-2xl border-2 px-1 py-1.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-all shadow-lg ${
+                    isActive
+                      ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.04]'
+                      : 'bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-blue-200 text-white active:scale-95'
+                  }`}
+                >
+                  {st.stageCode && (
+                    <span className="text-[9px] font-mono-tabular font-black opacity-85 leading-none">
+                      {st.stageCode}
+                    </span>
+                  )}
+                  <Icon className="w-5 h-5 shrink-0 drop-shadow-xs" />
+                  <span className="text-[10px] font-extrabold leading-none text-center truncate w-full px-0.5 drop-shadow-xs">
+                    {st.shortLabel}
+                  </span>
+                  {st.badge > 0 && (
+                    <span
+                      data-testid={`workspace-stage-badge-${st.id}`}
+                      className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-md"
+                    >
+                      {st.badge > 99 ? '99+' : st.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </aside>
+
+          {/* Mobile 3-Stage Dock Strip */}
+          <div className="no-print md:hidden fixed bottom-[72px] inset-x-3 z-30 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar py-1">
+            {rightStageDockItems.map((st) => {
+              const Icon = st.icon;
+              const isActive = activeStage === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => navigateToStage(st.id)}
+                  className={`relative shrink-0 h-11 px-3 rounded-2xl border-2 flex items-center gap-1.5 cursor-pointer shadow-lg text-white text-[11px] font-extrabold ${
+                    isActive
+                      ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200'
+                      : 'bg-gradient-to-b from-blue-400 to-blue-600 border-blue-200'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {st.stageCode ? `${st.stageCode}. ${st.shortLabel}` : st.shortLabel}
+                  </span>
+                  {st.badge > 0 && (
+                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border border-white text-white text-[9px] font-extrabold flex items-center justify-center font-mono-tabular">
+                      {st.badge > 99 ? '99+' : st.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {/* BOTTOM ACTION BAR (Internal Staff Only — Fixed Bottom Edge HUD) */}
+      {!isPartner && (
+        <div
+          data-testid="hud-bottom-action-bar"
+          className="no-print fixed bottom-3 inset-x-3 z-40 flex items-center justify-between gap-2 sm:gap-4 pointer-events-none"
+        >
+          {/* Bottom-Left: Large + Tạo mới 3D Blue CTA */}
+          <div className="relative shrink-0 pointer-events-auto">
+            <button
+              type="button"
+              data-testid="hud-bottom-propose-btn"
+              onClick={() => setQuickProposalMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 min-h-[46px] px-4 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Tạo mới</span>
+            </button>
+            {quickProposalMenuOpen && (
+              <div className="absolute bottom-full left-0 mb-2 w-64 rounded-2xl bg-white border-2 border-[#cbd5e1] shadow-2xl p-2 space-y-1 z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickProposalMenuOpen(false);
+                    navigateToDetailTab('purchaseOrders');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <ShoppingCart className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>Đề xuất đặt hàng PR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickProposalMenuOpen(false);
+                    navigateToDetailTab('schedule');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span>Lập Báo cáo ngày</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickProposalMenuOpen(false);
+                    navigateToDetailTab('expenses');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <Receipt className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Đề nghị hoàn ứng / Chi phí ngoài</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickProposalMenuOpen(false);
+                    navigateToDetailTab('materials');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <Package className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Đề xuất Vật tư &amp; Mẫu</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom-Center: Dark #1 Priority Task Bar */}
+          <div className="relative flex-1 max-w-xl mx-auto min-w-0 pointer-events-auto">
+            {topPriorityAction ? (
+              <div
+                data-testid="workspace-top-my-actions-box"
+                className="bg-slate-900/90 backdrop-blur-md text-white rounded-2xl border border-slate-700/80 shadow-2xl px-3.5 py-2 flex items-center justify-between gap-2.5"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 animate-pulse" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">
+                      {topPriorityAction.title}
+                    </p>
+                    <p className="text-[11px] font-semibold text-amber-300 truncate">
+                      {topPriorityAction.reason}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {allMyProjectActions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTopActions((v) => !v)}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-extrabold text-slate-100 cursor-pointer whitespace-nowrap"
+                    >
+                      +{allMyProjectActions.length - 1} việc
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`workspace-top-action-jump-${topPriorityAction.id}`}
+                    onClick={() => handleJumpToRoleAction(topPriorityAction)}
+                    className="px-3 py-1.5 rounded-xl bg-gradient-to-b from-amber-400 to-amber-600 border border-amber-200 text-white text-[11px] font-extrabold shadow cursor-pointer whitespace-nowrap"
+                  >
+                    Xử lý ngay
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-slate-900/85 backdrop-blur-md text-emerald-300 rounded-2xl border border-slate-700/80 shadow-xl px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-bold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span className="truncate">Không có đầu việc cá nhân tồn đọng</span>
+              </div>
+            )}
+
+            {showAllTopActions && allMyProjectActions.length > 1 && (
+              <div className="absolute bottom-full left-0 right-0 mb-2 max-h-64 overflow-y-auto rounded-2xl bg-white border-2 border-[#cbd5e1] shadow-2xl p-2.5 space-y-2 z-50">
+                {allMyProjectActions.map((item) => (
+                  <div
+                    key={item.id}
+                    data-testid={`workspace-top-action-item-${item.id}`}
+                    className="rounded-xl bg-[#f1f5f9] border border-[#cbd5e1] px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900 truncate">
+                        {item.title}
+                      </p>
+                      <p className="text-[11px] font-bold text-rose-700 truncate">
+                        {item.reason}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToRoleAction(item)}
+                      className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-blue3d text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Mở
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom-Right: Large Tất cả Dự án 3D Blue CTA */}
+          {!hideBackButton && (
+            <button
+              type="button"
+              data-testid="hud-bottom-project-list-btn"
+              onClick={onBack}
+              className="pointer-events-auto inline-flex items-center gap-1.5 min-h-[46px] px-4 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+            >
+              <FolderKanban className="w-4 h-4 shrink-0" />
+              <span>Tất cả Dự án</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {!isSupervisor && !isPartner && !isAccountantHiddenRunningBonus && showBonusPopup && (
         <BonusCashflowModal
@@ -3784,7 +4606,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onClose={() => setShowClosureModal(false)}
           onConfirmClose={(options) => onCompleteProjectHandover(project.id, options)}
           onNavigateToTab={(tab) =>
-            setActiveTab(tab === 'clientPayments' ? 'expenses' : tab)
+            tab === 'clientPayments'
+              ? navigateToDetailTab('expenses', { clientCashflow: true })
+              : navigateToDetailTab(tab)
           }
         />
       )}

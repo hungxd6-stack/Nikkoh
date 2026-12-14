@@ -198,115 +198,109 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header & Search & Create CTA */}
-      <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 className="text-xl font-bold text-slate-900">
+    <div className="space-y-4">
+      {/* #3b4b72 Top Header Bar */}
+      <div className="hud-header-bar rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">
             Dự án Thi công
           </h2>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-            <div className="relative flex-1 sm:flex-none">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm mã, tên dự án, CĐT..."
-                className="pl-9 pr-3 py-2 min-h-[40px] text-xs border border-slate-200 rounded-xl w-full sm:w-60 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-
-            {canCreateProject(currentUser) && (
-              <button
-                type="button"
-                onClick={onOpenCreateModal}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
-              >
-                <FolderPlus className="w-4 h-4" />
-                <span>+ Dự án mới</span>
-              </button>
-            )}
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:flex-none">
+            <Search className="w-4 h-4 text-slate-300 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm mã, tên dự án, CĐT..."
+              className="pl-9 pr-3 py-2 min-h-[38px] text-xs border border-white/25 rounded-xl bg-white/15 text-white placeholder:text-slate-200 focus:bg-white focus:text-slate-900 focus:placeholder:text-slate-400 w-full sm:w-60 focus:outline-none transition-colors"
+            />
           </div>
+
+          {canCreateProject(currentUser) && (
+            <button
+              type="button"
+              onClick={onOpenCreateModal}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer w-full sm:w-auto"
+            >
+              <FolderPlus className="w-4 h-4" />
+              <span>+ Dự án mới</span>
+            </button>
+          )}
         </div>
+      </div>
 
-        {/* 3 Status Tabs with Count & Personal Red Alert Badges */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <button
-            type="button"
-            data-testid="projects-tab-pending"
-            onClick={() => setActiveTab('PENDING')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'PENDING'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <span>Chờ nhận ({pendingProjects.length})</span>
-            {tabAlertBadges.pendingProjectsBadge > 0 && (
-              <span
-                data-testid="projects-tab-pending-alert-badge"
-                title={`${tabAlertBadges.pendingProjectsBadge} việc của bạn cần xử lý`}
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
-              >
-                {tabAlertBadges.pendingProjectsBadge}
-              </span>
-            )}
-          </button>
+      {/* Rounded Status Tabs: Cần xử lý / Đang thực hiện / Hoàn thành */}
+      <div className="hud-surface-cool px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          data-testid="projects-tab-pending"
+          onClick={() => setActiveTab('PENDING')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'PENDING' ? 'hud-btn-blue3d' : 'hud-btn-neutral'
+          }`}
+        >
+          <span>Cần xử lý ({pendingProjects.length})</span>
+          {tabAlertBadges.pendingProjectsBadge > 0 && (
+            <span
+              data-testid="projects-tab-pending-alert-badge"
+              title={`${tabAlertBadges.pendingProjectsBadge} việc của bạn cần xử lý`}
+              className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
+            >
+              {tabAlertBadges.pendingProjectsBadge}
+            </span>
+          )}
+        </button>
 
-          <button
-            type="button"
-            data-testid="projects-tab-active"
-            onClick={() => setActiveTab('ACTIVE')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'ACTIVE'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <span>Đang thực hiện ({activeProjects.length})</span>
-            {tabAlertBadges.activeProjectsBadge > 0 && (
-              <span
-                data-testid="projects-tab-active-alert-badge"
-                title={`${tabAlertBadges.activeProjectsBadge} việc của bạn cần xử lý`}
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
-              >
-                {tabAlertBadges.activeProjectsBadge}
-              </span>
-            )}
-          </button>
+        <button
+          type="button"
+          data-testid="projects-tab-active"
+          onClick={() => setActiveTab('ACTIVE')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'ACTIVE' ? 'hud-btn-blue3d' : 'hud-btn-neutral'
+          }`}
+        >
+          <span>Đang thực hiện ({activeProjects.length})</span>
+          {tabAlertBadges.activeProjectsBadge > 0 && (
+            <span
+              data-testid="projects-tab-active-alert-badge"
+              title={`${tabAlertBadges.activeProjectsBadge} việc của bạn cần xử lý`}
+              className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
+            >
+              {tabAlertBadges.activeProjectsBadge}
+            </span>
+          )}
+        </button>
 
-          <button
-            type="button"
-            data-testid="projects-tab-completed"
-            onClick={() => setActiveTab('COMPLETED')}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'COMPLETED'
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            <span>Đã hoàn thành ({completedProjectsAll.length})</span>
-            {tabAlertBadges.completedProjectsBadge > 0 && (
-              <span
-                data-testid="projects-tab-completed-alert-badge"
-                title={`${tabAlertBadges.completedProjectsBadge} việc của bạn cần xử lý`}
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
-              >
-                {tabAlertBadges.completedProjectsBadge}
-              </span>
-            )}
-          </button>
-        </div>
+        <button
+          type="button"
+          data-testid="projects-tab-completed"
+          onClick={() => setActiveTab('COMPLETED')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            activeTab === 'COMPLETED' ? 'hud-btn-blue3d' : 'hud-btn-neutral'
+          }`}
+        >
+          <span>Hoàn thành ({completedProjectsAll.length})</span>
+          {tabAlertBadges.completedProjectsBadge > 0 && (
+            <span
+              data-testid="projects-tab-completed-alert-badge"
+              title={`${tabAlertBadges.completedProjectsBadge} việc của bạn cần xử lý`}
+              className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
+            >
+              {tabAlertBadges.completedProjectsBadge}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* TAB 1: PENDING / QUEST BOARD */}
       {activeTab === 'PENDING' && (
         <div className="space-y-4">
           {pendingProjects.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
-              Hiện không có dự án nào đang chờ nhận hoặc mở tuyển vị trí phù hợp với vai trò của bạn.
+            <div className="hud-card p-10 text-center text-sm text-slate-500">
+              Không có dự án chờ nhận phù hợp.
             </div>
           ) : (
             pendingProjects.map((p) => {
@@ -331,7 +325,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               return (
                 <div
                   key={p.id}
-                  className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+                  className="hud-card-interactive p-5 sm:p-6 space-y-4"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
@@ -402,9 +396,15 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenProject(p.id)}
-                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                          className="relative inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          Mở chi tiết
+                          <span>Mở</span>
+                          {totalCardActions > 0 && (
+                            <span
+                              aria-hidden="true"
+                              className="w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white shrink-0"
+                            />
+                          )}
                         </button>
                         {renderEditDeleteActions(p)}
                       </div>
@@ -414,7 +414,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                   {totalCardActions > 0 && (
                     <div
                       data-testid={`project-card-my-actions-box-${p.id}`}
-                      className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 space-y-2"
+                      className="rounded-xl border border-rose-200 bg-rose-50/45 p-3 space-y-2"
                     >
                       <p className="text-[11px] font-extrabold text-rose-800">
                         🔴 Việc của tôi cần xử lý ({totalCardActions})
@@ -423,7 +423,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         {myQuestTasks.map((qt) => (
                           <div
                             key={qt.id}
-                            className="rounded-md bg-white border border-rose-200/80 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2"
+                            className="rounded-xl bg-white border border-rose-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs"
                           >
                             <div className="min-w-0">
                               <p className="text-[11px] font-bold text-slate-900 truncate">
@@ -437,7 +437,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onClaimProjectAsGdda(p.id)}
-                                className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
                               >
                                 Nhận dự án ngay
                               </button>
@@ -445,7 +445,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onClaimQuestSlot(p.id, qt.role!)}
-                                className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
                               >
                                 Nhận nhiệm vụ ngay
                               </button>
@@ -455,7 +455,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         {myActions.slice(0, 2).map((act) => (
                           <div
                             key={act.id}
-                            className="rounded-md bg-white border border-rose-200/80 px-2.5 py-2 flex flex-wrap items-start justify-between gap-2"
+                            className="rounded-xl bg-white border border-rose-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs"
                           >
                             <div className="min-w-0">
                               <p className="text-[11px] font-bold text-slate-900 truncate">
@@ -465,8 +465,8 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                 {act.reason}
                               </p>
                               {act.locationPath && (
-                                <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
-                                  📍 Vị trí: {act.locationPath}
+                                <p className="text-[10px] text-slate-500 mt-0.5 leading-snug">
+                                  📍 {act.locationPath}
                                 </p>
                               )}
                             </div>
@@ -480,7 +480,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                   onOpenProject(p.id);
                                 }
                               }}
-                              className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                              className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
                             >
                               👉 Đi tới vị trí xử lý ngay
                             </button>
@@ -492,7 +492,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             onClick={() => onOpenProject(p.id)}
                             className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
                           >
-                            + Xem thêm {myActions.length - 2} việc khác bên trong dự án →
+                            + Xem thêm {myActions.length - 2} việc khác →
                           </button>
                         )}
                       </div>
@@ -501,23 +501,18 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
 
                   {/* Stage 1: GĐDA created -> Waiting Super Admin Approval */}
                   {p.stage === 'WAITING_DIRECTOR_APPROVAL' && (
-                    <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
-                      <div className="text-xs text-amber-900">
-                        <p className="font-bold">
-                          Trạng thái: Chờ Giám đốc công ty phê duyệt
-                        </p>
-                        <p className="mt-0.5">
-                          Dự án do GĐDA khởi tạo. Sau khi Giám đốc công ty bấm Phê duyệt, thông báo nhiệm vụ 24h sẽ chính thức đẩy tới toàn bộ nhân sự đã chọn.
-                        </p>
-                      </div>
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-xs font-bold text-amber-950">
+                        Chờ Giám đốc công ty phê duyệt khởi tạo
+                      </p>
                       {currentUser.role === 'SUPER_ADMIN' && (
                         <button
                           type="button"
                           onClick={() => onApproveProjectByDirector(p.id)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>Phê duyệt &amp; Đẩy nhiệm vụ cho Team</span>
+                          <span>Phê duyệt &amp; Đẩy nhiệm vụ</span>
                         </button>
                       )}
                     </div>
@@ -525,26 +520,19 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
 
                   {/* Stage 2: Waiting 48h GĐDA Claim */}
                   {p.stage === 'WAITING_DIRECTOR_CLAIM' && (
-                    <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
-                      <div className="flex items-center gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-2.5 text-xs">
                         <Clock
-                          className={`w-5 h-5 ${
-                            countdown48.isUrgent ? 'text-red-600' : 'text-amber-600'
+                          className={`w-4 h-4 shrink-0 ${
+                            countdown48.isUrgent ? 'text-rose-600' : 'text-amber-600'
                           }`}
                         />
-                        <div>
-                          <p className="font-bold text-slate-900">
-                            Đếm ngược 48 giờ chờ Giám đốc dự án (GĐDA) nhận dự án:{' '}
-                            <span className="font-mono-tabular text-amber-700">
-                              {countdown48.label}
-                            </span>
-                          </p>
-                          <p className="text-slate-500 mt-0.5">
-                            {activeGddas.length === 0
-                              ? 'Hiện chưa có tài khoản Giám đốc dự án (PROJECT_DIRECTOR) nào đang hoạt động. Bấm "Giao thẳng PM (Bỏ qua GĐDA)" để tắt đếm ngược và chuyển ngay sang Đang thực hiện.'
-                              : 'Quá 48h chưa có GĐDA nhận, Giám đốc công ty có thể chỉ định trực tiếp GĐDA hoặc chuyển Giao thẳng PM.'}
-                          </p>
-                        </div>
+                        <p className="font-bold text-slate-900">
+                          Chờ GĐDA nhận dự án:{' '}
+                          <span className="font-mono-tabular text-amber-700">
+                            {countdown48.label}
+                          </span>
+                        </p>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -553,7 +541,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onClaimProjectAsGdda(p.id)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-slate text-xs font-bold cursor-pointer"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>Nhận dự án</span>
@@ -561,7 +549,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onRejectProjectAsGdda(p.id)}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer"
                             >
                               <XCircle className="w-3.5 h-3.5" />
                               <span>Từ chối</span>
@@ -582,7 +570,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                       [p.id]: e.target.value,
                                     }))
                                   }
-                                  className="px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                                  className="px-2.5 py-2 text-xs border border-slate-300 rounded-xl bg-white"
                                 >
                                   {activeGddas.map((g) => (
                                     <option key={g.id} value={g.id}>
@@ -598,9 +586,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                       gddaSelectMap[p.id] ?? activeGddas[0]?.id ?? ''
                                     )
                                   }
-                                  className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
+                                  className="px-3.5 py-2 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer"
                                 >
-                                  Chỉ định Giám đốc dự án
+                                  Chỉ định GĐDA
                                 </button>
                               </>
                             )}
@@ -612,10 +600,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                   onBypassGddaToDirectPm(p.id);
                                   setActiveTab('ACTIVE');
                                 }}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer whitespace-nowrap"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Giao thẳng PM (Bỏ qua GĐDA)</span>
+                                <span>Giao thẳng PM</span>
                               </button>
                             )}
                           </div>
@@ -630,8 +618,8 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs font-bold text-slate-900">
                           {p.stage === 'IN_EXECUTION'
-                            ? 'Vị trí nhân sự còn trống cần nhận / bổ sung vào dự án đang chạy'
-                            : 'Bảng nhận nhiệm vụ 24 giờ (Quá 24h mở khóa “Gán chỉ định trực tiếp”)'}
+                            ? 'Vị trí nhân sự còn trống'
+                            : 'Bảng nhận nhiệm vụ 24 giờ'}
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
                           {canCloseProjectQuest(currentUser, p) &&
@@ -641,19 +629,19 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                 type="button"
                                 data-testid={`close-quest-btn-${p.id}`}
                                 onClick={() => onCloseProjectQuest(p.id)}
-                                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-neutral text-emerald-800 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                                <span>Đóng nhận việc (Bỏ qua vị trí trống)</span>
+                                <span>Đóng nhận việc</span>
                               </button>
                             )}
                           {p.stage === 'OPEN_QUEST_BOARD' && canManage && (
                             <button
                               type="button"
                               onClick={() => onStartExecution(p.id)}
-                              className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-xl hud-btn-emerald text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                             >
-                              Chốt Team &amp; Chuyển sang Đang thực hiện
+                              Chốt Team &amp; Thi công
                             </button>
                           )}
                         </div>
@@ -813,17 +801,16 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: ACTIVE PROJECTS */}
+      {/* TAB 2: ACTIVE PROJECTS (Tasks & Mail Horizontal Row Cards) */}
       {activeTab === 'ACTIVE' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="space-y-3">
           {activeProjects.length === 0 ? (
-            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
-              Bạn chưa được phân công vào công trình đang thực hiện nào.
+            <div className="hud-surface-cool p-10 text-center text-sm font-semibold text-slate-600">
+              Chưa có công trình đang thực hiện.
             </div>
           ) : (
             activeProjects.map((p) => {
               const sched = evaluateScheduleVariance(p.scheduleTasks);
-              const gdda = users.find((u) => u.id === p.directorId);
               const pm = users.find((u) => u.id === p.leadPmId);
               const myActions = getFlatRoleActionItemsForProject(
                 p,
@@ -832,17 +819,30 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                 undefined,
                 users
               );
+              const firstAction = myActions[0];
+              const subtitleParts = [
+                p.client,
+                `PM: ${pm?.name ?? 'Chưa gán'}`,
+                `Tiến độ ${sched.avgActualProgress}%`,
+                canViewFinancialProjectTotals(currentUser)
+                  ? formatVND(p.contractValue)
+                  : `${formatDateVN(p.startDate)} → ${formatDateVN(p.endDate)}`,
+              ];
               return (
                 <div
                   key={p.id}
-                  className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between gap-5"
+                  className="bg-white border border-[#cbd5e1] hover:border-blue-400 rounded-2xl px-4 py-3.5 shadow-xs transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                      <span className="font-mono-tabular font-bold text-slate-800">
-                        {p.code}
-                      </span>
-                      <div className="flex items-center gap-2">
+                  {/* Left: Icon + 1 Bold Single-Line Title + 1 Concise Subtitle */}
+                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                    <div className="w-11 h-11 rounded-xl bg-[#f1f5f9] border border-[#cbd5e1] text-[#3b4b72] font-mono-tabular font-extrabold text-[11px] flex items-center justify-center shrink-0">
+                      {p.code.slice(0, 6)}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                          {p.code} · {p.name}
+                        </h3>
                         {myActions.length > 0 && (
                           <span
                             data-testid={`project-card-my-actions-badge-${p.id}`}
@@ -852,120 +852,55 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             {myActions.length}
                           </span>
                         )}
-                        <span>
-                          {p.isDirectPM
-                            ? 'Giao thẳng PM (Không GĐDA)'
-                            : `GĐDA: ${gdda?.name ?? '—'}`}
-                        </span>
                       </div>
-                    </div>
-                    <h3 className="text-lg font-bold text-slate-900 mt-1">
-                      {p.name}
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-1">
-                      {p.client} · {p.location}
-                    </p>
-                  </div>
-
-                  {myActions.length > 0 && (
-                    <div
-                      data-testid={`project-card-my-actions-box-${p.id}`}
-                      className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 space-y-2"
-                    >
-                      <p className="text-[11px] font-extrabold text-rose-800">
-                        🔴 Việc của tôi cần xử lý ({myActions.length})
-                      </p>
-                      <div className="space-y-2">
-                        {myActions.slice(0, 2).map((act) => (
-                          <div
-                            key={act.id}
-                            className="rounded-md bg-white border border-rose-200/80 px-2.5 py-2 flex flex-col gap-1.5"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="text-[11px] font-bold text-slate-900 truncate">
-                                  {act.title}
-                                </p>
-                                <p className="text-[11px] font-semibold text-rose-700">
-                                  {act.reason}
-                                </p>
-                                {act.locationPath && (
-                                  <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
-                                    📍 Vị trí: {act.locationPath}
-                                  </p>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                data-testid={`project-card-jump-action-${act.id}`}
-                                onClick={() => {
-                                  if (onOpenProjectAction) {
-                                    onOpenProjectAction(p.id, act);
-                                  } else {
-                                    onOpenProject(p.id);
-                                  }
-                                }}
-                                className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                              >
-                                👉 Đi tới vị trí xử lý ngay
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                        {myActions.length > 2 && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenProject(p.id)}
-                            className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
-                          >
-                            + Xem thêm {myActions.length - 2} việc khác bên trong dự án →
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <div
-                    className={`grid ${
-                      canViewFinancialProjectTotals(currentUser) ? 'grid-cols-3' : 'grid-cols-2'
-                    } gap-3 py-3 border-y border-slate-100 text-xs`}
-                  >
-                    {canViewFinancialProjectTotals(currentUser) && (
-                      <div>
-                        <p className="text-slate-400">Giá trị hợp đồng</p>
-                        <p className="font-mono-tabular font-bold text-slate-900 mt-0.5">
-                          {formatVND(p.contractValue)}
-                        </p>
-                      </div>
-                    )}
-                    <div>
-                      <p className="text-slate-400">PM phụ trách</p>
-                      <p className="font-semibold text-slate-900 mt-0.5 truncate">
-                        {pm?.name ?? 'Chưa gán'}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-slate-400">Tiến độ thực tế</p>
-                      <p className="font-mono-tabular font-bold text-emerald-700 mt-0.5">
-                        {sched.avgActualProgress}% / {sched.avgPlannedProgress}%
+                      <p className="text-xs text-slate-500 truncate mt-0.5 font-medium">
+                        {firstAction
+                          ? `🔴 ${firstAction.reason} · ${subtitleParts.join(' · ')}`
+                          : subtitleParts.join(' · ')}
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-mono-tabular text-slate-500">
-                      {formatDateVN(p.startDate)} → {formatDateVN(p.endDate)}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {renderEditDeleteActions(p)}
+                  {/* Right: 1 Primary 3D #3b82f6 CTA + Red Dot + Overflow Menu */}
+                  <div className="flex items-center justify-end gap-2 shrink-0">
+                    {renderEditDeleteActions(p)}
+                    {firstAction ? (
+                      <button
+                        type="button"
+                        data-testid={`project-card-jump-action-${firstAction.id}`}
+                        onClick={() => {
+                          if (onOpenProjectAction) {
+                            onOpenProjectAction(p.id, firstAction);
+                          } else {
+                            onOpenProject(p.id);
+                          }
+                        }}
+                        className="relative inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        <span>Xử lý ngay</span>
+                        <span
+                          aria-hidden="true"
+                          className="w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white shrink-0"
+                        />
+                      </button>
+                    ) : (
                       <button
                         type="button"
                         onClick={() => onOpenProject(p.id)}
-                        className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                        className="px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer whitespace-nowrap"
                       >
-                        Mở chi tiết công trình
+                        Mở
                       </button>
-                    </div>
+                    )}
+                    {firstAction && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenProject(p.id)}
+                        className="px-3 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Mở
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -977,7 +912,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
       {/* TAB 3: COMPLETED PROJECTS (YEAR -> MONTH 2-TIER FILTER) */}
       {activeTab === 'COMPLETED' && (
         <div className="space-y-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+          <div className="hud-card p-5 space-y-4">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-slate-500 mr-1">
                 Năm nghiệm thu:
@@ -994,10 +929,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       setSelectedYear(yr);
                       setSelectedMonth('ALL');
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold font-mono-tabular cursor-pointer ${
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-bold font-mono-tabular cursor-pointer ${
                       selectedYear === yr
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        ? 'hud-btn-slate'
+                        : 'hud-btn-neutral'
                     }`}
                   >
                     {yr} ({yrCount})
@@ -1010,10 +945,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedMonth('ALL')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
                   selectedMonth === 'ALL'
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100'
+                    ? 'hud-btn-amber'
+                    : 'hud-btn-neutral'
                 }`}
               >
                 Cả năm {selectedYear} ({completedInYear.length})
@@ -1027,9 +962,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     key={m}
                     type="button"
                     onClick={() => setSelectedMonth(m)}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium font-mono-tabular cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-medium font-mono-tabular cursor-pointer ${
                       selectedMonth === m
-                        ? 'bg-amber-600 text-white font-semibold'
+                        ? 'hud-btn-amber font-bold'
                         : mCount > 0
                         ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
                         : 'bg-white border border-slate-200 text-slate-400 hover:text-slate-600'
@@ -1043,11 +978,11 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
           </div>
 
           {completedFiltered.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
-              Không có công trình hoàn thành nào trong bộ lọc thời gian đã chọn.
+            <div className="hud-card p-10 text-center text-sm text-slate-500">
+              Không có công trình hoàn thành trong bộ lọc này.
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="hud-card overflow-hidden">
               {/* Mobile Card View (< md) */}
               <div className="md:hidden divide-y divide-slate-100">
                 {completedFiltered.map((p) => {
@@ -1223,9 +1158,15 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onOpenProject(p.id)}
-                                className="px-3.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-900 hover:text-white font-semibold cursor-pointer"
+                                className="relative inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer"
                               >
-                                Xem hồ sơ &amp; Quyết toán
+                                <span>Mở</span>
+                                {myActions.length > 0 && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-2 h-2 rounded-full bg-rose-500 ring-2 ring-white shrink-0"
+                                  />
+                                )}
                               </button>
                             </div>
                           </td>
