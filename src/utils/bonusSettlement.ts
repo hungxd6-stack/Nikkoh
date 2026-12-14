@@ -13,17 +13,9 @@ import { isRawGhostIdLabel } from './projectTeamSanitizer';
  * Bảng Quyết Toán Chi Thưởng Dự Án gửi sang Kế toán.
  */
 export function isProjectBonusSettled(
-  project: Pick<
-    Project,
-    'stage' | 'handoverAccepted' | 'settlementCompletedDate' | 'bonusSettlement'
-  >
+  project: Pick<Project, 'stage'>
 ): boolean {
-  return (
-    project.stage === 'COMPLETED' ||
-    Boolean(project.handoverAccepted) ||
-    Boolean(project.settlementCompletedDate && project.settlementCompletedDate.trim()) ||
-    Boolean(project.bonusSettlement)
-  );
+  return project.stage === 'COMPLETED';
 }
 
 /**
