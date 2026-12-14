@@ -8,6 +8,7 @@ import {
 } from '../utils/bonusSettlement';
 import {
   calculateBonusDistribution,
+  calculateProjectFinancials,
   getPersonalBonusForUser,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
@@ -15,6 +16,12 @@ import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { PROJECT_BONUS_LOCKED_NOTICE } from '../utils/projectClosureAudit';
 import { BonusPoolTransparencyCard } from './BonusPoolTransparencyCard';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
+import {
+  DirectorBonusConfigPanel,
+  ProjectBonusConfigPatch,
+} from './DirectorBonusConfigPanel';
+import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
+import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 import { InfoTooltip } from './RowActionMenu';
 
 interface BonusFundsViewProps {
@@ -50,6 +57,10 @@ interface BonusFundsViewProps {
     projectId: string,
     patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateProjectBonusConfig?: (
+    projectId: string,
+    patch: ProjectBonusConfigPatch
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSyncAllBonusSettlements?: () =>
     | Promise<{ ok: boolean; syncedCount?: number; error?: string }>
     | { ok: boolean; syncedCount?: number; error?: string };
@@ -69,6 +80,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   onUpdateBonusMemberTncn,
   onUpdateRevenueBonusConfig,
   onUpdateProjectTaxConfig,
+  onUpdateProjectBonusConfig,
   onSyncAllBonusSettlements,
 }) => {
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
@@ -393,7 +405,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
             </p>
             <p className="text-xs font-bold text-slate-700 mt-1.5 font-sans">
               {isSuperAdmin
-                ? '🔒 Quỹ thưởng đang khóa — Giám đốc chỉ xem tỷ lệ % nội bộ'
+                ? 'Đã mở khóa xem trước & điều chỉnh Quỹ thưởng riêng cho Giám đốc'
                 : PROJECT_BONUS_LOCKED_NOTICE}
             </p>
           </div>
@@ -476,6 +488,15 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                   compact
                   testId={`bonus-funds-pending-transparency-${project.id}`}
                 />
+                {isSuperAdmin && settlement.status !== 'PAID' && (
+                  <DirectorBonusConfigPanel
+                    project={project}
+                    currentUser={currentUser}
+                    summary={calculateBonusDistribution(project, users)}
+                    compact
+                    onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+                  />
+                )}
                 <BonusSettlementPayoutCard
                   project={project}
                   settlement={settlement}
@@ -527,71 +548,130 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
       )}
 
       {visibleTab === 'IN_PROGRESS' && isSuperAdmin && (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {runningProjects.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-xs text-slate-500">
               Không có dự án đang thi công.
             </div>
           ) : (
             runningProjects.map((project) => {
+              const financials = calculateProjectFinancials(project);
               const summary = calculateBonusDistribution(project, users);
               return (
                 <div
                   key={project.id}
-                  className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs"
+                  data-testid={`bonus-funds-in-progress-${project.id}`}
+                  className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs shadow-xs"
                 >
-                  <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <button
                         type="button"
                         onClick={() => onOpenProject(project.id)}
-                        className="font-bold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
+                        className="font-bold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer text-sm"
                       >
                         {project.code} — {project.name}
                       </button>
-                      <p className="text-[11px] text-amber-800 font-semibold mt-0.5">
-                        {PROJECT_BONUS_LOCKED_NOTICE} (Chỉ Giám đốc xem trước tỷ lệ % nội bộ)
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        Chế độ Giám đốc · Xem trước &amp; điều chỉnh Quỹ thưởng tạm tính (Nhân viên &amp; Kế toán đang khóa đến khi đóng dự án)
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 font-mono-tabular">
+                    <div className="flex flex-wrap items-center gap-2 font-mono-tabular">
+                      <span
+                        className={`px-2.5 py-1 rounded-lg border font-bold ${
+                          financials.netProfitAfterTax >= 0
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                        }`}
+                      >
+                        LN Ròng Sau Thuế: {formatVND(financials.netProfitAfterTax)} ({financials.netProfitMargin}%)
+                      </span>
                       <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 font-bold">
-                        {summary.isRevenueBonusOverride
-                          ? `Quỹ: ${summary.revenueBonusPercent}% Doanh thu`
-                          : `Tỷ lệ quỹ: ${summary.bonusPoolRate}%`}
+                        Quỹ thưởng tạm tính: {formatVND(summary.bonusPoolAmount)}
                       </span>
                     </div>
                   </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-slate-200 text-[11px] text-slate-500 font-semibold">
-                          <th className="py-2 px-4">Nhân sự</th>
-                          <th className="py-2 px-4">Vai trò</th>
-                          <th className="py-2 px-4 text-right">Tỷ lệ phân bổ (%)</th>
-                          <th className="py-2 px-4 text-right">Giá trị thưởng</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {summary.rows.map((r) => (
-                          <tr key={r.slotKey} className="hover:bg-slate-50/70">
-                            <td className="py-2 px-4 font-semibold text-slate-900">
-                              {r.userName}
-                            </td>
-                            <td className="py-2 px-4 text-slate-600">{r.roleLabel}</td>
-                            <td className="py-2 px-4 text-right font-mono-tabular font-semibold">
-                              {r.isDeparted
-                                ? r.departedDecision === 'KEEP_BY_PROGRESS'
-                                  ? `Chốt ${r.departedProgressPercent ?? 0}%`
-                                  : '0%'
-                                : `${r.sharePercentOfPool}%`}
-                            </td>
-                            <td className="py-2 px-4 text-right text-slate-500">
-                              🔒 Đang khóa
-                            </td>
+
+                  <div className="p-4 space-y-4">
+                    <ProjectProfitBreakdownCard
+                      project={project}
+                      financials={financials}
+                      currentUser={currentUser}
+                      compact
+                      testIdPrefix={`in-progress-breakdown-${project.id}`}
+                      onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                    />
+
+                    <DirectorBonusConfigPanel
+                      project={project}
+                      currentUser={currentUser}
+                      summary={summary}
+                      compact
+                      onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+                    />
+
+                    {onUpdateRevenueBonusConfig && (
+                      <RevenueBonusOverridePanel
+                        project={project}
+                        currentUser={currentUser}
+                        effectiveContractValue={financials.effectiveContractValue}
+                        rawNetProfit={financials.rawNetProfit}
+                        compact
+                        onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                      />
+                    )}
+
+                    <BonusPoolTransparencyCard
+                      project={project}
+                      users={users}
+                      compact
+                      allowPreview
+                      testId={`in-progress-transparency-${project.id}`}
+                    />
+
+                    <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600 font-semibold">
+                            <th className="py-2 px-4">Nhân sự</th>
+                            <th className="py-2 px-4">Vai trò</th>
+                            <th className="py-2 px-4 text-right">Tỷ lệ (%)</th>
+                            <th className="py-2 px-4 text-right">Thưởng gốc</th>
+                            <th className="py-2 px-4 text-right">Khấu trừ phạt</th>
+                            <th className="py-2 px-4 text-right">Dự kiến Net (VNĐ)</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {summary.rows.map((r) => {
+                            const pen = r.schedulePenalty + r.budgetPenalty + r.settlementPenalty;
+                            return (
+                              <tr key={r.slotKey} className="hover:bg-slate-50/70">
+                                <td className="py-2 px-4 font-semibold text-slate-900">
+                                  {r.userName}
+                                </td>
+                                <td className="py-2 px-4 text-slate-600">{r.roleLabel}</td>
+                                <td className="py-2 px-4 text-right font-mono-tabular font-semibold">
+                                  {r.isDeparted
+                                    ? r.departedDecision === 'KEEP_BY_PROGRESS'
+                                      ? `Chốt ${r.departedProgressPercent ?? 0}%`
+                                      : '0%'
+                                    : `${r.sharePercentOfPool}%`}
+                                </td>
+                                <td className="py-2 px-4 text-right font-mono-tabular text-slate-800">
+                                  {formatVND(r.grossBonus)}
+                                </td>
+                                <td className="py-2 px-4 text-right font-mono-tabular text-rose-700">
+                                  {pen > 0 ? `-${formatVND(pen)}` : '0 ₫'}
+                                </td>
+                                <td className="py-2 px-4 text-right font-mono-tabular font-bold text-amber-800">
+                                  {formatVND(r.netBonus)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 </div>
               );

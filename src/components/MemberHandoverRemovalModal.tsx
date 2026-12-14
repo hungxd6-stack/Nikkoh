@@ -26,6 +26,7 @@ interface MemberHandoverRemovalModalProps {
   outgoingMember: UserAccount;
   users: UserAccount[];
   acceptanceRecords: AcceptanceRecord[];
+  canPreviewBonusAmounts?: boolean;
   onClose: () => void;
   onConfirm: (
     payload: MemberHandoverRemovalPayload
@@ -37,6 +38,7 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
   outgoingMember,
   users,
   acceptanceRecords,
+  canPreviewBonusAmounts = false,
   onClose,
   onConfirm,
 }) => {
@@ -311,7 +313,7 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
                     data-testid="handover-preview-expected"
                     className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5"
                   >
-                    {project.stage === 'COMPLETED'
+                    {project.stage === 'COMPLETED' || canPreviewBonusAmounts
                       ? formatVND(preview.expectedBonusGross)
                       : '🔒 Khóa đến khi đóng DA'}
                   </p>
@@ -324,7 +326,7 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
                     data-testid="handover-preview-prorated"
                     className="text-sm font-bold font-mono-tabular text-amber-900 mt-0.5"
                   >
-                    {project.stage === 'COMPLETED'
+                    {project.stage === 'COMPLETED' || canPreviewBonusAmounts
                       ? formatVND(preview.proratedBonusAmount)
                       : `${preview.projectProgressPercent}% × tỷ lệ vai trò`}
                   </p>
@@ -355,7 +357,7 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
                         Phương án A — Giữ phần thưởng theo tiến độ hoàn thành
                       </span>
                       <span className="font-mono-tabular font-bold text-amber-900">
-                        {project.stage === 'COMPLETED'
+                        {project.stage === 'COMPLETED' || canPreviewBonusAmounts
                           ? formatVND(preview.proratedBonusAmount)
                           : `Chốt ${preview.projectProgressPercent}% tiến độ`}
                       </span>

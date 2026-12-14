@@ -427,6 +427,8 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _questClosedAt?: string;
   _questClosedBy?: string;
   _closureException?: ProjectClosureException;
+  _profitThresholdPercent?: number;
+  _excessProfitTeamSharePercent?: number;
 };
 
 interface DuAnRow {
@@ -570,6 +572,12 @@ function toDuAnRow(p: Project): DuAnRow {
       ...(p.questClosedAt ? { _questClosedAt: p.questClosedAt } : {}),
       ...(p.questClosedBy ? { _questClosedBy: p.questClosedBy } : {}),
       ...(p.closureException ? { _closureException: p.closureException } : {}),
+      ...(typeof p.profitThresholdPercent === 'number'
+        ? { _profitThresholdPercent: p.profitThresholdPercent }
+        : {}),
+      ...(typeof p.excessProfitTeamSharePercent === 'number'
+        ? { _excessProfitTeamSharePercent: p.excessProfitTeamSharePercent }
+        : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -624,6 +632,8 @@ function fromDuAnRow(
     _questClosedAt,
     _questClosedBy,
     _closureException,
+    _profitThresholdPercent,
+    _excessProfitTeamSharePercent,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -646,6 +656,15 @@ function fromDuAnRow(
     diplomaticCost: Number(r.chi_phi_ngoai_giao) || 0,
     expectedProfitMargin: Number(r.ty_le_loi_nhuan_du_kien) || 25,
     bonusPoolRate: Number(r.ty_le_quy_thuong) || 12,
+    profitThresholdPercent:
+      typeof _profitThresholdPercent === 'number' && Number.isFinite(_profitThresholdPercent)
+        ? Math.min(100, Math.max(0, Math.round(_profitThresholdPercent * 100) / 100))
+        : undefined,
+    excessProfitTeamSharePercent:
+      typeof _excessProfitTeamSharePercent === 'number' &&
+      Number.isFinite(_excessProfitTeamSharePercent)
+        ? Math.min(100, Math.max(0, Math.round(_excessProfitTeamSharePercent * 100) / 100))
+        : undefined,
     suppliers: Array.isArray(r.nha_cung_cap) ? r.nha_cung_cap : [],
     isDirectPM: Boolean(r.khong_can_gdda),
     isAutoSmallProject: Boolean(r.du_an_nho_tu_dong),

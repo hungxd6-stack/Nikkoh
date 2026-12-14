@@ -946,6 +946,10 @@ export interface Project {
   diplomaticCost: number;
   expectedProfitMargin: number;
   bonusPoolRate: number;
+  /** Ngưỡng tỷ suất Lợi nhuận Ròng mục tiêu (%) — mặc định 25% */
+  profitThresholdPercent?: number;
+  /** Tỷ lệ % chia phần Lợi nhuận vượt ngưỡng cho Team (phần Công ty = 100 - team%) */
+  excessProfitTeamSharePercent?: number;
   budgetMode?: ProjectBudgetMode;
   contractors?: ProjectContractor[];
   /** Giám đốc / GĐDA chủ động giao/giữ quyền thêm/sửa/xóa nhà thầu cho PM chính */
@@ -1726,6 +1730,8 @@ export interface ProjectInfoBudgetUpdate {
   diplomaticCost: number;
   expectedProfitMargin: number;
   bonusPoolRate: number;
+  profitThresholdPercent?: number;
+  excessProfitTeamSharePercent?: number;
   suppliers: string[];
   budgetMode?: ProjectBudgetMode;
   contractors?: ProjectContractor[];
@@ -1935,6 +1941,12 @@ export interface ProjectBonusSettlement {
   corporateTaxRate?: number;
   corporateTaxAmount?: number;
   bonusPoolRate: number;
+  profitThresholdPercent?: number;
+  excessTeamSharePercent?: number;
+  excessCompanySharePercent?: number;
+  excessProfitAmount?: number;
+  excessTeamBonusPool?: number;
+  companyExcessShare?: number;
   totalBonusPoolAmount: number;
   totalNetPayable: number;
   /** Chế độ tính quỹ thưởng: theo Lợi nhuận (mặc định) hoặc theo % Doanh thu do Giám đốc phê duyệt */

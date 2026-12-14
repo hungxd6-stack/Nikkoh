@@ -17,6 +17,10 @@ import {
   getPersonalBonusForUser,
 } from '../utils/calculations';
 import { isProjectBonusSettled } from '../utils/bonusSettlement';
+import {
+  DirectorBonusConfigPanel,
+  ProjectBonusConfigPatch,
+} from './DirectorBonusConfigPanel';
 import { PenaltyAdjustmentPanel } from './PenaltyAdjustmentPanel';
 
 interface BonusCashflowModalProps {
@@ -26,6 +30,10 @@ interface BonusCashflowModalProps {
   onClose: () => void;
   canEditBonusShares?: boolean;
   onOpenBonusShareEditor?: () => void;
+  onUpdateProjectBonusConfig?: (
+    projectId: string,
+    patch: ProjectBonusConfigPatch
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onDirectAdjustPenalty?: (
     projectId: string,
     amount: number,
@@ -50,6 +58,7 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
   onClose,
   canEditBonusShares = false,
   onOpenBonusShareEditor,
+  onUpdateProjectBonusConfig,
   onDirectAdjustPenalty,
   onProposePenaltyAdjustment,
   onReviewPenaltyProposal,
@@ -62,7 +71,7 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
   const isBonusUnlocked = isProjectBonusSettled(project);
   const roleDisplay = getRoleLabel(currentUser.role);
 
-  if (!isBonusUnlocked) {
+  if (!isBonusUnlocked && !isSuperAdmin) {
     return (
       <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
         <div
@@ -143,13 +152,17 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
         <div className="px-6 py-4 bg-slate-900 text-white flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-              Thông báo tài chính cá nhân · Real-time
+              {!isBonusUnlocked && isSuperAdmin
+                ? 'Chế độ Giám đốc · Quỹ thưởng tạm tính Real-time (Nhân viên đang khóa)'
+                : 'Thông báo tài chính cá nhân · Real-time'}
             </p>
             <h3
               id="bonus-cashflow-modal-title"
               className="text-base sm:text-lg font-bold text-white mt-0.5 leading-snug"
             >
-              DỰ KIẾN DÒNG TIỀN THƯỞNG DỰ ÁN: {project.name} - Vai trò: {roleDisplay}
+              {!isBonusUnlocked && isSuperAdmin
+                ? `QUỸ THƯỞNG TẠM TÍNH (GIÁM ĐỐC): ${project.name}`
+                : `DỰ KIẾN DÒNG TIỀN THƯỞNG DỰ ÁN: ${project.name} - Vai trò: ${roleDisplay}`}
             </h3>
             <p className="text-xs text-slate-300 mt-1">
               Tài khoản: <strong className="text-white">{currentUser.name}</strong> · Mã dự án:{' '}
@@ -266,7 +279,7 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                   <span className="text-slate-600">
                     {summary.isRevenueBonusOverride
                       ? `1. Quỹ thưởng theo % Doanh thu (${summary.revenueBonusPercent}% ${summary.revenueBonusBasis === 'PRE_VAT' ? 'DT trước VAT' : 'DT quyết toán sau VAT'}):`
-                      : `1. Quỹ thưởng cơ bản (${project.bonusPoolRate}% trong chuẩn 25% LN):`}
+                      : `1. Quỹ thưởng cơ bản (${project.bonusPoolRate}% trong ngưỡng ${summary.profitThresholdPercent}% LN):`}
                   </span>
                   <span className="font-mono-tabular font-semibold text-slate-900">
                     + {formatVND(summary.isRevenueBonusOverride ? summary.bonusPoolAmount : summary.baseTeamBonusPool)}
@@ -274,7 +287,7 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                 </div>
                 <div className="px-4 py-2.5 flex items-center justify-between">
                   <span className="text-slate-600">
-                    2. Quỹ thưởng thêm vượt chuẩn (&gt;25% LN · 30% cho Team):
+                    2. Quỹ thưởng thêm vượt ngưỡng (&gt;{summary.profitThresholdPercent}% LN · {summary.excessTeamSharePercent}% cho Team):
                   </span>
                   <span
                     className={`font-mono-tabular font-semibold ${
@@ -410,7 +423,7 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                 </div>
                 <div className="px-4 py-2.5 flex items-center justify-between">
                   <span className="text-slate-700">
-                    2. Thưởng thêm vượt chuẩn lợi nhuận (&gt;25%):
+                    2. Thưởng thêm vượt ngưỡng lợi nhuận (&gt;{summary.profitThresholdPercent}%):
                   </span>
                   <span
                     className={`font-mono-tabular font-semibold ${
@@ -473,6 +486,25 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
             </div>
           )}
 
+          {isSuperAdmin && (
+            <DirectorBonusConfigPanel
+              project={project}
+              currentUser={currentUser}
+              summary={summary}
+              compact
+              canEditBonusShares={canEditBonusShares}
+              onOpenBonusShareEditor={
+                onOpenBonusShareEditor
+                  ? () => {
+                      onClose();
+                      onOpenBonusShareEditor();
+                    }
+                  : undefined
+              }
+              onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+            />
+          )}
+
           {(currentUser.role === 'SUPER_ADMIN' ||
             (currentUser.role === 'PROJECT_DIRECTOR' &&
               (project.directorId === currentUser.id ||
@@ -499,7 +531,7 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
 
               <div className="space-y-1.5">
                 <p className="font-semibold text-slate-900">
-                  Bước 1: Quỹ thưởng cơ bản &amp; Vượt chuẩn lợi nhuận (&gt;25%)
+                  Bước 1: Quỹ thưởng cơ bản &amp; Vượt ngưỡng lợi nhuận (&gt;{summary.profitThresholdPercent}%)
                 </p>
                 <p>
                   • Giá trị HĐ hiệu lực:{' '}
@@ -532,8 +564,8 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                   </p>
                 ) : (
                   <p>
-                    • Mức lợi nhuận tiêu chuẩn (25% HĐ):{' '}
-                    <span className="font-mono-tabular">{formatVND(summary.standardProfit25)}</span>{' '}
+                    • Mức lợi nhuận mục tiêu ({summary.profitThresholdPercent}% DT thuần):{' '}
+                    <span className="font-mono-tabular">{formatVND(summary.thresholdProfitAmount)}</span>{' '}
                     → Quỹ thưởng cơ bản ({project.bonusPoolRate}%):{' '}
                     <strong className="font-mono-tabular">
                       {formatVND(summary.baseTeamBonusPool)}
@@ -542,11 +574,11 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
                 )}
                 {summary.isExceedingStandard && (
                   <p className="text-emerald-800">
-                    • Phần lợi nhuận vượt chuẩn:{' '}
+                    • Phần lợi nhuận vượt ngưỡng:{' '}
                     <span className="font-mono-tabular">{formatVND(summary.excessProfitAmount)}</span>{' '}
-                    ⇒ Công ty giữ 70% (
+                    ⇒ Công ty giữ {summary.excessCompanySharePercent}% (
                     <span className="font-mono-tabular">{formatVND(summary.companyExcessShare)}</span>
-                    ), bổ sung Team 30% (
+                    ), bổ sung Team {summary.excessTeamSharePercent}% (
                     <strong className="font-mono-tabular">
                       +{formatVND(summary.excessTeamBonusPool)}
                     </strong>

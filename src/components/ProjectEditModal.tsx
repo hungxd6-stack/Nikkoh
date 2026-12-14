@@ -7,6 +7,7 @@ import {
   Project,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
+  UserAccount,
 } from '../types/nikkoh';
 import {
   calculateExpectedCostBudget,
@@ -16,6 +17,7 @@ import {
   sanitizeSettlementAddenda,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
+import { DEFAULT_PROFIT_THRESHOLD_PERCENT } from '../utils/projectFinancials';
 import {
   DEFAULT_WARRANTY_DURATION_MONTHS,
   DEFAULT_WARRANTY_RETENTION_PERCENT,
@@ -31,6 +33,7 @@ import { CurrencyInput } from './CurrencyInput';
 
 interface ProjectEditModalProps {
   project: Project;
+  currentUser?: UserAccount;
   partnerDirectory?: DirectoryPartner[];
   onClose: () => void;
   onSave: (
@@ -41,10 +44,12 @@ interface ProjectEditModalProps {
 
 export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   project,
+  currentUser,
   partnerDirectory = [],
   onClose,
   onSave,
 }) => {
+  const isSuperAdmin = currentUser?.role === 'SUPER_ADMIN';
   const isProfitTargetMode = project.budgetMode === 'PROFIT_TARGET';
 
   const [name, setName] = useState(project.name);
@@ -73,6 +78,12 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   );
   const [bonusPoolRate, setBonusPoolRate] = useState<string>(
     String(project.bonusPoolRate)
+  );
+  const [profitThresholdPercent, setProfitThresholdPercent] = useState<string>(
+    String(project.profitThresholdPercent ?? DEFAULT_PROFIT_THRESHOLD_PERCENT)
+  );
+  const [excessProfitTeamSharePercent, setExcessProfitTeamSharePercent] = useState<string>(
+    String(project.excessProfitTeamSharePercent ?? 0)
   );
   const [warrantyDurationMonths, setWarrantyDurationMonths] = useState<string>(
     String(project.warrantyDurationMonths ?? DEFAULT_WARRANTY_DURATION_MONTHS)
@@ -420,6 +431,18 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         diplomaticCost: isProfitTargetMode ? 0 : parsedDip,
         expectedProfitMargin: Math.round(marginVal * 100) / 100,
         bonusPoolRate: Math.round(bonusVal * 100) / 100,
+        ...(isSuperAdmin
+          ? {
+              profitThresholdPercent: Math.min(
+                100,
+                Math.max(0, Math.round((Number(profitThresholdPercent) || 0) * 100) / 100)
+              ),
+              excessProfitTeamSharePercent: Math.min(
+                100,
+                Math.max(0, Math.round((Number(excessProfitTeamSharePercent) || 0) * 100) / 100)
+              ),
+            }
+          : {}),
         suppliers,
         budgetMode: project.budgetMode,
         contractors: cleanedContractors,
@@ -790,6 +813,56 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
                 />
               </div>
+
+              {isSuperAdmin && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="edit-prj-threshold"
+                      className="block font-semibold text-slate-700 mb-1"
+                    >
+                      Ngưỡng tỷ suất LN Ròng mục tiêu (%)
+                    </label>
+                    <input
+                      id="edit-prj-threshold"
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.5"
+                      value={profitThresholdPercent}
+                      onChange={(e) => setProfitThresholdPercent(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-prj-excess-team"
+                      className="block font-semibold text-slate-700 mb-1"
+                    >
+                      Chia vượt ngưỡng — Team (%) · Công ty:{' '}
+                      {Math.round(
+                        (100 -
+                          Math.min(
+                            100,
+                            Math.max(0, Number(excessProfitTeamSharePercent) || 0)
+                          )) *
+                          100
+                      ) / 100}
+                      %
+                    </label>
+                    <input
+                      id="edit-prj-excess-team"
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="1"
+                      value={excessProfitTeamSharePercent}
+                      onChange={(e) => setExcessProfitTeamSharePercent(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
+                    />
+                  </div>
+                </>
+              )}
 
               {!isProfitTargetMode && (
                 <div className="sm:col-span-2">

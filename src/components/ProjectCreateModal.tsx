@@ -32,6 +32,10 @@ import {
   sanitizeProjectContractor,
 } from '../utils/calculations';
 import {
+  computeProfitBasedBonusPool,
+  DEFAULT_PROFIT_THRESHOLD_PERCENT,
+} from '../utils/projectFinancials';
+import {
   DEFAULT_WARRANTY_DURATION_MONTHS,
   DEFAULT_WARRANTY_RETENTION_PERCENT,
 } from '../utils/warranty';
@@ -133,6 +137,10 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   const [contractValue, setContractValue] = useState<number>(1_800_000_000);
   const [expectedProfitMargin, setExpectedProfitMargin] = useState<number>(25);
   const [bonusPoolRate, setBonusPoolRate] = useState<number>(12);
+  const [profitThresholdPercent, setProfitThresholdPercent] = useState<number>(
+    DEFAULT_PROFIT_THRESHOLD_PERCENT
+  );
+  const [excessProfitTeamSharePercent, setExcessProfitTeamSharePercent] = useState<number>(0);
 
   // Contract Warranty & Client Payment Terms Configuration
   const [warrantyDurationMonths, setWarrantyDurationMonths] = useState<number>(
@@ -191,6 +199,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           contractValue?: number;
           expectedProfitMargin?: number;
           bonusPoolRate?: number;
+          profitThresholdPercent?: number;
+          excessProfitTeamSharePercent?: number;
           warrantyDurationMonths?: number;
           warrantyRetentionPercent?: number;
           clientPaymentTerms?: ClientPaymentTerms;
@@ -219,6 +229,10 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           if (typeof d.expectedProfitMargin === 'number')
             setExpectedProfitMargin(d.expectedProfitMargin);
           if (typeof d.bonusPoolRate === 'number') setBonusPoolRate(d.bonusPoolRate);
+          if (typeof d.profitThresholdPercent === 'number')
+            setProfitThresholdPercent(d.profitThresholdPercent);
+          if (typeof d.excessProfitTeamSharePercent === 'number')
+            setExcessProfitTeamSharePercent(d.excessProfitTeamSharePercent);
           if (typeof d.warrantyDurationMonths === 'number')
             setWarrantyDurationMonths(d.warrantyDurationMonths);
           if (typeof d.warrantyRetentionPercent === 'number')
@@ -276,6 +290,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
           contractValue,
           expectedProfitMargin,
           bonusPoolRate,
+          profitThresholdPercent,
+          excessProfitTeamSharePercent,
           warrantyDurationMonths,
           warrantyRetentionPercent,
           clientPaymentTerms,
@@ -302,6 +318,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     contractValue,
     expectedProfitMargin,
     bonusPoolRate,
+    profitThresholdPercent,
+    excessProfitTeamSharePercent,
     warrantyDurationMonths,
     warrantyRetentionPercent,
     clientPaymentTerms,
@@ -331,6 +349,8 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     setContractValue(1_800_000_000);
     setExpectedProfitMargin(25);
     setBonusPoolRate(12);
+    setProfitThresholdPercent(DEFAULT_PROFIT_THRESHOLD_PERCENT);
+    setExcessProfitTeamSharePercent(0);
     setContractors([]);
     setAllowPmManageSubcontractors(true);
     setManualDirectPM(false);
@@ -359,13 +379,26 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
   );
 
   const expectedProfitAmount = Math.max(0, contractValue - expectedCostBudget);
-  const estimatedBonusPool = useMemo(() => {
-    const basePool = Math.round((expectedProfitAmount * bonusPoolRate) / 100);
-    const standardProfit25 = Math.round(contractValue * 0.25);
-    const excessProfit = Math.max(0, expectedProfitAmount - standardProfit25);
-    const excessPool = Math.round(excessProfit * 0.3);
-    return basePool + excessPool;
-  }, [contractValue, expectedProfitAmount, bonusPoolRate]);
+  const estimatedBonusPoolBreakdown = useMemo(
+    () =>
+      computeProfitBasedBonusPool(
+        {
+          bonusPoolRate,
+          profitThresholdPercent,
+          excessProfitTeamSharePercent,
+        },
+        contractValue,
+        expectedProfitAmount
+      ),
+    [
+      contractValue,
+      expectedProfitAmount,
+      bonusPoolRate,
+      profitThresholdPercent,
+      excessProfitTeamSharePercent,
+    ]
+  );
+  const estimatedBonusPool = estimatedBonusPoolBreakdown.bonusPoolAmount;
 
   const autoSmall = isAutoSmallProject(contractValue);
   const noActiveGdda = activeGddas.length === 0;
@@ -695,6 +728,15 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       diplomaticCost: 0,
       expectedProfitMargin,
       bonusPoolRate,
+      ...(isSuperAdmin
+        ? {
+            profitThresholdPercent: Math.min(100, Math.max(0, Math.round(profitThresholdPercent * 100) / 100)),
+            excessProfitTeamSharePercent: Math.min(
+              100,
+              Math.max(0, Math.round(excessProfitTeamSharePercent * 100) / 100)
+            ),
+          }
+        : {}),
       budgetMode: 'PROFIT_TARGET' as const,
       contractors: cleanedContractors,
       allowPmManageSubcontractors,
@@ -1213,10 +1255,80 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
                     />
                     <p className="text-[11px] text-slate-500 mt-1">
-                      Áp dụng trên lợi nhuận trong chuẩn 25%
+                      Áp dụng trên lợi nhuận trong ngưỡng mục tiêu ({profitThresholdPercent}%)
                     </p>
                   </div>
                 </div>
+
+                {isSuperAdmin && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">
+                        Thiết lập Ngưỡng Lợi nhuận &amp; Chia vượt ngưỡng (Riêng Giám đốc)
+                      </span>
+                      <span className="font-mono-tabular font-semibold text-amber-900">
+                        Quỹ thưởng dự kiến: {formatVND(estimatedBonusPool)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label
+                          htmlFor="prj-profit-threshold"
+                          className="block text-[11px] font-semibold text-slate-700 mb-1"
+                        >
+                          Ngưỡng tỷ suất Lợi nhuận Ròng mục tiêu (%)
+                        </label>
+                        <input
+                          id="prj-profit-threshold"
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          value={profitThresholdPercent}
+                          onChange={(e) =>
+                            setProfitThresholdPercent(
+                              Math.min(100, Math.max(0, Number(e.target.value) || 0))
+                            )
+                          }
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="prj-excess-team-share"
+                          className="block text-[11px] font-semibold text-slate-700 mb-1"
+                        >
+                          {expectedProfitMargin > profitThresholdPercent
+                            ? 'Tỷ lệ chia LN vượt ngưỡng — Team (%) *'
+                            : 'Tỷ lệ chia LN vượt ngưỡng — Team (%) (Áp dụng khi vượt ngưỡng)'}
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            id="prj-excess-team-share"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={excessProfitTeamSharePercent}
+                            onChange={(e) =>
+                              setExcessProfitTeamSharePercent(
+                                Math.min(100, Math.max(0, Number(e.target.value) || 0))
+                              )
+                            }
+                            className="w-28 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono-tabular font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                          <span className="text-[11px] font-mono-tabular text-slate-700">
+                            Công ty giữ:{' '}
+                            <strong>
+                              {Math.round((100 - excessProfitTeamSharePercent) * 100) / 100}%
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Prominent Auto-Computed Baseline Cost Budget */}
                 <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1474,7 +1586,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   users={users}
                   estimatedBonusPool={estimatedBonusPool}
                   suggestionNotes={bonusSuggestionNotes}
-                  hideBonusAmounts
+                  hideBonusAmounts={!isSuperAdmin}
                   onChangeShare={handleChangeBonusShare}
                   onChangeReserve={(val) => setBonusReservePercent(roundToTenth(val))}
                   onResetSuggested={handleResetSuggestedBonusShares}

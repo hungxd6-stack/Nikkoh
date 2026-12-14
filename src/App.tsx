@@ -2600,6 +2600,70 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleUpdateProjectBonusConfig = async (
+    projectId: string,
+    patch: {
+      bonusPoolRate?: number;
+      profitThresholdPercent?: number;
+      excessProfitTeamSharePercent?: number;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser || currentUser.role !== 'SUPER_ADMIN') {
+      return {
+        ok: false,
+        error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền cấu hình Quỹ thưởng & Ngưỡng lợi nhuận.',
+      };
+    }
+    const existing = state.projects.find((p) => p.id === projectId);
+    if (!existing) {
+      return { ok: false, error: 'Không tìm thấy dự án.' };
+    }
+    if (existing.bonusSettlement?.status === 'PAID') {
+      return {
+        ok: false,
+        error: 'Dự án đã xác nhận Đã chi thưởng, không thể thay đổi cấu hình thưởng.',
+      };
+    }
+    const clampPct = (val: number) =>
+      Math.min(100, Math.max(0, Math.round(val * 100) / 100));
+
+    const nextBase: Project = {
+      ...existing,
+      ...(typeof patch.bonusPoolRate === 'number' && Number.isFinite(patch.bonusPoolRate)
+        ? { bonusPoolRate: clampPct(patch.bonusPoolRate) }
+        : {}),
+      ...(typeof patch.profitThresholdPercent === 'number' &&
+      Number.isFinite(patch.profitThresholdPercent)
+        ? { profitThresholdPercent: clampPct(patch.profitThresholdPercent) }
+        : {}),
+      ...(typeof patch.excessProfitTeamSharePercent === 'number' &&
+      Number.isFinite(patch.excessProfitTeamSharePercent)
+        ? { excessProfitTeamSharePercent: clampPct(patch.excessProfitTeamSharePercent) }
+        : {}),
+    };
+    const nextSettlement = existing.bonusSettlement
+      ? buildProjectBonusSettlement(
+          nextBase,
+          state.users,
+          { id: currentUser.id, name: currentUser.name },
+          existing.bonusSettlement.generatedAt || new Date().toISOString()
+        )
+      : undefined;
+    const updatedProject: Project = {
+      ...nextBase,
+      ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
+    };
+    const dbRes = await updateDuAnDirect(updatedProject);
+    if (!dbRes.ok) {
+      return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình quỹ thưởng lên Supabase.' };
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+    }));
+    return { ok: true };
+  };
+
   const handleUpdateBonusMemberBank = async (
     projectId: string,
     slotKey: string,
@@ -10177,6 +10241,7 @@ export default function App() {
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
               onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
               onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
+              onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
               partnerDirectory={state.partnerDirectory ?? []}
             />
           ) : navSection === 'overview' ? (
@@ -10240,6 +10305,7 @@ export default function App() {
               onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
               onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
               onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
+              onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
               onSyncAllBonusSettlements={handleSyncAllBonusSettlementsToSupabase}
             />
           ) : navSection === 'warehouse' ? (
@@ -10416,6 +10482,7 @@ export default function App() {
         return (
           <ProjectEditModal
             project={editingProj}
+            currentUser={currentUser}
             partnerDirectory={state.partnerDirectory ?? []}
             onClose={() => setEditingProjectId(null)}
             onSave={handleUpdateProjectInfo}

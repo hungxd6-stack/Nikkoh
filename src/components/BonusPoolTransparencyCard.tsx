@@ -12,6 +12,8 @@ interface BonusPoolTransparencyCardProps {
   project: Project;
   users: UserAccount[];
   compact?: boolean;
+  /** Chỉ bật true cho Giám đốc (SUPER_ADMIN) xem trước khi dự án đang chạy */
+  allowPreview?: boolean;
   testId?: string;
 }
 
@@ -19,9 +21,11 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
   project,
   users,
   compact = false,
+  allowPreview = false,
   testId,
 }) => {
-  if (!isProjectBonusSettled(project)) return null;
+  const isSettled = isProjectBonusSettled(project);
+  if (!isSettled && !allowPreview) return null;
 
   const financials = calculateProjectFinancials(project);
   const bonusSummary = calculateBonusDistribution(project, users);
@@ -46,14 +50,23 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
               📊 Bảng Chiết Tính Minh Bạch Quỹ Thưởng Tổng Dự Án
             </h5>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Công bố chính thức sau khi Giám đốc đóng &amp; chốt quyết toán dự án {project.code}
+              {isSettled
+                ? `Công bố chính thức sau khi Giám đốc đóng & chốt quyết toán dự án ${project.code}`
+                : `Chế độ Giám đốc · Chiết tính Quỹ thưởng tạm tính trước khi đóng dự án ${project.code}`}
             </p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-semibold">
-          <ShieldCheck className="w-3 h-3 shrink-0" />
-          <span>Đã mở khóa minh bạch</span>
-        </span>
+        {isSettled ? (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-semibold">
+            <ShieldCheck className="w-3 h-3 shrink-0" />
+            <span>Đã mở khóa minh bạch</span>
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-semibold">
+            <ShieldCheck className="w-3 h-3 shrink-0" />
+            <span>Tạm tính (Riêng Giám đốc)</span>
+          </span>
+        )}
       </div>
 
       <div className="divide-y divide-slate-100 text-xs">
@@ -145,12 +158,16 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
               <p className="text-[11px] text-indigo-700">
                 Cơ chế khuyến khích theo % Doanh thu do Giám đốc phê duyệt ({bonusSummary.revenueBonusBasis === 'PRE_VAT' ? 'Doanh thu trước VAT' : 'Doanh thu quyết toán sau VAT'}: {formatVND(bonusSummary.revenueBonusBaseAmount)})
               </p>
+            ) : bonusSummary.isExceedingStandard ? (
+              <p className="text-[11px] text-emerald-700">
+                Ngưỡng LN mục tiêu {bonusSummary.profitThresholdPercent}% · Vượt ngưỡng +{formatVND(bonusSummary.excessProfitAmount)} → Chia Team{' '}
+                <strong>{bonusSummary.excessTeamSharePercent}%</strong> (+{formatVND(bonusSummary.excessTeamBonusPool)}) · Công ty{' '}
+                {bonusSummary.excessCompanySharePercent}% ({formatVND(bonusSummary.companyExcessShare)})
+              </p>
             ) : (
-              bonusSummary.isExceedingStandard && (
-                <p className="text-[11px] text-emerald-700">
-                  Bao gồm thưởng vượt chuẩn lợi nhuận &gt;25% (+30% phần vượt chuẩn = +{formatVND(bonusSummary.excessTeamBonusPool)})
-                </p>
-              )
+              <p className="text-[11px] text-slate-500">
+                Áp dụng trên Lợi nhuận Ròng Sau Thuế trong ngưỡng mục tiêu {bonusSummary.profitThresholdPercent}%
+              </p>
             )}
           </div>
           <span className="font-mono-tabular font-bold text-slate-900 shrink-0">
@@ -170,7 +187,9 @@ export const BonusPoolTransparencyCard: React.FC<BonusPoolTransparencyCardProps>
             {isRevenueOverride
               ? `(7) TỔNG QUỸ THƯỞNG TEAM (${bonusSummary.revenueBonusPercent}% DT):`
               : `(7) TỔNG QUỸ THƯỞNG TEAM = (5) × (6)${
-                  bonusSummary.excessTeamBonusPool > 0 ? ' (+ Vượt chuẩn)' : ''
+                  bonusSummary.excessTeamBonusPool > 0
+                    ? ` (+ ${bonusSummary.excessTeamSharePercent}% LN vượt ngưỡng)`
+                    : ''
                 }:`}
           </p>
           <span

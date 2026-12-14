@@ -386,6 +386,8 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
                 ? `Giám đốc duyệt theo DT ${
                     settlement.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'
                   }`
+                : settlement.excessTeamBonusPool && settlement.excessTeamBonusPool > 0
+                ? `${settlement.rows.length} nhân sự · Gồm +${settlement.excessTeamSharePercent ?? 0}% LN vượt ngưỡng ${settlement.profitThresholdPercent ?? 25}%`
                 : `${settlement.rows.length} nhân sự nhận thưởng`}
             </p>
           </div>

@@ -19,6 +19,7 @@ interface BonusShareEditorModalProps {
   project: Project;
   users: UserAccount[];
   estimatedBonusPool: number;
+  isSuperAdmin?: boolean;
   onClose: () => void;
   onSave: (shares: ProjectBonusShareItem[], reservePercent: number, reason: string) => void;
 }
@@ -61,6 +62,7 @@ export const BonusShareEditorModal: React.FC<BonusShareEditorModalProps> = ({
   project,
   users,
   estimatedBonusPool,
+  isSuperAdmin = false,
   onClose,
   onSave,
 }) => {
@@ -159,7 +161,7 @@ export const BonusShareEditorModal: React.FC<BonusShareEditorModalProps> = ({
             users={users}
             estimatedBonusPool={estimatedBonusPool}
             suggestionNotes={suggestionNotes}
-            hideBonusAmounts={project.stage !== 'COMPLETED'}
+            hideBonusAmounts={project.stage !== 'COMPLETED' && !isSuperAdmin}
             onChangeShare={handleChangeShare}
             onChangeReserve={(val) => setDraftReserve(roundToTenth(val))}
             onResetSuggested={handleResetSuggested}
