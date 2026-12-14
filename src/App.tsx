@@ -345,7 +345,6 @@ import {
   GlobalPriorityTask,
   HudBottomActionBar,
   HudCrossProjectQueue,
-  HudGlobalProjectMapCanvas,
   HudGlobalRightDock,
   HudTasksMailPopupShell,
   HudTopLeftBar,
@@ -414,6 +413,7 @@ export default function App() {
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [activeGlobalPopup, setActiveGlobalPopup] = useState<GlobalHudPopupId>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
+  const [projectTabNonce, setProjectTabNonce] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [workspaceInitialTab, setWorkspaceInitialTab] = useState<DetailTab | undefined>(
     undefined
@@ -1402,8 +1402,9 @@ export default function App() {
     }
 
     setSelectedProjectId(null);
-    setActiveGlobalPopup('projects');
+    setActiveGlobalPopup(null);
     setProjectInitialTab(getProjectTabStatus(syncedProj));
+    setProjectTabNonce((n) => n + 1);
   };
 
   const handleImportKt02Excel = async (
@@ -1597,7 +1598,7 @@ export default function App() {
     }));
     if (selectedProjectId === projectId) {
       setSelectedProjectId(null);
-      setActiveGlobalPopup('projects');
+      setActiveGlobalPopup(null);
     }
     if (editingProjectId === projectId) {
       setEditingProjectId(null);
@@ -9540,9 +9541,13 @@ export default function App() {
   ).length;
 
   const handleOpenGlobalPopup = (id: Exclude<GlobalHudPopupId, null>) => {
+    if (id === 'quest') {
+      setProjectInitialTab('PENDING');
+      setProjectTabNonce((n) => n + 1);
+      setActiveGlobalPopup(null);
+      return;
+    }
     setActiveGlobalPopup((prev) => (prev === id ? null : id));
-    if (id === 'quest') setProjectInitialTab('PENDING');
-    if (id === 'projects') setProjectInitialTab('ACTIVE');
   };
 
   const handleExecuteGlobalTask = (task: GlobalPriorityTask) => {
@@ -9554,14 +9559,13 @@ export default function App() {
       return;
     }
     setProjectInitialTab('PENDING');
-    setActiveGlobalPopup('quest');
+    setProjectTabNonce((n) => n + 1);
+    setActiveGlobalPopup(null);
     setSelectedProjectId(null);
   };
 
   const globalPopupTitle =
-    activeGlobalPopup === 'projects'
-      ? 'Tất cả Dự án'
-      : activeGlobalPopup === 'quest'
+    activeGlobalPopup === 'quest'
       ? `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})`
       : activeGlobalPopup === 'poQueue'
       ? 'Đặt hàng (PO) & Đề xuất'
@@ -9818,7 +9822,6 @@ export default function App() {
       {!selectedProject && (
         <HudGlobalRightDock
           activePopup={activeGlobalPopup}
-          totalProjectsBadge={globalAlertBadges.totalProjectsBadge}
           pendingProjectsBadge={globalAlertBadges.pendingProjectsBadge}
           poActionCount={poActionCount}
           expenseActionCount={expenseActionCount}
@@ -9830,7 +9833,7 @@ export default function App() {
         />
       )}
 
-      {/* 4. OPEN CENTER CANVAS (Airy Project Map by default OR Tasks/Mail Popup OR Project Workspace) */}
+      {/* 4. OPEN CENTER CANVAS (Tất cả Dự án list by default OR Tasks/Mail Popup OR Project Workspace) */}
       <main className="min-h-screen pt-20 sm:pt-24 pb-28 md:pb-24 px-3.5 sm:px-6 md:pl-8 md:pr-24 max-w-[1460px] w-full mx-auto">
         {selectedProject ? (
           <ProjectDetailWorkspace
@@ -10001,24 +10004,39 @@ export default function App() {
             partnerDirectory={state.partnerDirectory ?? []}
           />
         ) : activeGlobalPopup === null ? (
-          <HudGlobalProjectMapCanvas
-            currentUser={currentUser}
-            users={state.users}
-            projects={state.projects}
-            acceptanceRecords={state.acceptanceRecords}
-            onOpenProject={(pid) => {
-              setNotificationDeepLink(null);
-              setWorkspaceInitialTab('overview');
-              setSelectedProjectId(pid);
-            }}
-            onOpenProjectAction={(pid, item) => {
-              const deepLink = buildDeepLinkFromRoleAction(pid, item);
-              setWorkspaceInitialTab(deepLink.targetTab);
-              setSelectedProjectId(pid);
-              setNotificationDeepLink(deepLink);
-            }}
-            onOpenPopup={(id) => handleOpenGlobalPopup(id)}
-          />
+          <div className="w-full max-w-[1220px] mx-auto">
+            <ProjectListView
+              currentUser={currentUser}
+              users={state.users}
+              projects={state.projects}
+              acceptanceRecords={state.acceptanceRecords}
+              initialTab={projectInitialTab}
+              tabSwitchNonce={projectTabNonce}
+              onOpenProject={(pid) => {
+                setNotificationDeepLink(null);
+                setWorkspaceInitialTab('overview');
+                setSelectedProjectId(pid);
+              }}
+              onOpenProjectAction={(pid, item) => {
+                const deepLink = buildDeepLinkFromRoleAction(pid, item);
+                setWorkspaceInitialTab(deepLink.targetTab);
+                setSelectedProjectId(pid);
+                setNotificationDeepLink(deepLink);
+              }}
+              onOpenCreateModal={() => setShowCreateProjectModal(true)}
+              onEditProject={(pid) => setEditingProjectId(pid)}
+              onDeleteProject={(pid) => void handleDeleteProject(pid)}
+              onApproveProjectByDirector={handleApproveProjectByDirector}
+              onClaimProjectAsGdda={handleClaimProjectAsGdda}
+              onRejectProjectAsGdda={handleRejectProjectAsGdda}
+              onAssignGddaOverride={handleAssignGddaOverride}
+              onBypassGddaToDirectPm={handleBypassGddaToDirectPm}
+              onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
+              onAssignQuestSlotUser={assignUserToQuestSlot}
+              onCloseProjectQuest={handleCloseProjectQuest}
+              onStartExecution={handleStartExecution}
+            />
+          </div>
         ) : (
           <HudTasksMailPopupShell
             title={globalPopupTitle}
@@ -10087,11 +10105,13 @@ export default function App() {
                 onUpdateCompanyLogo={handleUpdateCompanyLogo}
                 onUpdateUserSignature={handleUpdateUserSignature}
               />
-            ) : activeGlobalPopup === 'poQueue' ||
-              activeGlobalPopup === 'expenseQueue' ||
-              activeGlobalPopup === 'scheduleQueue' ? (
+            ) : (
               <HudCrossProjectQueue
-                mode={activeGlobalPopup}
+                mode={
+                  activeGlobalPopup === 'expenseQueue' || activeGlobalPopup === 'scheduleQueue'
+                    ? activeGlobalPopup
+                    : 'poQueue'
+                }
                 projects={state.projects}
                 currentUser={currentUser}
                 users={state.users}
@@ -10108,55 +10128,22 @@ export default function App() {
                   setNotificationDeepLink(deepLink);
                 }}
               />
-            ) : (
-              <ProjectListView
-                currentUser={currentUser}
-                users={state.users}
-                projects={state.projects}
-                acceptanceRecords={state.acceptanceRecords}
-                initialTab={activeGlobalPopup === 'quest' ? 'PENDING' : projectInitialTab}
-                onOpenProject={(pid) => {
-                  setNotificationDeepLink(null);
-                  setWorkspaceInitialTab('overview');
-                  setSelectedProjectId(pid);
-                }}
-                onOpenProjectAction={(pid, item) => {
-                  const deepLink = buildDeepLinkFromRoleAction(pid, item);
-                  setWorkspaceInitialTab(deepLink.targetTab);
-                  setSelectedProjectId(pid);
-                  setNotificationDeepLink(deepLink);
-                }}
-                onOpenCreateModal={() => setShowCreateProjectModal(true)}
-                onEditProject={(pid) => setEditingProjectId(pid)}
-                onDeleteProject={(pid) => void handleDeleteProject(pid)}
-                onApproveProjectByDirector={handleApproveProjectByDirector}
-                onClaimProjectAsGdda={handleClaimProjectAsGdda}
-                onRejectProjectAsGdda={handleRejectProjectAsGdda}
-                onAssignGddaOverride={handleAssignGddaOverride}
-                onBypassGddaToDirectPm={handleBypassGddaToDirectPm}
-                onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
-                onAssignQuestSlotUser={assignUserToQuestSlot}
-                onCloseProjectQuest={handleCloseProjectQuest}
-                onStartExecution={handleStartExecution}
-              />
             )}
           </HudTasksMailPopupShell>
         )}
       </main>
 
-      {/* 5. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task | Tất cả Dự án) */}
+      {/* 5. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task) */}
       {!selectedProject && (
         <HudBottomActionBar
           currentUser={currentUser}
           priorityTasks={globalPriorityTasks}
-          isProjectsPopupOpen={activeGlobalPopup === 'projects'}
           onOpenCreateProject={() => setShowCreateProjectModal(true)}
           onQuickCreatePr={() => handleOpenGlobalPopup('poQueue')}
           onQuickCreateDailyReport={() => handleOpenGlobalPopup('scheduleQueue')}
           onQuickCreateExpense={() => handleOpenGlobalPopup('expenseQueue')}
           onOpenWarehouse={() => handleOpenGlobalPopup('warehouse')}
           onExecuteTask={handleExecuteGlobalTask}
-          onToggleProjectsPopup={() => handleOpenGlobalPopup('projects')}
         />
       )}
 
