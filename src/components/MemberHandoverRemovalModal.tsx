@@ -305,24 +305,28 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
                   <p className="text-[11px] text-slate-500">
-                    Thưởng dự kiến ({preview.outgoingSharePercent}% quỹ)
+                    Tỷ lệ hưởng quỹ ({preview.outgoingSharePercent}%)
                   </p>
                   <p
                     data-testid="handover-preview-expected"
-                    className="text-base font-bold font-mono-tabular text-slate-900 mt-0.5"
+                    className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5"
                   >
-                    {formatVND(preview.expectedBonusGross)}
+                    {project.stage === 'COMPLETED'
+                      ? formatVND(preview.expectedBonusGross)
+                      : '🔒 Khóa đến khi đóng DA'}
                   </p>
                 </div>
                 <div className="px-3 py-2 rounded-lg bg-amber-50/70 border border-amber-200">
                   <p className="text-[11px] text-amber-900">
-                    Thưởng tạm tính theo tiến độ
+                    Mức chốt theo tiến độ ({preview.projectProgressPercent}%)
                   </p>
                   <p
                     data-testid="handover-preview-prorated"
-                    className="text-base font-bold font-mono-tabular text-amber-900 mt-0.5"
+                    className="text-sm font-bold font-mono-tabular text-amber-900 mt-0.5"
                   >
-                    {formatVND(preview.proratedBonusAmount)}
+                    {project.stage === 'COMPLETED'
+                      ? formatVND(preview.proratedBonusAmount)
+                      : `${preview.projectProgressPercent}% × tỷ lệ vai trò`}
                   </p>
                 </div>
               </div>
@@ -351,7 +355,9 @@ export const MemberHandoverRemovalModal: React.FC<MemberHandoverRemovalModalProp
                         Phương án A — Giữ phần thưởng theo tiến độ hoàn thành
                       </span>
                       <span className="font-mono-tabular font-bold text-amber-900">
-                        {formatVND(preview.proratedBonusAmount)}
+                        {project.stage === 'COMPLETED'
+                          ? formatVND(preview.proratedBonusAmount)
+                          : `Chốt ${preview.projectProgressPercent}% tiến độ`}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">

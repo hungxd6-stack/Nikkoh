@@ -40,11 +40,12 @@ import {
   resolveBonusSettlementForDisplay,
 } from '../../utils/bonusSettlement';
 import { BonusSettlementPayoutCard } from '../BonusSettlementPayoutCard';
-import { RevenueBonusOverridePanel } from '../RevenueBonusOverridePanel';
+import { BonusPoolTransparencyCard } from '../BonusPoolTransparencyCard';
 import { DefectListSection } from '../DefectListSection';
-import { PenaltyAdjustmentPanel } from '../PenaltyAdjustmentPanel';
 import { scrollToAndHighlightDomId } from '../TabAlertBanner';
 import type { NotificationDeepLinkActionKind } from '../../utils/notificationNavigation';
+import { getVerifiedProjectMemberIds } from '../../utils/projectTeamSanitizer';
+import { PROJECT_BONUS_LOCKED_NOTICE } from '../../utils/projectClosureAudit';
 
 export const SEVEN_CONSTRUCTION_CATEGORIES = [
   'Phá dỡ & Che chắn',
@@ -128,7 +129,11 @@ interface ProjectHandoverTabProps {
   acceptanceRecords: AcceptanceRecord[];
   canManageTeam: boolean;
   tabStatus: ProjectTabStatus;
-  onCompleteProjectHandover: (projectId: string) => void;
+  onCompleteProjectHandover: (
+    projectId: string,
+    options?: { exceptionReason?: string; bypassedConditions?: string[] }
+  ) => void;
+  onOpenProjectClosureModal?: () => void;
   onUpdateSettlementDates: (
     projectId: string,
     settlementDueDays: number,
@@ -221,6 +226,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   canManageTeam,
   tabStatus,
   onCompleteProjectHandover,
+  onOpenProjectClosureModal,
   onUpdateSettlementDates,
   onAddAcceptanceRecord,
   onUpdateAcceptanceRecord,
@@ -254,6 +260,15 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   const canSeeSensitive = canViewSensitiveFinancials(currentUser, project);
   const isBonusSettled = isProjectBonusSettled(project);
   const canSeeFullTeamBonus = canViewFullTeamBonusTable(currentUser, project);
+  const verifiedMemberIds = getVerifiedProjectMemberIds(project, users);
+  const isProjectMemberOrDeparted =
+    verifiedMemberIds.has(currentUser.id) ||
+    (project.memberHandovers ?? []).some((h) => h.outgoingUserId === currentUser.id);
+  const canSeeTransparencyPool =
+    isBonusSettled &&
+    (currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      isProjectMemberOrDeparted);
   const isAccountantHiddenRunningBonus =
     currentUser.role === 'ACCOUNTANT' && !isBonusSettled;
   const resolvedBonusSettlement =
@@ -1152,18 +1167,18 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
               <h3 className="text-base font-bold text-slate-900">
                 {isSupervisor
                   ? 'Trạng thái Nghiệm thu & Bàn giao Công trình'
-                  : isAccountantHiddenRunningBonus
+                  : !isBonusSettled
                   ? 'Nghiệm thu Bàn giao & Quyết toán Dự án'
                   : bonusSummary.isRevenueBonusOverride
-                  ? `Nghiệm thu Bàn giao & Bảng chia Quỹ thưởng Dự án (${bonusSummary.revenueBonusPercent}% Doanh thu)`
-                  : `Nghiệm thu Bàn giao & Bảng chia Quỹ thưởng Dự án (${project.bonusPoolRate}%)`}
+                  ? `Nghiệm thu Bàn giao & Quỹ thưởng Dự án (${bonusSummary.revenueBonusPercent}% Doanh thu)`
+                  : `Nghiệm thu Bàn giao & Quỹ thưởng Dự án (${project.bonusPoolRate}%)`}
               </h3>
             </div>
             <p className="text-xs text-slate-500 mt-1">
               {isSupervisor
                 ? 'Theo dõi trạng thái nghiệm thu hoàn thành và bàn giao hồ sơ kỹ thuật công trường.'
-                : isAccountantHiddenRunningBonus
-                ? 'Bảng quyết toán chi thưởng nhóm sẽ tự động mở khóa và gửi sang Kế toán ngay khi dự án hoàn thành bàn giao hoặc chốt quyết toán.'
+                : !isBonusSettled
+                ? PROJECT_BONUS_LOCKED_NOTICE
                 : bonusSummary.modeLabel}
             </p>
           </div>
@@ -1177,7 +1192,7 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer transition-colors"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Điều chỉnh tỷ lệ chia thưởng</span>
+                <span>Thiết lập tỷ lệ % vai trò</span>
                 {(project.bonusShareHistory?.length ?? 0) > 0 && (
                   <span className="ml-0.5 px-1.5 py-0.2 rounded bg-amber-200/80 text-amber-950 font-mono-tabular text-[10px]">
                     {project.bonusShareHistory?.length}
@@ -1186,22 +1201,30 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
               </button>
             )}
 
-            {tabStatus !== 'COMPLETED' && (currentUser.role === 'SUPER_ADMIN' || canManageTeam) ? (
+            {project.stage !== 'COMPLETED' && currentUser.role === 'SUPER_ADMIN' ? (
               <button
                 type="button"
-                onClick={() => onCompleteProjectHandover(project.id)}
+                data-testid="handover-close-project-btn"
+                onClick={() =>
+                  onOpenProjectClosureModal
+                    ? onOpenProjectClosureModal()
+                    : onCompleteProjectHandover(project.id)
+                }
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Xác nhận Nghiệm thu &amp; Chuyển vào Tab Đã hoàn thành</span>
+                <Lock className="w-4 h-4" />
+                <span>🔒 Đóng &amp; Chốt Quyết Toán Dự Án</span>
               </button>
+            ) : project.stage === 'COMPLETED' ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Đã đóng &amp; chốt quyết toán ({formatDateVN(project.completedDate)})</span>
+              </span>
             ) : (
-              tabStatus === 'COMPLETED' && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Đã nghiệm thu bàn giao ({formatDateVN(project.completedDate)})</span>
-                </span>
-              )
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600">
+                <Lock className="w-3.5 h-3.5 text-slate-500" />
+                <span>Chờ Giám đốc kiểm tra 4 điều kiện &amp; Đóng dự án</span>
+              </span>
             )}
           </div>
         </div>
@@ -1272,304 +1295,166 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
           <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex items-center gap-2.5 text-xs text-slate-700">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              {tabStatus === 'COMPLETED'
-                ? `Công trình đã hoàn tất nghiệm thu bàn giao ngày ${formatDateVN(project.completedDate)}.`
+              {project.stage === 'COMPLETED'
+                ? `Công trình đã hoàn tất nghiệm thu bàn giao và đóng dự án ngày ${formatDateVN(project.completedDate)}.`
                 : 'Giám sát tiếp tục hoàn thiện các biên bản nghiệm thu vật tư / hạng mục và khắc phục tồn tại (nếu có) trước khi bàn giao.'}
             </span>
           </div>
-        ) : isAccountantHiddenRunningBonus ? (
-          <div
-            data-testid="accountant-bonus-locked-notice"
-            className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-start gap-3 text-xs text-slate-700"
-          >
-            <Lock className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="font-semibold text-slate-900">
-                Bảng thưởng nhóm dự án đang được bảo mật trong quá trình thi công
-              </p>
-              <p className="text-slate-600 leading-relaxed">
-                Chỉ Giám đốc được xem bảng chia tỷ lệ (%) và số tiền thưởng khi dự án chưa hoàn thành. Ngay khi bấm{' '}
-                <strong>Hoàn thành &amp; Bàn giao</strong> hoặc nhập{' '}
-                <strong>Ngày hoàn tất quyết toán thực tế</strong>, hệ thống sẽ tự động tổng hợp và gửi{' '}
-                <strong>Bảng Quyết Toán Chi Thưởng Dự Án</strong> sang cho Kế toán để xác nhận chi thưởng và xuất phiếu chi (PDF / Excel).
-              </p>
-            </div>
-          </div>
-        ) : isBonusSettled && canSeeFullTeamBonus && resolvedBonusSettlement ? (
-          <BonusSettlementPayoutCard
-            project={project}
-            settlement={resolvedBonusSettlement}
-            currentUser={currentUser}
-            companyLogoUrl={companyLogoUrl}
-            onConfirmPaid={onConfirmBonusPaid}
-            onRecalculateSettlement={onRecalculateBonusSettlement}
-            onUpdateMemberBank={onUpdateBonusMemberBank}
-            onUpdateMemberTncn={onUpdateBonusMemberTncn}
-            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
-            onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
-          />
-        ) : !canSeeFullTeamBonus ? (
+        ) : !isBonusSettled ? (
           <div className="space-y-4">
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
-              <div className="flex items-center gap-2.5">
-                <Lock className="w-4 h-4 text-slate-500 shrink-0" />
-                <span>
-                  Bảo mật Phương án A: Bạn chỉ xem được phần thưởng dự kiến của cá nhân{' '}
-                  <strong>{currentUser.name}</strong>; dữ liệu thưởng/lương của các thành viên khác và tỷ suất lợi nhuận công ty được ẩn bảo mật.
-                </span>
+            <div
+              data-testid="project-bonus-locked-notice"
+              className="p-4 rounded-xl border border-amber-200 bg-amber-50/60 flex items-start gap-3 text-xs text-amber-950"
+            >
+              <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold">{PROJECT_BONUS_LOCKED_NOTICE}</p>
+                <p className="text-amber-900/90 leading-relaxed">
+                  Toàn bộ số tiền thưởng tạm tính được ẩn cho tới khi Giám đốc kiểm tra đủ 4 điều kiện (100% PO đã chi, 100% tạm ứng/hoàn ứng đã quyết toán, hợp đồng CĐT đã chốt thu tiền, Kế toán xác nhận đủ chi phí nội bộ/thuế) và bấm{' '}
+                  <strong>🔒 Đóng &amp; Chốt Quyết Toán Dự Án</strong>.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={onOpenBonusPopup}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
-              >
-                <Wallet className="w-3.5 h-3.5 text-amber-400" />
-                <span>Mở Pop-up Dòng tiền thưởng</span>
-              </button>
             </div>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between font-semibold text-slate-800">
-                <span>Thưởng dự kiến cá nhân: {personalBonus.roleLabel}</span>
-                <span className="font-mono-tabular">
-                  Tỷ lệ hưởng quỹ: {personalBonus.sharePercentOfPool}%
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4">
-                <div>
-                  <p className="text-slate-500">Thưởng gốc + Vượt chuẩn</p>
-                  <p className="font-mono-tabular font-bold text-slate-900 mt-1">
-                    {formatVND(personalBonus.baseBonus + personalBonus.excessBonus)}
-                  </p>
+            {currentUser.role === 'SUPER_ADMIN' && (
+              <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800">
+                    Thiết lập trước tỷ lệ % phân bổ vai trò (Chỉ Giám đốc xem · Không hiển thị số tiền VNĐ khi chưa đóng dự án)
+                  </span>
+                  <span className="font-mono-tabular font-semibold text-slate-600">
+                    Tỷ lệ quỹ dự kiến: {project.bonusPoolRate}%
+                  </span>
                 </div>
-                <div>
-                  <p className="text-slate-500">Tổng khấu trừ (Tiến độ/Chi phí/QT)</p>
-                  <p
-                    className={`font-mono-tabular font-bold mt-1 ${
-                      personalBonus.schedulePenalty +
-                        personalBonus.budgetPenalty +
-                        personalBonus.settlementPenalty >
-                      0
-                        ? 'text-red-600'
-                        : 'text-slate-700'
-                    }`}
-                  >
-                    -{' '}
-                    {formatVND(
-                      personalBonus.schedulePenalty +
-                        personalBonus.budgetPenalty +
-                        personalBonus.settlementPenalty
-                    )}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-500">Thuế TNCN tạm tính ({personalBonus.tncnRate}%)</p>
-                  <p className="font-mono-tabular font-bold text-slate-700 mt-1">
-                    - {formatVND(personalBonus.tncnAmount)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-slate-500">Thực nhận dự kiến (Net)</p>
-                  <p className="font-mono-tabular font-bold text-lg text-amber-800 mt-0.5">
-                    {formatVND(personalBonus.netBonus)}
-                  </p>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50/70 border-b border-slate-200 text-slate-600 font-semibold">
+                        <th className="py-2.5 px-4">Vai trò trong dự án</th>
+                        <th className="py-2.5 px-4">Nhân sự phụ trách</th>
+                        <th className="py-2.5 px-4 text-right">Tỷ lệ phân bổ (%)</th>
+                        <th className="py-2.5 px-4 text-right">Giá trị thưởng</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {bonusSummary.rows.map((r) => (
+                        <tr key={r.slotKey} className="hover:bg-slate-50/70">
+                          <td className="py-2.5 px-4 font-semibold text-slate-900">
+                            {r.roleLabel}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-700">{r.userName}</td>
+                          <td className="py-2.5 px-4 text-right font-mono-tabular font-bold text-slate-900">
+                            {r.isDeparted
+                              ? r.departedDecision === 'KEEP_BY_PROGRESS'
+                                ? `Chốt ${r.departedProgressPercent ?? 0}%`
+                                : '0%'
+                              : `${r.sharePercentOfPool}%`}
+                          </td>
+                          <td className="py-2.5 px-4 text-right text-slate-500">
+                            🔒 Đang khóa
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
-            </div>
+            )}
           </div>
         ) : (
-          <>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-xs text-slate-500">Tổng giá trị HĐ hiệu lực</p>
-                <p className="text-base font-bold font-mono-tabular text-slate-900 mt-1">
-                  {formatVND(bonusSummary.effectiveContractValue)}
-                </p>
-              </div>
-              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-xs text-slate-500">Chi phí dự kiến / thực tế</p>
-                <p className="text-base font-bold font-mono-tabular text-slate-900 mt-1">
-                  {formatVND(bonusSummary.projectedTotalCost)}
-                </p>
-              </div>
-              <div className="p-4 rounded-lg border border-slate-200 bg-slate-50">
-                <p className="text-xs text-slate-500">
-                  Lợi nhuận Ròng Sau Thuế (TNDN {bonusSummary.corporateTaxRate}%)
-                </p>
-                <p
-                  className={`text-base font-bold font-mono-tabular mt-1 ${
-                    bonusSummary.rawNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  {formatVND(bonusSummary.rawNetProfit)} ({bonusSummary.netProfitMargin}%)
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
-                  DT thuần: {formatVND(bonusSummary.netRevenue)} · EBT: {formatVND(bonusSummary.profitBeforeTax)}
-                </p>
-                {bonusSummary.isExceedingStandard && (
-                  <p className="text-[11px] text-emerald-700 mt-0.5">
-                    Vượt chuẩn 25% DT thuần (+{bonusSummary.excessProfitPercent}% · 30% vào quỹ team)
-                  </p>
-                )}
-              </div>
-              <div className="p-4 rounded-lg border border-amber-200 bg-amber-50">
-                <p className="text-xs text-amber-800">
-                  {bonusSummary.isRevenueBonusOverride
-                    ? `Tổng quỹ thưởng (${bonusSummary.revenueBonusPercent}% Doanh thu)`
-                    : `Tổng quỹ thưởng (${bonusSummary.bonusPoolRate}% + Vượt chuẩn)`}
-                </p>
-                <p
-                  data-testid="handover-bonus-pool-amount"
-                  className="text-base font-bold font-mono-tabular text-amber-900 mt-1"
-                >
-                  {formatVND(bonusSummary.bonusPoolAmount)}
-                </p>
-                {bonusSummary.isRevenueBonusOverride && (
-                  <p className="text-[11px] text-amber-900/90 mt-0.5 font-sans">
-                    Áp dụng theo DT {bonusSummary.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'} (Quyền Giám đốc)
-                  </p>
-                )}
-                {bonusSummary.totalDepartedFixedBonus > 0 && (
-                  <p className="text-[11px] text-amber-900/90 mt-1 font-mono-tabular">
-                    Chốt đã rời: {formatVND(bonusSummary.totalDepartedFixedBonus)} · Chia đội hiện tại:{' '}
-                    {formatVND(bonusSummary.activeDistributablePool)}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
-              <RevenueBonusOverridePanel
+          <div className="space-y-5">
+            {canSeeTransparencyPool && (
+              <BonusPoolTransparencyCard
                 project={project}
-                currentUser={currentUser}
-                effectiveContractValue={bonusSummary.effectiveContractValue}
-                rawNetProfit={bonusSummary.rawNetProfit}
-                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                users={users}
+                testId={`handover-transparency-${project.id}`}
               />
             )}
 
-            <PenaltyAdjustmentPanel
-              project={project}
-              currentUser={currentUser}
-              summary={bonusSummary}
-              onDirectAdjustPenalty={onDirectAdjustPenalty}
-              onProposePenaltyAdjustment={onProposePenaltyAdjustment}
-              onReviewPenaltyProposal={onReviewPenaltyProposal}
-            />
+            {canSeeFullTeamBonus && resolvedBonusSettlement ? (
+              <BonusSettlementPayoutCard
+                project={project}
+                settlement={resolvedBonusSettlement}
+                currentUser={currentUser}
+                companyLogoUrl={companyLogoUrl}
+                onConfirmPaid={onConfirmBonusPaid}
+                onRecalculateSettlement={onRecalculateBonusSettlement}
+                onUpdateMemberBank={onUpdateBonusMemberBank}
+                onUpdateMemberTncn={onUpdateBonusMemberTncn}
+                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+              />
+            ) : (
+              <div className="space-y-4">
+                <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700">
+                  <div className="flex items-center gap-2.5">
+                    <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                    <span>
+                      Bảo mật cá nhân: Công thức Quỹ thưởng tổng được công khai minh bạch ở trên. Bên dưới chỉ hiển thị phần thưởng thực nhận của riêng{' '}
+                      <strong>{currentUser.name}</strong>; số tiền của thành viên khác được bảo mật.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenBonusPopup}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                  >
+                    <Wallet className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Xem chi tiết thưởng của tôi</span>
+                  </button>
+                </div>
 
-            <div className="overflow-x-auto border border-slate-200 rounded-lg">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-3 px-4">Vai trò trong dự án</th>
-                    <th className="py-3 px-4">Nhân sự phụ trách</th>
-                    <th className="py-3 px-4 text-right">Tỷ lệ quỹ</th>
-                    <th className="py-3 px-4 text-right">Thưởng gốc + Vượt chuẩn</th>
-                    <th className="py-3 px-4 text-right">Khấu trừ phạt</th>
-                    <th className="py-3 px-4 text-right">Thuế TNCN</th>
-                    <th className="py-3 px-4 text-right">Thực nhận Net (VNĐ)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {bonusSummary.rows.map((r) => {
-                    const totalPen =
-                      r.schedulePenalty + r.budgetPenalty + r.settlementPenalty;
-                    const isDeparted = Boolean(r.isDeparted);
-                    const nextDecision: DepartedBonusDecision =
-                      r.departedDecision === 'KEEP_BY_PROGRESS'
-                        ? 'ZERO_OUT'
-                        : 'KEEP_BY_PROGRESS';
-                    return (
-                      <tr
-                        key={r.slotKey}
-                        data-testid={
-                          isDeparted && r.handoverRecordId
-                            ? `bonus-row-departed-${r.handoverRecordId}`
-                            : `bonus-row-${r.slotKey}`
-                        }
-                        className={
-                          isDeparted
-                            ? 'bg-slate-50/90 hover:bg-slate-100/70'
-                            : 'hover:bg-slate-50'
-                        }
+                <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                  <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between font-semibold text-slate-800">
+                    <span>Phần thưởng cá nhân của bạn: {personalBonus.roleLabel}</span>
+                    <span className="font-mono-tabular">
+                      Tỷ lệ hưởng quỹ: {personalBonus.sharePercentOfPool}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4">
+                    <div>
+                      <p className="text-slate-500">Thưởng gốc + Vượt chuẩn</p>
+                      <p className="font-mono-tabular font-bold text-slate-900 mt-1">
+                        {formatVND(personalBonus.baseBonus + personalBonus.excessBonus)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Tổng khấu trừ (Tiến độ/Chi phí/QT)</p>
+                      <p
+                        className={`font-mono-tabular font-bold mt-1 ${
+                          personalBonus.schedulePenalty +
+                            personalBonus.budgetPenalty +
+                            personalBonus.settlementPenalty >
+                          0
+                            ? 'text-red-600'
+                            : 'text-slate-700'
+                        }`}
                       >
-                        <td className="py-3 px-4 font-semibold text-slate-900">
-                          <div>{r.roleLabel}</div>
-                          {isDeparted && (
-                            <div className="text-[11px] font-normal text-slate-500 mt-0.5">
-                              {r.departedReason}
-                              {r.departedReplacementName
-                                ? ` · Bàn giao → ${r.departedReplacementName}`
-                                : ''}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-slate-700">
-                          <div className="font-medium text-slate-900 whitespace-nowrap">
-                            {r.userName}
-                          </div>
-                          {isDeparted &&
-                            canEditDepartedBonus &&
-                            r.handoverRecordId &&
-                            onUpdateDepartedBonusDecision && (
-                              <button
-                                type="button"
-                                data-testid={`toggle-departed-bonus-${r.handoverRecordId}`}
-                                onClick={() =>
-                                  onUpdateDepartedBonusDecision(
-                                    project.id,
-                                    r.handoverRecordId!,
-                                    nextDecision
-                                  )
-                                }
-                                className="mt-1 block text-left text-[11px] font-semibold text-amber-800 hover:text-amber-950 underline cursor-pointer whitespace-nowrap"
-                              >
-                                {r.departedDecision === 'KEEP_BY_PROGRESS'
-                                  ? 'Đổi → Phương án B (0 ₫)'
-                                  : `Đổi → Phương án A (Giữ ${r.departedProgressPercent ?? 0}%)`}
-                              </button>
-                            )}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono-tabular font-semibold whitespace-nowrap">
-                          {isDeparted ? (
-                            <span className="text-slate-600">
-                              {r.departedDecision === 'KEEP_BY_PROGRESS'
-                                ? `Cố định (${r.sharePercentOfPool}%)`
-                                : '0%'}
-                            </span>
-                          ) : (
-                            `${r.sharePercentOfPool}%`
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-800 whitespace-nowrap">
-                          {formatVND(r.grossBonus)}
-                        </td>
-                        <td
-                          className={`py-3 px-4 text-right font-mono-tabular whitespace-nowrap ${
-                            totalPen > 0 ? 'text-red-600 font-semibold' : 'text-slate-400'
-                          }`}
-                        >
-                          {totalPen > 0 ? `- ${formatVND(totalPen)}` : '0 ₫'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
-                          {r.tncnAmount > 0 ? `- ${formatVND(r.tncnAmount)}` : '0 ₫'}
-                        </td>
-                        <td
-                          className={`py-3 px-4 text-right font-mono-tabular font-bold whitespace-nowrap ${
-                            isDeparted && r.netBonus === 0
-                              ? 'text-slate-500'
-                              : 'text-amber-800'
-                          }`}
-                        >
-                          {formatVND(r.netBonus)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
+                        -{' '}
+                        {formatVND(
+                          personalBonus.schedulePenalty +
+                            personalBonus.budgetPenalty +
+                            personalBonus.settlementPenalty
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Thuế TNCN tạm tính ({personalBonus.tncnRate}%)</p>
+                      <p className="font-mono-tabular font-bold text-slate-700 mt-1">
+                        - {formatVND(personalBonus.tncnAmount)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Thực nhận (Net)</p>
+                      <p className="font-mono-tabular font-bold text-lg text-amber-800 mt-0.5">
+                        {formatVND(personalBonus.netBonus)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
       )}

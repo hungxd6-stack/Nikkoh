@@ -382,9 +382,13 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             {formatVND(p.contractValue)}
                           </p>
                           <p className="text-xs text-slate-500 mt-0.5">
-                            {canSeeSensitive
-                              ? `Dự toán CP: ${formatVND(expectedBudget)} · LN: ${p.expectedProfitMargin}% · Thưởng: ${p.bonusPoolRate}%`
-                              : `Quỹ thưởng team: ${p.bonusPoolRate}%`}
+                            {p.stage === 'COMPLETED' || currentUser.role === 'SUPER_ADMIN'
+                              ? canSeeSensitive
+                                ? `Dự toán CP: ${formatVND(expectedBudget)} · LN: ${p.expectedProfitMargin}% · Thưởng: ${p.bonusPoolRate}%`
+                                : `Quỹ thưởng team: ${p.bonusPoolRate}%`
+                              : canSeeSensitive
+                              ? `Dự toán CP: ${formatVND(expectedBudget)} · LN: ${p.expectedProfitMargin}% · 🔒 Quỹ thưởng đang khóa`
+                              : '🔒 Quỹ thưởng đang khóa đến khi đóng dự án'}
                           </p>
                         </div>
                       ) : (

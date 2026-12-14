@@ -159,6 +159,7 @@ export const BonusShareEditorModal: React.FC<BonusShareEditorModalProps> = ({
             users={users}
             estimatedBonusPool={estimatedBonusPool}
             suggestionNotes={suggestionNotes}
+            hideBonusAmounts={project.stage !== 'COMPLETED'}
             onChangeShare={handleChangeShare}
             onChangeReserve={(val) => setDraftReserve(roundToTenth(val))}
             onResetSuggested={handleResetSuggested}

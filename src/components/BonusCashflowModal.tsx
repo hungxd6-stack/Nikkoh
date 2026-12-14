@@ -59,11 +59,10 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
   const summary = calculateBonusDistribution(project, users);
   const personal = getPersonalBonusForUser(summary, project, currentUser);
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
-  const isAccountantHiddenRunning =
-    currentUser.role === 'ACCOUNTANT' && !isProjectBonusSettled(project);
+  const isBonusUnlocked = isProjectBonusSettled(project);
   const roleDisplay = getRoleLabel(currentUser.role);
 
-  if (isAccountantHiddenRunning) {
+  if (!isBonusUnlocked) {
     return (
       <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
         <div
@@ -74,7 +73,9 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
           <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-amber-400" />
-              <h3 className="text-sm font-bold">Bảo mật quỹ thưởng dự án đang thi công</h3>
+              <h3 className="text-sm font-bold">
+                🔒 Quỹ thưởng đang khóa — Chỉ công bố sau khi hoàn tất quyết toán &amp; đóng dự án
+              </h3>
             </div>
             <button
               type="button"
@@ -85,16 +86,34 @@ export const BonusCashflowModal: React.FC<BonusCashflowModalProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="p-6 text-xs text-slate-700 leading-relaxed space-y-2">
+          <div className="p-6 text-xs text-slate-700 leading-relaxed space-y-2.5">
             <p className="font-semibold text-slate-900">
-              Dự án {project.code} — {project.name} chưa hoàn thành bàn giao.
+              Dự án {project.code} — {project.name} chưa được Giám đốc đóng &amp; chốt quyết toán.
             </p>
             <p>
-              Bảng chia tỷ lệ (%) và số tiền thưởng của nhóm dự án được ẩn với Kế toán trong lúc đang thi công. Hệ thống sẽ tự động tổng hợp và gửi Bảng Quyết Toán Chi Thưởng sang phân hệ{' '}
-              <strong>Quỹ thưởng</strong> ngay khi dự án hoàn thành bàn giao hoặc chốt quyết toán.
+              Toàn bộ giá trị tiền thưởng tạm tính được ẩn cho đến khi hoàn tất 100% thanh quyết toán PO, hoàn ứng công trường, hợp đồng CĐT và Giám đốc bấm{' '}
+              <strong>🔒 Đóng &amp; Chốt Quyết Toán Dự Án</strong>.
             </p>
+            {isSuperAdmin && (
+              <p className="text-amber-800 font-medium">
+                Giám đốc có thể thiết lập trước tỷ lệ % phân bổ vai trò nội bộ mà không công bố giá trị tiền thưởng tạm tính.
+              </p>
+            )}
           </div>
-          <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+          <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+            {isSuperAdmin && canEditBonusShares && onOpenBonusShareEditor && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenBonusShareEditor();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Thiết lập tỷ lệ % vai trò</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}

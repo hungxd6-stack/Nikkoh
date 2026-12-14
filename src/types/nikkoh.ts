@@ -1038,6 +1038,16 @@ export interface Project {
   isQuestClosed?: boolean;
   questClosedAt?: string;
   questClosedBy?: string;
+  /** Xác nhận ngoại lệ của Giám đốc khi đóng dự án sớm (VD: đang chờ thu hồi tiền bảo hành) */
+  closureException?: ProjectClosureException;
+}
+
+export interface ProjectClosureException {
+  approvedById: string;
+  approvedByName: string;
+  approvedAt: string;
+  reason: string;
+  bypassedConditions: string[];
 }
 
 export type FieldPoProposalTargetType = 'LABOR' | 'SUPPLIER';

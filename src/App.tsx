@@ -96,6 +96,7 @@ import {
   resolveBonusSettlementForDisplay,
   syncSettledProjectsBonusSettlements,
 } from './utils/bonusSettlement';
+import { evaluateProjectClosureReadiness } from './utils/projectClosureAudit';
 import {
   applyMemberRemovalAndHandover,
   applyUpdateDepartedMemberBonusDecision,
@@ -2350,75 +2351,78 @@ export default function App() {
     );
   };
 
-  const handleCompleteProjectHandover = (projectId: string) => {
+  const handleCompleteProjectHandover = (
+    projectId: string,
+    options?: { exceptionReason?: string; bypassedConditions?: string[] }
+  ) => {
+    if (!currentUser || currentUser.role !== 'SUPER_ADMIN') {
+      return;
+    }
     const todayStr = new Date().toISOString().slice(0, 10);
     const nowIso = new Date().toISOString();
     const existing = state.projects.find((p) => p.id === projectId);
-    const actor = currentUser
-      ? { id: currentUser.id, name: currentUser.name }
-      : { id: 'system', name: 'Hệ thống tự động' };
-    let compiledSettlement: Project['bonusSettlement'] | undefined;
-    if (existing) {
-      const completedBase: Project = {
-        ...existing,
-        stage: 'COMPLETED',
-        handoverAccepted: true,
-        completedDate: existing.completedDate || todayStr,
-      };
-      compiledSettlement = buildProjectBonusSettlement(
-        completedBase,
-        state.users,
-        actor,
-        nowIso
-      );
-      const updatedProject: Project = {
-        ...completedBase,
-        bonusSettlement: compiledSettlement,
-      };
-      void updateDuAnDirect(updatedProject);
+    if (!existing) return;
+
+    const audit = evaluateProjectClosureReadiness(existing);
+    const exceptionReason = options?.exceptionReason?.trim();
+    if (!audit.allPassed && !exceptionReason) {
+      return;
     }
+
+    const actor = { id: currentUser.id, name: currentUser.name };
+    const closureException = exceptionReason
+      ? {
+          approvedById: currentUser.id,
+          approvedByName: currentUser.name,
+          approvedAt: nowIso,
+          reason: exceptionReason,
+          bypassedConditions:
+            options?.bypassedConditions && options.bypassedConditions.length > 0
+              ? options.bypassedConditions
+              : audit.failedConditionTitles,
+        }
+      : undefined;
+
+    const completedBase: Project = {
+      ...existing,
+      stage: 'COMPLETED',
+      handoverAccepted: true,
+      completedDate: existing.completedDate || todayStr,
+      ...(closureException ? { closureException } : {}),
+    };
+    const compiledSettlement = buildProjectBonusSettlement(
+      completedBase,
+      state.users,
+      actor,
+      nowIso
+    );
+    const updatedProject: Project = {
+      ...completedBase,
+      bonusSettlement: compiledSettlement,
+    };
+    void updateDuAnDirect(updatedProject);
+
     updateState((prev) => ({
       ...prev,
-      projects: prev.projects.map((p) =>
-        p.id === projectId
-          ? {
-              ...p,
-              stage: 'COMPLETED',
-              handoverAccepted: true,
-              completedDate: p.completedDate || todayStr,
-              bonusSettlement:
-                compiledSettlement ??
-                buildProjectBonusSettlement(
-                  {
-                    ...p,
-                    stage: 'COMPLETED',
-                    handoverAccepted: true,
-                    completedDate: p.completedDate || todayStr,
-                  },
-                  prev.users,
-                  actor,
-                  nowIso
-                ),
-            }
-          : p
-      ),
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
     }));
-    if (existing && compiledSettlement) {
-      dispatchAppNotification(
-        {
-          id: `n-bonus-settle-${existing.id}-${Date.now()}`,
-          title: `Chờ chi thưởng dự án ${existing.code}`,
-          message: `${actor.name} vừa Hoàn thành & Bàn giao dự án ${existing.name}. Hệ thống đã tự động tổng hợp Bảng Quyết Toán Chi Thưởng (${compiledSettlement.rows.length} nhân sự · Tổng thực chi ${formatVND(compiledSettlement.totalNetPayable)}) và mở khóa cho Kế toán giải ngân.`,
-          type: 'warning',
-          projectId: existing.id,
-          targetTab: 'handover',
-          targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
-          createdAt: nowIso,
-          read: false,
-        },
-        state.users
-      );
-    }
+
+    dispatchAppNotification(
+      {
+        id: `n-bonus-settle-${existing.id}-${Date.now()}`,
+        title: `Đã đóng dự án & công bố Quỹ thưởng ${existing.code}`,
+        message: `${actor.name} đã Đóng & Chốt Quyết Toán dự án ${existing.name}${
+          closureException ? ` (Ngoại lệ: ${closureException.reason})` : ''
+        }. Bảng Chiết Tính Minh Bạch Quỹ Thưởng Tổng đã mở khóa cho nhóm dự án và Bảng Quyết Toán Chi Thưởng (${compiledSettlement.rows.length} nhân sự · Tổng thực chi ${formatVND(compiledSettlement.totalNetPayable)}) đã gửi Kế toán.`,
+        type: 'warning',
+        projectId: existing.id,
+        targetTab: 'handover',
+        targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'QS'],
+        createdAt: nowIso,
+        read: false,
+      },
+      state.users
+    );
     autoLockPartnersOnProjectSettled(projectId);
   };
 
@@ -9085,7 +9089,12 @@ export default function App() {
       : { id: 'system', name: 'Hệ thống tự động' };
 
     let nextSettlement = existing?.bonusSettlement;
-    if (existing && hasCompletedSettlement && existing.bonusSettlement?.status !== 'PAID') {
+    if (
+      existing &&
+      existing.stage === 'COMPLETED' &&
+      hasCompletedSettlement &&
+      existing.bonusSettlement?.status !== 'PAID'
+    ) {
       const withDates: Project = {
         ...existing,
         settlementDueDays,
@@ -9117,7 +9126,7 @@ export default function App() {
       ),
     }));
 
-    if (existing && hasCompletedSettlement) {
+    if (existing && existing.stage === 'COMPLETED' && hasCompletedSettlement) {
       if (!hadCompletedSettlement && nextSettlement && nextSettlement.status !== 'PAID') {
         dispatchAppNotification(
           {

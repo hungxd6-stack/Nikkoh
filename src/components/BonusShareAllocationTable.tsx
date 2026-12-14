@@ -21,6 +21,7 @@ interface BonusShareAllocationTableProps {
   onChangeReserve: (nextPercent: number) => void;
   onResetSuggested: () => void;
   readOnly?: boolean;
+  hideBonusAmounts?: boolean;
   emptyMessage?: string;
 }
 
@@ -34,6 +35,7 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
   onChangeReserve,
   onResetSuggested,
   readOnly = false,
+  hideBonusAmounts = false,
   emptyMessage = 'Chưa chọn nhân sự tham gia nào. Tích chọn nhân sự ở mục trên để hệ thống tự động đề xuất bảng tỷ lệ thưởng (tổng 100%).',
 }) => {
   const [showZeroReserve, setShowZeroReserve] = useState(false);
@@ -73,13 +75,19 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
           <span>
             Áp dụng cho <strong className="text-slate-900">{validShares.length} nhân sự</strong> thực tế
             được chọn
-            {estimatedBonusPool > 0 && (
-              <>
-                {' · '}Quỹ thưởng ước tính:{' '}
-                <strong className="font-mono-tabular text-amber-800">
-                  {formatVND(estimatedBonusPool)}
-                </strong>
-              </>
+            {hideBonusAmounts ? (
+              <span className="ml-1.5 text-amber-800 font-semibold">
+                · 🔒 Quỹ thưởng đang khóa — Chỉ công bố sau khi hoàn tất quyết toán &amp; đóng dự án
+              </span>
+            ) : (
+              estimatedBonusPool > 0 && (
+                <>
+                  {' · '}Quỹ thưởng ước tính:{' '}
+                  <strong className="font-mono-tabular text-amber-800">
+                    {formatVND(estimatedBonusPool)}
+                  </strong>
+                </>
+              )
             )}
           </span>
         </div>
@@ -130,7 +138,9 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
                 <th className="py-2.5 px-3.5">Nhân sự tham gia</th>
                 <th className="py-2.5 px-3">Vai trò</th>
                 <th className="py-2.5 px-3 text-right w-36">Tỷ lệ thưởng (%)</th>
-                <th className="py-2.5 px-3.5 text-right">Thưởng dự kiến (VNĐ)</th>
+                <th className="py-2.5 px-3.5 text-right">
+                  {hideBonusAmounts ? 'Giá trị thưởng' : 'Thưởng dự kiến (VNĐ)'}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -186,7 +196,13 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
                       )}
                     </td>
                     <td className="py-2.5 px-3.5 text-right font-mono-tabular font-semibold text-amber-800">
-                      {formatVND(estimatedAmount)}
+                      {hideBonusAmounts ? (
+                        <span className="text-[11px] font-sans text-slate-500">
+                          🔒 Đang khóa
+                        </span>
+                      ) : (
+                        formatVND(estimatedAmount)
+                      )}
                     </td>
                   </tr>
                 );
@@ -230,8 +246,14 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
                     )}
                   </td>
                   <td className="py-2.5 px-3.5 text-right font-mono-tabular font-semibold text-slate-700">
-                    {formatVND(
-                      Math.round((Math.max(0, estimatedBonusPool) * (reservePercent || 0)) / 100)
+                    {hideBonusAmounts ? (
+                      <span className="text-[11px] font-sans text-slate-500">
+                        🔒 Đang khóa
+                      </span>
+                    ) : (
+                      formatVND(
+                        Math.round((Math.max(0, estimatedBonusPool) * (reservePercent || 0)) / 100)
+                      )
                     )}
                   </td>
                 </tr>
@@ -266,8 +288,11 @@ export const BonusShareAllocationTable: React.FC<BonusShareAllocationTableProps>
             )}
           </div>
           <span className="font-mono-tabular font-bold">
-            Tổng ước tính:{' '}
-            {formatVND(Math.round((Math.max(0, estimatedBonusPool) * validation.total) / 100))}
+            {hideBonusAmounts
+              ? '🔒 Công bố VND sau khi đóng dự án'
+              : `Tổng ước tính: ${formatVND(
+                  Math.round((Math.max(0, estimatedBonusPool) * validation.total) / 100)
+                )}`}
           </span>
         </div>
       </div>

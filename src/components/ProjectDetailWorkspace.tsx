@@ -60,6 +60,7 @@ import {
   calculateBonusDistribution,
   calculateProjectFinancials,
   evaluatePayment70Milestone,
+  getPersonalBonusForUser,
   shouldAutoShowBonusPopup,
 } from '../utils/calculations';
 import { resolveProjectBonusShares } from '../utils/bonusShares';
@@ -161,6 +162,7 @@ import {
   resolveBonusSettlementForDisplay,
 } from '../utils/bonusSettlement';
 import { BonusCashflowModal } from './BonusCashflowModal';
+import { BonusPoolTransparencyCard } from './BonusPoolTransparencyCard';
 import { BonusSettlementPayoutCard } from './BonusSettlementPayoutCard';
 import { RevenueBonusOverridePanel } from './RevenueBonusOverridePanel';
 import { BonusShareEditorModal } from './BonusShareEditorModal';
@@ -168,9 +170,12 @@ import { ClientPaymentTimelineBar } from './ClientPaymentTimelineBar';
 import { ClientPaymentTrackingPanel } from './ClientPaymentTrackingPanel';
 import { DefectListSection } from './DefectListSection';
 import { MemberHandoverRemovalModal } from './MemberHandoverRemovalModal';
+import { ProjectClosureChecklistModal } from './ProjectClosureChecklistModal';
 import { ProjectEditModal } from './ProjectEditModal';
 import { ProjectPartnersPanel } from './ProjectPartnersPanel';
 import { ProjectProfitBreakdownCard } from './ProjectProfitBreakdownCard';
+import { PROJECT_BONUS_LOCKED_NOTICE } from '../utils/projectClosureAudit';
+import { getVerifiedProjectMemberIds } from '../utils/projectTeamSanitizer';
 import { PoAdjustModal } from './PoAdjustModal';
 import { PoAuditRequestModal } from './PoAuditRequestModal';
 import { UnifiedPoWorkspaceModal } from './UnifiedPoWorkspaceModal';
@@ -200,7 +205,10 @@ interface ProjectDetailWorkspaceProps {
     role: 'PM' | 'SITE_SUPERVISOR',
     newUserId: string
   ) => void;
-  onCompleteProjectHandover: (projectId: string) => void;
+  onCompleteProjectHandover: (
+    projectId: string,
+    options?: { exceptionReason?: string; bypassedConditions?: string[] }
+  ) => void;
   onDeleteProject?: (projectId: string) => void;
   onAssignQuestSlotUser?: (projectId: string, role: RoleId, userId: string) => void;
   onCloseProjectQuest?: (projectId: string) => void;
@@ -1071,6 +1079,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const hasActiveDeepLinkForThisProject = Boolean(
     activeDeepLink && activeDeepLink.projectId === project.id
   );
+  const [showClosureModal, setShowClosureModal] = useState(false);
   const [showBonusPopup, setShowBonusPopup] = useState<boolean>(() =>
     isPartner ||
     initialTab === 'warranty' ||
@@ -1168,6 +1177,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const canSeeSensitive = !isPartner && canViewSensitiveFinancials(currentUser, project);
   const isBonusSettled = isProjectBonusSettled(project);
   const canSeeFullTeamBonus = !isPartner && canViewFullTeamBonusTable(currentUser, project);
+  const verifiedMemberIds = useMemo(
+    () => getVerifiedProjectMemberIds(project, users),
+    [project, users]
+  );
+  const isProjectMemberOrDeparted =
+    verifiedMemberIds.has(currentUser.id) ||
+    (project.memberHandovers ?? []).some((h) => h.outgoingUserId === currentUser.id);
+  const canSeeTransparencyPool =
+    !isPartner &&
+    isBonusSettled &&
+    (currentUser.role === 'SUPER_ADMIN' ||
+      currentUser.role === 'ACCOUNTANT' ||
+      isProjectMemberOrDeparted);
   const isAccountantHiddenRunningBonus =
     currentUser.role === 'ACCOUNTANT' && !isBonusSettled;
   const resolvedBonusSettlement = useMemo(
@@ -1364,6 +1386,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     () => calculateBonusDistribution(project, users),
     [project, users]
   );
+  const personalBonus = useMemo(
+    () => getPersonalBonusForUser(bonusSummary, project, currentUser),
+    [bonusSummary, project, currentUser]
+  );
   const resolvedBonusShares = useMemo(
     () => resolveProjectBonusShares(project, users),
     [project, users]
@@ -1479,20 +1505,45 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               </p>
             </div>
             {!isPartner && (
-              <div className="grid grid-cols-3 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full sm:w-auto">
-                {!isSupervisor &&
-                  !isPurchasingOnly &&
-                  !isAccountantHiddenRunningBonus &&
-                  (project.stage === 'IN_EXECUTION' || project.stage === 'COMPLETED') && (
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full sm:w-auto">
+                {project.stage === 'COMPLETED' ? (
+                  !isSupervisor &&
+                  !isPurchasingOnly && (
                     <button
                       type="button"
+                      data-testid="header-bonus-cashflow-btn"
                       onClick={() => setShowBonusPopup(true)}
-                      className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 sm:px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
+                      className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
                     >
                       <Wallet className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                      <span className="truncate">Thưởng dự kiến</span>
+                      <span className="truncate">Quỹ thưởng đã chốt</span>
                     </button>
-                  )}
+                  )
+                ) : (
+                  <>
+                    {!isSupervisor && !isPurchasingOnly && (
+                      <span
+                        data-testid="header-bonus-locked-badge"
+                        title={PROJECT_BONUS_LOCKED_NOTICE}
+                        className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-600 text-[11px] sm:text-xs font-semibold text-center leading-tight"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span className="truncate">Quỹ thưởng đang khóa</span>
+                      </span>
+                    )}
+                    {currentUser.role === 'SUPER_ADMIN' && (
+                      <button
+                        type="button"
+                        data-testid="header-close-project-btn"
+                        onClick={() => setShowClosureModal(true)}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] sm:text-xs font-semibold cursor-pointer text-center leading-tight"
+                      >
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">🔒 Đóng &amp; Chốt Quyết Toán Dự Án</span>
+                      </button>
+                    )}
+                  </>
+                )}
                 {canEditProjectInfo && (
                   <button
                     type="button"
@@ -2319,19 +2370,32 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       </p>
                     </div>
 
-                    {!isAccountantHiddenRunningBonus && (
+                    {isBonusSettled || currentUser.role === 'SUPER_ADMIN' ? (
                       <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
                         <p className="text-slate-500">
                           {project.revenueBonusConfig?.enabled &&
-                          currentUser.role === 'SUPER_ADMIN'
+                          (isBonusSettled || currentUser.role === 'SUPER_ADMIN')
                             ? 'Quỹ thưởng team (Theo % Doanh thu)'
                             : 'Tỷ lệ quỹ thưởng team dự án'}
                         </p>
                         <p className="text-base font-bold text-slate-900 font-mono-tabular mt-1">
                           {project.revenueBonusConfig?.enabled &&
-                          currentUser.role === 'SUPER_ADMIN'
+                          (isBonusSettled || currentUser.role === 'SUPER_ADMIN')
                             ? `${project.revenueBonusConfig.percent}% Doanh thu`
                             : `${project.bonusPoolRate}%`}
+                        </p>
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="overview-bonus-locked-card"
+                        className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60"
+                      >
+                        <p className="text-amber-900 font-semibold flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 shrink-0" />
+                          <span>Quỹ thưởng dự án</span>
+                        </p>
+                        <p className="text-[11px] font-semibold text-amber-800 mt-1">
+                          {PROJECT_BONUS_LOCKED_NOTICE}
                         </p>
                       </div>
                     )}
@@ -2868,9 +2932,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     const showShare =
                       !isSupervisor &&
                       !isPurchasingOnly &&
-                      !isAccountantHiddenRunningBonus &&
                       typeof sharePct === 'number' &&
-                      (canSeeFullTeamBonus || member.id === currentUser.id);
+                      (isBonusSettled
+                        ? canSeeFullTeamBonus || member.id === currentUser.id
+                        : currentUser.role === 'SUPER_ADMIN');
                     const showHandoverRemoveBtn =
                       canHandoverMembers &&
                       tabStatus !== 'COMPLETED' &&
@@ -2984,8 +3049,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                                     : 'text-slate-500'
                                 }`}
                               >
-                                {h.decision === 'KEEP_BY_PROGRESS'
-                                  ? formatVND(h.lockedBonusAmount)
+                                {isBonusSettled
+                                  ? h.decision === 'KEEP_BY_PROGRESS'
+                                    ? formatVND(h.lockedBonusAmount)
+                                    : '0 ₫'
+                                  : h.decision === 'KEEP_BY_PROGRESS'
+                                  ? '🔒 Đang khóa'
                                   : '0 ₫'}
                               </span>
                             )}
@@ -3017,7 +3086,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                               >
                                 {h.decision === 'KEEP_BY_PROGRESS'
                                   ? 'Đổi về 0 ₫'
-                                  : `Giữ ${formatVND(h.proratedBonusAmount)}`}
+                                  : isBonusSettled
+                                  ? `Giữ ${formatVND(h.proratedBonusAmount)}`
+                                  : `Giữ theo mốc ${h.projectProgressAtRemoval}%`}
                               </button>
                             </div>
                           )}
@@ -3029,6 +3100,94 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               )}
             </div>
           </div>
+
+          {!isPartner && !isBonusSettled && !isSupervisor && !isPurchasingOnly && (
+            <div
+              data-testid="overview-bonus-locked-banner"
+              className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950"
+            >
+              <div className="flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">{PROJECT_BONUS_LOCKED_NOTICE}</p>
+                  <p className="text-[11px] text-amber-900/90 mt-0.5">
+                    Giá trị quỹ thưởng tổng và phần thưởng từng cá nhân chỉ được mở khóa sau khi dự án hoàn tất quyết toán và được Giám đốc bấm Đóng Dự Án.
+                  </p>
+                </div>
+              </div>
+              {currentUser.role === 'SUPER_ADMIN' && (
+                <button
+                  type="button"
+                  onClick={() => setShowClosureModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer shrink-0"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>🔒 Đóng &amp; Chốt Quyết Toán Dự Án</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {canSeeTransparencyPool && (
+            <div className="space-y-4">
+              <BonusPoolTransparencyCard
+                project={project}
+                users={users}
+                testId={`overview-transparency-${project.id}`}
+              />
+
+              {!canSeeFullTeamBonus &&
+                isProjectMemberOrDeparted &&
+                !isSupervisor &&
+                !isPurchasingOnly && (
+                  <div
+                    data-testid={`overview-personal-bonus-${project.id}`}
+                    className="bg-white border border-slate-200 rounded-xl overflow-hidden text-xs"
+                  >
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between font-semibold text-slate-800">
+                      <span>Phần thưởng cá nhân của bạn: {personalBonus.roleLabel}</span>
+                      <span className="font-mono-tabular">
+                        Tỷ lệ hưởng quỹ: {personalBonus.sharePercentOfPool}%
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4">
+                      <div>
+                        <p className="text-[11px] text-slate-500">Thưởng gốc + Vượt chuẩn</p>
+                        <p className="font-mono-tabular font-bold text-slate-900 mt-0.5">
+                          {formatVND(personalBonus.baseBonus + personalBonus.excessBonus)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500">Khấu trừ phạt</p>
+                        <p className="font-mono-tabular font-bold text-slate-700 mt-0.5">
+                          -{formatVND(
+                            personalBonus.schedulePenalty +
+                              personalBonus.budgetPenalty +
+                              personalBonus.settlementPenalty
+                          )}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500">
+                          Thuế TNCN ({personalBonus.tncnRate}%)
+                        </p>
+                        <p className="font-mono-tabular font-bold text-slate-700 mt-0.5">
+                          -{formatVND(personalBonus.tncnAmount)}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-amber-800 font-semibold">
+                          Thực nhận (Net)
+                        </p>
+                        <p className="font-mono-tabular font-extrabold text-base text-amber-900 mt-0.5">
+                          {formatVND(personalBonus.netBonus)}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+            </div>
+          )}
 
           {isBonusSettled && canSeeFullTeamBonus && resolvedBonusSettlement && (
             <div
@@ -3413,6 +3572,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             canManageTeam={canManageTeam}
             tabStatus={tabStatus}
             onCompleteProjectHandover={onCompleteProjectHandover}
+            onOpenProjectClosureModal={() => setShowClosureModal(true)}
             onUpdateSettlementDates={onUpdateSettlementDates}
             onAddAcceptanceRecord={onAddAcceptanceRecord}
             onUpdateAcceptanceRecord={onUpdateAcceptanceRecord}
@@ -3510,6 +3670,18 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onUpdateBonusShares?.(project.id, shares, reservePercent, reason);
             setRebalanceNotice('');
           }}
+        />
+      )}
+
+      {currentUser.role === 'SUPER_ADMIN' && (
+        <ProjectClosureChecklistModal
+          isOpen={showClosureModal}
+          project={project}
+          onClose={() => setShowClosureModal(false)}
+          onConfirmClose={(options) => onCompleteProjectHandover(project.id, options)}
+          onNavigateToTab={(tab) =>
+            setActiveTab(tab === 'clientPayments' ? 'expenses' : tab)
+          }
         />
       )}
 

@@ -1474,6 +1474,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   users={users}
                   estimatedBonusPool={estimatedBonusPool}
                   suggestionNotes={bonusSuggestionNotes}
+                  hideBonusAmounts
                   onChangeShare={handleChangeBonusShare}
                   onChangeReserve={(val) => setBonusReservePercent(roundToTenth(val))}
                   onResetSuggested={handleResetSuggestedBonusShares}

@@ -27,6 +27,7 @@ import {
   ProjectBonusSettlement,
   ProjectBonusShareItem,
   ProjectBudgetMode,
+  ProjectClosureException,
   ProjectContractor,
   ProjectDefectItem,
   ProjectMemberHandoverRecord,
@@ -425,6 +426,7 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _isQuestClosed?: boolean;
   _questClosedAt?: string;
   _questClosedBy?: string;
+  _closureException?: ProjectClosureException;
 };
 
 interface DuAnRow {
@@ -567,6 +569,7 @@ function toDuAnRow(p: Project): DuAnRow {
         : {}),
       ...(p.questClosedAt ? { _questClosedAt: p.questClosedAt } : {}),
       ...(p.questClosedBy ? { _questClosedBy: p.questClosedBy } : {}),
+      ...(p.closureException ? { _closureException: p.closureException } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -620,6 +623,7 @@ function fromDuAnRow(
     _isQuestClosed,
     _questClosedAt,
     _questClosedBy,
+    _closureException,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -735,6 +739,10 @@ function fromDuAnRow(
     isQuestClosed: Boolean(_isQuestClosed),
     questClosedAt: typeof _questClosedAt === 'string' ? _questClosedAt : undefined,
     questClosedBy: typeof _questClosedBy === 'string' ? _questClosedBy : undefined,
+    closureException:
+      _closureException && typeof _closureException === 'object'
+        ? _closureException
+        : undefined,
     expenses,
     contractVariations,
   });
