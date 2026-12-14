@@ -18,6 +18,8 @@ import {
 } from './kt02';
 import {
   computeAdvanceReconciliation,
+  hasSiteAdvancePaymentText,
+  isConstructionAdvanceExpense,
   isConstructionAdvanceKt02Entry,
   syncConstructionAdvancesToSiteAdvances,
 } from './siteSupervisorWorkflow';
@@ -376,26 +378,34 @@ export function isExpenseApproved(
 }
 
 /**
- * Nhận diện khoản chi lẻ ghi nhận "Chi từ nguồn tạm ứng công trường"
- * để không cộng đúp vào Thực chi (vì đã tính ở khoản tạm ứng gốc).
+ * Nhận diện khoản chi lẻ ghi nhận thanh toán bằng nguồn "Tạm ứng công trường"
+ * để không cộng đúp vào Thực chi chung của dự án (vì đã tính ở khoản tạm ứng công trường gốc).
  */
 export function isExpensePaidFromSiteAdvance(
   expense: Pick<ExpenseItem, 'description' | 'note' | 'category'> & {
     isPaidFromAdvance?: boolean;
+    paymentSource?: string;
     linkedAdvanceId?: string;
   }
 ): boolean {
   if (expense.isPaidFromAdvance || expense.linkedAdvanceId) {
     return true;
   }
-  const combined = normalizeVnText(
-    `${expense.description || ''} ${expense.note || ''} ${expense.category || ''}`
-  );
+  if (String(expense.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE') {
+    return true;
+  }
+  const combined = `${expense.paymentSource || ''} ${expense.description || ''} ${
+    expense.note || ''
+  } ${expense.category || ''}`;
+  if (hasSiteAdvancePaymentText(combined)) {
+    return true;
+  }
+  const norm = normalizeVnText(combined);
   return (
-    combined.includes('chi tu nguon tam ung cong truong') ||
-    combined.includes('chi tu tam ung cong truong') ||
-    combined.includes('nguon tam ung cong truong') ||
-    combined.includes('tu nguon tam ung')
+    norm.includes('chi tu nguon tam ung cong truong') ||
+    norm.includes('chi tu tam ung cong truong') ||
+    norm.includes('nguon tam ung cong truong') ||
+    norm.includes('tu nguon tam ung')
   );
 }
 
@@ -694,6 +704,7 @@ export function calculateProjectFinancials(
     const wf = String(exp.workflowStatus ?? '').trim().toUpperCase();
     if (wf === 'CANCELLED' || wf === 'REJECTED') continue;
     if (advanceLinkedExpenseIds.has(exp.id)) continue;
+    if (isConstructionAdvanceExpense(exp)) continue;
     if (isExpensePaidFromSiteAdvance(exp)) continue;
 
     const amountAfterTax = Math.max(0, Math.round(calculateExpenseAfterTax(exp)));

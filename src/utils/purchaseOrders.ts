@@ -24,6 +24,80 @@ import { numberToVietnameseWords } from './vietnameseNumberWords';
 export const PO_CONTRACT_THRESHOLD_VND = 5_000_000;
 export const DEFAULT_CCCD_ISSUE_PLACE = 'Cục Cảnh sát QLHC về TTXH';
 
+function normalizeAdvanceDetectionText(input?: string): string {
+  return (input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Nhận diện văn bản nguồn thanh toán / ghi chú mang nghĩa chi từ "Tạm ứng công trường"
+ * (không phân biệt hoa thường, có dấu hay không dấu).
+ */
+export function hasSiteAdvancePaymentText(input?: string): boolean {
+  const norm = normalizeAdvanceDetectionText(input);
+  if (!norm) return false;
+  return (
+    norm.includes('tam ung cong truong') ||
+    norm.includes('chi tu tam ung') ||
+    norm.includes('chi tu nguon tam ung') ||
+    norm.includes('tu nguon tam ung') ||
+    norm.includes('nguon tam ung cong truong') ||
+    norm.includes('thanh toan bang tam ung') ||
+    norm.includes('thanh toan tu tam ung') ||
+    norm.includes('chi bang tam ung') ||
+    norm.includes('tru vao tam ung') ||
+    norm.includes('tru tam ung cong truong') ||
+    norm.includes('site_advance')
+  );
+}
+
+/**
+ * Nhận diện mọi PO hợp lệ (KHÔNG bị hủy CANCELLED) được thanh toán từ Tạm ứng công trường:
+ * - `isPaidFromAdvance === true`
+ * - HOẶC `paymentSource === 'SITE_ADVANCE'`
+ * - HOẶC có `linkedAdvanceId`
+ * - HOẶC trường nguồn thanh toán / ghi chú / hạng mục chứa "Tạm ứng công trường" / "tạm ứng công trường"
+ */
+export function isPurchaseOrderPaidFromSiteAdvance(
+  po?: Partial<
+    Pick<
+      PurchaseOrder,
+      | 'status'
+      | 'isPaidFromAdvance'
+      | 'paymentSource'
+      | 'linkedAdvanceId'
+      | 'termsNote'
+      | 'refText'
+      | 'finalSettlementNote'
+      | 'workScope'
+      | 'partnerName'
+      | 'installments'
+    >
+  > | null
+): boolean {
+  if (!po) return false;
+  if (po.status === 'CANCELLED') return false;
+  if (po.isPaidFromAdvance === true) return true;
+  if (String(po.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE') {
+    return true;
+  }
+  if (po.linkedAdvanceId && String(po.linkedAdvanceId).trim()) {
+    return true;
+  }
+  const installmentsText = Array.isArray(po.installments)
+    ? po.installments.map((i) => `${i.label || ''} ${i.dueCondition || ''}`).join(' ')
+    : '';
+  const combined = `${po.paymentSource || ''} ${po.termsNote || ''} ${po.refText || ''} ${
+    po.finalSettlementNote || ''
+  } ${po.workScope || ''} ${po.partnerName || ''} ${installmentsText}`;
+  return hasSiteAdvancePaymentText(combined);
+}
+
 export function needsFormalContract(
   totalAfterVat: number,
   partnerType?: PoPartnerType,
@@ -967,6 +1041,7 @@ export interface UpsertPurchaseOrderPayload {
   termsNote?: string;
   linkedContractorId?: string;
   isPaidFromAdvance?: boolean;
+  paymentSource?: PurchaseOrder['paymentSource'];
   linkedAdvanceId?: string;
   linkedFieldProposalId?: string;
   proposalOrigin?: PurchaseOrder['proposalOrigin'];
@@ -1208,8 +1283,20 @@ export function upsertPurchaseOrder(
       paymentStages: normalizedInstallments,
       editHistory: [],
       linkedContractorId: payload.linkedContractorId,
-      isPaidFromAdvance: Boolean(payload.isPaidFromAdvance),
-      linkedAdvanceId: payload.isPaidFromAdvance ? payload.linkedAdvanceId : undefined,
+      isPaidFromAdvance: Boolean(
+        payload.isPaidFromAdvance ||
+          String(payload.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE'
+      ),
+      paymentSource:
+        payload.isPaidFromAdvance ||
+        String(payload.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE'
+          ? 'SITE_ADVANCE'
+          : payload.paymentSource ?? 'DIRECT_DNTT',
+      linkedAdvanceId:
+        payload.isPaidFromAdvance ||
+        String(payload.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE'
+          ? payload.linkedAdvanceId
+          : undefined,
       linkedFieldProposalId: payload.linkedFieldProposalId,
       proposalOrigin: payload.proposalOrigin,
       proposalStatus: payload.proposalStatus,
@@ -1559,7 +1646,17 @@ export function upsertPurchaseOrder(
     isPaidFromAdvance:
       payload.isPaidFromAdvance !== undefined
         ? Boolean(payload.isPaidFromAdvance)
+        : payload.paymentSource !== undefined
+        ? String(payload.paymentSource).trim().toUpperCase() === 'SITE_ADVANCE'
         : existing.isPaidFromAdvance,
+    paymentSource:
+      payload.isPaidFromAdvance !== undefined
+        ? payload.isPaidFromAdvance
+          ? 'SITE_ADVANCE'
+          : 'DIRECT_DNTT'
+        : payload.paymentSource !== undefined
+        ? payload.paymentSource
+        : existing.paymentSource,
     linkedAdvanceId:
       payload.isPaidFromAdvance !== undefined
         ? payload.isPaidFromAdvance
@@ -2077,7 +2174,7 @@ export function syncPurchaseOrderToKt02(
   }
 
   // Trường hợp A (Tạm ứng): PO đã thanh toán bằng nguồn Tạm ứng công trường -> KHÔNG tạo dòng công nợ KT-02 trùng lặp
-  if (po.isPaidFromAdvance) {
+  if (isPurchaseOrderPaidFromSiteAdvance(po)) {
     return {
       entryId: '',
       entries: existingEntries.filter((e) => e.purchaseOrderId !== po.id),
@@ -2109,7 +2206,7 @@ export function syncPurchaseOrderToKt02(
         (p) =>
           p.isAddendum === true &&
           p.parentPoId === po.parentPoId &&
-          !p.isPaidFromAdvance &&
+          !isPurchaseOrderPaidFromSiteAdvance(p) &&
           p.id !== po.id
       );
       const allAddendums = [...activeAddendums, po];

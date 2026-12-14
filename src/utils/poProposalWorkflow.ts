@@ -23,6 +23,7 @@ import {
   buildIndependentPackagePoNumber,
   resolveAddendumRouting,
 } from './poAddendumWorkflow';
+import { getDisbursedOpenAdvancesForProject } from './siteSupervisorWorkflow';
 
 export type MissingInfoFieldKey =
   | 'CCCD_IMAGES'
@@ -511,7 +512,11 @@ export function buildDraftPoPayloadFromSmartProposal(
     warrantyMonths: isLabor ? 0 : 12,
     termsNote: (input.notes || '').trim(),
     isPaidFromAdvance: Boolean(input.isPaidFromAdvance),
-    linkedAdvanceId: input.isPaidFromAdvance ? input.linkedAdvanceId : undefined,
+    paymentSource: input.isPaidFromAdvance ? 'SITE_ADVANCE' : 'DIRECT_DNTT',
+    linkedAdvanceId: input.isPaidFromAdvance
+      ? input.linkedAdvanceId ||
+        getDisbursedOpenAdvancesForProject(project, input.submittedById)[0]?.id
+      : undefined,
     proposalOrigin: 'DRAFT_FROM_PROPOSAL',
     proposalStatus: 'PENDING_PURCHASING',
     proposalSubmittedById: input.submittedById,

@@ -25,8 +25,12 @@ import {
   calculateLaborNetToGross,
   computePoFinancials,
   formatPoDisplayNumber,
+  hasSiteAdvancePaymentText,
+  isPurchaseOrderPaidFromSiteAdvance,
   LaborWorkItemInput,
 } from './purchaseOrders';
+
+export { hasSiteAdvancePaymentText, isPurchaseOrderPaidFromSiteAdvance };
 
 export interface CreateFieldPoProposalPayload {
   targetType: FieldPoProposalTargetType;
@@ -112,11 +116,13 @@ export interface AdvanceReconciliationSummary {
   disbursedAmount: number;
   linkedPoItems: Array<{
     id: string;
-    source: 'PO' | 'PROPOSAL';
+    source: 'PO' | 'PROPOSAL' | 'EXPENSE' | 'KT02';
     label: string;
     partnerName: string;
     amount: number;
     statusLabel: string;
+    date?: string;
+    autoLinked?: boolean;
   }>;
   linkedPoSpent: number;
   manualSpentAmount: number;
@@ -143,9 +149,24 @@ function calcExpenseGross(exp: Pick<ExpenseItem, 'preTaxAmount' | 'vatPercent' |
   return Math.max(0, Math.round(pre + vat + tncn));
 }
 
+function hasSpendingFromAdvanceMarker(normText: string): boolean {
+  return (
+    normText.includes('chi tu nguon tam ung') ||
+    normText.includes('chi tu tam ung') ||
+    normText.includes('nguon tam ung cong truong') ||
+    normText.includes('tu nguon tam ung') ||
+    normText.includes('thanh toan bang tam ung') ||
+    normText.includes('thanh toan tu tam ung') ||
+    normText.includes('chi bang tam ung') ||
+    normText.includes('tru vao tam ung') ||
+    normText.includes('tru tam ung') ||
+    normText.includes('bang tam ung cong truong')
+  );
+}
+
 /**
  * Nhận diện khoản chi trong `project.expenses` mang tính chất "Tạm ứng thi công / Tạm ứng công trường"
- * (bao gồm cả các bản ghi cũ như "Tạm ứng chi phí thi công") để tự động đồng bộ vào bảng Tạm ứng & Hoàn ứng.
+ * (khoản giải ngân tạm ứng gốc, bao gồm cả các bản ghi cũ như "Tạm ứng chi phí thi công") để tự động đồng bộ vào bảng Tạm ứng & Hoàn ứng.
  */
 export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
   if (exp.recordState === 'DELETED' || exp.recordState === 'TRANSFERRED_OUT') {
@@ -154,6 +175,15 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
   if (exp.approvalStatus === 'Từ chối' || exp.workflowStatus === 'REJECTED') {
     return false;
   }
+  // Khoản chi lẻ đã gắn cờ thanh toán TỪ nguồn tạm ứng -> đây là khoản chi trừ tạm ứng, KHÔNG phải khoản giải ngân tạm ứng mới
+  if (
+    exp.isPaidFromAdvance === true ||
+    String(exp.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE' ||
+    Boolean(exp.linkedAdvanceId)
+  ) {
+    return false;
+  }
+
   const descNorm = normalizeVnToken(exp.description);
   const noteNorm = normalizeVnToken(exp.note);
   const combined = `${descNorm} ${noteNorm}`.trim();
@@ -164,12 +194,7 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
   }
 
   // Khoản chi lẻ lấy TỪ nguồn tạm ứng công trường -> đã nằm trong khoản tạm ứng gốc, tuyệt đối không tạo thêm tạm ứng mới
-  if (
-    combined.includes('chi tu nguon tam ung') ||
-    combined.includes('chi tu tam ung') ||
-    combined.includes('nguon tam ung cong truong') ||
-    combined.includes('tu nguon tam ung')
-  ) {
+  if (hasSpendingFromAdvanceMarker(combined)) {
     return false;
   }
 
@@ -178,6 +203,12 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
     exp.workflowStatus === 'COMPLETED' ||
     (!exp.workflowStatus && exp.approvalStatus !== 'Chờ duyệt');
   if (!isApprovedOrCompleted) {
+    return false;
+  }
+
+  // Khoản giải ngân tạm ứng gốc phải có từ "tạm ứng" trong chính tên/mô tả khoản chi
+  // (tránh hiểu nhầm các khoản như "VẬT TƯ XÂY DỰNG" có ghi chú "Tạm ứng công trường" là một đợt tạm ứng mới)
+  if (!descNorm.includes('tam ung')) {
     return false;
   }
 
@@ -209,7 +240,7 @@ export function isConstructionAdvanceExpense(exp: ExpenseItem): boolean {
 }
 
 /**
- * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường / Tạm ứng công trình" đã chi tiền.
+ * Nhận diện dòng KT-02 mang tính chất "Tạm ứng thi công / Tạm ứng công trường / Tạm ứng công trình" đã chi tiền (khoản giải ngân tạm ứng gốc).
  */
 export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') {
@@ -218,16 +249,14 @@ export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
   if (entry.purchaseOrderId || entry.contractorId) {
     return false;
   }
+  const primaryNorm = normalizeVnToken(`${entry.vendorName} ${entry.workScope}`);
   const combined = normalizeVnToken(
     `${entry.vendorName} ${entry.workScope} ${entry.note}`
   );
-  if (
-    combined.includes('da hoan ung') ||
-    combined.includes('chi tu nguon tam ung') ||
-    combined.includes('chi tu tam ung') ||
-    combined.includes('nguon tam ung cong truong') ||
-    combined.includes('tu nguon tam ung')
-  ) {
+  if (combined.includes('da hoan ung') || hasSpendingFromAdvanceMarker(combined)) {
+    return false;
+  }
+  if (!primaryNorm.includes('tam ung')) {
     return false;
   }
   return (
@@ -237,6 +266,105 @@ export function isConstructionAdvanceKt02Entry(entry: Kt02Entry): boolean {
     combined.includes('tam ung cong trinh') ||
     combined.includes('tam ung chi phi cong trinh')
   );
+}
+
+/**
+ * Nhận diện khoản chi trong `project.expenses` thanh toán TỪ nguồn Tạm ứng công trường
+ * (không bị hủy/từ chối/xóa, và KHÔNG phải chính bản ghi giải ngân tạm ứng gốc).
+ */
+export function isOtherExpensePaidFromSiteAdvance(
+  exp: ExpenseItem,
+  advanceOwnExpenseIds?: Set<string>
+): boolean {
+  if (exp.recordState === 'DELETED' || exp.recordState === 'TRANSFERRED_OUT') {
+    return false;
+  }
+  if (exp.approvalStatus === 'Từ chối') {
+    return false;
+  }
+  const wf = String(exp.workflowStatus ?? '').trim().toUpperCase();
+  if (wf === 'CANCELLED' || wf === 'REJECTED') {
+    return false;
+  }
+  if (advanceOwnExpenseIds?.has(exp.id)) {
+    return false;
+  }
+  if (isConstructionAdvanceExpense(exp)) {
+    return false;
+  }
+  const descNorm = normalizeVnToken(exp.description);
+  if (
+    descNorm.startsWith('[tam ung da hoan ung]') ||
+    descNorm.startsWith('[tam ung cong truong]')
+  ) {
+    return false;
+  }
+  if (exp.isPaidFromAdvance === true) return true;
+  if (String(exp.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE') {
+    return true;
+  }
+  if (exp.linkedAdvanceId && String(exp.linkedAdvanceId).trim()) {
+    return true;
+  }
+  const combined = `${exp.paymentSource || ''} ${exp.description || ''} ${exp.note || ''} ${
+    exp.category || ''
+  }`;
+  return hasSiteAdvancePaymentText(combined);
+}
+
+/**
+ * Nhận diện Đề xuất PO công trường (`FieldPoProposal`) thanh toán từ nguồn Tạm ứng công trường.
+ */
+export function isFieldProposalPaidFromSiteAdvance(p: FieldPoProposal): boolean {
+  if (p.status === 'REJECTED') return false;
+  if (p.isPaidFromAdvance === true) return true;
+  if (String(p.paymentSource ?? '').trim().toUpperCase() === 'SITE_ADVANCE') {
+    return true;
+  }
+  if (p.linkedAdvanceId && String(p.linkedAdvanceId).trim()) {
+    return true;
+  }
+  return hasSiteAdvancePaymentText(
+    `${p.paymentSource || ''} ${p.workScope || ''} ${p.pmAdvanceNote || ''}`
+  );
+}
+
+/**
+ * Xác định ĐÚNG 1 hồ sơ Tạm ứng công trường mặc định cho các PO / khoản chi thanh toán từ tạm ứng
+ * nhưng chưa gắn `linkedAdvanceId` (hoặc `linkedAdvanceId` cũ không còn tồn tại).
+ * Đảm bảo mỗi khoản chi chỉ được gắn vào DUY NHẤT 1 hồ sơ tạm ứng, không bao giờ cộng đúp.
+ */
+export function resolveTargetAdvanceIdForUnlinkedItem(
+  allAdvances: SiteAdvanceRequest[],
+  preferredUserId?: string
+): string | null {
+  const valid = allAdvances.filter((a) => a.status !== 'REJECTED_BY_PM');
+  if (valid.length === 0) return null;
+
+  const openDisbursed = valid.filter(
+    (a) => a.status === 'DISBURSED_OPEN' || a.status === 'SETTLEMENT_SUBMITTED'
+  );
+  if (openDisbursed.length === 1) {
+    return openDisbursed[0].id;
+  }
+  if (openDisbursed.length > 1) {
+    if (preferredUserId) {
+      const own = openDisbursed.find((a) => a.createdById === preferredUserId);
+      if (own) return own.id;
+    }
+    return openDisbursed[0].id;
+  }
+
+  const settled = valid.filter((a) => a.status === 'SETTLED');
+  if (settled.length > 0) {
+    if (preferredUserId) {
+      const own = settled.find((a) => a.createdById === preferredUserId);
+      if (own) return own.id;
+    }
+    return settled[0].id;
+  }
+
+  return valid[0].id;
 }
 
 /**
@@ -452,22 +580,123 @@ export function computeAdvanceReconciliation(
   const disbursedAmount = Math.max(0, Math.round(Number(advance.disbursedAmount) || 0));
   const manualSpentAmount = Math.max(0, Math.round(Number(advance.manualSpentAmount) || 0));
 
-  const linkedPos = (project.purchaseOrders ?? []).filter(
-    (po) => po.isPaidFromAdvance === true && po.linkedAdvanceId === advance.id
+  const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
+  const validAdvanceIds = new Set(
+    allAdvances.filter((a) => a.status !== 'REJECTED_BY_PM').map((a) => a.id)
   );
-  const linkedPoIds = new Set(linkedPos.map((po) => po.id));
+  // Luôn coi chính hồ sơ `advance` đang tính là hợp lệ ngay cả khi được gọi với bản nháp cục bộ
+  if (advance.status !== 'REJECTED_BY_PM') {
+    validAdvanceIds.add(advance.id);
+  }
 
-  // Chỉ tính các đề xuất trừ tạm ứng ĐÃ được PM phê duyệt (PENDING_PURCHASING) và chưa lập PO để tránh tính trùng!
-  const approvedLinkedProposals = (project.fieldPoProposals ?? []).filter(
-    (p) =>
-      p.isPaidFromAdvance === true &&
-      p.linkedAdvanceId === advance.id &&
-      p.status === 'PENDING_PURCHASING' &&
-      (!p.linkedPoId || !linkedPoIds.has(p.linkedPoId))
-  );
+  const advanceOwnExpenseIds = new Set<string>();
+  const advanceOwnKt02Ids = new Set<string>();
+  for (const a of allAdvances) {
+    if (a.linkedExpenseId) advanceOwnExpenseIds.add(a.linkedExpenseId);
+    if (a.sourceExpenseId) advanceOwnExpenseIds.add(a.sourceExpenseId);
+    advanceOwnExpenseIds.add(`exp-adv-${a.id}`);
+    if (a.sourceKt02EntryId) advanceOwnKt02Ids.add(a.sourceKt02EntryId);
+  }
+
+  const belongsToThisAdvance = (
+    linkedId?: string,
+    ownerUserId?: string
+  ): { matched: boolean; autoLinked: boolean } => {
+    const cleanId = linkedId?.trim();
+    if (cleanId && validAdvanceIds.has(cleanId)) {
+      return { matched: cleanId === advance.id, autoLinked: false };
+    }
+    const targetId = resolveTargetAdvanceIdForUnlinkedItem(allAdvances, ownerUserId);
+    return { matched: targetId === advance.id, autoLinked: true };
+  };
+
+  // 1. Mọi PO hợp lệ (không CANCELLED) thanh toán từ Tạm ứng công trường
+  const linkedPosWithMeta: Array<{ po: PurchaseOrder; autoLinked: boolean }> = [];
+  const countedPoIds = new Set<string>();
+  const countedKt02Ids = new Set<string>();
+
+  for (const po of project.purchaseOrders ?? []) {
+    if (!isPurchaseOrderPaidFromSiteAdvance(po)) continue;
+    const ownerId = po.proposalSubmittedById || po.createdById;
+    const match = belongsToThisAdvance(po.linkedAdvanceId, ownerId);
+    if (!match.matched) continue;
+    linkedPosWithMeta.push({ po, autoLinked: match.autoLinked });
+    countedPoIds.add(po.id);
+    if (po.linkedKt02EntryId) countedKt02Ids.add(po.linkedKt02EntryId);
+  }
+
+  // 2. Các đề xuất trừ tạm ứng ĐÃ được PM phê duyệt (PENDING_PURCHASING) và chưa lập PO để tránh tính trùng
+  const approvedLinkedProposalsWithMeta: Array<{
+    proposal: FieldPoProposal;
+    autoLinked: boolean;
+  }> = [];
+  for (const p of project.fieldPoProposals ?? []) {
+    if (!isFieldProposalPaidFromSiteAdvance(p)) continue;
+    if (p.status !== 'PENDING_PURCHASING') continue;
+    if (p.linkedPoId && countedPoIds.has(p.linkedPoId)) continue;
+    const match = belongsToThisAdvance(p.linkedAdvanceId, p.createdById);
+    if (!match.matched) continue;
+    approvedLinkedProposalsWithMeta.push({ proposal: p, autoLinked: match.autoLinked });
+  }
+
+  // 3. Các khoản chi trực tiếp trong `project.expenses` thanh toán bằng Tạm ứng công trường
+  const linkedExpensesWithMeta: Array<{
+    exp: ExpenseItem;
+    amount: number;
+    autoLinked: boolean;
+  }> = [];
+  for (const exp of project.expenses ?? []) {
+    if (!isOtherExpensePaidFromSiteAdvance(exp, advanceOwnExpenseIds)) continue;
+    const amount = calcExpenseGross(exp);
+    if (amount <= 0) continue;
+    const match = belongsToThisAdvance(exp.linkedAdvanceId, exp.enteredById);
+    if (!match.matched) continue;
+    linkedExpensesWithMeta.push({ exp, amount, autoLinked: match.autoLinked });
+  }
+
+  // 4. Các dòng KT-02 độc lập (chưa gắn PO đã tính) ghi rõ thanh toán từ Tạm ứng công trường
+  const linkedKt02WithMeta: Array<{
+    entry: Kt02Entry;
+    amount: number;
+    autoLinked: boolean;
+  }> = [];
+  for (const entry of project.kt02Entries ?? []) {
+    if (entry.recordState === 'DELETED' || entry.recordState === 'TRANSFERRED_OUT') continue;
+    if (advanceOwnKt02Ids.has(entry.id) || countedKt02Ids.has(entry.id)) continue;
+    if (entry.purchaseOrderId && countedPoIds.has(entry.purchaseOrderId)) continue;
+    if (isConstructionAdvanceKt02Entry(entry)) continue;
+    const combined = `${entry.vendorName || ''} ${entry.workScope || ''} ${entry.note || ''} ${
+      entry.category || ''
+    }`;
+    if (!hasSiteAdvancePaymentText(combined)) continue;
+
+    const paidFromInst = (entry.installments ?? []).reduce(
+      (s, i) => s + (Number(i.amount) || 0),
+      0
+    );
+    const preTax = Math.max(0, Number(entry.preTaxAmount) || 0) + (Number(entry.variationAmount) || 0);
+    const grossFromPreTax = Math.max(
+      0,
+      Math.round(
+        preTax * (1 + ((Number(entry.vatPercent) || 0) + (Number(entry.tncnPercent) || 0)) / 100)
+      )
+    );
+    const amount = Math.round(
+      paidFromInst > 0
+        ? paidFromInst
+        : entry.settledAmount > 0
+        ? entry.settledAmount
+        : grossFromPreTax
+    );
+    if (amount <= 0) continue;
+
+    const match = belongsToThisAdvance(undefined, entry.createdById);
+    if (!match.matched) continue;
+    linkedKt02WithMeta.push({ entry, amount, autoLinked: match.autoLinked });
+  }
 
   const linkedPoItems: AdvanceReconciliationSummary['linkedPoItems'] = [
-    ...linkedPos.map((po) => {
+    ...linkedPosWithMeta.map(({ po, autoLinked }) => {
       const fin = computePoFinancials(po);
       return {
         id: po.id,
@@ -475,16 +704,45 @@ export function computeAdvanceReconciliation(
         label: `PO ${formatPoDisplayNumber(po.poNumber, po.revision)} — ${po.workScope}`,
         partnerName: po.partnerName,
         amount: fin.totalAmount,
-        statusLabel: po.status === 'COMPLETED' ? 'PO đã hoàn thành' : 'PO đang xử lý',
+        statusLabel:
+          po.status === 'COMPLETED'
+            ? 'PO đã hoàn thành'
+            : po.poStage === 'PR'
+            ? 'Đề xuất PO tạm ứng'
+            : 'PO đang xử lý',
+        date: po.poDate,
+        autoLinked,
       };
     }),
-    ...approvedLinkedProposals.map((p) => ({
+    ...approvedLinkedProposalsWithMeta.map(({ proposal: p, autoLinked }) => ({
       id: p.id,
       source: 'PROPOSAL' as const,
       label: `PM đã duyệt trừ tạm ứng — ${p.workScope}`,
       partnerName: p.partnerName,
       amount: Math.max(0, Math.round(Number(p.amount) || 0)),
       statusLabel: 'Chờ Purchasing lập PO lưu hồ sơ (Không lập ĐNTT)',
+      date: p.createdAt?.slice(0, 10),
+      autoLinked,
+    })),
+    ...linkedExpensesWithMeta.map(({ exp, amount, autoLinked }) => ({
+      id: exp.id,
+      source: 'EXPENSE' as const,
+      label: exp.description || exp.category || 'Khoản chi tạm ứng công trường',
+      partnerName: exp.recipientName || exp.enteredBy || 'Chi phí công trường',
+      amount,
+      statusLabel: 'Khoản chi thanh toán từ Tạm ứng công trường',
+      date: exp.date,
+      autoLinked,
+    })),
+    ...linkedKt02WithMeta.map(({ entry, amount, autoLinked }) => ({
+      id: entry.id,
+      source: 'KT02' as const,
+      label: entry.workScope || entry.category || 'Hạng mục KT-02 tạm ứng',
+      partnerName: entry.vendorName || 'Công trường',
+      amount,
+      statusLabel: 'Hạng mục KT-02 chi từ Tạm ứng công trường',
+      date: entry.createdAt?.slice(0, 10),
+      autoLinked,
     })),
   ];
 

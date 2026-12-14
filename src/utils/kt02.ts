@@ -10,6 +10,10 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { formatVND } from './formatters';
+import {
+  hasSiteAdvancePaymentText,
+  isPurchaseOrderPaidFromSiteAdvance,
+} from './purchaseOrders';
 
 export const KT02_CATEGORIES: Kt02Category[] = [
   'Nhà thầu phụ',
@@ -54,7 +58,7 @@ export function resolveLinkedPoForKt02Entry(
   return pos.find(
     (po) =>
       po.status !== 'CANCELLED' &&
-      !po.isPaidFromAdvance &&
+      !isPurchaseOrderPaidFromSiteAdvance(po) &&
       ((entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
         (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id))
   );
@@ -186,12 +190,16 @@ export function isKt02EntryPaidFromSiteAdvance(
       (entry.purchaseOrderId && po.id === entry.purchaseOrderId) ||
       (po.linkedKt02EntryId && po.linkedKt02EntryId === entry.id)
   );
-  if (matchedPo?.isPaidFromAdvance) {
+  if (matchedPo && isPurchaseOrderPaidFromSiteAdvance(matchedPo)) {
     return true;
   }
-  const text = normalizeTextForAdvanceCheck(
-    `${entry.vendorName} ${entry.workScope} ${entry.note} ${entry.category}`
-  );
+  const combined = `${entry.vendorName || ''} ${entry.workScope || ''} ${entry.note || ''} ${
+    entry.category || ''
+  }`;
+  if (hasSiteAdvancePaymentText(combined)) {
+    return true;
+  }
+  const text = normalizeTextForAdvanceCheck(combined);
   if (
     text.includes('chi tu nguon tam ung cong truong') ||
     text.includes('chi tu tam ung cong truong') ||
@@ -206,7 +214,7 @@ export function isKt02EntryPaidFromSiteAdvance(
 /**
  * Lọc và chống trùng lặp các dòng KT-02 đang hoạt động:
  * 1. Loại bỏ dòng đã xóa, điều chuyển, hoặc đã hủy (entry / PO / contractor bị CANCELLED hoặc Đã hủy bỏ).
- * 2. Loại bỏ dòng liên kết PO đã chi từ nguồn Tạm ứng công trường (`isPaidFromAdvance`).
+ * 2. Loại bỏ dòng liên kết PO đã chi từ nguồn Tạm ứng công trường (`isPaidFromAdvance` / `SITE_ADVANCE` / ghi chú "Tạm ứng công trường").
  * 3. Chống cộng đúp giữa dòng Đề xuất / Nhà thầu dự kiến chưa lập PO (`!purchaseOrderId`) với dòng PO chính thức cùng `contractorId`.
  * 4. Chống trùng lặp nhiều dòng KT-02 trỏ cùng một `purchaseOrderId` hoặc dòng PO phụ lục đã cộng vào PO gốc.
  */
@@ -226,7 +234,11 @@ export function getActiveDeduplicatedKt02Entries(
     if (po.linkedKt02EntryId) {
       poByKt02Id.set(po.linkedKt02EntryId, po);
     }
-    if (po.status !== 'CANCELLED' && !po.isPaidFromAdvance && po.linkedContractorId) {
+    if (
+      po.status !== 'CANCELLED' &&
+      !isPurchaseOrderPaidFromSiteAdvance(po) &&
+      po.linkedContractorId
+    ) {
       const list = activePoByContractorId.get(po.linkedContractorId) ?? [];
       list.push(po);
       activePoByContractorId.set(po.linkedContractorId, list);
@@ -249,7 +261,7 @@ export function getActiveDeduplicatedKt02Entries(
 
     if (linkedPo) {
       if (linkedPo.status === 'CANCELLED') continue;
-      if (linkedPo.isPaidFromAdvance) continue;
+      if (isPurchaseOrderPaidFromSiteAdvance(linkedPo)) continue;
     } else if (isKt02EntryPaidFromSiteAdvance(entry, project)) {
       continue;
     }
@@ -338,8 +350,7 @@ export function getActiveDeduplicatedKt02Entries(
       const anyPaidFromAdvancePo = allPos.some(
         (po) =>
           po.linkedContractorId === entry.contractorId &&
-          po.status !== 'CANCELLED' &&
-          po.isPaidFromAdvance
+          isPurchaseOrderPaidFromSiteAdvance(po)
       );
       if (anyPaidFromAdvancePo) continue;
     }
@@ -386,7 +397,7 @@ export function resolveKt02PipelineState(
   project?: Pick<Project, 'purchaseOrders' | 'paymentRequests'>
 ): Kt02PipelineState {
   const pos = (project?.purchaseOrders ?? []).filter(
-    (po) => !po.isPaidFromAdvance && po.status !== 'CANCELLED'
+    (po) => po.status !== 'CANCELLED' && !isPurchaseOrderPaidFromSiteAdvance(po)
   );
   const linkedPo = pos.find(
     (po) =>
@@ -771,7 +782,7 @@ export function syncContractorsToKt02Entries(
     for (const po of purchaseOrders) {
       if (po.status === 'CANCELLED' || !po.linkedContractorId) continue;
       if (
-        po.isPaidFromAdvance ||
+        isPurchaseOrderPaidFromSiteAdvance(po) ||
         activePoIdsInKt02.has(po.id) ||
         (po.linkedKt02EntryId && activeKt02Ids.has(po.linkedKt02EntryId))
       ) {
