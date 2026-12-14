@@ -872,3 +872,112 @@ export function computeRevenueBonusPool(
     bonusPoolAmount,
   };
 }
+
+export const DEFAULT_PROFIT_THRESHOLD_PERCENT = 25;
+
+export function getProjectProfitThresholdPercent(
+  project: Pick<Project, 'profitThresholdPercent'>
+): number {
+  const raw = project.profitThresholdPercent;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.min(100, Math.round(raw * 100) / 100);
+  }
+  return DEFAULT_PROFIT_THRESHOLD_PERCENT;
+}
+
+export function getProjectExcessTeamSharePercent(
+  project: Pick<Project, 'excessProfitTeamSharePercent'>
+): number {
+  const raw = project.excessProfitTeamSharePercent;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.min(100, Math.round(raw * 100) / 100);
+  }
+  return 0;
+}
+
+export interface ProfitBasedBonusPoolResult {
+  profitThresholdPercent: number;
+  thresholdProfitAmount: number;
+  isExceedingThreshold: boolean;
+  excessProfitAmount: number;
+  excessProfitPercent: number;
+  excessTeamSharePercent: number;
+  excessCompanySharePercent: number;
+  baseTeamBonusPool: number;
+  excessTeamBonusPool: number;
+  companyExcessShare: number;
+  bonusPoolAmount: number;
+}
+
+/**
+ * Tính Quỹ thưởng Team theo cấu hình động của Giám đốc (SUPER_ADMIN):
+ * - Ngưỡng tỷ suất Lợi nhuận Ròng mục tiêu (%): mặc định 25% (có thể điều chỉnh).
+ * - Khi Lợi nhuận Ròng > Ngưỡng mục tiêu: phần vượt ngưỡng chia theo tỷ lệ Team % / Công ty (100 - Team %) do Giám đốc đặt.
+ */
+export function computeProfitBasedBonusPool(
+  project: Pick<
+    Project,
+    'bonusPoolRate' | 'profitThresholdPercent' | 'excessProfitTeamSharePercent'
+  >,
+  revenueBase: number,
+  rawNetProfit: number
+): ProfitBasedBonusPoolResult {
+  const safeRevenue = Math.max(0, Math.round(Number(revenueBase) || 0));
+  const profitThresholdPercent = getProjectProfitThresholdPercent(project);
+  const excessTeamSharePercent = getProjectExcessTeamSharePercent(project);
+  const excessCompanySharePercent = Math.round((100 - excessTeamSharePercent) * 100) / 100;
+  const thresholdProfitAmount = Math.round(safeRevenue * (profitThresholdPercent / 100));
+  const netProfit = Math.max(0, rawNetProfit);
+  const isExceedingThreshold = safeRevenue > 0 && rawNetProfit > thresholdProfitAmount;
+  const excessProfitAmount = isExceedingThreshold
+    ? Math.max(0, netProfit - thresholdProfitAmount)
+    : 0;
+  const excessProfitPercent =
+    safeRevenue > 0 && isExceedingThreshold
+      ? Math.round((excessProfitAmount / safeRevenue) * 1000) / 10
+      : 0;
+
+  if (rawNetProfit <= 0) {
+    return {
+      profitThresholdPercent,
+      thresholdProfitAmount,
+      isExceedingThreshold: false,
+      excessProfitAmount: 0,
+      excessProfitPercent: 0,
+      excessTeamSharePercent,
+      excessCompanySharePercent,
+      baseTeamBonusPool: 0,
+      excessTeamBonusPool: 0,
+      companyExcessShare: 0,
+      bonusPoolAmount: 0,
+    };
+  }
+
+  const bonusPoolRate = Math.max(0, Number(project.bonusPoolRate) || 0);
+  const baseProfitForPool = isExceedingThreshold
+    ? Math.max(0, thresholdProfitAmount)
+    : netProfit;
+  const baseTeamBonusPool = Math.round(baseProfitForPool * (bonusPoolRate / 100));
+  const excessTeamBonusPool = isExceedingThreshold
+    ? Math.round(excessProfitAmount * (excessTeamSharePercent / 100))
+    : 0;
+  const companyExcessShare = isExceedingThreshold
+    ? Math.max(0, excessProfitAmount - excessTeamBonusPool)
+    : 0;
+  const bonusPoolAmount = Math.max(0, baseTeamBonusPool + excessTeamBonusPool);
+
+  return {
+    profitThresholdPercent,
+    thresholdProfitAmount,
+    isExceedingThreshold,
+    excessProfitAmount,
+    excessProfitPercent,
+    excessTeamSharePercent,
+    excessCompanySharePercent,
+    baseTeamBonusPool,
+    excessTeamBonusPool,
+    companyExcessShare,
+    bonusPoolAmount,
+  };
+}
+

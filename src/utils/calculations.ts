@@ -29,6 +29,7 @@ import {
   classifyCostAccountingBucket,
   ClientSettlementBreakdown,
   computeClientSettlementBreakdown,
+  computeProfitBasedBonusPool,
   computeRevenueBonusPool,
   CostAccountingBucket,
   DEFAULT_CLIENT_VAT_RATE_PERCENT,
@@ -163,7 +164,16 @@ export function applyProjectInfoBudgetUpdate(
   const managementCost = normalizeNonNegativeVnd(updates.managementCost);
   const diplomaticCost = normalizeNonNegativeVnd(updates.diplomaticCost);
   const expectedProfitMargin = normalizePercentage(updates.expectedProfitMargin, 0, 100);
-  const bonusPoolRate = normalizePercentage(updates.bonusPoolRate, 0, 50);
+  const bonusPoolRate = normalizePercentage(updates.bonusPoolRate, 0, 100);
+  const profitThresholdPercent =
+    typeof updates.profitThresholdPercent === 'number' && Number.isFinite(updates.profitThresholdPercent)
+      ? normalizePercentage(updates.profitThresholdPercent, 0, 100)
+      : project.profitThresholdPercent;
+  const excessProfitTeamSharePercent =
+    typeof updates.excessProfitTeamSharePercent === 'number' &&
+    Number.isFinite(updates.excessProfitTeamSharePercent)
+      ? normalizePercentage(updates.excessProfitTeamSharePercent, 0, 100)
+      : project.excessProfitTeamSharePercent;
   const suppliers =
     updates.suppliers.length > 0
       ? updates.suppliers.map((s) => s.trim()).filter(Boolean)
@@ -325,6 +335,8 @@ export function applyProjectInfoBudgetUpdate(
     diplomaticCost,
     expectedProfitMargin,
     bonusPoolRate,
+    profitThresholdPercent,
+    excessProfitTeamSharePercent,
     suppliers,
     budgetMode: updates.budgetMode ?? project.budgetMode,
     contractors,
@@ -563,10 +575,15 @@ export interface ProjectBonusSummary {
   /** Lợi nhuận ròng sau thuế không âm (floor 0) */
   netProfit: number;
   netProfitMargin: number;
+  profitThresholdPercent: number;
+  thresholdProfitAmount: number;
+  /** Alias giữ tương thích cho thresholdProfitAmount */
   standardProfit25: number;
   isExceedingStandard: boolean;
   excessProfitAmount: number;
   excessProfitPercent: number;
+  excessTeamSharePercent: number;
+  excessCompanySharePercent: number;
   bonusPoolRate: number;
   baseTeamBonusPool: number;
   excessTeamBonusPool: number;
@@ -623,7 +640,8 @@ export interface PersonalBonusCashflow {
 
 /**
  * Logic tính Thưởng dự kiến & Khấu trừ Real-time (3 Bước):
- * - Bước 1: Quỹ thưởng cơ bản (10%-15% trên lợi nhuận trong chuẩn 25%) + Vượt chuẩn (>25%): 70% Công ty / 30% Team.
+ * - Bước 1: Quỹ thưởng cơ bản trên lợi nhuận trong ngưỡng mục tiêu (mặc định 25%, Giám đốc điều chỉnh được)
+ *   + Vượt ngưỡng: chia theo tỷ lệ Team % / Công ty % do Giám đốc (SUPER_ADMIN) cấu hình (hoặc thưởng theo % Doanh thu).
  *   - Trường hợp 1 (Có GĐDA): GĐDA 35%, PM 25%, Giám sát 15%, QS 10%, Kế toán-Admin 10%, Dự phòng 5%.
  *   - Trường hợp 2 (Không có GĐDA - Giao thẳng PM): PM 40%, QS 25%, Giám sát 25%, Kế toán 10%.
  * - Bước 2: Khấu trừ chậm tiến độ (0.1%/ngày * HĐ), vượt dự toán (100% phần vượt), chậm quyết toán (1%/tháng * Lợi nhuận).
@@ -647,15 +665,21 @@ export function calculateBonusDistribution(
   const revenueBonus = computeRevenueBonusPool(project, effectiveContractValue);
   const isRevenueBonusOverride = revenueBonus.enabled;
 
-  const standardProfit25 = Math.round(financials.netRevenue * 0.25);
-  const isExceedingStandard = !isRevenueBonusOverride && rawNetProfit > standardProfit25;
-  const excessProfitAmount = isExceedingStandard
-    ? Math.max(0, netProfit - standardProfit25)
-    : 0;
-  const excessProfitPercent =
-    financials.netRevenue > 0 && isExceedingStandard
-      ? Math.round((excessProfitAmount / financials.netRevenue) * 1000) / 10
-      : 0;
+  const dynamicProfitPool = computeProfitBasedBonusPool(
+    project,
+    financials.netRevenue,
+    rawNetProfit
+  );
+
+  const profitThresholdPercent = dynamicProfitPool.profitThresholdPercent;
+  const thresholdProfitAmount = dynamicProfitPool.thresholdProfitAmount;
+  const standardProfit25 = thresholdProfitAmount;
+  const excessTeamSharePercent = dynamicProfitPool.excessTeamSharePercent;
+  const excessCompanySharePercent = dynamicProfitPool.excessCompanySharePercent;
+
+  const isExceedingStandard = !isRevenueBonusOverride && dynamicProfitPool.isExceedingThreshold;
+  const excessProfitAmount = isExceedingStandard ? dynamicProfitPool.excessProfitAmount : 0;
+  const excessProfitPercent = isExceedingStandard ? dynamicProfitPool.excessProfitPercent : 0;
 
   let baseTeamBonusPool = 0;
   let excessTeamBonusPool = 0;
@@ -668,21 +692,11 @@ export function calculateBonusDistribution(
     excessTeamBonusPool = 0;
     companyExcessShare = 0;
     bonusPoolAmount = revenueBonus.bonusPoolAmount;
-  } else if (rawNetProfit <= 0) {
-    // Quy tắc mặc định khi Lợi nhuận <= 0: Tổng Quỹ Thưởng Team = 0 đ (tuyệt đối không âm)
-    baseTeamBonusPool = 0;
-    excessTeamBonusPool = 0;
-    companyExcessShare = 0;
-    bonusPoolAmount = 0;
   } else {
-    baseTeamBonusPool = isExceedingStandard
-      ? Math.round(standardProfit25 * (project.bonusPoolRate / 100))
-      : Math.round(netProfit * (project.bonusPoolRate / 100));
-    excessTeamBonusPool = isExceedingStandard ? Math.round(excessProfitAmount * 0.3) : 0;
-    companyExcessShare = isExceedingStandard
-      ? Math.max(0, excessProfitAmount - excessTeamBonusPool)
-      : 0;
-    bonusPoolAmount = Math.max(0, baseTeamBonusPool + excessTeamBonusPool);
+    baseTeamBonusPool = dynamicProfitPool.baseTeamBonusPool;
+    excessTeamBonusPool = dynamicProfitPool.excessTeamBonusPool;
+    companyExcessShare = dynamicProfitPool.companyExcessShare;
+    bonusPoolAmount = dynamicProfitPool.bonusPoolAmount;
   }
 
   // Step 2 metrics
@@ -1170,10 +1184,14 @@ export function calculateBonusDistribution(
     rawNetProfit,
     netProfit,
     netProfitMargin,
+    profitThresholdPercent,
+    thresholdProfitAmount,
     standardProfit25,
     isExceedingStandard,
     excessProfitAmount,
     excessProfitPercent,
+    excessTeamSharePercent,
+    excessCompanySharePercent,
     bonusPoolRate: project.bonusPoolRate,
     baseTeamBonusPool,
     excessTeamBonusPool,
