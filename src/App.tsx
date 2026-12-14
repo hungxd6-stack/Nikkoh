@@ -1,18 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  Award,
-  BookUser,
-  ClipboardList,
-  FolderKanban,
-  KeyRound,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Phone,
-  Users,
-  Warehouse,
-  X,
-} from 'lucide-react';
+import { LogOut, Phone } from 'lucide-react';
 import {
   AcceptanceRecord,
   AppNotification,
@@ -34,6 +21,7 @@ import {
   ProjectBonusShareItem,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
+  ProjectInitiationData,
   ProjectRevenueBonusConfig,
   ProjectTabStatus,
   PurchaseOrder,
@@ -46,11 +34,7 @@ import {
   WarrantyIncident,
 } from './types/nikkoh';
 import { formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
-import {
-  COMPANY_ADDRESS,
-  COMPANY_LEGAL_NAME,
-  COMPANY_TAX_ID,
-} from './utils/companyInfo';
+import { COMPANY_LEGAL_NAME } from './utils/companyInfo';
 import {
   applyAccountantConfirmContractorContract,
   applyAccountantConfirmPayment70,
@@ -355,8 +339,18 @@ import {
 import { buildDraftPoPayloadFromSmartProposal } from './utils/poProposalWorkflow';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
-import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
-import { OverviewDashboard } from './components/OverviewDashboard';
+import {
+  collectGlobalPersonalTasks,
+  GlobalHudPopupId,
+  GlobalPriorityTask,
+  HudBottomActionBar,
+  HudCrossProjectQueue,
+  HudGlobalProjectMapCanvas,
+  HudGlobalRightDock,
+  HudTasksMailPopupShell,
+  HudTopLeftBar,
+  HudTopRightBar,
+} from './components/GameHudShell';
 import { ProjectListView } from './components/ProjectListView';
 import {
   DetailTab,
@@ -410,15 +404,6 @@ import {
 } from './utils/kt02ExcelImporter';
 import type { Kt02ImportConfirmPayload } from './components/Kt02ExcelImportModal';
 
-type NavSection =
-  | 'overview'
-  | 'projects'
-  | 'quest'
-  | 'bonusFunds'
-  | 'warehouse'
-  | 'partners'
-  | 'accounts';
-
 export default function App() {
   const [state, setState] = useState<NikkohAppState>(() => createProductionSeedState());
   const [isHydrating, setIsHydrating] = useState(true);
@@ -427,7 +412,7 @@ export default function App() {
     typeof window !== 'undefined' ? parsePortalQueryFromUrl(window.location.search) : null
   );
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
-  const [navSection, setNavSection] = useState<NavSection>('overview');
+  const [activeGlobalPopup, setActiveGlobalPopup] = useState<GlobalHudPopupId>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [workspaceInitialTab, setWorkspaceInitialTab] = useState<DetailTab | undefined>(
@@ -444,7 +429,6 @@ export default function App() {
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [showMySignatureModal, setShowMySignatureModal] = useState(false);
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeToastNotif, setActiveToastNotif] = useState<AppNotification | null>(null);
 
   const isRemoteSyncRef = useRef(false);
@@ -1418,7 +1402,7 @@ export default function App() {
     }
 
     setSelectedProjectId(null);
-    setNavSection('projects');
+    setActiveGlobalPopup('projects');
     setProjectInitialTab(getProjectTabStatus(syncedProj));
   };
 
@@ -1613,7 +1597,7 @@ export default function App() {
     }));
     if (selectedProjectId === projectId) {
       setSelectedProjectId(null);
-      setNavSection('projects');
+      setActiveGlobalPopup('projects');
     }
     if (editingProjectId === projectId) {
       setEditingProjectId(null);
@@ -8927,6 +8911,32 @@ export default function App() {
     }));
   };
 
+  const handleSaveInitiationData = async (
+    projectId: string,
+    initiationData: ProjectInitiationData
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const updatedProj: Project = {
+      ...target,
+      initiationData,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Không thể lưu dữ liệu Khởi tạo dự án lên Supabase.',
+      };
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
   const handleUpdateClientPaymentTerms = async (
     projectId: string,
     payload: UpdateClientPaymentTermsPayload
@@ -9465,9 +9475,8 @@ export default function App() {
             setWorkspaceInitialTab(
               user.partnerAccessStage === 'WARRANTY_ONLY' ? 'warranty' : 'overview'
             );
-            setNavSection('projects');
           } else {
-            setNavSection('overview');
+            setActiveGlobalPopup(null);
             setSelectedProjectId(null);
           }
         }}
@@ -9511,33 +9520,64 @@ export default function App() {
   const pendingBonusPayoutCount = globalAlertBadges.bonusFundsBadge;
   const showBonusPayoutReminderBadge = pendingBonusPayoutCount > 0;
 
-  const breadcrumbText = selectedProject
-    ? `Dự án / ${selectedProject.code} — ${selectedProject.name}`
-    : navSection === 'overview'
-    ? 'Tổng quan điều hành'
-    : navSection === 'projects'
-    ? 'Quản lý Dự án (3 Trạng thái)'
-    : navSection === 'quest'
-    ? 'Bảng nhận nhiệm vụ (Quest Board)'
-    : navSection === 'bonusFunds'
-    ? 'Quỹ thưởng & Quyết toán Chi thưởng'
-    : navSection === 'warehouse'
-    ? 'Kho Vật Tư Công Ty (KCT)'
-    : navSection === 'partners'
-    ? 'Danh bạ Nhà thầu & Nhân công'
-    : 'Nhân sự & Tài khoản';
+  const globalPriorityTasks = collectGlobalPersonalTasks(
+    state.projects,
+    currentUser,
+    state.acceptanceRecords,
+    state.users
+  );
+  const poActionCount = globalPriorityTasks.filter(
+    (t) => t.actionItem?.tab === 'purchaseOrders'
+  ).length;
+  const expenseActionCount = globalPriorityTasks.filter(
+    (t) =>
+      t.actionItem?.tab === 'expenses' ||
+      t.actionItem?.entityKind === 'PAYMENT_70' ||
+      t.actionItem?.entityKind === 'BONUS_PAYOUT'
+  ).length;
+  const scheduleActionCount = globalPriorityTasks.filter(
+    (t) => t.actionItem?.tab === 'schedule'
+  ).length;
 
-  const navigateTo = (section: NavSection) => {
-    if (currentUser) {
-      touchStoredAuthSession(currentUser);
-      lastTouchMsRef.current = Date.now();
-    }
-    setNavSection(section);
-    if (section === 'quest') setProjectInitialTab('PENDING');
-    if (section === 'projects') setProjectInitialTab('ACTIVE');
-    setSelectedProjectId(null);
-    setMobileMenuOpen(false);
+  const handleOpenGlobalPopup = (id: Exclude<GlobalHudPopupId, null>) => {
+    setActiveGlobalPopup((prev) => (prev === id ? null : id));
+    if (id === 'quest') setProjectInitialTab('PENDING');
+    if (id === 'projects') setProjectInitialTab('ACTIVE');
   };
+
+  const handleExecuteGlobalTask = (task: GlobalPriorityTask) => {
+    if (task.kind === 'ROLE_ACTION' && task.actionItem) {
+      const deepLink = buildDeepLinkFromRoleAction(task.project.id, task.actionItem);
+      setWorkspaceInitialTab(deepLink.targetTab);
+      setSelectedProjectId(task.project.id);
+      setNotificationDeepLink(deepLink);
+      return;
+    }
+    setProjectInitialTab('PENDING');
+    setActiveGlobalPopup('quest');
+    setSelectedProjectId(null);
+  };
+
+  const globalPopupTitle =
+    activeGlobalPopup === 'projects'
+      ? 'Tất cả Dự án'
+      : activeGlobalPopup === 'quest'
+      ? `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})`
+      : activeGlobalPopup === 'poQueue'
+      ? 'Đặt hàng (PO) & Đề xuất'
+      : activeGlobalPopup === 'expenseQueue'
+      ? 'Chi phí (KT-02) & Thanh toán'
+      : activeGlobalPopup === 'scheduleQueue'
+      ? 'Tiến độ Thi công Công trường'
+      : activeGlobalPopup === 'warehouse'
+      ? 'Kho Vật Tư Công Ty (KCT)'
+      : activeGlobalPopup === 'bonusFunds'
+      ? 'Quỹ thưởng & Quyết toán'
+      : activeGlobalPopup === 'partners'
+      ? 'Nhà thầu & Nhân công'
+      : activeGlobalPopup === 'accounts'
+      ? 'Nhân sự & Tài khoản'
+      : '';
 
   // Dedicated External Client & Partner Portal Shell (100% isolated from internal ERP sidebar/finance)
   if (isExternalPartner(currentUser)) {
@@ -9692,758 +9732,433 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex overflow-x-hidden">
-      {/* Left Sidebar (Desktop >= lg) */}
-      <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col bg-slate-900 text-slate-100 shrink-0">
-        <div className="py-4 px-5 flex items-center justify-center border-b border-slate-800">
-          <NikkohLogo variant="light" size="sm" customLogoUrl={state.companyLogoUrl} />
-        </div>
+    <div className="min-h-screen hud-shell-bg relative overflow-x-hidden">
+      {/* 1. TOP-LEFT FIXED HUD: Avatar + Name/Role + 2 Glossy Gradient Resource Bars */}
+      <HudTopLeftBar
+        currentUser={currentUser}
+        users={state.users}
+        projects={state.projects}
+        selectedProject={selectedProject}
+        globalActionCount={globalPriorityTasks.length}
+        onSelectUserId={handleSelectUserId}
+        onOpenChangePassword={() => setShowChangePasswordModal(true)}
+        onOpenMySignature={() => setShowMySignatureModal(true)}
+        onLogout={() => {
+          clearStoredAuthSession();
+          setSessionNotice(null);
+          setActiveToastNotif(null);
+          setCurrentUserId(null);
+          setSelectedProjectId(null);
+        }}
+      />
 
-        <nav aria-label="Điều hướng chính" className="flex-1 p-4 space-y-1.5">
-          <button
-            type="button"
-            onClick={() => navigateTo('overview')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'overview' && !selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <LayoutDashboard className="w-4 h-4 shrink-0" />
-            <span>Tổng quan điều hành</span>
-          </button>
+      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + Thông báo Bell & Popover */}
+      <HudTopRightBar
+        currentUser={currentUser}
+        notifications={state.notifications}
+        companyLogoUrl={state.companyLogoUrl}
+        pendingApprovalsCount={pendingApprovalsCount}
+        isAccountsActive={!selectedProject && activeGlobalPopup === 'accounts'}
+        onOpenAccountsPopup={() => {
+          setSelectedProjectId(null);
+          handleOpenGlobalPopup('accounts');
+        }}
+        onMarkNotificationRead={handleMarkNotificationRead}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+        onCleanDuplicateNotifications={handleCleanDuplicateNotifications}
+        onSelectProjectFromNotification={(pid) => {
+          const found = state.projects.find((p) => p.id === pid);
+          if (found && canViewProject(found, currentUser)) {
+            touchActivity();
+            setSelectedProjectId(pid);
+          }
+        }}
+        onSelectNotification={(notif) => {
+          if (!notif.projectId) return;
+          const found =
+            latestProjectsByIdRef.current[notif.projectId] ??
+            state.projects.find((p) => p.id === notif.projectId);
+          if (!found || !canViewProject(found, currentUser)) return;
+          touchActivity();
+          const resolved = resolveNotificationNavigationTarget(notif, found);
+          setSelectedProjectId(found.id);
+          setWorkspaceInitialTab(resolved.targetTab as DetailTab);
+          setNotificationDeepLink({
+            nonce: Date.now(),
+            ...resolved,
+          });
+        }}
+      />
 
-          <button
-            type="button"
-            data-testid="nav-projects"
-            onClick={() => navigateTo('projects')}
-            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'projects' || selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <FolderKanban className="w-4 h-4 shrink-0" />
-              <span className="truncate">Quản lý Dự án (3 Tab)</span>
-            </span>
-            {globalAlertBadges.totalProjectsBadge > 0 && (
-              <span
-                title={`${globalAlertBadges.totalProjectsBadge} đầu việc cần bạn xử lý trên các dự án`}
-                data-testid="sidebar-projects-alert-badge"
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0 shadow-sm"
-              >
-                {globalAlertBadges.totalProjectsBadge}
-              </span>
-            )}
-          </button>
+      <RealtimeNotificationToast
+        notification={activeToastNotif}
+        onDismiss={() => setActiveToastNotif(null)}
+        onOpen={(notif) => {
+          setActiveToastNotif(null);
+          if (!notif.read) {
+            handleMarkNotificationRead(notif.id);
+          }
+          if (!notif.projectId) return;
+          const found =
+            latestProjectsByIdRef.current[notif.projectId] ??
+            state.projects.find((p) => p.id === notif.projectId);
+          if (!found || !canViewProject(found, currentUser)) return;
+          touchActivity();
+          const resolved = resolveNotificationNavigationTarget(notif, found);
+          setSelectedProjectId(found.id);
+          setWorkspaceInitialTab(resolved.targetTab as DetailTab);
+          setNotificationDeepLink({
+            nonce: Date.now(),
+            ...resolved,
+          });
+        }}
+      />
 
-          <button
-            type="button"
-            onClick={() => navigateTo('quest')}
-            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'quest' && !selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-3">
-              <ClipboardList className="w-4 h-4 shrink-0" />
-              <span>Bảng nhận nhiệm vụ</span>
-            </span>
-            {globalAlertBadges.pendingProjectsBadge > 0 ? (
-              <span
-                title={`${globalAlertBadges.pendingProjectsBadge} việc chờ nhận / cần xử lý`}
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0 shadow-sm"
-              >
-                {globalAlertBadges.pendingProjectsBadge}
-              </span>
-            ) : (
-              <span className="font-mono-tabular text-[11px] opacity-90">
-                {visiblePendingProjectsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="nav-bonus-funds"
-            onClick={() => navigateTo('bonusFunds')}
-            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'bonusFunds' && !selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <Award className="w-4 h-4 shrink-0" />
-              <span className="truncate">Quỹ thưởng</span>
-            </span>
-            {showBonusPayoutReminderBadge && (
-              <span
-                title={`${pendingBonusPayoutCount} dự án đã hoàn thành chờ chi thưởng / rà soát`}
-                data-testid="bonus-funds-pending-badge"
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0 shadow-sm"
-              >
-                {pendingBonusPayoutCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateTo('warehouse')}
-            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'warehouse' && !selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-3">
-              <Warehouse className="w-4 h-4 shrink-0" />
-              <span>Kho Vật Tư (KCT)</span>
-            </span>
-            {openRequisitionsCount > 0 && (
-              <span className="font-mono-tabular text-[11px] text-amber-300">
-                {openRequisitionsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateTo('partners')}
-            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'partners' && !selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <BookUser className="w-4 h-4 shrink-0" />
-              <span className="truncate">Danh bạ Nhà thầu &amp; Nhân công</span>
-            </span>
-            {editedPartnersCount > 0 ? (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-900 font-mono-tabular text-[10px] font-bold shrink-0">
-                {editedPartnersCount}
-              </span>
-            ) : (state.partnerDirectory?.length ?? 0) > 0 ? (
-              <span className="font-mono-tabular text-[11px] opacity-80 shrink-0">
-                {state.partnerDirectory.length}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigateTo('accounts')}
-            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-              navSection === 'accounts' && !selectedProject
-                ? 'bg-amber-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-3">
-              <Users className="w-4 h-4 shrink-0" />
-              <span>Nhân sự &amp; Tài khoản</span>
-            </span>
-            {pendingApprovalsCount > 0 && (
-              <span className="font-mono-tabular text-[11px] text-amber-300">
-                {pendingApprovalsCount}
-              </span>
-            )}
-          </button>
-        </nav>
-
-        <div className="p-4 border-t border-slate-800 space-y-2.5">
-          <div className="text-xs">
-            <p className="font-semibold text-white truncate">{currentUser.name}</p>
-            <p className="text-slate-400 truncate mt-0.5">
-              {currentUser.position || getRoleLabel(currentUser.role)}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowChangePasswordModal(true)}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-[11px] font-semibold text-slate-200 cursor-pointer"
-          >
-            <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-            <span>Đổi mật khẩu</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* Mobile Slide-Over Drawer */}
-      {mobileMenuOpen && (
-        <div className="no-print fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-900/60"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div className="relative w-72 max-w-[82vw] bg-slate-900 text-white flex flex-col justify-between p-4 z-10 overflow-y-auto">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-                <NikkohLogo
-                  variant="light"
-                  size="xs"
-                  layout="inline"
-                  customLogoUrl={state.companyLogoUrl}
-                />
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen(false)}
-                  aria-label="Đóng menu"
-                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-300"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              {[
-                { id: 'overview', label: 'Tổng quan điều hành', badge: 0 },
-                {
-                  id: 'projects',
-                  label: 'Quản lý Dự án (3 Tab)',
-                  badge: globalAlertBadges.totalProjectsBadge,
-                },
-                {
-                  id: 'quest',
-                  label: `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})`,
-                  badge: globalAlertBadges.pendingProjectsBadge,
-                },
-                {
-                  id: 'bonusFunds',
-                  label: 'Quỹ thưởng',
-                  badge: showBonusPayoutReminderBadge ? pendingBonusPayoutCount : 0,
-                },
-                {
-                  id: 'warehouse',
-                  label: `Kho Vật Tư KCT (${openRequisitionsCount})`,
-                  badge: 0,
-                },
-                {
-                  id: 'partners',
-                  label: `Danh bạ Nhà thầu & Nhân công (${state.partnerDirectory?.length ?? 0})`,
-                  badge: 0,
-                },
-                {
-                  id: 'accounts',
-                  label: `Nhân sự & Tài khoản (${pendingApprovalsCount})`,
-                  badge: 0,
-                },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigateTo(item.id as NavSection)}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-2 text-left px-3.5 py-2.5 rounded-lg text-xs font-semibold ${
-                    navSection === item.id ? 'bg-amber-600 text-white' : 'hover:bg-slate-800'
-                  }`}
-                >
-                  <span className="truncate">{item.label}</span>
-                  {item.badge > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0">
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-
-            <div className="pt-4 border-t border-slate-800 space-y-2 text-xs">
-              <div>
-                <p className="font-semibold text-white truncate">{currentUser.name}</p>
-                <p className="text-slate-400 truncate">
-                  {currentUser.position || getRoleLabel(currentUser.role)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setShowChangePasswordModal(true);
-                }}
-                className="w-full min-h-[44px] flex items-center gap-2 py-2 px-3 rounded-lg border border-slate-700 text-slate-200 text-left hover:bg-slate-800"
-              >
-                <KeyRound className="w-4 h-4 text-amber-400" />
-                <span>Đổi mật khẩu cá nhân</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  clearStoredAuthSession();
-                  setSessionNotice(null);
-                  setCurrentUserId(null);
-                  setSelectedProjectId(null);
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full min-h-[44px] flex items-center gap-2 py-2 px-3 rounded-lg bg-slate-800 text-white font-semibold text-left hover:bg-slate-700"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Đăng xuất</span>
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* 3. GLOBAL RIGHT FLOATING 3D BLUE ICON DOCK (only when not inside a project) */}
+      {!selectedProject && (
+        <HudGlobalRightDock
+          activePopup={activeGlobalPopup}
+          totalProjectsBadge={globalAlertBadges.totalProjectsBadge}
+          pendingProjectsBadge={globalAlertBadges.pendingProjectsBadge}
+          poActionCount={poActionCount}
+          expenseActionCount={expenseActionCount}
+          scheduleActionCount={scheduleActionCount}
+          openRequisitionsCount={openRequisitionsCount}
+          bonusFundsBadge={pendingBonusPayoutCount}
+          editedPartnersCount={editedPartnersCount}
+          onSelectPopup={handleOpenGlobalPopup}
+        />
       )}
 
-      {/* Main Content Shell */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Mobile Top Bar (< lg) */}
-        <div className="no-print lg:hidden bg-slate-900 text-white px-3 h-14 flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(true)}
-            aria-label="Mở menu điều hướng"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-200"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <NikkohLogo
-            variant="light"
-            size="xs"
-            layout="inline"
-            customLogoUrl={state.companyLogoUrl}
+      {/* 4. OPEN CENTER CANVAS (Airy Project Map by default OR Tasks/Mail Popup OR Project Workspace) */}
+      <main className="min-h-screen pt-20 sm:pt-24 pb-28 md:pb-24 px-3.5 sm:px-6 md:pl-8 md:pr-24 max-w-[1460px] w-full mx-auto">
+        {selectedProject ? (
+          <ProjectDetailWorkspace
+            project={selectedProject}
+            allProjects={state.projects}
+            currentUser={currentUser}
+            users={state.users}
+            companyLogoUrl={state.companyLogoUrl}
+            acceptanceRecords={state.acceptanceRecords.filter(
+              (r) => r.projectId === selectedProject.id
+            )}
+            onBack={() => {
+              setSelectedProjectId(null);
+              setActiveGlobalPopup(null);
+            }}
+            onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
+            onReplaceTeamRole={handleReplaceTeamRole}
+            onCompleteProjectHandover={handleCompleteProjectHandover}
+            onDeleteProject={(pid) => void handleDeleteProject(pid)}
+            onAssignQuestSlotUser={assignUserToQuestSlot}
+            onCloseProjectQuest={handleCloseProjectQuest}
+            onSaveContractors={handleSaveContractors}
+            onSendContractorsToAccountant={handleSendContractorsToAccountant}
+            onAccountantConfirmContractor={handleAccountantConfirmContractor}
+            onToggleAllowPmSubcontractors={handleToggleAllowPmSubcontractors}
+            onToggleAccountantPoDelegation={handleToggleAccountantPoDelegation}
+            onKt02FieldRequest={handleKt02FieldRequest}
+            onKt02AccountantUpsert={handleKt02AccountantUpsert}
+            onKt02AccountantDelete={handleKt02AccountantDelete}
+            onKt02AddInstallment={handleKt02AddInstallment}
+            onKt02RemoveInstallment={handleKt02RemoveInstallment}
+            onKt02SubmitForApproval={handleKt02SubmitForApproval}
+            onKt02SettleEntry={handleKt02SettleEntry}
+            onKt02LeaderApprove={handleKt02LeaderApprove}
+            onSoftDeleteKt02Entry={handleSoftDeleteKt02Entry}
+            onTransferKt02Entry={handleTransferKt02Entry}
+            onSoftDeleteOtherExpense={handleSoftDeleteOtherExpense}
+            onTransferOtherExpense={handleTransferOtherExpense}
+            onAddExpense={handleAddExpense}
+            onApproveExpense={handleApproveExpense}
+            onRejectExpense={handleRejectExpense}
+            onUpdateTaxRates={handleUpdateTaxRates}
+            onAddVariation={handleAddVariation}
+            onAddMaterial={handleAddMaterial}
+            onUpdateMaterial={handleUpdateMaterial}
+            onUpdateMaterialApproval={handleUpdateMaterialApproval}
+            onUpdateMaterialStatus={handleUpdateMaterialStatus}
+            onAddSample={handleAddSample}
+            onUpdateSampleStatus={handleUpdateSampleStatus}
+            onReplaceScheduleTasks={handleReplaceScheduleTasks}
+            onUpdateTaskActualProgress={handleUpdateTaskActualProgress}
+            onUpdateTaskDates={handleUpdateTaskDates}
+            onAddDailyReport={handleAddDailyReport}
+            onUpdateSettlementDates={handleUpdateSettlementDates}
+            onAddAcceptanceRecord={handleAddAcceptanceRecord}
+            onUpdateAcceptanceRecord={handleUpdateAcceptanceRecord}
+            onAddWarrantyIncident={handleAddWarrantyIncident}
+            onToggleWarrantyStatus={handleToggleWarrantyStatus}
+            warehouseItems={state.warehouseItems}
+            projectRequisitions={state.materialRequisitions.filter(
+              (r) => r.projectId === selectedProject.id
+            )}
+            onCreateRequisition={handleCreateRequisition}
+            onApproveRequisition={handleApproveRequisition}
+            onRejectRequisition={handleRejectRequisition}
+            onUpdateProjectInfo={handleUpdateProjectInfo}
+            onRefreshProjectExpenses={() => void refreshLatestProjectsFromSupabase(true)}
+            onDirectAdjustPenalty={handleDirectAdjustPenalty}
+            onProposePenaltyAdjustment={handleProposePenaltyAdjustment}
+            onReviewPenaltyProposal={handleReviewPenaltyProposal}
+            onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
+            onDirectorClosePayment70={handleDirectorClosePayment70}
+            onUpdateBonusShares={handleUpdateProjectBonusShares}
+            onAddTeamMember={handleAddTeamMember}
+            onRemoveTeamMember={handleRemoveTeamMember}
+            onRemoveAndHandoverMember={handleRemoveAndHandoverMember}
+            onUpdateDepartedBonusDecision={handleUpdateDepartedBonusDecision}
+            initialTab={workspaceInitialTab}
+            onToggleAllowPmWarranty={handleToggleAllowPmWarranty}
+            onCreateWarrantyIncident={handleCreateWarrantyIncident}
+            onCompleteWarrantyIncident={handleCompleteWarrantyIncident}
+            onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
+            onUpdateHandoverDate={handleUpdateHandoverDate}
+            onUpdateClientPaymentTerms={handleUpdateClientPaymentTerms}
+            onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
+            onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
+            onUpsertPurchaseOrder={handleUpsertPurchaseOrder}
+            onConvertPrToPo={handleConvertPrToPo}
+            onQuickCreatePoFromFieldProposal={handleQuickCreatePoFromFieldProposal}
+            onRequestPoMissingInfo={handleRequestPoMissingInfo}
+            onSubmitPoSupplement={handleSubmitPoSupplement}
+            onCompletePurchaseOrder={handleCompletePurchaseOrder}
+            onApprovePurchaseOrderTier={handleApprovePurchaseOrderTier}
+            onDeletePurchaseOrder={handleDeletePurchaseOrder}
+            onCancelFieldProposal={handleCancelFieldProposal}
+            onCancelPurchaseOrder={handleCancelPurchaseOrder}
+            onCancelContractor={handleCancelContractor}
+            onHardDeleteCancelledItem={handleHardDeleteCancelledItem}
+            onAdjustPurchaseOrder={handleAdjustPurchaseOrder}
+            onRequestPurchasingAudit={handleRequestPurchasingAudit}
+            onConfirmPoAuditValid={handleConfirmPoAuditValid}
+            onCancelDuplicatePoAudit={handleCancelDuplicatePoAudit}
+            onDirectCancelDuplicatePo={handleDirectCancelDuplicatePo}
+            onMergeDuplicatePoAsInlineAddendum={handleMergeDuplicatePoAsInlineAddendum}
+            onMarkDuplicatePosIndependent={handleMarkDuplicatePosIndependent}
+            onUpsertInlineAddendum={handleUpsertInlineAddendum}
+            onSubmitInlineAddendumForDirector={handleSubmitInlineAddendumForDirector}
+            onApproveInlineAddendumByDirector={handleApproveInlineAddendumByDirector}
+            onCancelInlineAddendum={handleCancelInlineAddendum}
+            onSuperAdminDeleteDuplicatePo={handleSuperAdminDeleteDuplicatePo}
+            onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
+            onUpdateLinkedContract={handleUpdateLinkedContract}
+            onCompleteLinkedContract={handleCompleteLinkedContract}
+            onSkipLinkedContract={handleSkipLinkedContract}
+            onAccountantApproveContractPrint={handleAccountantApproveContractPrint}
+            onAccountantReturnContract={handleAccountantReturnContract}
+            initialFocusPoId={workspaceFocusPoId}
+            initialFocusPaymentRequestId={workspaceFocusPaymentRequestId}
+            onClearPoDeepLink={() => {
+              setWorkspaceFocusPoId(null);
+              setWorkspaceFocusPaymentRequestId(null);
+            }}
+            notificationDeepLink={notificationDeepLink}
+            onClearNotificationDeepLink={() => setNotificationDeepLink(null)}
+            onCreateAdHocPaymentRequest={handleCreateAdHocPaymentRequest}
+            onUpsertPaymentRequest={handleUpsertPaymentRequest}
+            onCompletePaymentRequest={handleCompletePaymentRequest}
+            onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}
+            onApprovePaymentRequestTier={handleApprovePaymentRequestTier}
+            onAccountantReturnPaymentRequest={handleAccountantReturnPaymentRequest}
+            onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
+            onImportKt02Excel={handleImportKt02Excel}
+            onCreateFieldPoProposal={handleCreateFieldPoProposal}
+            onRejectFieldPoProposal={handleRejectFieldPoProposal}
+            onReviewFieldPoProposalAdvance={handleReviewFieldPoProposalAdvance}
+            onReviewFieldPoProposalByPm={handleReviewFieldPoProposalByPm}
+            onRequestFieldPoProposalSupplement={handleRequestFieldPoProposalSupplement}
+            onResubmitFieldPoProposal={handleResubmitFieldPoProposal}
+            onCreateSiteAdvance={handleCreateSiteAdvance}
+            onReviewSiteAdvance={handleReviewSiteAdvance}
+            onDisburseSiteAdvance={handleDisburseSiteAdvance}
+            onSubmitSiteAdvanceSettlement={handleSubmitSiteAdvanceSettlement}
+            onReconcileSiteAdvance={handleReconcileSiteAdvance}
+            onCreateThreeFlowExpense={handleCreateThreeFlowExpense}
+            onLeaderReviewOtherExpense={handleLeaderReviewOtherExpense}
+            onAccountantCheckTh3Docs={handleAccountantCheckTh3Docs}
+            onResubmitTh3Docs={handleResubmitTh3Docs}
+            onDirectorReviewTh3Dntt={handleDirectorReviewTh3Dntt}
+            onSaveOtherExpenseDntt={handleSaveOtherExpenseDntt}
+            onFinalizeOtherExpense={handleFinalizeOtherExpense}
+            onCreatePartnerAccount={handleCreatePartnerAccount}
+            onUpdatePartnerAccessStage={handleUpdatePartnerAccessStage}
+            onResetPartnerPin={handleResetPartnerPin}
+            onDeletePartnerAccount={handleDeletePartnerAccount}
+            onToggleAllowClientDefectTab={handleToggleAllowClientDefectTab}
+            onCreateDefect={handleCreateDefect}
+            onMarkDefectFixed={handleMarkDefectFixed}
+            onReviewDefect={handleReviewDefect}
+            onClientConfirmWarrantyIncident={handleClientConfirmWarrantyIncident}
+            onConfirmBonusPaid={handleConfirmBonusPaid}
+            onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
+            onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
+            onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
+            onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
+            onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
+            onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
+            onSaveInitiationData={handleSaveInitiationData}
+            partnerDirectory={state.partnerDirectory ?? []}
           />
-          <span className="text-[11px] text-amber-400 font-semibold truncate max-w-[92px] text-right">
-            {getRoleShortLabel(currentUser.role)}
-          </span>
-        </div>
-
-        <HeaderRoleSwitcher
-          currentUser={currentUser}
-          users={state.users}
-          breadcrumb={breadcrumbText}
-          notifications={state.notifications}
-          companyLogoUrl={state.companyLogoUrl}
-          onSelectUserId={handleSelectUserId}
-          onMarkNotificationRead={handleMarkNotificationRead}
-          onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-          onCleanDuplicateNotifications={handleCleanDuplicateNotifications}
-          onSelectProjectFromNotification={(pid) => {
-            const found = state.projects.find((p) => p.id === pid);
-            if (found && canViewProject(found, currentUser)) {
-              touchActivity();
+        ) : activeGlobalPopup === null ? (
+          <HudGlobalProjectMapCanvas
+            currentUser={currentUser}
+            users={state.users}
+            projects={state.projects}
+            acceptanceRecords={state.acceptanceRecords}
+            onOpenProject={(pid) => {
+              setNotificationDeepLink(null);
+              setWorkspaceInitialTab('overview');
               setSelectedProjectId(pid);
-              setNavSection('projects');
-            }
-          }}
-          onSelectNotification={(notif) => {
-            if (!notif.projectId) return;
-            const found =
-              latestProjectsByIdRef.current[notif.projectId] ??
-              state.projects.find((p) => p.id === notif.projectId);
-            if (!found || !canViewProject(found, currentUser)) return;
-            touchActivity();
-            const resolved = resolveNotificationNavigationTarget(notif, found);
-            setSelectedProjectId(found.id);
-            setNavSection('projects');
-            setWorkspaceInitialTab(resolved.targetTab as DetailTab);
-            setNotificationDeepLink({
-              nonce: Date.now(),
-              ...resolved,
-            });
-          }}
-          onOpenChangePassword={() => setShowChangePasswordModal(true)}
-          onOpenMySignature={() => setShowMySignatureModal(true)}
-          onLogout={() => {
-            clearStoredAuthSession();
-            setSessionNotice(null);
-            setActiveToastNotif(null);
-            setCurrentUserId(null);
-            setSelectedProjectId(null);
-          }}
+            }}
+            onOpenProjectAction={(pid, item) => {
+              const deepLink = buildDeepLinkFromRoleAction(pid, item);
+              setWorkspaceInitialTab(deepLink.targetTab);
+              setSelectedProjectId(pid);
+              setNotificationDeepLink(deepLink);
+            }}
+            onOpenPopup={(id) => handleOpenGlobalPopup(id)}
+          />
+        ) : (
+          <HudTasksMailPopupShell
+            title={globalPopupTitle}
+            onBack={() => setActiveGlobalPopup(null)}
+          >
+            {activeGlobalPopup === 'bonusFunds' ? (
+              <BonusFundsView
+                projects={state.projects}
+                users={state.users}
+                currentUser={currentUser}
+                companyLogoUrl={state.companyLogoUrl}
+                onOpenProject={(pid) => {
+                  setWorkspaceInitialTab('handover');
+                  setWorkspaceFocusPoId(null);
+                  setWorkspaceFocusPaymentRequestId(null);
+                  setSelectedProjectId(pid);
+                }}
+                onConfirmBonusPaid={handleConfirmBonusPaid}
+                onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
+                onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
+                onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
+                onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
+                onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
+                onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
+                onSyncAllBonusSettlements={handleSyncAllBonusSettlementsToSupabase}
+              />
+            ) : activeGlobalPopup === 'warehouse' ? (
+              <CompanyWarehouseView
+                currentUser={currentUser}
+                projects={state.projects}
+                warehouseItems={state.warehouseItems}
+                requisitions={state.materialRequisitions}
+                onAddWarehouseItem={handleAddWarehouseItem}
+                onRestockWarehouseItem={handleRestockWarehouseItem}
+                onApproveWarehouseItemEdit={handleApproveWarehouseItemEdit}
+                onCreateRequisition={handleCreateRequisition}
+                onApproveRequisition={handleApproveRequisition}
+                onRejectRequisition={handleRejectRequisition}
+                onOpenProject={(pid) => {
+                  setSelectedProjectId(pid);
+                }}
+              />
+            ) : activeGlobalPopup === 'partners' ? (
+              <PartnerDirectoryView
+                currentUser={currentUser}
+                partners={state.partnerDirectory ?? []}
+                onUpsertPartner={handleUpsertDirectoryPartner}
+                onDeletePartner={handleDeleteDirectoryPartner}
+                onClearHighlights={handleClearPartnerHighlights}
+                onRescanFromProjects={handleRescanPartnerDirectory}
+              />
+            ) : activeGlobalPopup === 'accounts' ? (
+              <AccountManagementView
+                currentUser={currentUser}
+                users={state.users}
+                onCreateUser={handleCreateUser}
+                onApproveUser={handleApproveUser}
+                onRejectUser={handleRejectUser}
+                onUpdateUserTaxRate={handleUpdateUserTaxRate}
+                onAdminUpdateUser={handleAdminUpdateUser}
+                onAdminResetPassword={handleAdminResetPassword}
+                onArchiveUser={handleArchiveUser}
+                onPermanentDeleteArchivedUser={handlePermanentDeleteArchivedUser}
+                onPermanentDeleteUser={handlePermanentDeleteUser}
+                onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
+                onUpdateCompanyLogo={handleUpdateCompanyLogo}
+                onUpdateUserSignature={handleUpdateUserSignature}
+              />
+            ) : activeGlobalPopup === 'poQueue' ||
+              activeGlobalPopup === 'expenseQueue' ||
+              activeGlobalPopup === 'scheduleQueue' ? (
+              <HudCrossProjectQueue
+                mode={activeGlobalPopup}
+                projects={state.projects}
+                currentUser={currentUser}
+                users={state.users}
+                acceptanceRecords={state.acceptanceRecords}
+                onOpenProjectTab={(pid, tab) => {
+                  setNotificationDeepLink(null);
+                  setWorkspaceInitialTab(tab);
+                  setSelectedProjectId(pid);
+                }}
+                onOpenProjectAction={(pid, item) => {
+                  const deepLink = buildDeepLinkFromRoleAction(pid, item);
+                  setWorkspaceInitialTab(deepLink.targetTab);
+                  setSelectedProjectId(pid);
+                  setNotificationDeepLink(deepLink);
+                }}
+              />
+            ) : (
+              <ProjectListView
+                currentUser={currentUser}
+                users={state.users}
+                projects={state.projects}
+                acceptanceRecords={state.acceptanceRecords}
+                initialTab={activeGlobalPopup === 'quest' ? 'PENDING' : projectInitialTab}
+                onOpenProject={(pid) => {
+                  setNotificationDeepLink(null);
+                  setWorkspaceInitialTab('overview');
+                  setSelectedProjectId(pid);
+                }}
+                onOpenProjectAction={(pid, item) => {
+                  const deepLink = buildDeepLinkFromRoleAction(pid, item);
+                  setWorkspaceInitialTab(deepLink.targetTab);
+                  setSelectedProjectId(pid);
+                  setNotificationDeepLink(deepLink);
+                }}
+                onOpenCreateModal={() => setShowCreateProjectModal(true)}
+                onEditProject={(pid) => setEditingProjectId(pid)}
+                onDeleteProject={(pid) => void handleDeleteProject(pid)}
+                onApproveProjectByDirector={handleApproveProjectByDirector}
+                onClaimProjectAsGdda={handleClaimProjectAsGdda}
+                onRejectProjectAsGdda={handleRejectProjectAsGdda}
+                onAssignGddaOverride={handleAssignGddaOverride}
+                onBypassGddaToDirectPm={handleBypassGddaToDirectPm}
+                onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
+                onAssignQuestSlotUser={assignUserToQuestSlot}
+                onCloseProjectQuest={handleCloseProjectQuest}
+                onStartExecution={handleStartExecution}
+              />
+            )}
+          </HudTasksMailPopupShell>
+        )}
+      </main>
+
+      {/* 5. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task | Tất cả Dự án) */}
+      {!selectedProject && (
+        <HudBottomActionBar
+          currentUser={currentUser}
+          priorityTasks={globalPriorityTasks}
+          isProjectsPopupOpen={activeGlobalPopup === 'projects'}
+          onOpenCreateProject={() => setShowCreateProjectModal(true)}
+          onQuickCreatePr={() => handleOpenGlobalPopup('poQueue')}
+          onQuickCreateDailyReport={() => handleOpenGlobalPopup('scheduleQueue')}
+          onQuickCreateExpense={() => handleOpenGlobalPopup('expenseQueue')}
+          onOpenWarehouse={() => handleOpenGlobalPopup('warehouse')}
+          onExecuteTask={handleExecuteGlobalTask}
+          onToggleProjectsPopup={() => handleOpenGlobalPopup('projects')}
         />
-
-        <RealtimeNotificationToast
-          notification={activeToastNotif}
-          onDismiss={() => setActiveToastNotif(null)}
-          onOpen={(notif) => {
-            setActiveToastNotif(null);
-            if (!notif.read) {
-              handleMarkNotificationRead(notif.id);
-            }
-            if (!notif.projectId) return;
-            const found =
-              latestProjectsByIdRef.current[notif.projectId] ??
-              state.projects.find((p) => p.id === notif.projectId);
-            if (!found || !canViewProject(found, currentUser)) return;
-            touchActivity();
-            const resolved = resolveNotificationNavigationTarget(notif, found);
-            setSelectedProjectId(found.id);
-            setNavSection('projects');
-            setWorkspaceInitialTab(resolved.targetTab as DetailTab);
-            setNotificationDeepLink({
-              nonce: Date.now(),
-              ...resolved,
-            });
-          }}
-        />
-
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto pb-20 md:pb-8">
-          {selectedProject ? (
-            <ProjectDetailWorkspace
-              project={selectedProject}
-              allProjects={state.projects}
-              currentUser={currentUser}
-              users={state.users}
-              companyLogoUrl={state.companyLogoUrl}
-              acceptanceRecords={state.acceptanceRecords.filter(
-                (r) => r.projectId === selectedProject.id
-              )}
-              onBack={() => setSelectedProjectId(null)}
-              onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
-              onReplaceTeamRole={handleReplaceTeamRole}
-              onCompleteProjectHandover={handleCompleteProjectHandover}
-              onDeleteProject={(pid) => void handleDeleteProject(pid)}
-              onAssignQuestSlotUser={assignUserToQuestSlot}
-              onCloseProjectQuest={handleCloseProjectQuest}
-              onSaveContractors={handleSaveContractors}
-              onSendContractorsToAccountant={handleSendContractorsToAccountant}
-              onAccountantConfirmContractor={handleAccountantConfirmContractor}
-              onToggleAllowPmSubcontractors={handleToggleAllowPmSubcontractors}
-              onToggleAccountantPoDelegation={handleToggleAccountantPoDelegation}
-              onKt02FieldRequest={handleKt02FieldRequest}
-              onKt02AccountantUpsert={handleKt02AccountantUpsert}
-              onKt02AccountantDelete={handleKt02AccountantDelete}
-              onKt02AddInstallment={handleKt02AddInstallment}
-              onKt02RemoveInstallment={handleKt02RemoveInstallment}
-              onKt02SubmitForApproval={handleKt02SubmitForApproval}
-              onKt02SettleEntry={handleKt02SettleEntry}
-              onKt02LeaderApprove={handleKt02LeaderApprove}
-              onSoftDeleteKt02Entry={handleSoftDeleteKt02Entry}
-              onTransferKt02Entry={handleTransferKt02Entry}
-              onSoftDeleteOtherExpense={handleSoftDeleteOtherExpense}
-              onTransferOtherExpense={handleTransferOtherExpense}
-              onAddExpense={handleAddExpense}
-              onApproveExpense={handleApproveExpense}
-              onRejectExpense={handleRejectExpense}
-              onUpdateTaxRates={handleUpdateTaxRates}
-              onAddVariation={handleAddVariation}
-              onAddMaterial={handleAddMaterial}
-              onUpdateMaterial={handleUpdateMaterial}
-              onUpdateMaterialApproval={handleUpdateMaterialApproval}
-              onUpdateMaterialStatus={handleUpdateMaterialStatus}
-              onAddSample={handleAddSample}
-              onUpdateSampleStatus={handleUpdateSampleStatus}
-              onReplaceScheduleTasks={handleReplaceScheduleTasks}
-              onUpdateTaskActualProgress={handleUpdateTaskActualProgress}
-              onUpdateTaskDates={handleUpdateTaskDates}
-              onAddDailyReport={handleAddDailyReport}
-              onUpdateSettlementDates={handleUpdateSettlementDates}
-              onAddAcceptanceRecord={handleAddAcceptanceRecord}
-              onUpdateAcceptanceRecord={handleUpdateAcceptanceRecord}
-              onAddWarrantyIncident={handleAddWarrantyIncident}
-              onToggleWarrantyStatus={handleToggleWarrantyStatus}
-              warehouseItems={state.warehouseItems}
-              projectRequisitions={state.materialRequisitions.filter(
-                (r) => r.projectId === selectedProject.id
-              )}
-              onCreateRequisition={handleCreateRequisition}
-              onApproveRequisition={handleApproveRequisition}
-              onRejectRequisition={handleRejectRequisition}
-              onUpdateProjectInfo={handleUpdateProjectInfo}
-              onRefreshProjectExpenses={() => void refreshLatestProjectsFromSupabase(true)}
-              onDirectAdjustPenalty={handleDirectAdjustPenalty}
-              onProposePenaltyAdjustment={handleProposePenaltyAdjustment}
-              onReviewPenaltyProposal={handleReviewPenaltyProposal}
-              onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
-              onDirectorClosePayment70={handleDirectorClosePayment70}
-              onUpdateBonusShares={handleUpdateProjectBonusShares}
-              onAddTeamMember={handleAddTeamMember}
-              onRemoveTeamMember={handleRemoveTeamMember}
-              onRemoveAndHandoverMember={handleRemoveAndHandoverMember}
-              onUpdateDepartedBonusDecision={handleUpdateDepartedBonusDecision}
-              initialTab={workspaceInitialTab}
-              onToggleAllowPmWarranty={handleToggleAllowPmWarranty}
-              onCreateWarrantyIncident={handleCreateWarrantyIncident}
-              onCompleteWarrantyIncident={handleCompleteWarrantyIncident}
-              onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
-              onUpdateHandoverDate={handleUpdateHandoverDate}
-              onUpdateClientPaymentTerms={handleUpdateClientPaymentTerms}
-              onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
-              onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
-              onUpsertPurchaseOrder={handleUpsertPurchaseOrder}
-              onConvertPrToPo={handleConvertPrToPo}
-              onQuickCreatePoFromFieldProposal={handleQuickCreatePoFromFieldProposal}
-              onRequestPoMissingInfo={handleRequestPoMissingInfo}
-              onSubmitPoSupplement={handleSubmitPoSupplement}
-              onCompletePurchaseOrder={handleCompletePurchaseOrder}
-              onApprovePurchaseOrderTier={handleApprovePurchaseOrderTier}
-              onDeletePurchaseOrder={handleDeletePurchaseOrder}
-              onCancelFieldProposal={handleCancelFieldProposal}
-              onCancelPurchaseOrder={handleCancelPurchaseOrder}
-              onCancelContractor={handleCancelContractor}
-              onHardDeleteCancelledItem={handleHardDeleteCancelledItem}
-              onAdjustPurchaseOrder={handleAdjustPurchaseOrder}
-              onRequestPurchasingAudit={handleRequestPurchasingAudit}
-              onConfirmPoAuditValid={handleConfirmPoAuditValid}
-              onCancelDuplicatePoAudit={handleCancelDuplicatePoAudit}
-              onDirectCancelDuplicatePo={handleDirectCancelDuplicatePo}
-              onMergeDuplicatePoAsInlineAddendum={handleMergeDuplicatePoAsInlineAddendum}
-              onMarkDuplicatePosIndependent={handleMarkDuplicatePosIndependent}
-              onUpsertInlineAddendum={handleUpsertInlineAddendum}
-              onSubmitInlineAddendumForDirector={handleSubmitInlineAddendumForDirector}
-              onApproveInlineAddendumByDirector={handleApproveInlineAddendumByDirector}
-              onCancelInlineAddendum={handleCancelInlineAddendum}
-              onSuperAdminDeleteDuplicatePo={handleSuperAdminDeleteDuplicatePo}
-              onMarkPoInstallmentPaid={handleMarkPoInstallmentPaid}
-              onUpdateLinkedContract={handleUpdateLinkedContract}
-              onCompleteLinkedContract={handleCompleteLinkedContract}
-              onSkipLinkedContract={handleSkipLinkedContract}
-              onAccountantApproveContractPrint={handleAccountantApproveContractPrint}
-              onAccountantReturnContract={handleAccountantReturnContract}
-              initialFocusPoId={workspaceFocusPoId}
-              initialFocusPaymentRequestId={workspaceFocusPaymentRequestId}
-              onClearPoDeepLink={() => {
-                setWorkspaceFocusPoId(null);
-                setWorkspaceFocusPaymentRequestId(null);
-              }}
-              notificationDeepLink={notificationDeepLink}
-              onClearNotificationDeepLink={() => setNotificationDeepLink(null)}
-              onCreateAdHocPaymentRequest={handleCreateAdHocPaymentRequest}
-              onUpsertPaymentRequest={handleUpsertPaymentRequest}
-              onCompletePaymentRequest={handleCompletePaymentRequest}
-              onAccountantApprovePaymentRequestPrint={handleAccountantApprovePaymentRequestPrint}
-              onApprovePaymentRequestTier={handleApprovePaymentRequestTier}
-              onAccountantReturnPaymentRequest={handleAccountantReturnPaymentRequest}
-              onConfirmPaymentRequestPaid={handleConfirmPaymentRequestPaid}
-              onImportKt02Excel={handleImportKt02Excel}
-              onCreateFieldPoProposal={handleCreateFieldPoProposal}
-              onRejectFieldPoProposal={handleRejectFieldPoProposal}
-              onReviewFieldPoProposalAdvance={handleReviewFieldPoProposalAdvance}
-              onReviewFieldPoProposalByPm={handleReviewFieldPoProposalByPm}
-              onRequestFieldPoProposalSupplement={handleRequestFieldPoProposalSupplement}
-              onResubmitFieldPoProposal={handleResubmitFieldPoProposal}
-              onCreateSiteAdvance={handleCreateSiteAdvance}
-              onReviewSiteAdvance={handleReviewSiteAdvance}
-              onDisburseSiteAdvance={handleDisburseSiteAdvance}
-              onSubmitSiteAdvanceSettlement={handleSubmitSiteAdvanceSettlement}
-              onReconcileSiteAdvance={handleReconcileSiteAdvance}
-              onCreateThreeFlowExpense={handleCreateThreeFlowExpense}
-              onLeaderReviewOtherExpense={handleLeaderReviewOtherExpense}
-              onAccountantCheckTh3Docs={handleAccountantCheckTh3Docs}
-              onResubmitTh3Docs={handleResubmitTh3Docs}
-              onDirectorReviewTh3Dntt={handleDirectorReviewTh3Dntt}
-              onSaveOtherExpenseDntt={handleSaveOtherExpenseDntt}
-              onFinalizeOtherExpense={handleFinalizeOtherExpense}
-              onCreatePartnerAccount={handleCreatePartnerAccount}
-              onUpdatePartnerAccessStage={handleUpdatePartnerAccessStage}
-              onResetPartnerPin={handleResetPartnerPin}
-              onDeletePartnerAccount={handleDeletePartnerAccount}
-              onToggleAllowClientDefectTab={handleToggleAllowClientDefectTab}
-              onCreateDefect={handleCreateDefect}
-              onMarkDefectFixed={handleMarkDefectFixed}
-              onReviewDefect={handleReviewDefect}
-              onClientConfirmWarrantyIncident={handleClientConfirmWarrantyIncident}
-              onConfirmBonusPaid={handleConfirmBonusPaid}
-              onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
-              onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
-              onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
-              onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
-              onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
-              onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
-              partnerDirectory={state.partnerDirectory ?? []}
-            />
-          ) : navSection === 'overview' ? (
-            <OverviewDashboard
-              currentUser={currentUser}
-              users={state.users}
-              projects={state.projects}
-              onOpenProject={(pid) => {
-                setWorkspaceInitialTab('overview');
-                setWorkspaceFocusPoId(null);
-                setWorkspaceFocusPaymentRequestId(null);
-                setSelectedProjectId(pid);
-                setNavSection('projects');
-              }}
-              onOpenProjectExpenses={(pid) => {
-                setWorkspaceInitialTab('expenses');
-                setWorkspaceFocusPoId(null);
-                setWorkspaceFocusPaymentRequestId(null);
-                setSelectedProjectId(pid);
-                setNavSection('projects');
-              }}
-              onOpenProjectWarranty={(pid) => {
-                setWorkspaceInitialTab('warranty');
-                setWorkspaceFocusPoId(null);
-                setWorkspaceFocusPaymentRequestId(null);
-                setSelectedProjectId(pid);
-                setNavSection('projects');
-              }}
-              onOpenProjectPurchaseOrders={(pid, poId, paymentRequestId) => {
-                setWorkspaceInitialTab('purchaseOrders');
-                setWorkspaceFocusPoId(poId ?? null);
-                setWorkspaceFocusPaymentRequestId(paymentRequestId ?? null);
-                setSelectedProjectId(pid);
-                setNavSection('projects');
-              }}
-              onNavigateTab={(menu) => {
-                setNavSection(menu);
-                if (menu === 'quest') setProjectInitialTab('PENDING');
-                if (menu === 'projects') setProjectInitialTab('ACTIVE');
-              }}
-              onAccountantConfirmPayment70={handleAccountantConfirmPayment70}
-              onDirectorClosePayment70={handleDirectorClosePayment70}
-              onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
-            />
-          ) : navSection === 'bonusFunds' ? (
-            <BonusFundsView
-              projects={state.projects}
-              users={state.users}
-              currentUser={currentUser}
-              companyLogoUrl={state.companyLogoUrl}
-              onOpenProject={(pid) => {
-                setWorkspaceInitialTab('handover');
-                setWorkspaceFocusPoId(null);
-                setWorkspaceFocusPaymentRequestId(null);
-                setSelectedProjectId(pid);
-                setNavSection('projects');
-              }}
-              onConfirmBonusPaid={handleConfirmBonusPaid}
-              onRecalculateBonusSettlement={handleRecalculateBonusSettlement}
-              onUpdateBonusMemberBank={handleUpdateBonusMemberBank}
-              onUpdateBonusMemberTncn={handleUpdateBonusMemberTncn}
-              onUpdateRevenueBonusConfig={handleUpdateRevenueBonusConfig}
-              onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
-              onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
-              onSyncAllBonusSettlements={handleSyncAllBonusSettlementsToSupabase}
-            />
-          ) : navSection === 'warehouse' ? (
-            <CompanyWarehouseView
-              currentUser={currentUser}
-              projects={state.projects}
-              warehouseItems={state.warehouseItems}
-              requisitions={state.materialRequisitions}
-              onAddWarehouseItem={handleAddWarehouseItem}
-              onRestockWarehouseItem={handleRestockWarehouseItem}
-              onApproveWarehouseItemEdit={handleApproveWarehouseItemEdit}
-              onCreateRequisition={handleCreateRequisition}
-              onApproveRequisition={handleApproveRequisition}
-              onRejectRequisition={handleRejectRequisition}
-              onOpenProject={(pid) => {
-                setSelectedProjectId(pid);
-                setNavSection('projects');
-              }}
-            />
-          ) : navSection === 'partners' ? (
-            <PartnerDirectoryView
-              currentUser={currentUser}
-              partners={state.partnerDirectory ?? []}
-              onUpsertPartner={handleUpsertDirectoryPartner}
-              onDeletePartner={handleDeleteDirectoryPartner}
-              onClearHighlights={handleClearPartnerHighlights}
-              onRescanFromProjects={handleRescanPartnerDirectory}
-            />
-          ) : navSection === 'accounts' ? (
-            <AccountManagementView
-              currentUser={currentUser}
-              users={state.users}
-              onCreateUser={handleCreateUser}
-              onApproveUser={handleApproveUser}
-              onRejectUser={handleRejectUser}
-              onUpdateUserTaxRate={handleUpdateUserTaxRate}
-              onAdminUpdateUser={handleAdminUpdateUser}
-              onAdminResetPassword={handleAdminResetPassword}
-              onArchiveUser={handleArchiveUser}
-              onPermanentDeleteArchivedUser={handlePermanentDeleteArchivedUser}
-              onPermanentDeleteUser={handlePermanentDeleteUser}
-              onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
-              onUpdateCompanyLogo={handleUpdateCompanyLogo}
-              onUpdateUserSignature={handleUpdateUserSignature}
-            />
-          ) : (
-            <ProjectListView
-              currentUser={currentUser}
-              users={state.users}
-              projects={state.projects}
-              acceptanceRecords={state.acceptanceRecords}
-              initialTab={navSection === 'quest' ? 'PENDING' : projectInitialTab}
-              onOpenProject={(pid) => {
-                setNotificationDeepLink(null);
-                setWorkspaceInitialTab('overview');
-                setSelectedProjectId(pid);
-              }}
-              onOpenProjectAction={(pid, item) => {
-                const deepLink = buildDeepLinkFromRoleAction(pid, item);
-                setNavSection('projects');
-                setWorkspaceInitialTab(deepLink.targetTab);
-                setSelectedProjectId(pid);
-                setNotificationDeepLink(deepLink);
-              }}
-              onOpenCreateModal={() => setShowCreateProjectModal(true)}
-              onEditProject={(pid) => setEditingProjectId(pid)}
-              onDeleteProject={(pid) => void handleDeleteProject(pid)}
-              onApproveProjectByDirector={handleApproveProjectByDirector}
-              onClaimProjectAsGdda={handleClaimProjectAsGdda}
-              onRejectProjectAsGdda={handleRejectProjectAsGdda}
-              onAssignGddaOverride={handleAssignGddaOverride}
-              onBypassGddaToDirectPm={handleBypassGddaToDirectPm}
-              onClaimQuestSlot={(pid, role) => assignUserToQuestSlot(pid, role, currentUser.id)}
-              onAssignQuestSlotUser={assignUserToQuestSlot}
-              onCloseProjectQuest={handleCloseProjectQuest}
-              onStartExecution={handleStartExecution}
-            />
-          )}
-        </main>
-
-        <footer className="no-print border-t border-slate-200 bg-white px-4 sm:px-6 py-3 pb-20 md:pb-3 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
-          <span className="font-semibold text-slate-700">{COMPANY_LEGAL_NAME}</span>
-          <span>
-            {COMPANY_ADDRESS} · MST:{' '}
-            <strong className="font-mono-tabular text-slate-700">{COMPANY_TAX_ID}</strong>
-          </span>
-        </footer>
-      </div>
-
-      {/* Mobile Bottom Navigation Bar (< md) */}
-      <nav
-        aria-label="Điều hướng nhanh di động"
-        className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white border-t border-slate-200 grid grid-cols-5 items-center px-1 shadow-lg"
-      >
-        {[
-          { id: 'overview' as const, label: 'Tổng quan', icon: LayoutDashboard, badge: 0 },
-          {
-            id: 'projects' as const,
-            label: 'Dự án',
-            icon: FolderKanban,
-            badge: globalAlertBadges.totalProjectsBadge,
-          },
-          {
-            id: 'quest' as const,
-            label: 'Nhiệm vụ',
-            icon: ClipboardList,
-            badge: globalAlertBadges.pendingProjectsBadge,
-          },
-          { id: 'warehouse' as const, label: 'Kho KCT', icon: Warehouse, badge: 0 },
-          { id: 'accounts' as const, label: 'Nhân sự', icon: Users, badge: 0 },
-        ].map((item) => {
-          const Icon = item.icon;
-          const isActive =
-            item.id === 'projects'
-              ? navSection === 'projects' || Boolean(selectedProject)
-              : navSection === item.id && !selectedProject;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateTo(item.id)}
-              className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
-                isActive ? 'text-amber-700' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <span className="relative inline-flex">
-                <Icon className="w-4 h-4 shrink-0" />
-                {item.badge > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white font-mono-tabular text-[9px] font-bold leading-none shadow-sm">
-                    {item.badge > 99 ? '99+' : item.badge}
-                  </span>
-                )}
-              </span>
-              <span className="truncate max-w-full px-0.5">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      )}
 
       {/* Mandatory First-Login Password Change Pop-up (Internal Staff Only — never force Client PIN change) */}
       {currentUser.isFirstLogin && !isExternalPartner(currentUser) && (
