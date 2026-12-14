@@ -12,7 +12,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import { RowActionMenu, type RowActionItem } from './RowActionMenu';
-import { Project, ProjectTabStatus, RoleId, UserAccount } from '../types/nikkoh';
+import {
+  AcceptanceRecord,
+  Project,
+  ProjectTabStatus,
+  RoleId,
+  UserAccount,
+} from '../types/nikkoh';
 import {
   formatCountdown,
   formatDateVN,
@@ -43,7 +49,9 @@ import {
   getInitialBudgetTotal,
 } from '../utils/calculations';
 import {
+  evaluateGlobalSidebarAndTabBadges,
   getFlatRoleActionItemsForProject,
+  getPendingQuestPersonalTasks,
   type RoleActionAlertItem,
 } from '../utils/projectAlerts';
 
@@ -51,6 +59,7 @@ interface ProjectListViewProps {
   currentUser: UserAccount;
   users: UserAccount[];
   projects: Project[];
+  acceptanceRecords?: AcceptanceRecord[];
   initialTab?: ProjectTabStatus;
   onOpenProject: (projectId: string) => void;
   onOpenProjectAction?: (projectId: string, item: RoleActionAlertItem) => void;
@@ -75,6 +84,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   currentUser,
   users,
   projects,
+  acceptanceRecords = [],
   initialTab = 'ACTIVE',
   onOpenProject,
   onOpenProjectAction,
@@ -133,6 +143,13 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   );
   const completedProjectsAll = visibleProjects.filter(
     (p) => getProjectTabStatus(p) === 'COMPLETED'
+  );
+
+  const tabAlertBadges = evaluateGlobalSidebarAndTabBadges(
+    visibleProjects,
+    currentUser,
+    acceptanceRecords,
+    users
   );
 
   // Completed tab 2-tier filtering (Year -> Month)
@@ -214,42 +231,72 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
           </div>
         </div>
 
-        {/* 3 Status Tabs with Count Badges */}
+        {/* 3 Status Tabs with Count & Personal Red Alert Badges */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
           <button
             type="button"
+            data-testid="projects-tab-pending"
             onClick={() => setActiveTab('PENDING')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'PENDING'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Chờ nhận ({pendingProjects.length})
+            <span>Chờ nhận ({pendingProjects.length})</span>
+            {tabAlertBadges.pendingProjectsBadge > 0 && (
+              <span
+                data-testid="projects-tab-pending-alert-badge"
+                title={`${tabAlertBadges.pendingProjectsBadge} việc của bạn cần xử lý`}
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
+              >
+                {tabAlertBadges.pendingProjectsBadge}
+              </span>
+            )}
           </button>
 
           <button
             type="button"
+            data-testid="projects-tab-active"
             onClick={() => setActiveTab('ACTIVE')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'ACTIVE'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Đang thực hiện ({activeProjects.length})
+            <span>Đang thực hiện ({activeProjects.length})</span>
+            {tabAlertBadges.activeProjectsBadge > 0 && (
+              <span
+                data-testid="projects-tab-active-alert-badge"
+                title={`${tabAlertBadges.activeProjectsBadge} việc của bạn cần xử lý`}
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
+              >
+                {tabAlertBadges.activeProjectsBadge}
+              </span>
+            )}
           </button>
 
           <button
             type="button"
+            data-testid="projects-tab-completed"
             onClick={() => setActiveTab('COMPLETED')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'COMPLETED'
                 ? 'bg-slate-900 text-white'
                 : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
             }`}
           >
-            Đã hoàn thành ({completedProjectsAll.length})
+            <span>Đã hoàn thành ({completedProjectsAll.length})</span>
+            {tabAlertBadges.completedProjectsBadge > 0 && (
+              <span
+                data-testid="projects-tab-completed-alert-badge"
+                title={`${tabAlertBadges.completedProjectsBadge} việc của bạn cần xử lý`}
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm"
+              >
+                {tabAlertBadges.completedProjectsBadge}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -271,6 +318,15 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               const unfilledSlots = getUnfilledQuestSlots(p);
               const isRunningWithOpenSlots =
                 p.stage === 'IN_EXECUTION' && unfilledSlots.length > 0;
+              const myQuestTasks = getPendingQuestPersonalTasks(p, currentUser);
+              const myActions = getFlatRoleActionItemsForProject(
+                p,
+                currentUser,
+                acceptanceRecords.filter((r) => r.projectId === p.id),
+                undefined,
+                users
+              );
+              const totalCardActions = myQuestTasks.length + myActions.length;
 
               return (
                 <div
@@ -283,6 +339,15 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         <span className="font-mono-tabular font-bold text-slate-800">
                           {p.code}
                         </span>
+                        {totalCardActions > 0 && (
+                          <span
+                            data-testid={`project-card-my-actions-badge-${p.id}`}
+                            title={`${totalCardActions} việc của tôi cần xử lý`}
+                            className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm shrink-0"
+                          >
+                            {totalCardActions}
+                          </span>
+                        )}
                         <span>·</span>
                         <span>{p.client}</span>
                         <span>·</span>
@@ -341,6 +406,94 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {totalCardActions > 0 && (
+                    <div
+                      data-testid={`project-card-my-actions-box-${p.id}`}
+                      className="rounded-lg border border-rose-200 bg-rose-50/40 p-3 space-y-2"
+                    >
+                      <p className="text-[11px] font-extrabold text-rose-800">
+                        🔴 Việc của tôi cần xử lý ({totalCardActions})
+                      </p>
+                      <div className="space-y-2">
+                        {myQuestTasks.map((qt) => (
+                          <div
+                            key={qt.id}
+                            className="rounded-md bg-white border border-rose-200/80 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-bold text-slate-900 truncate">
+                                {qt.title}
+                              </p>
+                              <p className="text-[11px] font-semibold text-rose-700">
+                                {qt.reason}
+                              </p>
+                            </div>
+                            {qt.kind === 'DIRECTOR_CLAIM' ? (
+                              <button
+                                type="button"
+                                onClick={() => onClaimProjectAsGdda(p.id)}
+                                className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                Nhận dự án ngay
+                              </button>
+                            ) : qt.role ? (
+                              <button
+                                type="button"
+                                onClick={() => onClaimQuestSlot(p.id, qt.role!)}
+                                className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                Nhận nhiệm vụ ngay
+                              </button>
+                            ) : null}
+                          </div>
+                        ))}
+                        {myActions.slice(0, 2).map((act) => (
+                          <div
+                            key={act.id}
+                            className="rounded-md bg-white border border-rose-200/80 px-2.5 py-2 flex flex-wrap items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-bold text-slate-900 truncate">
+                                {act.title}
+                              </p>
+                              <p className="text-[11px] font-semibold text-rose-700">
+                                {act.reason}
+                              </p>
+                              {act.locationPath && (
+                                <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
+                                  📍 Vị trí: {act.locationPath}
+                                </p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              data-testid={`project-card-jump-action-${act.id}`}
+                              onClick={() => {
+                                if (onOpenProjectAction) {
+                                  onOpenProjectAction(p.id, act);
+                                } else {
+                                  onOpenProject(p.id);
+                                }
+                              }}
+                              className="shrink-0 px-2.5 py-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              👉 Đi tới vị trí xử lý ngay
+                            </button>
+                          </div>
+                        ))}
+                        {myActions.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenProject(p.id)}
+                            className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
+                          >
+                            + Xem thêm {myActions.length - 2} việc khác bên trong dự án →
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Stage 1: GĐDA created -> Waiting Super Admin Approval */}
                   {p.stage === 'WAITING_DIRECTOR_APPROVAL' && (
@@ -671,7 +824,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               const myActions = getFlatRoleActionItemsForProject(
                 p,
                 currentUser,
-                [],
+                acceptanceRecords.filter((r) => r.projectId === p.id),
                 undefined,
                 users
               );
@@ -689,9 +842,10 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                         {myActions.length > 0 && (
                           <span
                             data-testid={`project-card-my-actions-badge-${p.id}`}
-                            className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white font-mono-tabular"
+                            title={`${myActions.length} việc của tôi cần xử lý`}
+                            className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm shrink-0"
                           >
-                            🔴 {myActions.length} việc của tôi
+                            {myActions.length}
                           </span>
                         )}
                         <span>
@@ -896,7 +1050,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                   const myActions = getFlatRoleActionItemsForProject(
                     p,
                     currentUser,
-                    [],
+                    acceptanceRecords.filter((r) => r.projectId === p.id),
                     undefined,
                     users
                   );
@@ -908,8 +1062,12 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                             {p.code} {p.isDirectPM ? '· Giao thẳng PM' : ''}
                           </p>
                           {myActions.length > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                              🔴 {myActions.length} việc của tôi
+                            <span
+                              data-testid={`project-card-my-actions-badge-${p.id}-mobile`}
+                              title={`${myActions.length} việc của tôi cần xử lý`}
+                              className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm shrink-0"
+                            >
+                              {myActions.length}
                             </span>
                           )}
                         </div>
@@ -997,7 +1155,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                       const myActions = getFlatRoleActionItemsForProject(
                         p,
                         currentUser,
-                        [],
+                        acceptanceRecords.filter((r) => r.projectId === p.id),
                         undefined,
                         users
                       );
@@ -1010,8 +1168,12 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                                 {p.name}
                               </p>
                               {myActions.length > 0 && (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
-                                  🔴 {myActions.length} việc của tôi
+                                <span
+                                  data-testid={`project-card-my-actions-badge-${p.id}`}
+                                  title={`${myActions.length} việc của tôi cần xử lý`}
+                                  className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shadow-sm shrink-0"
+                                >
+                                  {myActions.length}
                                 </span>
                               )}
                             </div>

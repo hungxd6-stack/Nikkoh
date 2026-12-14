@@ -347,7 +347,11 @@ import {
   NotificationDeepLinkRequest,
   resolveNotificationNavigationTarget,
 } from './utils/notificationNavigation';
-import { buildDeepLinkFromRoleAction } from './utils/projectAlerts';
+import {
+  buildDeepLinkFromRoleAction,
+  evaluateGlobalSidebarAndTabBadges,
+} from './utils/projectAlerts';
+import { buildDraftPoPayloadFromSmartProposal } from './utils/poProposalWorkflow';
 import { NikkohLogo } from './components/NikkohLogo';
 import { LoginScreen } from './components/LoginScreen';
 import { HeaderRoleSwitcher } from './components/HeaderRoleSwitcher';
@@ -3996,6 +4000,174 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleConvertPrToPo = async (
+    projectId: string,
+    poId: string
+  ): Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
+      return {
+        ok: false,
+        error: 'Chỉ Purchasing (hoặc Kế toán được ủy quyền lập PO) mới có quyền bấm Tạo PO.',
+      };
+    }
+
+    const targetPo = (project.purchaseOrders ?? []).find((p) => p.id === poId);
+    if (!targetPo) {
+      return { ok: false, error: 'Không tìm thấy Phiếu Yêu Cầu Đặt Hàng (PR).' };
+    }
+    if (targetPo.status === 'CANCELLED') {
+      return { ok: false, error: 'Phiếu yêu cầu này đã bị hủy bỏ.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const autoPmStamp =
+      targetPo.pmApproval ?? resolveAutoPmApprovalStamp(project, targetPo, state.users);
+
+    const convertedPo: PurchaseOrder = {
+      ...targetPo,
+      poStage: 'PO',
+      poIssuedByPurchasing: true,
+      poIssuedAt: nowIso,
+      poIssuedById: currentUser.id,
+      poIssuedByName: currentUser.name,
+      poIssuedBySignatureUrl: currentUser.signatureUrl,
+      proposalSubmittedById:
+        targetPo.proposalSubmittedById ||
+        (targetPo.createdByRole !== 'PURCHASING' ? targetPo.createdById : undefined),
+      proposalSubmittedByName:
+        targetPo.proposalSubmittedByName ||
+        (targetPo.createdByRole !== 'PURCHASING' ? targetPo.createdByName : undefined),
+      proposalStatus: 'READY',
+      missingFields: [],
+      createdById: currentUser.id,
+      createdByName: currentUser.name,
+      createdByRole: currentUser.role,
+      pmApproval: autoPmStamp,
+      updatedAt: nowIso,
+    };
+
+    const nextPos = (project.purchaseOrders ?? []).map((p) =>
+      p.id === poId ? convertedPo : p
+    );
+    const kt02Sync = syncPurchaseOrderToKt02(
+      convertedPo,
+      project.kt02Entries ?? [],
+      currentUser,
+      undefined,
+      project.paymentRequests ?? []
+    );
+    const baseUpdatedProj: Project = {
+      ...project,
+      purchaseOrders: nextPos,
+      kt02Entries: kt02Sync.entries,
+    };
+    const updatedProj = reconcileAndNotifyContractorMilestones(project, baseUpdatedProj);
+
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    return { ok: true, purchaseOrder: convertedPo };
+  };
+
+  const handleQuickCreatePoFromFieldProposal = async (
+    projectId: string,
+    proposalId: string
+  ): Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    if (!canSubmitDocumentForApproval(currentUser, project, state.users)) {
+      return {
+        ok: false,
+        error: 'Chỉ Purchasing (hoặc Kế toán được ủy quyền lập PO) mới có quyền bấm Tạo PO.',
+      };
+    }
+
+    const proposal = (project.fieldPoProposals ?? []).find((p) => p.id === proposalId);
+    if (!proposal) {
+      return { ok: false, error: 'Không tìm thấy Phiếu Yêu Cầu Đặt Hàng (PR).' };
+    }
+    if (proposal.linkedPoId) {
+      const existingLinkedPo = (project.purchaseOrders ?? []).find(
+        (po) => po.id === proposal.linkedPoId
+      );
+      if (existingLinkedPo) {
+        return handleConvertPrToPo(projectId, existingLinkedPo.id);
+      }
+    }
+
+    const draftPayload = buildDraftPoPayloadFromSmartProposal(project, {
+      partnerType: proposal.targetType === 'LABOR' ? 'LABOR' : 'SUPPLIER',
+      partnerName: proposal.partnerName,
+      contactName: proposal.partnerName,
+      phone: proposal.phone || '',
+      email: '',
+      address: proposal.partnerAddress || '',
+      taxCode: proposal.idCardNumber || '',
+      partnerDob: proposal.partnerDob || '',
+      idCardNumber: proposal.idCardNumber || '',
+      idCardDate: proposal.idCardDate || '',
+      idCardPlace: proposal.idCardPlace || '',
+      idCardFrontUrl: proposal.idCardFrontUrl || '',
+      idCardBackUrl: proposal.idCardBackUrl || '',
+      bankAccountNumber: proposal.bankAccountNumber || '',
+      bankName: proposal.bankName || '',
+      bankAccountHolder: proposal.bankAccountHolder || proposal.partnerName,
+      workScope: proposal.workScope || 'Hạng mục theo Phiếu Yêu Cầu Đặt Hàng',
+      preTaxAmount:
+        proposal.targetType === 'LABOR'
+          ? proposal.laborTotalNet || proposal.amount
+          : proposal.amount,
+      vatPercent: proposal.targetType === 'LABOR' ? 0 : proposal.hasInvoice ? 8 : 0,
+      laborItems: (proposal.laborWorkItems ?? []).map((item) => ({
+        id: item.id,
+        name: item.name,
+        quantity: item.quantity,
+        unit: item.unit,
+        acceptanceCriteria: item.acceptanceCriteria,
+        netAmount: item.netAmount,
+        deadline: item.deadline,
+      })),
+      quotationItems: [],
+      quotationFileUrl: proposal.quotationUrl,
+      quotationFileName: proposal.quotationName,
+      isPaidFromAdvance: proposal.isPaidFromAdvance,
+      linkedAdvanceId: proposal.linkedAdvanceId,
+      notes: proposal.pmReviewNote || '',
+      submittedById: proposal.createdById,
+      submittedByName: proposal.createdByName,
+    });
+
+    const nowIso = new Date().toISOString();
+    const issuePayload: UpsertPurchaseOrderPayload = {
+      ...draftPayload,
+      linkedFieldProposalId: proposal.id,
+      proposalOrigin: 'DIRECT',
+      proposalStatus: 'READY',
+      poStage: 'PO',
+      poIssuedByPurchasing: true,
+      poIssuedAt: nowIso,
+      poIssuedById: currentUser.id,
+      poIssuedByName: currentUser.name,
+      poIssuedBySignatureUrl: currentUser.signatureUrl,
+    };
+
+    return handleUpsertPurchaseOrder(projectId, issuePayload);
+  };
+
   const handleCompletePurchaseOrder = async (
     projectId: string,
     poId: string
@@ -4024,8 +4196,9 @@ export default function App() {
       return { ok: false, error: res.error };
     }
 
+    const nowIso = new Date().toISOString();
     const autoPmStamp = resolveAutoPmApprovalStamp(project, res.purchaseOrder, state.users);
-    const stampedPo = applyPoTierApproval(
+    const stampedPoBase = applyPoTierApproval(
       res.purchaseOrder,
       'REQUESTER',
       currentUser,
@@ -4033,6 +4206,17 @@ export default function App() {
       autoPmStamp,
       state.users
     );
+    const stampedPo: PurchaseOrder = {
+      ...stampedPoBase,
+      poStage: 'PO',
+      poIssuedByPurchasing: true,
+      poIssuedAt: stampedPoBase.poIssuedAt || nowIso,
+      poIssuedById: stampedPoBase.poIssuedById || currentUser.id,
+      poIssuedByName: stampedPoBase.poIssuedByName || currentUser.name,
+      poIssuedBySignatureUrl:
+        stampedPoBase.poIssuedBySignatureUrl || currentUser.signatureUrl,
+      purchasingChecklistConfirmedAt: nowIso,
+    };
     const stampedPos = res.purchaseOrders.map((p) => (p.id === poId ? stampedPo : p));
 
     const kt02Sync = syncPurchaseOrderToKt02(
@@ -9198,10 +9382,14 @@ export default function App() {
   const editedPartnersCount = (state.partnerDirectory ?? []).filter(
     (p) => countPartnerEditedFields(p) > 0
   ).length;
-  const pendingBonusPayoutCount = getPendingBonusSettlementCount(state.projects);
-  const showBonusPayoutReminderBadge =
-    (currentUser.role === 'ACCOUNTANT' || currentUser.role === 'SUPER_ADMIN') &&
-    pendingBonusPayoutCount > 0;
+  const globalAlertBadges = evaluateGlobalSidebarAndTabBadges(
+    state.projects,
+    currentUser,
+    state.acceptanceRecords,
+    state.users
+  );
+  const pendingBonusPayoutCount = globalAlertBadges.bonusFundsBadge;
+  const showBonusPayoutReminderBadge = pendingBonusPayoutCount > 0;
 
   const breadcrumbText = selectedProject
     ? `Dự án / ${selectedProject.code} — ${selectedProject.name}`
@@ -9407,15 +9595,27 @@ export default function App() {
 
           <button
             type="button"
+            data-testid="nav-projects"
             onClick={() => navigateTo('projects')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
               navSection === 'projects' || selectedProject
                 ? 'bg-amber-600 text-white'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <FolderKanban className="w-4 h-4 shrink-0" />
-            <span>Quản lý Dự án (3 Tab)</span>
+            <span className="flex items-center gap-3 min-w-0">
+              <FolderKanban className="w-4 h-4 shrink-0" />
+              <span className="truncate">Quản lý Dự án (3 Tab)</span>
+            </span>
+            {globalAlertBadges.totalProjectsBadge > 0 && (
+              <span
+                title={`${globalAlertBadges.totalProjectsBadge} đầu việc cần bạn xử lý trên các dự án`}
+                data-testid="sidebar-projects-alert-badge"
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0 shadow-sm"
+              >
+                {globalAlertBadges.totalProjectsBadge}
+              </span>
+            )}
           </button>
 
           <button
@@ -9431,9 +9631,18 @@ export default function App() {
               <ClipboardList className="w-4 h-4 shrink-0" />
               <span>Bảng nhận nhiệm vụ</span>
             </span>
-            <span className="font-mono-tabular text-[11px] opacity-90">
-              {visiblePendingProjectsCount}
-            </span>
+            {globalAlertBadges.pendingProjectsBadge > 0 ? (
+              <span
+                title={`${globalAlertBadges.pendingProjectsBadge} việc chờ nhận / cần xử lý`}
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0 shadow-sm"
+              >
+                {globalAlertBadges.pendingProjectsBadge}
+              </span>
+            ) : (
+              <span className="font-mono-tabular text-[11px] opacity-90">
+                {visiblePendingProjectsCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -9452,9 +9661,9 @@ export default function App() {
             </span>
             {showBonusPayoutReminderBadge && (
               <span
-                title={`${pendingBonusPayoutCount} dự án đã hoàn thành chờ chi thưởng`}
+                title={`${pendingBonusPayoutCount} dự án đã hoàn thành chờ chi thưởng / rà soát`}
                 data-testid="bonus-funds-pending-badge"
-                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-900 font-mono-tabular text-[10px] font-bold shrink-0"
+                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0 shadow-sm"
               >
                 {pendingBonusPayoutCount}
               </span>
@@ -9570,31 +9779,52 @@ export default function App() {
                 </button>
               </div>
               {[
-                { id: 'overview', label: 'Tổng quan điều hành' },
-                { id: 'projects', label: 'Quản lý Dự án (3 Tab)' },
-                { id: 'quest', label: `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})` },
+                { id: 'overview', label: 'Tổng quan điều hành', badge: 0 },
+                {
+                  id: 'projects',
+                  label: 'Quản lý Dự án (3 Tab)',
+                  badge: globalAlertBadges.totalProjectsBadge,
+                },
+                {
+                  id: 'quest',
+                  label: `Bảng nhận nhiệm vụ (${visiblePendingProjectsCount})`,
+                  badge: globalAlertBadges.pendingProjectsBadge,
+                },
                 {
                   id: 'bonusFunds',
-                  label: showBonusPayoutReminderBadge
-                    ? `Quỹ thưởng (${pendingBonusPayoutCount} chờ chi)`
-                    : 'Quỹ thưởng',
+                  label: 'Quỹ thưởng',
+                  badge: showBonusPayoutReminderBadge ? pendingBonusPayoutCount : 0,
                 },
-                { id: 'warehouse', label: `Kho Vật Tư KCT (${openRequisitionsCount})` },
+                {
+                  id: 'warehouse',
+                  label: `Kho Vật Tư KCT (${openRequisitionsCount})`,
+                  badge: 0,
+                },
                 {
                   id: 'partners',
                   label: `Danh bạ Nhà thầu & Nhân công (${state.partnerDirectory?.length ?? 0})`,
+                  badge: 0,
                 },
-                { id: 'accounts', label: `Nhân sự & Tài khoản (${pendingApprovalsCount})` },
+                {
+                  id: 'accounts',
+                  label: `Nhân sự & Tài khoản (${pendingApprovalsCount})`,
+                  badge: 0,
+                },
               ].map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => navigateTo(item.id as NavSection)}
-                  className={`w-full min-h-[44px] text-left px-3.5 py-2.5 rounded-lg text-xs font-semibold ${
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-2 text-left px-3.5 py-2.5 rounded-lg text-xs font-semibold ${
                     navSection === item.id ? 'bg-amber-600 text-white' : 'hover:bg-slate-800'
                   }`}
                 >
-                  {item.label}
+                  <span className="truncate">{item.label}</span>
+                  {item.badge > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white font-mono-tabular text-[11px] font-bold shrink-0">
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -9813,6 +10043,8 @@ export default function App() {
               onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
               onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
               onUpsertPurchaseOrder={handleUpsertPurchaseOrder}
+              onConvertPrToPo={handleConvertPrToPo}
+              onQuickCreatePoFromFieldProposal={handleQuickCreatePoFromFieldProposal}
               onRequestPoMissingInfo={handleRequestPoMissingInfo}
               onSubmitPoSupplement={handleSubmitPoSupplement}
               onCompletePurchaseOrder={handleCompletePurchaseOrder}
@@ -10002,6 +10234,7 @@ export default function App() {
               currentUser={currentUser}
               users={state.users}
               projects={state.projects}
+              acceptanceRecords={state.acceptanceRecords}
               initialTab={navSection === 'quest' ? 'PENDING' : projectInitialTab}
               onOpenProject={(pid) => {
                 setNotificationDeepLink(null);
@@ -10046,11 +10279,21 @@ export default function App() {
         className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white border-t border-slate-200 grid grid-cols-5 items-center px-1 shadow-lg"
       >
         {[
-          { id: 'overview' as const, label: 'Tổng quan', icon: LayoutDashboard },
-          { id: 'projects' as const, label: 'Dự án', icon: FolderKanban },
-          { id: 'quest' as const, label: 'Nhiệm vụ', icon: ClipboardList },
-          { id: 'warehouse' as const, label: 'Kho KCT', icon: Warehouse },
-          { id: 'accounts' as const, label: 'Nhân sự', icon: Users },
+          { id: 'overview' as const, label: 'Tổng quan', icon: LayoutDashboard, badge: 0 },
+          {
+            id: 'projects' as const,
+            label: 'Dự án',
+            icon: FolderKanban,
+            badge: globalAlertBadges.totalProjectsBadge,
+          },
+          {
+            id: 'quest' as const,
+            label: 'Nhiệm vụ',
+            icon: ClipboardList,
+            badge: globalAlertBadges.pendingProjectsBadge,
+          },
+          { id: 'warehouse' as const, label: 'Kho KCT', icon: Warehouse, badge: 0 },
+          { id: 'accounts' as const, label: 'Nhân sự', icon: Users, badge: 0 },
         ].map((item) => {
           const Icon = item.icon;
           const isActive =
@@ -10062,11 +10305,18 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => navigateTo(item.id)}
-              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
+              className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg text-[10px] font-semibold transition-colors cursor-pointer ${
                 isActive ? 'text-amber-700' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
+              <span className="relative inline-flex">
+                <Icon className="w-4 h-4 shrink-0" />
+                {item.badge > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white font-mono-tabular text-[9px] font-bold leading-none shadow-sm">
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
+              </span>
               <span className="truncate max-w-full px-0.5">{item.label}</span>
             </button>
           );

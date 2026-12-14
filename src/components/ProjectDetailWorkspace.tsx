@@ -449,6 +449,18 @@ interface ProjectDetailWorkspaceProps {
     poId: string,
     patch: PoSupplementPatch
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onConvertPrToPo?: (
+    projectId: string,
+    poId: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onQuickCreatePoFromFieldProposal?: (
+    projectId: string,
+    proposalId: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
   onCompletePurchaseOrder?: (
     projectId: string,
     poId: string
@@ -907,6 +919,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onConfirmClientPaymentStage,
   onRevokeClientPaymentStage,
   onUpsertPurchaseOrder,
+  onConvertPrToPo,
+  onQuickCreatePoFromFieldProposal,
   onRequestPoMissingInfo,
   onSubmitPoSupplement,
   onCompletePurchaseOrder,
@@ -1818,6 +1832,32 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Project waiting director approval target banner */}
+          {project.stage === 'WAITING_DIRECTOR_APPROVAL' && (
+            <div
+              id="alert-target-project-approval"
+              className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs"
+            >
+              <div className="text-amber-950">
+                <p className="font-bold">
+                  Dự án đang chờ Giám đốc công ty phê duyệt khởi tạo
+                </p>
+                <p className="mt-0.5 text-amber-800">
+                  Sau khi Giám đốc công ty phê duyệt ở Bảng nhận nhiệm vụ, hệ thống sẽ mở phân công nhân sự chính thức.
+                </p>
+              </div>
+              {currentUser.role === 'SUPER_ADMIN' && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Quay lại Bảng nhận nhiệm vụ để phê duyệt
+                </button>
+              )}
             </div>
           )}
 
@@ -3061,6 +3101,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onClearPoDeepLink?.();
           }}
           onUpsertPurchaseOrder={onUpsertPurchaseOrder}
+          onConvertPrToPo={onConvertPrToPo}
+          onQuickCreatePoFromFieldProposal={onQuickCreatePoFromFieldProposal}
           onRequestPoMissingInfo={onRequestPoMissingInfo}
           onSubmitPoSupplement={onSubmitPoSupplement}
           onCompletePurchaseOrder={onCompletePurchaseOrder}
@@ -3580,6 +3622,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               }
               return onUpsertPurchaseOrder(project.id, payload);
             }}
+            onConvertPrToPo={
+              onConvertPrToPo
+                ? (poId) => onConvertPrToPo(project.id, poId)
+                : undefined
+            }
             onCompletePo={
               onCompletePurchaseOrder
                 ? (poId) => onCompletePurchaseOrder(project.id, poId)

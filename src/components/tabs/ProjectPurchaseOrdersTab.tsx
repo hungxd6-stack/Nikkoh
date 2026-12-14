@@ -76,6 +76,7 @@ import {
   getPoMissingFields,
   isPoNeedsSupplement,
   isPoSupplementedReadyForPo,
+  isPurchaseOrderInPrStage,
   MissingInfoFieldKey,
 } from '../../utils/poProposalWorkflow';
 import {
@@ -138,6 +139,18 @@ interface ProjectPurchaseOrdersTabProps {
   onUpsertPurchaseOrder?: (
     projectId: string,
     payload: UpsertPurchaseOrderPayload
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onConvertPrToPo?: (
+    projectId: string,
+    poId: string
+  ) =>
+    | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
+    | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
+  onQuickCreatePoFromFieldProposal?: (
+    projectId: string,
+    proposalId: string
   ) =>
     | Promise<{ ok: boolean; error?: string; purchaseOrder?: PurchaseOrder }>
     | { ok: boolean; error?: string; purchaseOrder?: PurchaseOrder };
@@ -430,6 +443,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onConsumeDeepLink,
   onClearExternalTriggers,
   onUpsertPurchaseOrder,
+  onConvertPrToPo,
+  onQuickCreatePoFromFieldProposal,
   onCompletePurchaseOrder,
   onApprovePurchaseOrderTier,
   onDeletePurchaseOrder,
@@ -530,6 +545,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const [resolvingDuplicatePoId, setResolvingDuplicatePoId] = useState<string | null>(null);
   const [confirmDeleteDupPoId, setConfirmDeleteDupPoId] = useState<string | null>(null);
   const [confirmHardDeleteKey, setConfirmHardDeleteKey] = useState<string | null>(null);
+  const [convertingPrKey, setConvertingPrKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -949,6 +965,65 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     });
   };
 
+  const handleQuickConvertPrToPo = async (po: PurchaseOrder) => {
+    if (!onConvertPrToPo) {
+      openEditPo(po, 'PO');
+      return;
+    }
+    const key = `PO:${po.id}`;
+    if (convertingPrKey === key) return;
+    setConvertingPrKey(key);
+    setFeedback(null);
+    try {
+      const res = await onConvertPrToPo(project.id, po.id);
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể chuyển Phiếu Yêu Cầu (PR) thành Đơn Đặt Hàng (PO).',
+        });
+        return;
+      }
+      const nextPo = res.purchaseOrder ?? po;
+      setFeedback({
+        type: 'ok',
+        text: `Đã tạo PO ${nextPo.poNumber} từ Phiếu Yêu Cầu (PR) — Vui lòng kiểm tra Checklist 3 bước trước khi gửi duyệt.`,
+      });
+      openEditPo(nextPo, 'PO');
+    } finally {
+      setConvertingPrKey(null);
+    }
+  };
+
+  const handleQuickCreatePoFromProposal = async (proposal: FieldPoProposal) => {
+    if (!onQuickCreatePoFromFieldProposal) {
+      openCreateFromProposal(proposal);
+      return;
+    }
+    const key = `PROP:${proposal.id}`;
+    if (convertingPrKey === key) return;
+    setConvertingPrKey(key);
+    setFeedback(null);
+    try {
+      const res = await onQuickCreatePoFromFieldProposal(project.id, proposal.id);
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể tạo PO từ đề xuất công trường.',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Đã tạo PO ${res.purchaseOrder?.poNumber ?? ''} từ đề xuất "${proposal.partnerName}" — Vui lòng kiểm tra Checklist 3 bước.`,
+      });
+      if (res.purchaseOrder) {
+        openEditPo(res.purchaseOrder, 'PO');
+      }
+    } finally {
+      setConvertingPrKey(null);
+    }
+  };
+
   const resolveRowPrimaryAction = (row: UnifiedPoRow): PrimaryActionSpec | null => {
     if (row.kind === 'UNLINKED_CONTRACTOR' && row.contractor) {
       if (!canStrictEditOrDeletePo) return null;
@@ -989,12 +1064,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         };
       }
       if (row.proposal.status === 'PENDING_PURCHASING' && canStrictEditOrDeletePo) {
+        const busy = convertingPrKey === `PROP:${row.proposal.id}`;
         return {
-          label: row.proposal.isPaidFromAdvance
-            ? 'Lập PO lưu hồ sơ (Tạm ứng)'
-            : 'Lập PO & ĐNTT từ đề xuất',
-          tone: 'slate',
-          onClick: () => openCreateFromProposal(row.proposal!),
+          label: busy ? 'Đang tạo PO...' : '⚡ Tạo PO',
+          tone: 'blue',
+          onClick: () => void handleQuickCreatePoFromProposal(row.proposal!),
         };
       }
       return null;
@@ -1125,7 +1199,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         }
       }
 
-      // Purchasing (hoặc Kế toán được ủy quyền): 1) Chốt PO, 2) Hoàn tất Hợp đồng, 3) Lập & Gửi ĐNTT (chỉ sau khi PO đã APPROVED)
+      // Purchasing (hoặc Kế toán được ủy quyền): 1) Chuyển PR -> ⚡ Tạo PO, 2) Kiểm tra Checklist 3 bước & Gửi duyệt PO, 3) Hợp đồng, 4) ĐNTT
       if (canSubmitDocumentForApproval(currentUser, project, users)) {
         if (
           po.status === 'DRAFT' &&
@@ -1133,8 +1207,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           !isPoSubmittedForApproval(po) &&
           !isPoNeedsSupplement(po)
         ) {
+          if (isPurchaseOrderInPrStage(po, paymentRequests)) {
+            const busy = convertingPrKey === `PO:${po.id}`;
+            return {
+              label: busy ? 'Đang tạo PO...' : '⚡ Tạo PO',
+              tone: 'blue',
+              onClick: () => void handleQuickConvertPrToPo(po),
+            };
+          }
           return {
-            label: 'Gửi duyệt PO',
+            label: 'Kiểm tra & Gửi duyệt PO',
             tone: 'amber',
             onClick: () => openEditPo(po, 'PO'),
           };
@@ -1575,6 +1657,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                     const missingCount = getPoMissingFields(po).length;
                     const isReadyForPo =
                       isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
+                    const isPrStageRow = Boolean(
+                      po && po.status !== 'CANCELLED' && isPurchaseOrderInPrStage(po, paymentRequests)
+                    );
+                    const isIssuedDraftPo = Boolean(
+                      po &&
+                        !isPrStageRow &&
+                        po.status === 'DRAFT' &&
+                        !po.directorApproval &&
+                        !isPoSubmittedForApproval(po)
+                    );
                     const isPropWaitingPm = Boolean(
                       prop &&
                         (prop.status === 'PENDING_PM_APPROVAL' ||
@@ -1827,14 +1919,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                                 ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
                               </span>
                             )}
-                            {!isCancelledRow && !isNeedsInfo && isReadyForPo && (
+                            {!isCancelledRow && !isNeedsInfo && isPrStageRow && isReadyForPo && (
                               <span className="inline-flex items-center rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
-                                Đã bổ sung — Chờ Purchasing
+                                PR · Đã bổ sung — Chờ ⚡ Tạo PO
                               </span>
                             )}
-                            {!isCancelledRow && !isNeedsInfo && !isReadyForPo && isDraftProposal && (
+                            {!isCancelledRow && !isNeedsInfo && isPrStageRow && !isReadyForPo && (
+                              <span className="inline-flex items-center rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
+                                {isDraftProposal ? 'PR · Phiếu Yêu Cầu mới' : 'PR · Chờ ⚡ Tạo PO'}
+                              </span>
+                            )}
+                            {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
                               <span className="inline-flex items-center rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                PO Đề xuất
+                                PO · Chờ Checklist 3 bước
                               </span>
                             )}
                             {po?.isAddendum && (
@@ -2155,6 +2252,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 const prop = row.kind === 'FIELD_PROPOSAL' ? row.proposal : undefined;
                 const ctr = row.kind === 'UNLINKED_CONTRACTOR' ? row.contractor : undefined;
                 const primaryAction = !po ? resolveRowPrimaryAction(row) : null;
+                const rowPrimaryCta = !row.isCancelled ? resolveRowPrimaryAction(row) : null;
                 const isDraftProposal =
                   po?.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
                   po.status === 'DRAFT';
@@ -2162,6 +2260,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                 const missingCount = getPoMissingFields(po).length;
                 const isReadyForPo =
                   isPoSupplementedReadyForPo(po) && po?.status === 'DRAFT';
+                const isPrStageRow = Boolean(
+                  po && po.status !== 'CANCELLED' && isPurchaseOrderInPrStage(po, paymentRequests)
+                );
+                const isIssuedDraftPo = Boolean(
+                  po &&
+                    !isPrStageRow &&
+                    po.status === 'DRAFT' &&
+                    !po.directorApproval &&
+                    !isPoSubmittedForApproval(po)
+                );
                 const isPropWaitingPm = Boolean(
                   prop &&
                     (prop.status === 'PENDING_PM_APPROVAL' ||
@@ -2329,14 +2437,19 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                               ⚠️ Purchasing yêu cầu bổ sung ({missingCount} mục)
                             </span>
                           )}
-                          {!isCancelledRow && !isNeedsInfo && isReadyForPo && (
+                          {!isCancelledRow && !isNeedsInfo && isPrStageRow && isReadyForPo && (
                             <span className="rounded border border-emerald-300 bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
-                              Đã bổ sung — Chờ Purchasing
+                              PR · Đã bổ sung — Chờ ⚡ Tạo PO
                             </span>
                           )}
-                          {!isCancelledRow && !isNeedsInfo && !isReadyForPo && isDraftProposal && (
+                          {!isCancelledRow && !isNeedsInfo && isPrStageRow && !isReadyForPo && (
+                            <span className="rounded border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900">
+                              {isDraftProposal ? 'PR · Phiếu Yêu Cầu mới' : 'PR · Chờ ⚡ Tạo PO'}
+                            </span>
+                          )}
+                          {!isCancelledRow && !isNeedsInfo && isIssuedDraftPo && (
                             <span className="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                              PO Đề xuất
+                              PO · Chờ Checklist 3 bước
                             </span>
                           )}
                           {!isCancelledRow && dupVendorPoCount >= 2 && (
@@ -2445,7 +2558,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                       </div>
                     )}
 
-                    {(canAdjustThisRow ||
+                    {(rowPrimaryCta ||
+                      canAdjustThisRow ||
                       canRequestAuditThisRow ||
                       canSuperAdminDeleteDupThisRow ||
                       canCancelThisRow ||
@@ -2454,6 +2568,18 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
                         className="flex flex-wrap items-center justify-end gap-1.5 pt-1"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {rowPrimaryCta && (
+                          <button
+                            type="button"
+                            data-testid={`po-mobile-primary-cta-${row.id}`}
+                            onClick={rowPrimaryCta.onClick}
+                            className={`inline-flex items-center justify-center px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${renderPrimaryButtonClass(
+                              rowPrimaryCta.tone
+                            )}`}
+                          >
+                            {rowPrimaryCta.label}
+                          </button>
+                        )}
                         {canAdjustThisRow && po && (
                           <button
                             type="button"
@@ -2699,6 +2825,11 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             }
             return res;
           }}
+          onConvertPrToPo={
+            onConvertPrToPo
+              ? (poId) => onConvertPrToPo(project.id, poId)
+              : undefined
+          }
           onCompletePo={
             onCompletePurchaseOrder
               ? (poId) => onCompletePurchaseOrder(project.id, poId)

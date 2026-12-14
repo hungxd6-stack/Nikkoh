@@ -1591,6 +1591,16 @@ export interface PurchaseOrder {
   proposalSubmittedById?: string;
   proposalSubmittedByName?: string;
   proposalSubmittedAt?: string;
+  /** Giai đoạn chứng từ: 'PR' (Phiếu Yêu Cầu Đặt Hàng chờ Purchasing) vs 'PO' (Đơn Đặt Hàng chính thức) */
+  poStage?: 'PR' | 'PO';
+  /** Đánh dấu Purchasing đã bấm '⚡ Tạo PO' hoặc lập PO trực tiếp */
+  poIssuedByPurchasing?: boolean;
+  poIssuedAt?: string;
+  poIssuedById?: string;
+  poIssuedByName?: string;
+  poIssuedBySignatureUrl?: string;
+  /** Thời điểm Purchasing xác nhận Checklist kiểm tra PO 3 mục trước khi gửi duyệt */
+  purchasingChecklistConfirmedAt?: string;
   /** File báo giá đính kèm & danh sách hạng mục AI trích xuất (PDF/Ảnh/Excel) */
   quotationFileUrl?: string;
   quotationFileName?: string;

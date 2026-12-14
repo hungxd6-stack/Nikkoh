@@ -28,6 +28,7 @@ import {
   getPoSupplementRequestedBy,
   groupPartnerPosAndDocs,
   isPoNeedsSupplement,
+  isPurchaseOrderInPrStage,
   MissingInfoFieldKey,
   resolveThreeStepProgress,
   ThreeStepState,
@@ -170,6 +171,10 @@ export const ThreeStepPoProgress: React.FC<ThreeStepPoProgressProps> = ({
     () => resolveThreeStepProgress(po, paymentRequests),
     [po, paymentRequests]
   );
+  const isPrStage = useMemo(
+    () => Boolean(po && isPurchaseOrderInPrStage(po, paymentRequests)),
+    [po, paymentRequests]
+  );
 
   const paymentStamp = useMemo(() => {
     const poReqs = po ? paymentRequests.filter((r) => r.poId === po.id) : [];
@@ -234,7 +239,7 @@ export const ThreeStepPoProgress: React.FC<ThreeStepPoProgressProps> = ({
       <div className="flex flex-wrap items-center gap-1 text-[11px]">
         <span className={`inline-flex items-center rounded border px-1.5 py-0.5 ${stepChipCls(prog.poState)}`}>
           {prog.poState === 'done' ? '✓ ' : prog.poState === 'warning' ? '! ' : ''}
-          PO
+          {isPrStage ? 'PR' : 'PO'}
         </span>
         <ArrowRight className="h-3 w-3 text-slate-300 shrink-0" />
         <span className={`inline-flex items-center rounded border px-1.5 py-0.5 ${stepChipCls(prog.contractState)}`}>

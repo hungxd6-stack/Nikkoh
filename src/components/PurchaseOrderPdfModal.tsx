@@ -50,6 +50,8 @@ interface PurchaseOrderPdfModalProps {
   canAdjustPo?: boolean;
   embedded?: boolean;
   isUnsavedDraft?: boolean;
+  isPrStage?: boolean;
+  submitBlockedReason?: string | null;
 }
 
 function splitIsoDate(iso: string): { dd: string; mm: string; yyyy: string } {
@@ -75,6 +77,8 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   canAdjustPo = false,
   embedded = false,
   isUnsavedDraft = false,
+  isPrStage = false,
+  submitBlockedReason = null,
 }) => {
   const fin = useMemo(() => computePoFinancials(po), [po]);
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
@@ -103,6 +107,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const canRequesterSubmit = Boolean(
     !isUnsavedDraft &&
       !isPoSettled &&
+      !isPrStage &&
       canSubmitDocumentForApproval(currentUser, project, users) &&
       onCompletePo &&
       !isPurchasingSubmitted &&
@@ -307,8 +312,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               {canRequesterSubmit && (
                 <button
                   type="button"
-                  onClick={() => void onCompletePo?.()}
-                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+                  disabled={Boolean(submitBlockedReason)}
+                  title={submitBlockedReason || undefined}
+                  onClick={() => {
+                    if (submitBlockedReason) return;
+                    void onCompletePo?.();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>✓ Chốt &amp; Gửi duyệt</span>
@@ -357,12 +367,16 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     className={`px-2 py-0.5 rounded font-semibold ${
                       isPurchasingSubmitted
                         ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : isPrStage
+                        ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
                         : 'bg-amber-50 text-amber-800 border border-amber-200'
                     }`}
                   >
                     {isPurchasingSubmitted
                       ? '2. Purchasing đã lập PO ✓'
-                      : '2. Chờ Purchasing chốt PO'}
+                      : isPrStage
+                      ? '2. Phiếu Yêu Cầu (PR) — Chờ ⚡ Tạo PO'
+                      : '2. Đã tạo PO — Chờ Checklist & Gửi duyệt'}
                   </span>
                   <span className="text-slate-400">→</span>
                   <span
@@ -407,9 +421,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     <button
                       type="button"
                       data-testid="po-submit-approval-btn"
-                      disabled={approvingTier !== null}
+                      disabled={approvingTier !== null || Boolean(submitBlockedReason)}
+                      title={submitBlockedReason || undefined}
                       onClick={async () => {
-                        if (!onCompletePo) return;
+                        if (!onCompletePo || submitBlockedReason) return;
                         setApprovingTier('SUBMIT');
                         setApprovalFeedback(null);
                         const res = await onCompletePo();
@@ -426,7 +441,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                           });
                         }
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
                       <span>✓ Chốt &amp; Gửi duyệt PO</span>
