@@ -13,10 +13,17 @@ import {
 import { formatVND } from './formatters';
 import {
   canPmOrSupervisorSupplementPo,
+  canViewProject,
+  getProjectTabStatus,
   isAccountantPoDelegated,
   isQuestSlot24hExpired,
   isRestrictedExpensesTabViewer,
 } from './permissions';
+import {
+  getOpenQuestSlotsForUser,
+  shouldShowProjectInActiveTab,
+  shouldShowProjectInQuestTab,
+} from './questBoard';
 import { calculateClientPaymentSchedule } from './clientPayments';
 import { evaluateProjectWarranty } from './warranty';
 import { computeAdvanceReconciliation } from './siteSupervisorWorkflow';
@@ -35,6 +42,7 @@ import {
   getPoSupplementNote,
   isPoNeedsSupplement,
   isPoSupplementedReadyForPo,
+  isPurchaseOrderInPrStage,
 } from './poProposalWorkflow';
 import { resolveKt02PipelineState } from './kt02';
 import {
@@ -1344,13 +1352,14 @@ export function evaluateRoleScopedTabActionItems(
         continue;
       }
 
-      // CHỈ sinh cảnh báo "Hoàn thiện & gửi duyệt PO" khi bên trong thực sự có nút [✓ Chốt & Gửi duyệt PO] cho tài khoản hiện tại
+      // CHỈ sinh cảnh báo khi bên trong thực sự có nút [⚡ Tạo PO] hoặc [✓ Chốt & Gửi duyệt PO] cho tài khoản hiện tại
       if (
         po.status === 'DRAFT' &&
         !po.directorApproval &&
         !isPoSubmittedForApproval(po) &&
         canSubmitDocumentForApproval(viewer, project, users)
       ) {
+        const isPrStage = isPurchaseOrderInPrStage(po, allProjectDntts);
         result.purchaseOrders.push({
           id: `pur-draft-${po.id}`,
           tab: 'purchaseOrders',
@@ -1358,11 +1367,17 @@ export function evaluateRoleScopedTabActionItems(
           entityId: po.id,
           poId: po.id,
           targetDomId: `alert-target-po-${po.id}`,
-          reason: isPoSupplementedReadyForPo(po)
+          reason: isPrStage
+            ? isPoSupplementedReadyForPo(po)
+              ? 'Đã bổ sung thông tin — Chờ Purchasing bấm ⚡ Tạo PO'
+              : 'Phiếu Yêu Cầu Đặt Hàng mới — Chờ Purchasing tiếp nhận & bấm ⚡ Tạo PO'
+            : isPoSupplementedReadyForPo(po)
             ? 'Đã bổ sung hồ sơ — Chờ Purchasing chốt & gửi duyệt PO'
-            : 'PO bản nháp — Chờ Purchasing chốt & gửi duyệt',
-          title: `Hoàn thiện & gửi duyệt PO ${poDisplay} (${po.partnerName})`,
-          severity: 'warning',
+            : 'PO đã tạo — Chờ Purchasing kiểm tra Checklist & gửi duyệt PO',
+          title: isPrStage
+            ? `Tiếp nhận Phiếu Yêu Cầu (PR): ${po.partnerName}`
+            : `Kiểm tra Checklist & gửi duyệt PO ${poDisplay} (${po.partnerName})`,
+          severity: isPrStage ? 'danger' : 'warning',
         });
         continue;
       }
@@ -2413,6 +2428,148 @@ export function evaluateWorkspaceTabPendingCounts(
     schedule: actionMap.schedule.length,
     handover: actionMap.handover.length,
     warranty: actionMap.warranty.length,
+  };
+}
+
+export interface GlobalSidebarAndTabBadges {
+  pendingProjectsBadge: number;
+  activeProjectsBadge: number;
+  completedProjectsBadge: number;
+  totalProjectsBadge: number;
+  bonusFundsBadge: number;
+}
+
+export interface PendingQuestPersonalTask {
+  id: string;
+  kind: 'DIRECTOR_CLAIM' | 'QUEST_SLOT';
+  title: string;
+  reason: string;
+  role?: Project['questSlots'][number]['role'];
+}
+
+/**
+ * Danh sách các đầu việc nhận nhiệm vụ cá nhân trên 1 dự án đang hiển thị tại Tab "Chờ nhận"
+ * (GĐDA chờ nhận dự án / nhân sự có vị trí trống phù hợp để bấm nhận nhiệm vụ).
+ */
+export function getPendingQuestPersonalTasks(
+  project: Project,
+  viewer: UserAccount
+): PendingQuestPersonalTask[] {
+  const tasks: PendingQuestPersonalTask[] = [];
+  if (
+    project.stage === 'WAITING_DIRECTOR_CLAIM' &&
+    viewer.role === 'PROJECT_DIRECTOR' &&
+    !(project.rejectedDirectorIds ?? []).includes(viewer.id)
+  ) {
+    tasks.push({
+      id: `quest-dir-claim-${project.id}`,
+      kind: 'DIRECTOR_CLAIM',
+      title: `Nhận phụ trách GĐDA dự án ${project.code}`,
+      reason: 'Đang chờ Giám đốc dự án (GĐDA) xác nhận nhận dự án',
+    });
+  }
+  const openSlots = getOpenQuestSlotsForUser(project, viewer);
+  for (const slot of openSlots) {
+    tasks.push({
+      id: `quest-slot-${project.id}-${slot.role}`,
+      kind: 'QUEST_SLOT',
+      title: `Nhận nhiệm vụ vị trí trống (${slot.claimedUserIds.length}/${slot.requiredCount})`,
+      reason: `Vị trí phù hợp vai trò của bạn đang mở nhận việc`,
+      role: slot.role,
+    });
+  }
+  return tasks;
+}
+
+/**
+ * Đếm số việc nhận nhiệm vụ cá nhân trên 1 dự án đang hiển thị tại Tab "Chờ nhận"
+ * (GĐDA chờ nhận dự án / nhân sự có vị trí trống phù hợp để bấm nhận nhiệm vụ).
+ */
+export function countPendingQuestPersonalTasks(
+  project: Project,
+  viewer: UserAccount
+): number {
+  return getPendingQuestPersonalTasks(project, viewer).length;
+}
+
+/**
+ * Tính tổng hợp số tròn đỏ (Personal Action Alert Badges) đồng bộ 4 tầng:
+ * Tầng 1 (Sidebar: `Quản lý Dự án`, `Quỹ thưởng`)
+ * -> Tầng 2 (3 Tab danh sách: `Chờ nhận`, `Đang thực hiện`, `Đã hoàn thành`)
+ * -> Tầng 3 (Thẻ dự án) -> Tầng 4 (Tab bên trong dự án).
+ * CHỈ tính các đầu việc đích danh của tài khoản đang đăng nhập (`assigneeUserId === viewer.id`).
+ */
+export function evaluateGlobalSidebarAndTabBadges(
+  projects: Project[],
+  viewer: UserAccount,
+  acceptanceRecords: AcceptanceRecord[] = [],
+  users?: UserAccount[],
+  todayStr = getLocalDateStr()
+): GlobalSidebarAndTabBadges {
+  const visibleProjects = projects.filter((p) => canViewProject(p, viewer));
+  const flatCountByProjectId = new Map<string, number>();
+
+  for (const p of visibleProjects) {
+    const projectAcceptances = acceptanceRecords.filter((r) => r.projectId === p.id);
+    const items = getFlatRoleActionItemsForProject(
+      p,
+      viewer,
+      projectAcceptances,
+      todayStr,
+      users
+    );
+    flatCountByProjectId.set(p.id, items.length);
+  }
+
+  let pendingProjectsBadge = 0;
+  let activeProjectsBadge = 0;
+  let completedProjectsBadge = 0;
+  const countedProjectIdsForTotal = new Set<string>();
+  let totalProjectsBadge = 0;
+
+  for (const p of visibleProjects) {
+    const flatCount = flatCountByProjectId.get(p.id) ?? 0;
+    const inPendingTab = shouldShowProjectInQuestTab(p, viewer);
+    const inActiveTab = shouldShowProjectInActiveTab(p, viewer);
+    const inCompletedTab = getProjectTabStatus(p) === 'COMPLETED';
+    const questTaskCount = inPendingTab
+      ? countPendingQuestPersonalTasks(p, viewer)
+      : 0;
+
+    if (inPendingTab) {
+      pendingProjectsBadge += flatCount + questTaskCount;
+    }
+    if (inActiveTab) {
+      activeProjectsBadge += flatCount;
+    }
+    if (inCompletedTab) {
+      completedProjectsBadge += flatCount;
+    }
+
+    if (
+      (inPendingTab || inActiveTab || inCompletedTab) &&
+      !countedProjectIdsForTotal.has(p.id)
+    ) {
+      countedProjectIdsForTotal.add(p.id);
+      totalProjectsBadge += flatCount + questTaskCount;
+    }
+  }
+
+  // Quỹ thưởng: chỉ đếm số dự án đã hoàn thành có Bảng Quyết Toán Chi Thưởng chưa chi
+  // thuộc trách nhiệm xử lý của Kế toán (giải ngân) hoặc Giám đốc (phê duyệt / rà soát)
+  const bonusFundsBadge =
+    viewer.role === 'ACCOUNTANT' || viewer.role === 'SUPER_ADMIN'
+      ? visibleProjects.filter(
+          (p) => isProjectBonusSettled(p) && p.bonusSettlement?.status !== 'PAID'
+        ).length
+      : 0;
+
+  return {
+    pendingProjectsBadge,
+    activeProjectsBadge,
+    completedProjectsBadge,
+    totalProjectsBadge,
+    bonusFundsBadge,
   };
 }
 

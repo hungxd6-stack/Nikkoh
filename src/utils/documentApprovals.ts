@@ -515,43 +515,74 @@ export function resolvePoFooterSignatures(
   const isSubmittedOrPaid = isSubmitted || hasAnyPaid;
   const isRevised = (po.revision ?? 0) > 0;
 
-  // 1. Người đề nghị / Requester (Purchasing)
-  const targetReqName = normalizeMatchName(po.requesterSignature?.userName || po.createdByName);
-  const matchedRequester =
-    (po.requesterSignature?.userId
-      ? users.find((u) => u.id === po.requesterSignature!.userId)
-      : undefined) ||
-    (po.createdById ? users.find((u) => u.id === po.createdById) : undefined) ||
-    (targetReqName
-      ? users.find((u) => normalizeMatchName(u.name) === targetReqName)
-      : undefined) ||
-    (isSubmittedOrPaid ? findActiveUserByRoleWithSignature(users, 'PURCHASING') : undefined);
+  // 1. Người lập PO / Requester (BẮT BUỘC hiển thị tên & chữ ký Purchasing / Kế toán được ủy quyền, KHÔNG lặp lại tên PM/Giám sát)
+  const isNonPurchasingFieldRole = (role?: UserAccount['role']): boolean =>
+    role === 'PM' || role === 'SITE_SUPERVISOR' || role === 'PROJECT_DIRECTOR';
 
-  const fallbackPurchasing = isSubmittedOrPaid
-    ? findActiveUserByRoleWithSignature(users, 'PURCHASING')
+  const fallbackPurchasing = findActiveUserByRoleWithSignature(users, 'PURCHASING');
+
+  const reqSigUser = po.requesterSignature?.userId
+    ? users.find((u) => u.id === po.requesterSignature!.userId)
+    : po.requesterSignature?.userName
+    ? users.find(
+        (u) => normalizeMatchName(u.name) === normalizeMatchName(po.requesterSignature?.userName)
+      )
+    : undefined;
+  const reqSigIsValidIssuer =
+    Boolean(po.requesterSignature) && !isNonPurchasingFieldRole(reqSigUser?.role);
+
+  const issuedByUser = po.poIssuedById
+    ? users.find((u) => u.id === po.poIssuedById)
+    : po.poIssuedByName
+    ? users.find((u) => normalizeMatchName(u.name) === normalizeMatchName(po.poIssuedByName))
+    : undefined;
+  const issuedByIsValidIssuer =
+    Boolean(po.poIssuedById || po.poIssuedByName) &&
+    !isNonPurchasingFieldRole(issuedByUser?.role);
+
+  const createdByUser = po.createdById
+    ? users.find((u) => u.id === po.createdById)
+    : undefined;
+  const createdByIsPurchasing =
+    po.createdByRole === 'PURCHASING' ||
+    createdByUser?.role === 'PURCHASING' ||
+    (Boolean(project.allowAccountantPoDelegation) &&
+      (po.createdByRole === 'ACCOUNTANT' || createdByUser?.role === 'ACCOUNTANT'));
+
+  const matchedRequester =
+    (reqSigIsValidIssuer ? reqSigUser : undefined) ||
+    (issuedByIsValidIssuer ? issuedByUser : undefined) ||
+    (createdByIsPurchasing ? createdByUser : undefined) ||
+    fallbackPurchasing;
+
+  const isIssuedOrSubmittedByPurchasing =
+    Boolean(po.poIssuedByPurchasing) ||
+    po.poStage === 'PO' ||
+    reqSigIsValidIssuer ||
+    isSubmittedOrPaid;
+
+  const requesterSigUrl = isIssuedOrSubmittedByPurchasing
+    ? (reqSigIsValidIssuer
+        ? resolveSignatureImageUrl(po.requesterSignature, users)
+        : undefined) ||
+      (issuedByIsValidIssuer
+        ? po.poIssuedBySignatureUrl || issuedByUser?.signatureUrl
+        : undefined) ||
+      matchedRequester?.signatureUrl ||
+      fallbackPurchasing?.signatureUrl
     : undefined;
 
-  const requesterSigUrl =
-    resolveSignatureImageUrl(po.requesterSignature, users) ||
-    (isSubmittedOrPaid
-      ? matchedRequester?.signatureUrl || fallbackPurchasing?.signatureUrl
-      : undefined);
-
   const requesterName =
-    po.requesterSignature?.userName ||
-    po.createdByName ||
+    (reqSigIsValidIssuer ? po.requesterSignature?.userName : undefined) ||
+    (issuedByIsValidIssuer ? po.poIssuedByName || issuedByUser?.name : undefined) ||
+    (createdByIsPurchasing ? createdByUser?.name || po.createdByName : undefined) ||
     matchedRequester?.name ||
     fallbackPurchasing?.name ||
     '';
 
-  // 2. Giám đốc dự án / Project manager
+  // 2. Giám đốc dự án / Project manager (Luôn lấy PM phụ trách dự án + chữ ký PM từ đề xuất / hồ sơ)
   const pmStamp =
-    po.pmApproval ||
-    (isSubmittedOrPaid ||
-    po.linkedFieldProposalId ||
-    po.proposalOrigin === 'DRAFT_FROM_PROPOSAL'
-      ? resolveAutoPmApprovalStamp(project, po, users)
-      : undefined);
+    po.pmApproval || resolveAutoPmApprovalStamp(project, po, users);
   const pmSigUrl = resolveSignatureImageUrl(pmStamp, users);
   const pmName = pmStamp?.userName || '';
 

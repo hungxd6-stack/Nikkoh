@@ -974,6 +974,13 @@ export interface UpsertPurchaseOrderPayload {
   proposalSubmittedById?: string;
   proposalSubmittedByName?: string;
   proposalSubmittedAt?: string;
+  poStage?: 'PR' | 'PO';
+  poIssuedByPurchasing?: boolean;
+  poIssuedAt?: string;
+  poIssuedById?: string;
+  poIssuedByName?: string;
+  poIssuedBySignatureUrl?: string;
+  purchasingChecklistConfirmedAt?: string;
   quotationFileUrl?: string;
   quotationFileName?: string;
   quotationItems?: PurchaseOrder['quotationItems'];
@@ -1031,7 +1038,7 @@ function partnerDetailsChanged(
  */
 export function upsertPurchaseOrder(
   existingPos: PurchaseOrder[],
-  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'> & { signatureUrl?: string },
   payload: UpsertPurchaseOrderPayload,
   nowIso = new Date().toISOString()
 ): PoMutationResult {
@@ -1209,6 +1216,31 @@ export function upsertPurchaseOrder(
       proposalSubmittedById: payload.proposalSubmittedById,
       proposalSubmittedByName: payload.proposalSubmittedByName,
       proposalSubmittedAt: payload.proposalSubmittedAt,
+      ...(() => {
+        const isProposalDraft =
+          payload.poStage === 'PR' ||
+          (payload.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
+            payload.poStage !== 'PO' &&
+            !payload.poIssuedByPurchasing);
+        const isDirectIssuedPo =
+          !isProposalDraft &&
+          (payload.poStage === 'PO' ||
+            payload.poIssuedByPurchasing === true ||
+            actor.role === 'PURCHASING' ||
+            actor.role === 'ACCOUNTANT' ||
+            actor.role === 'SUPER_ADMIN');
+        return {
+          poStage: (payload.poStage ?? (isDirectIssuedPo ? 'PO' : 'PR')) as 'PR' | 'PO',
+          poIssuedByPurchasing: payload.poIssuedByPurchasing ?? isDirectIssuedPo,
+          poIssuedAt: isDirectIssuedPo ? payload.poIssuedAt ?? nowIso : undefined,
+          poIssuedById: isDirectIssuedPo ? payload.poIssuedById ?? actor.id : undefined,
+          poIssuedByName: isDirectIssuedPo ? payload.poIssuedByName ?? actor.name : undefined,
+          poIssuedBySignatureUrl: isDirectIssuedPo
+            ? payload.poIssuedBySignatureUrl ?? actor.signatureUrl
+            : undefined,
+          purchasingChecklistConfirmedAt: payload.purchasingChecklistConfirmedAt,
+        };
+      })(),
       quotationFileUrl: payload.quotationFileUrl,
       quotationFileName: payload.quotationFileName,
       quotationItems: payload.quotationItems,
@@ -1544,6 +1576,16 @@ export function upsertPurchaseOrder(
       payload.proposalSubmittedByName ?? existing.proposalSubmittedByName,
     proposalSubmittedAt:
       payload.proposalSubmittedAt ?? existing.proposalSubmittedAt,
+    poStage: payload.poStage ?? existing.poStage,
+    poIssuedByPurchasing:
+      payload.poIssuedByPurchasing ?? existing.poIssuedByPurchasing,
+    poIssuedAt: payload.poIssuedAt ?? existing.poIssuedAt,
+    poIssuedById: payload.poIssuedById ?? existing.poIssuedById,
+    poIssuedByName: payload.poIssuedByName ?? existing.poIssuedByName,
+    poIssuedBySignatureUrl:
+      payload.poIssuedBySignatureUrl ?? existing.poIssuedBySignatureUrl,
+    purchasingChecklistConfirmedAt:
+      payload.purchasingChecklistConfirmedAt ?? existing.purchasingChecklistConfirmedAt,
     quotationFileUrl: payload.quotationFileUrl ?? existing.quotationFileUrl,
     quotationFileName: payload.quotationFileName ?? existing.quotationFileName,
     quotationItems: payload.quotationItems ?? existing.quotationItems,

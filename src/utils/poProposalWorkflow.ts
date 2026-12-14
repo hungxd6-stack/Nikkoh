@@ -151,6 +151,45 @@ export function isPoSupplementedReadyForPo(
 }
 
 /**
+ * Kiểm tra xem một bản ghi PurchaseOrder đang ở giai đoạn **Phiếu Yêu Cầu Đặt Hàng (PR)**
+ * hay đã được Purchasing chuyển thành **Đơn Đặt Hàng (PO)** chính thức.
+ *
+ * Áp dụng hồi tố cho TOÀN BỘ dữ liệu cũ trên Supabase:
+ * - Bất kỳ PO nào đã Gửi duyệt (`COMPLETED` / có `requesterSignature`), đã `APPROVED` (`directorApproval`),
+ *   đã Hủy (`CANCELLED`), đã Thanh toán (có đợt `isPaid` hoặc ĐNTT đã gửi/duyệt/chi),
+ *   hoặc đã được Purchasing bấm `⚡ Tạo PO` / lập trực tiếp (`poIssuedByPurchasing === true` hoặc `poStage === 'PO'`)
+ *   => ĐỀU là **PO chính thức** (`false`).
+ * - Mọi đề xuất PM/Giám sát & PO nháp chưa phát hành còn lại (`status === 'DRAFT'`)
+ *   => Tự động nhận diện là **Phiếu Yêu Cầu Đặt Hàng (PR)** (`true`).
+ */
+export function isPurchaseOrderInPrStage(
+  po: PurchaseOrder | null | undefined,
+  paymentRequests: PaymentRequest[] = []
+): boolean {
+  if (!po) return false;
+  if (po.status === 'CANCELLED' || po.status === 'COMPLETED') return false;
+  if (po.directorApproval || po.requesterSignature) return false;
+  if (po.poStage === 'PO' || po.poIssuedByPurchasing === true) return false;
+
+  const hasPaidInstallment =
+    Array.isArray(po.installments) && po.installments.some((inst) => Boolean(inst.isPaid));
+  if (hasPaidInstallment) return false;
+
+  const hasProgressedDntt = paymentRequests.some(
+    (req) =>
+      req.poId === po.id &&
+      (req.status === 'PAID' ||
+        req.status === 'APPROVED_WAITING_PAYMENT' ||
+        req.status === 'COMPLETED' ||
+        Boolean(req.accountantApproval) ||
+        Boolean(req.directorApproval))
+  );
+  if (hasProgressedDntt) return false;
+
+  return po.status === 'DRAFT';
+}
+
+/**
  * Xác định người trực tiếp khởi tạo đề xuất / hồ sơ PO (ưu tiên proposalSubmittedById,
  * kế tiếp fieldPoProposal.createdById, cuối cùng createdById nếu không phải Purchasing tự lập).
  */
@@ -478,6 +517,8 @@ export function buildDraftPoPayloadFromSmartProposal(
     proposalSubmittedById: input.submittedById,
     proposalSubmittedByName: input.submittedByName,
     proposalSubmittedAt: new Date().toISOString(),
+    poStage: 'PR',
+    poIssuedByPurchasing: false,
     quotationFileUrl: input.quotationFileUrl || undefined,
     quotationFileName: input.quotationFileName || undefined,
     quotationItems: input.quotationItems.length > 0 ? input.quotationItems : undefined,
@@ -569,13 +610,28 @@ export function resolveThreeStepProgress(
 
   // Special status: PM/GS has submitted supplemental info -> back to Purchasing
   if (po.proposalStatus === 'READY_FOR_PO' && po.status === 'DRAFT') {
+    const isPr = isPurchaseOrderInPrStage(po, paymentRequests);
     return {
       poState: 'active',
       contractState: fin.needsContract ? 'pending' : 'na',
       contractLabel: fin.needsContract ? contractLabel : 'HĐ',
       dnttState: po.isPaidFromAdvance ? 'na' : 'pending',
-      statusText: 'Đã bổ sung — Chờ Purchasing xử lý',
+      statusText: isPr
+        ? 'Đã bổ sung — Chờ Purchasing bấm ⚡ Tạo PO'
+        : 'Đã bổ sung — Chờ Purchasing xử lý',
       statusTone: 'sky',
+    };
+  }
+
+  // Stage 1: Phiếu Yêu Cầu Đặt Hàng (PR) chờ Purchasing tiếp nhận & bấm ⚡ Tạo PO
+  if (isPurchaseOrderInPrStage(po, paymentRequests)) {
+    return {
+      poState: 'active',
+      contractState: fin.needsContract ? 'pending' : 'na',
+      contractLabel: fin.needsContract ? contractLabel : 'HĐ',
+      dnttState: po.isPaidFromAdvance ? 'na' : 'pending',
+      statusText: 'YÊU CẦU MỚI · Chờ Purchasing tiếp nhận',
+      statusTone: 'amber',
     };
   }
 
