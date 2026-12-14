@@ -15,12 +15,10 @@ import {
   ClipboardCheck,
   ClipboardList,
   Coins,
-  FolderKanban,
   FolderPlus,
   Info,
   KeyRound,
   LogOut,
-  MapPin,
   Package,
   PenTool,
   Plus,
@@ -38,7 +36,6 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import {
-  formatDateVN,
   formatVND,
   getRoleLabel,
   getRoleShortLabel,
@@ -53,7 +50,6 @@ import {
   canViewFinancialProjectTotals,
   canViewProject,
   canViewSensitiveFinancials,
-  getProjectTabStatus,
   isSiteSupervisor,
 } from '../utils/permissions';
 import { computeAdvanceReconciliation } from '../utils/siteSupervisorWorkflow';
@@ -78,7 +74,6 @@ import {
 import { NikkohLogo } from './NikkohLogo';
 
 export type GlobalHudPopupId =
-  | 'projects'
   | 'quest'
   | 'poQueue'
   | 'expenseQueue'
@@ -1014,7 +1009,6 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
 
 interface HudRightDockProps {
   activePopup: GlobalHudPopupId;
-  totalProjectsBadge: number;
   pendingProjectsBadge: number;
   poActionCount: number;
   expenseActionCount: number;
@@ -1027,7 +1021,6 @@ interface HudRightDockProps {
 
 export const HudGlobalRightDock: React.FC<HudRightDockProps> = ({
   activePopup,
-  totalProjectsBadge,
   pendingProjectsBadge,
   poActionCount,
   expenseActionCount,
@@ -1045,14 +1038,6 @@ export const HudGlobalRightDock: React.FC<HudRightDockProps> = ({
     testId?: string;
     badgeTestId?: string;
   }[] = [
-    {
-      id: 'projects',
-      label: 'Dự án',
-      icon: Building2,
-      badge: totalProjectsBadge,
-      testId: 'nav-projects',
-      badgeTestId: 'sidebar-projects-alert-badge',
-    },
     {
       id: 'quest',
       label: 'Nhiệm vụ',
@@ -1170,257 +1155,7 @@ export const HudGlobalRightDock: React.FC<HudRightDockProps> = ({
 };
 
 // ============================================================================
-// 4. OPEN CENTER CANVAS: VISUAL PROJECT MAP (Zero 4-KPI bloat / charts)
-// ============================================================================
-
-interface HudGlobalProjectMapCanvasProps {
-  currentUser: UserAccount;
-  users: UserAccount[];
-  projects: Project[];
-  acceptanceRecords: AcceptanceRecord[];
-  onOpenProject: (projectId: string) => void;
-  onOpenProjectAction: (projectId: string, item: RoleActionAlertItem) => void;
-  onOpenPopup: (id: Exclude<GlobalHudPopupId, null>) => void;
-}
-
-export const HudGlobalProjectMapCanvas: React.FC<HudGlobalProjectMapCanvasProps> = ({
-  currentUser,
-  users,
-  projects,
-  acceptanceRecords,
-  onOpenProject,
-  onOpenProjectAction,
-  onOpenPopup,
-}) => {
-  const [filter, setFilter] = useState<'ACTIVE' | 'PENDING' | 'COMPLETED'>('ACTIVE');
-
-  const visible = useMemo(
-    () => projects.filter((p) => canViewProject(p, currentUser)),
-    [projects, currentUser]
-  );
-
-  const activeList = useMemo(
-    () => visible.filter((p) => shouldShowProjectInActiveTab(p, currentUser)),
-    [visible, currentUser]
-  );
-  const pendingList = useMemo(
-    () => visible.filter((p) => shouldShowProjectInQuestTab(p, currentUser)),
-    [visible, currentUser]
-  );
-  const completedList = useMemo(
-    () => visible.filter((p) => getProjectTabStatus(p) === 'COMPLETED'),
-    [visible]
-  );
-
-  const shownProjects =
-    filter === 'ACTIVE'
-      ? activeList
-      : filter === 'PENDING'
-      ? pendingList
-      : completedList;
-
-  const isSupervisor = isSiteSupervisor(currentUser);
-  const isPurchasingOnly = currentUser.role === 'PURCHASING';
-
-  return (
-    <div
-      data-testid="hud-global-open-canvas"
-      className="w-full max-w-[1160px] mx-auto space-y-5"
-    >
-      {/* Compact Floating Stage Switcher on Open Canvas */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <span className="w-8 h-8 rounded-xl bg-[#3b4b72] text-white inline-flex items-center justify-center shadow-sm">
-            <MapPin className="w-4 h-4" />
-          </span>
-          <div>
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-              Bản đồ Công trình Trực quan
-            </h1>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 bg-white/85 backdrop-blur-md border border-[#cbd5e1] rounded-2xl p-1 shadow-sm">
-          {(
-            [
-              { id: 'ACTIVE' as const, label: `Đang thi công (${activeList.length})` },
-              { id: 'PENDING' as const, label: `Chờ nhận (${pendingList.length})` },
-              { id: 'COMPLETED' as const, label: `Hoàn thành (${completedList.length})` },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setFilter(t.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all whitespace-nowrap ${
-                filter === t.id
-                  ? 'hud-btn-blue3d'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Airy Visual Project Site Islands */}
-      {shownProjects.length === 0 ? (
-        <div className="hud-surface-cool p-10 text-center space-y-3">
-          <p className="text-sm font-extrabold text-slate-800">
-            Chưa có công trình trong mục này
-          </p>
-          <button
-            type="button"
-            onClick={() => onOpenPopup('projects')}
-            className="px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer"
-          >
-            Mở Danh sách Dự án
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {shownProjects.map((p) => {
-            const sched = evaluateScheduleVariance(p.scheduleTasks);
-            const projAcc = acceptanceRecords.filter((r) => r.projectId === p.id);
-            const myItems = getFlatRoleActionItemsForProject(
-              p,
-              currentUser,
-              projAcc,
-              undefined,
-              users
-            );
-            const questCount =
-              filter === 'PENDING'
-                ? getPendingQuestPersonalTasks(p, currentUser).length
-                : 0;
-            const badgeCount = myItems.length + questCount;
-            const activePosCount = (p.purchaseOrders ?? []).filter(
-              (po) => po.status !== 'CANCELLED'
-            ).length;
-            const passedAcc = projAcc.filter((a) => a.status === 'Đạt').length;
-            const fin =
-              !isSupervisor && !isPurchasingOnly
-                ? calculateProjectFinancials(p)
-                : null;
-
-            const stageNodes = [
-              { label: 'Team', done: p.stage !== 'WAITING_DIRECTOR_APPROVAL' },
-              { label: 'PO', done: activePosCount > 0 },
-              { label: 'Thi công', done: sched.avgActualProgress >= 100 || p.stage === 'COMPLETED' },
-              { label: 'Nghiệm thu', done: passedAcc > 0 || p.stage === 'COMPLETED' },
-            ];
-
-            return (
-              <div
-                key={p.id}
-                onClick={() => onOpenProject(p.id)}
-                className="group relative rounded-2xl bg-white/95 backdrop-blur-md border-2 border-[#cbd5e1] hover:border-blue-400 p-4 shadow-md hover:shadow-xl hover:-translate-y-0.5 transition-all cursor-pointer flex flex-col justify-between gap-3.5"
-              >
-                {badgeCount > 0 && (
-                  <span
-                    title={`${badgeCount} việc cần bạn xử lý`}
-                    className="absolute -top-2 -right-2 min-w-[24px] h-6 px-1.5 rounded-full bg-rose-600 border-2 border-white text-white text-[11px] font-extrabold flex items-center justify-center font-mono-tabular shadow-md"
-                  >
-                    {badgeCount}
-                  </span>
-                )}
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="px-2 py-0.5 rounded-md bg-[#3b4b72] text-white text-[10px] font-mono-tabular font-extrabold">
-                      {p.code}
-                    </span>
-                    <span className="text-[11px] font-mono-tabular font-bold text-slate-500">
-                      {formatDateVN(p.startDate)} → {formatDateVN(p.endDate)}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-extrabold text-slate-900 group-hover:text-blue-700 truncate">
-                    {p.name}
-                  </h3>
-                  <p className="text-xs text-slate-500 truncate">
-                    {p.client}
-                    {p.location ? ` · ${p.location}` : ''}
-                  </p>
-                </div>
-
-                {/* Milestone Mini Spine */}
-                <div className="grid grid-cols-4 gap-1.5">
-                  {stageNodes.map((n) => (
-                    <div
-                      key={n.label}
-                      className={`rounded-lg px-1.5 py-1 text-center text-[10px] font-extrabold border ${
-                        n.done
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                          : 'bg-[#f1f5f9] border-[#cbd5e1] text-slate-500'
-                      }`}
-                    >
-                      {n.label}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Progress Bar + Primary CTA */}
-                <div className="space-y-2 pt-1 border-t border-slate-100">
-                  <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                    <span className="font-bold text-slate-600">
-                      Tiến độ: <strong className="text-slate-900">{sched.avgActualProgress}%</strong>
-                    </span>
-                    {fin && (
-                      <span className="font-extrabold text-[#3b4b72]">
-                        {formatVND(fin.effectiveContractValue)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="h-2.5 rounded-full bg-[#e2e8f0] border border-[#cbd5e1] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-blue-500 via-sky-400 to-emerald-400 transition-all duration-300"
-                      style={{
-                        width: `${Math.max(5, Math.min(100, sched.avgActualProgress))}%`,
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <span className="text-[11px] font-bold text-slate-500 truncate">
-                      {myItems[0] ? myItems[0].reason : `${activePosCount} PO · ${passedAcc} NT`}
-                    </span>
-                    {myItems[0] ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenProjectAction(p.id, myItems[0]);
-                        }}
-                        className="relative shrink-0 px-3 py-1.5 rounded-xl hud-btn-blue3d text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-                      >
-                        Xử lý
-                        <span className="ml-1.5 inline-block w-2 h-2 rounded-full bg-rose-500 ring-1 ring-white" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenProject(p.id);
-                        }}
-                        className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-blue3d text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-                      >
-                        Mở
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-};
-
-// ============================================================================
-// 5. TASKS / MAIL POPUP FRAME (#3b4b72 Header + < Quay lại + Cool Slate Body)
+// 4. TASKS / MAIL POPUP FRAME (#3b4b72 Header + < Quay lại + Cool Slate Body)
 // ============================================================================
 
 interface HudTasksMailPopupShellProps {
@@ -1660,33 +1395,29 @@ export const HudCrossProjectQueue: React.FC<HudCrossProjectQueueProps> = ({
 };
 
 // ============================================================================
-// 7. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task | Tất cả Dự án)
+// 6. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task)
 // ============================================================================
 
 interface HudBottomActionBarProps {
   currentUser: UserAccount;
   priorityTasks: GlobalPriorityTask[];
-  isProjectsPopupOpen: boolean;
   onOpenCreateProject: () => void;
   onQuickCreatePr?: () => void;
   onQuickCreateDailyReport?: () => void;
   onQuickCreateExpense?: () => void;
   onOpenWarehouse: () => void;
   onExecuteTask: (task: GlobalPriorityTask) => void;
-  onToggleProjectsPopup: () => void;
 }
 
 export const HudBottomActionBar: React.FC<HudBottomActionBarProps> = ({
   currentUser,
   priorityTasks,
-  isProjectsPopupOpen,
   onOpenCreateProject,
   onQuickCreatePr,
   onQuickCreateDailyReport,
   onQuickCreateExpense,
   onOpenWarehouse,
   onExecuteTask,
-  onToggleProjectsPopup,
 }) => {
   const [createOpen, setCreateOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1779,7 +1510,7 @@ export const HudBottomActionBar: React.FC<HudBottomActionBarProps> = ({
       </div>
 
       {/* Bottom-Center: Dark Task Bar (ONLY #1 Priority Pending Task) */}
-      <div className="relative flex-1 max-w-2xl min-w-0 pointer-events-auto">
+      <div className="relative flex-1 max-w-2xl mx-auto min-w-0 pointer-events-auto">
         {topTask ? (
           <div
             onClick={() => onExecuteTask(topTask)}
@@ -1859,19 +1590,8 @@ export const HudBottomActionBar: React.FC<HudBottomActionBarProps> = ({
         )}
       </div>
 
-      {/* Bottom-Right: Large Tất cả Dự án Button */}
-      <button
-        type="button"
-        data-testid="hud-bottom-world-projects-btn"
-        onClick={onToggleProjectsPopup}
-        className="pointer-events-auto inline-flex items-center gap-1.5 min-h-[46px] px-4 sm:px-5 py-2 rounded-2xl hud-btn-blue3d text-xs sm:text-sm font-extrabold cursor-pointer whitespace-nowrap shrink-0"
-      >
-        <FolderKanban className="w-4 h-4 shrink-0" />
-        <span className="hidden sm:inline">
-          {isProjectsPopupOpen ? 'Bản đồ Dự án' : 'Tất cả Dự án'}
-        </span>
-        <span className="sm:hidden">Dự án</span>
-      </button>
+      {/* Desktop Right Spacer for Visual Balance (No bottom-right button on home project list) */}
+      <div className="hidden md:block w-[112px] shrink-0" aria-hidden="true" />
     </div>
   );
 };

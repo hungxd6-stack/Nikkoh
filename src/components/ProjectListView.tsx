@@ -61,6 +61,7 @@ interface ProjectListViewProps {
   projects: Project[];
   acceptanceRecords?: AcceptanceRecord[];
   initialTab?: ProjectTabStatus;
+  tabSwitchNonce?: number;
   onOpenProject: (projectId: string) => void;
   onOpenProjectAction?: (projectId: string, item: RoleActionAlertItem) => void;
   onOpenCreateModal: () => void;
@@ -86,6 +87,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   projects,
   acceptanceRecords = [],
   initialTab = 'ACTIVE',
+  tabSwitchNonce = 0,
   onOpenProject,
   onOpenProjectAction,
   onOpenCreateModal,
@@ -114,7 +116,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
 
   useEffect(() => {
     setActiveTab(initialTab);
-  }, [initialTab]);
+  }, [initialTab, tabSwitchNonce]);
 
   // Live 30s tick for 48h & 24h countdowns
   useEffect(() => {
@@ -203,7 +205,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
       <div className="hud-header-bar rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <h2 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">
-            Dự án Thi công
+            Tất cả Dự án
           </h2>
         </div>
 
@@ -232,7 +234,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
         </div>
       </div>
 
-      {/* Rounded Status Tabs: Cần xử lý / Đang thực hiện / Hoàn thành */}
+      {/* Rounded Status Tabs: Chờ nhận / Cần xử lý / Đang thực hiện / Hoàn thành */}
       <div className="hud-surface-cool px-3.5 py-2.5 flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -242,7 +244,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
             activeTab === 'PENDING' ? 'hud-btn-blue3d' : 'hud-btn-neutral'
           }`}
         >
-          <span>Cần xử lý ({pendingProjects.length})</span>
+          <span>Chờ nhận / Cần xử lý ({pendingProjects.length})</span>
           {tabAlertBadges.pendingProjectsBadge > 0 && (
             <span
               data-testid="projects-tab-pending-alert-badge"
