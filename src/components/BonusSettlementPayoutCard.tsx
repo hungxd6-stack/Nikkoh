@@ -2,13 +2,15 @@ import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  Award,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileSpreadsheet,
   Pencil,
   Printer,
   RefreshCw,
   Save,
+  Settings2,
   X,
 } from 'lucide-react';
 import {
@@ -64,6 +66,8 @@ interface BonusSettlementPayoutCardProps {
     patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onOpenProject?: (projectId: string) => void;
+  /** Nội dung gắn ngay dưới tiêu đề dự án (VD: Bảng chiết tính 4 dòng & Cấu hình Giám đốc) */
+  topSlot?: React.ReactNode;
 }
 
 export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps> = ({
@@ -79,6 +83,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   onUpdateRevenueBonusConfig,
   onUpdateProjectTaxConfig,
   onOpenProject,
+  topSlot,
 }) => {
   const isPaid = settlement.status === 'PAID';
   const liveFinancials = calculateProjectFinancials(project);
@@ -98,6 +103,7 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   const [tncnDrafts, setTncnDrafts] = useState<Record<string, string>>({});
 
   const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [showAdvancedTaxConfig, setShowAdvancedTaxConfig] = useState(false);
 
   const totalSharePct = Math.round(
     settlement.rows.reduce((s, r) => s + r.sharePercent, 0) * 10
@@ -200,86 +206,81 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
   return (
     <div
       data-testid={`bonus-settlement-card-${project.id}`}
-      className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden"
+      className="bg-white border border-slate-200/90 rounded-2xl shadow-sm overflow-hidden"
     >
-      {/* Header */}
-      <div
-        className={`px-5 py-4 border-b flex flex-wrap items-start justify-between gap-3 ${
-          isPaid
-            ? 'bg-emerald-50/70 border-emerald-200'
-            : 'bg-amber-50/70 border-amber-200'
-        }`}
-      >
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Award
-              className={`w-4 h-4 shrink-0 ${
-                isPaid ? 'text-emerald-700' : 'text-amber-700'
-              }`}
-            />
-            <h3 className="text-sm font-bold text-slate-900">
-              Bảng Quyết Toán Chi Thưởng Dự Án
-            </h3>
+      {/* Prominent Project Title Header */}
+      <div className="px-5 py-4 border-b border-slate-200 bg-white flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 space-y-1.5 flex-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenProject ? (
+              <button
+                type="button"
+                onClick={() => onOpenProject(project.id)}
+                className="text-left text-xl font-extrabold text-slate-900 hover:text-blue-700 transition-colors cursor-pointer leading-snug"
+              >
+                <span className="font-mono-tabular text-indigo-700">
+                  {settlement.projectCode}
+                </span>
+                <span className="mx-2 text-slate-300 font-normal">—</span>
+                <span>{settlement.projectName}</span>
+              </button>
+            ) : (
+              <h3 className="text-xl font-extrabold text-slate-900 leading-snug">
+                <span className="font-mono-tabular text-indigo-700">
+                  {settlement.projectCode}
+                </span>
+                <span className="mx-2 text-slate-300 font-normal">—</span>
+                <span>{settlement.projectName}</span>
+              </h3>
+            )}
             <span
               data-testid={`bonus-settlement-status-${project.id}`}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
+              className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide shrink-0 ${
                 isPaid
                   ? 'bg-emerald-600 text-white'
                   : 'bg-amber-600 text-white'
               }`}
             >
-              {isPaid ? 'Đã chi thưởng' : 'Chờ Kế toán giải ngân'}
+              {isPaid ? 'ĐÃ CHI THƯỞNG' : 'CHỜ KẾ TOÁN GIẢI NGÂN'}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-700">
-            <span className="font-mono-tabular font-semibold text-slate-900">
-              {settlement.projectCode}
+
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500">
+            <span>
+              Chốt ngày {formatDateVN((settlement.generatedAt || '').slice(0, 10))}
             </span>
-            <span>·</span>
-            {onOpenProject ? (
-              <button
-                type="button"
-                onClick={() => onOpenProject(project.id)}
-                className="font-semibold text-slate-900 hover:text-amber-700 hover:underline text-left cursor-pointer"
-              >
-                {settlement.projectName}
-              </button>
-            ) : (
-              <span className="font-semibold text-slate-900">{settlement.projectName}</span>
+            {isPaid && (
+              <>
+                <span>·</span>
+                <span className="text-emerald-800 font-medium">
+                  Đã giải ngân {formatDateVN(settlement.paidDate)}
+                  {settlement.voucherNumber ? ` · UNC: ${settlement.voucherNumber}` : ''}
+                  {settlement.paidByName ? ` · ${settlement.paidByName}` : ''}
+                </span>
+              </>
             )}
-            <span className="text-[11px] text-slate-500">
-              (Chốt ngày {formatDateVN((settlement.generatedAt || '').slice(0, 10))})
-            </span>
           </div>
-          {isPaid && (
-            <p className="text-[11px] text-emerald-900 font-medium">
-              Đã giải ngân ngày <strong>{formatDateVN(settlement.paidDate)}</strong>
-              {settlement.voucherNumber ? ` · UNC/CT: ${settlement.voucherNumber}` : ''}
-              {settlement.paidByName ? ` · Xác nhận bởi: ${settlement.paidByName}` : ''}
-              {settlement.payoutNote ? ` · ${settlement.payoutNote}` : ''}
-            </p>
-          )}
         </div>
 
         {/* Action buttons */}
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {canConfirm && onRecalculateSettlement && (
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleRecalculate()}
-              title="Tính lại và đồng bộ lên Supabase theo Lợi nhuận Ròng Sau Thuế mới nhất (giữ nguyên % TNCN & chứng từ đã chi)"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              title="Tính lại và đồng bộ lên Supabase theo Lợi nhuận Ròng Sau Thuế mới nhất"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{isPaid ? 'Đồng bộ lại số liệu' : 'Cập nhật số liệu'}</span>
+              <span>{isPaid ? 'Đồng bộ lại' : 'Cập nhật số liệu'}</span>
             </button>
           )}
           <button
             type="button"
             data-testid={`bonus-export-excel-${project.id}`}
             onClick={() => exportBonusSettlementToExcel(settlement)}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-200 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>Xuất Excel</span>
@@ -288,10 +289,10 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
             type="button"
             data-testid={`bonus-export-pdf-${project.id}`}
             onClick={triggerPdfPrint}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 text-sky-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Xuất Phiếu Chi (PDF)</span>
+            <span>Phiếu Chi (PDF)</span>
           </button>
           {!isPaid && canConfirm && onConfirmPaid && (
             <button
@@ -299,20 +300,20 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
               data-testid={`bonus-confirm-paid-btn-${project.id}`}
               disabled={busy}
               onClick={() => setShowConfirmModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>✓ Xác nhận Đã Chi Thưởng</span>
+              <span>Xác nhận Đã Chi Thưởng</span>
             </button>
           )}
         </div>
       </div>
 
       {/* Body */}
-      <div className={compact ? 'p-4 space-y-3' : 'p-5 space-y-4'}>
+      <div className={compact ? 'p-4 space-y-4' : 'p-5 space-y-4'}>
         {feedback && (
           <div
-            className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 ${
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
               feedback.type === 'ok'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                 : 'bg-rose-50 border-rose-200 text-rose-900'
@@ -329,100 +330,56 @@ export const BonusSettlementPayoutCard: React.FC<BonusSettlementPayoutCardProps>
           </div>
         )}
 
-        {/* KPI summary */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono-tabular">
-          <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-            <p className="font-sans text-[11px] text-slate-500">Quyết toán CĐT / Tổng chi</p>
-            <p className="font-bold text-slate-900 mt-0.5">
-              {formatVND(settlement.effectiveContractValue)}
-            </p>
-            <p className="text-[10px] text-slate-500 mt-0.5">
-              Chi thực tế: {formatVND(settlement.actualTotalCost)}
-            </p>
-          </div>
-          <div
-            className={`p-3 rounded-lg border ${
-              settlement.actualNetProfit > 0
-                ? 'border-emerald-200 bg-emerald-50/50'
-                : 'border-rose-200 bg-rose-50/60'
-            }`}
-          >
-            <p
-              className={`font-sans text-[11px] ${
-                settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-800'
-              }`}
-            >
-              Lợi nhuận Ròng Sau Thuế
-            </p>
-            <p
-              className={`font-bold text-sm mt-0.5 ${
-                settlement.actualNetProfit > 0 ? 'text-emerald-800' : 'text-rose-700'
-              }`}
-            >
-              {formatVND(settlement.actualNetProfit)}
-            </p>
-            <p
-              className={`text-[10px] mt-0.5 ${
-                settlement.actualNetProfit > 0 ? 'text-emerald-700' : 'text-rose-700'
-              }`}
-            >
-              Tỷ suất LN / DT thuần: {settlement.actualNetProfitMargin}% · TNDN {settlement.corporateTaxRate ?? liveFinancials.corporateTaxRate}%
-            </p>
-          </div>
-          <div className="p-3 rounded-lg border border-amber-200 bg-amber-50/60">
-            <p className="font-sans text-[11px] text-amber-900">
-              {settlement.bonusMode === 'REVENUE_OVERRIDE'
-                ? `Quỹ thưởng (${settlement.revenueBonusPercent ?? 0}% Doanh thu)`
-                : `Tổng quỹ thưởng Team (${settlement.bonusPoolRate}%)`}
-            </p>
-            <p
-              data-testid={`bonus-settlement-pool-${project.id}`}
-              className="font-bold text-amber-900 text-sm mt-0.5"
-            >
-              {formatVND(settlement.totalBonusPoolAmount)}
-            </p>
-            <p className="text-[10px] text-amber-800 mt-0.5 font-sans">
-              {settlement.bonusMode === 'REVENUE_OVERRIDE'
-                ? `Giám đốc duyệt theo DT ${
-                    settlement.revenueBonusBasis === 'PRE_VAT' ? 'trước VAT' : 'sau VAT'
-                  }`
-                : settlement.excessTeamBonusPool && settlement.excessTeamBonusPool > 0
-                ? `${settlement.rows.length} nhân sự · Gồm +${settlement.excessTeamSharePercent ?? 0}% LN vượt ngưỡng ${settlement.profitThresholdPercent ?? 25}%`
-                : `${settlement.rows.length} nhân sự nhận thưởng`}
-            </p>
-          </div>
-          <div className="p-3 rounded-lg border border-slate-300 bg-slate-900 text-white">
-            <p className="font-sans text-[11px] text-slate-300">Tổng thực chi Net</p>
-            <p className="font-bold text-amber-300 text-sm mt-0.5">
-              {formatVND(settlement.totalNetPayable)}
-            </p>
-            <p className="text-[10px] text-slate-300 mt-0.5">
-              Sau khấu trừ phạt &amp; TNCN
-            </p>
-          </div>
-        </div>
+        {/* Unified Top Slot (Streamlined 4-row Breakdown + 1-row Director Config) */}
+        {topSlot && <div className="space-y-3">{topSlot}</div>}
 
-        {/* Chiết tính 5 dòng Lợi nhuận Ròng (Chưa VAT & Sau Thuế TNDN — Kế toán & Giám đốc chỉnh được % TNDN kể cả dự án đã hoàn thành) */}
-        <ProjectProfitBreakdownCard
-          project={project}
-          financials={liveFinancials}
-          currentUser={currentUser}
-          compact
-          readOnly={false}
-          testIdPrefix={`bonus-settlement-breakdown-${project.id}`}
-          onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
-        />
+        {/* Optional Collapsible Tax / Revenue Override Controls (hidden by default to prevent visual repetition) */}
+        {(onUpdateProjectTaxConfig ||
+          (currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig)) && (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedTaxConfig((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-slate-400" />
+              <span>
+                {currentUser.role === 'SUPER_ADMIN'
+                  ? 'Tùy chỉnh Thuế VAT/TNDN & Thưởng theo % Doanh thu'
+                  : 'Tùy chỉnh Thuế suất VAT / TNDN'}
+              </span>
+              {showAdvancedTaxConfig ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
 
-        {/* Khung tùy chọn Cơ chế Thưởng theo % Doanh thu — CHỈ hiển thị với Giám đốc (SUPER_ADMIN) */}
-        {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
-          <RevenueBonusOverridePanel
-            project={project}
-            currentUser={currentUser}
-            effectiveContractValue={settlement.effectiveContractValue}
-            rawNetProfit={settlement.actualNetProfit}
-            compact
-            onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
-          />
+            {showAdvancedTaxConfig && (
+              <div className="space-y-3">
+                <ProjectProfitBreakdownCard
+                  project={project}
+                  financials={liveFinancials}
+                  currentUser={currentUser}
+                  compact
+                  readOnly={false}
+                  testIdPrefix={`bonus-settlement-breakdown-${project.id}`}
+                  onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                />
+
+                {currentUser.role === 'SUPER_ADMIN' && onUpdateRevenueBonusConfig && (
+                  <RevenueBonusOverridePanel
+                    project={project}
+                    currentUser={currentUser}
+                    effectiveContractValue={settlement.effectiveContractValue}
+                    rawNetProfit={settlement.actualNetProfit}
+                    compact
+                    onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                  />
+                )}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Member Payout Table */}
