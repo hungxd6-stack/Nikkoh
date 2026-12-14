@@ -50,7 +50,12 @@ import {
 import { canMarkPoInstallmentPaid } from '../utils/permissions';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
-import { getDisbursedOpenAdvancesForUser } from '../utils/siteSupervisorWorkflow';
+import {
+  computeAdvanceReconciliation,
+  getDisbursedOpenAdvancesForProject,
+  isPurchaseOrderPaidFromSiteAdvance,
+  syncConstructionAdvancesToSiteAdvances,
+} from '../utils/siteSupervisorWorkflow';
 import {
   buildInstallmentsFromContractor,
   computeContractorPriceDelta,
@@ -301,9 +306,13 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     setFlaggedMissingFields([]);
     setMissingNoteInput('');
   };
-  const openAdvances = useMemo(
-    () => getDisbursedOpenAdvancesForUser(project),
+  const allSyncedAdvances = useMemo(
+    () => syncConstructionAdvancesToSiteAdvances(project),
     [project]
+  );
+  const openAdvances = useMemo(
+    () => getDisbursedOpenAdvancesForProject(project, currentUser.id),
+    [project, currentUser.id]
   );
 
   interface DraftLaborRow extends LaborWorkItemInput {
@@ -607,12 +616,23 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       savedDraft?.clientQuotedAmount ??
       0
   );
-  const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(
-    Boolean(editingPo?.isPaidFromAdvance ?? prefillFieldProposal?.isPaidFromAdvance)
+  const [isPaidFromAdvance, setIsPaidFromAdvance] = useState<boolean>(() =>
+    editingPo
+      ? isPurchaseOrderPaidFromSiteAdvance(editingPo)
+      : Boolean(prefillFieldProposal?.isPaidFromAdvance)
   );
-  const [linkedAdvanceId, setLinkedAdvanceId] = useState<string>(
-    editingPo?.linkedAdvanceId ?? prefillFieldProposal?.linkedAdvanceId ?? ''
-  );
+  const [linkedAdvanceId, setLinkedAdvanceId] = useState<string>(() => {
+    const explicit =
+      editingPo?.linkedAdvanceId ?? prefillFieldProposal?.linkedAdvanceId ?? '';
+    if (explicit) return explicit;
+    const initPaidFromAdvance = editingPo
+      ? isPurchaseOrderPaidFromSiteAdvance(editingPo)
+      : Boolean(prefillFieldProposal?.isPaidFromAdvance);
+    if (initPaidFromAdvance && openAdvances.length > 0) {
+      return openAdvances[0].id;
+    }
+    return '';
+  });
   const linkedFieldProposalId =
     editingPo?.linkedFieldProposalId ?? prefillFieldProposal?.id;
   const [contractNumber, setContractNumber] = useState<string>(
@@ -1418,8 +1438,11 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     warrantyMonths,
     termsNote,
     linkedContractorId: editingPo?.linkedContractorId ?? prefillContractor?.id,
+    paymentSource: isPaidFromAdvance ? 'SITE_ADVANCE' : 'DIRECT_DNTT',
     isPaidFromAdvance,
-    linkedAdvanceId: isPaidFromAdvance ? linkedAdvanceId || undefined : undefined,
+    linkedAdvanceId: isPaidFromAdvance
+      ? linkedAdvanceId || openAdvances[0]?.id || undefined
+      : undefined,
     linkedFieldProposalId,
   });
 
@@ -2857,7 +2880,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
               {isPaidFromAdvance && (
                 <div>
                   <label className="block text-[11px] font-semibold text-blue-950 mb-1">
-                    Khoản Tạm ứng công trường liên kết *
+                    Trừ vào khoản tạm ứng nào: *
                   </label>
                   {openAdvances.length === 0 && !linkedAdvanceId ? (
                     <p className="text-[11px] text-rose-700 font-semibold">
@@ -2869,20 +2892,25 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                       onChange={(e) => setLinkedAdvanceId(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-blue-300 bg-white text-slate-900 font-semibold"
                     >
-                      <option value="">-- Chọn khoản tạm ứng --</option>
-                      {(project.siteAdvances ?? [])
+                      <option value="">-- Chọn hồ sơ tạm ứng công trường --</option>
+                      {allSyncedAdvances
                         .filter(
                           (adv) =>
                             adv.status === 'DISBURSED_OPEN' ||
                             adv.status === 'SETTLEMENT_SUBMITTED' ||
                             adv.id === linkedAdvanceId
                         )
-                        .map((adv) => (
-                          <option key={adv.id} value={adv.id}>
-                            {adv.description} ({adv.createdByName} · Tạm ứng:{' '}
-                            {formatVND(adv.disbursedAmount ?? adv.requestedAmount)})
-                          </option>
-                        ))}
+                        .map((adv) => {
+                          const summary = computeAdvanceReconciliation(adv, project);
+                          const holder = adv.holderName || adv.createdByName;
+                          return (
+                            <option key={adv.id} value={adv.id}>
+                              {adv.description} ({holder} · Tạm ứng:{' '}
+                              {formatVND(adv.disbursedAmount ?? adv.requestedAmount)} · Còn lại:{' '}
+                              {formatVND(summary.surplusAmount)})
+                            </option>
+                          );
+                        })}
                     </select>
                   )}
                 </div>

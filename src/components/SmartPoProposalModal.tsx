@@ -37,6 +37,10 @@ import { extractQuotationFromFile } from '../services/quotationOcrService';
 import { extractCccdFromImages } from '../services/cccdOcrService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import { PartnerAutocompleteInput } from './PartnerAutocompleteInput';
+import {
+  computeAdvanceReconciliation,
+  getDisbursedOpenAdvancesForProject,
+} from '../utils/siteSupervisorWorkflow';
 
 interface SmartPoProposalModalProps {
   isOpen: boolean;
@@ -212,11 +216,8 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   const hydratedRef = useRef(false);
 
   const openAdvances = useMemo(
-    () =>
-      (project.siteAdvances ?? []).filter(
-        (a) => a.status !== 'SETTLED' && a.status !== 'REJECTED_BY_PM'
-      ),
-    [project.siteAdvances]
+    () => getDisbursedOpenAdvancesForProject(project, currentUser.id),
+    [project, currentUser.id]
   );
 
   // Escape to close
@@ -1612,29 +1613,46 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
             </div>
 
             {openAdvances.length > 0 && (
-              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
                 <label className="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={isPaidFromAdvance}
-                    onChange={(e) => setIsPaidFromAdvance(e.target.checked)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setIsPaidFromAdvance(checked);
+                      if (checked && !linkedAdvanceId && openAdvances[0]) {
+                        setLinkedAdvanceId(openAdvances[0].id);
+                      }
+                    }}
                     className="h-4 w-4 rounded border-slate-300"
                   />
-                  Đã thanh toán từ tiền tạm ứng công trường
+                  Đã thanh toán từ tiền tạm ứng công trường (không lập ĐNTT, không cộng trùng Tổng Thực Chi)
                 </label>
                 {isPaidFromAdvance && (
-                  <select
-                    value={linkedAdvanceId}
-                    onChange={(e) => setLinkedAdvanceId(e.target.value)}
-                    className="rounded border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="">-- Chọn đợt tạm ứng --</option>
-                    {openAdvances.map((adv) => (
-                      <option key={adv.id} value={adv.id}>
-                        {adv.createdByName} · {fmtVnd(adv.disbursedAmount || adv.requestedAmount)} ({adv.description})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="font-semibold text-blue-950 shrink-0">
+                      Trừ vào khoản tạm ứng nào:
+                    </label>
+                    <select
+                      value={linkedAdvanceId}
+                      onChange={(e) => setLinkedAdvanceId(e.target.value)}
+                      className="flex-1 min-w-[240px] rounded border border-blue-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                    >
+                      <option value="">-- Chọn hồ sơ tạm ứng công trường --</option>
+                      {openAdvances.map((adv) => {
+                        const summary = computeAdvanceReconciliation(adv, project);
+                        const holder = adv.holderName || adv.createdByName;
+                        return (
+                          <option key={adv.id} value={adv.id}>
+                            {adv.description} · {holder} · Tạm ứng:{' '}
+                            {fmtVnd(adv.disbursedAmount || adv.requestedAmount)} (Còn lại:{' '}
+                            {fmtVnd(summary.surplusAmount)})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
                 )}
               </div>
             )}

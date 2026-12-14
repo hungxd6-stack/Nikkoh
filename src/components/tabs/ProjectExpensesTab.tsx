@@ -131,11 +131,13 @@ import {
   collectPoRowAuditLogs,
   FieldAuditTriangleBadge,
 } from '../FieldAuditTriangleBadge';
-import type {
-  CreateFieldPoProposalPayload,
-  CreateSiteAdvancePayload,
-  DisburseSiteAdvancePayload,
-  SubmitSiteAdvanceSettlementPayload,
+import { isExpensePaidFromSiteAdvance } from '../../utils/projectFinancials';
+import {
+  isConstructionAdvanceExpense,
+  type CreateFieldPoProposalPayload,
+  type CreateSiteAdvancePayload,
+  type DisburseSiteAdvancePayload,
+  type SubmitSiteAdvanceSettlementPayload,
 } from '../../utils/siteSupervisorWorkflow';
 
 interface ProjectExpensesTabProps {
@@ -3719,6 +3721,20 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                       </span>
                     </div>
                   )}
+
+                  {/* Site Advance Linked Expense Banner (No double-counting) */}
+                  {!isInactive &&
+                    !isConstructionAdvanceExpense(exp) &&
+                    isExpensePaidFromSiteAdvance(exp) && (
+                      <div className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-1.5 text-[11px] font-bold text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                          <span>
+                            ĐÃ LIÊN KẾT TRỪ VÀO TẠM ỨNG CÔNG TRƯỜNG — KHÔNG CỘNG TRÙNG TỔNG THỰC CHI
+                          </span>
+                        </span>
+                      </div>
+                    )}
 
                   {/* TH2 Accounting-Only Warning Banner */}
                   {!isInactive && exp.flowType === 'COMPANY_PREPAID' && (

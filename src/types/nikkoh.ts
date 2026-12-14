@@ -300,6 +300,12 @@ export interface ExpenseItem {
   linkedExpenseId?: string;
   /** True = Hạch toán trực tiếp vào tổng chi phí dự án, KHÔNG tạo lệnh chuyển khoản cá nhân */
   isNoPersonalTransfer?: boolean;
+  /** Nguồn thanh toán (tương thích ngược dữ liệu Supabase): 'SITE_ADVANCE' = chi từ Tạm ứng công trường */
+  paymentSource?: 'DIRECT' | 'SITE_ADVANCE' | string;
+  /** True = Khoản chi này thanh toán từ nguồn Tạm ứng công trường (trừ vào Hoàn ứng, không cộng trùng Tổng Thực Chi) */
+  isPaidFromAdvance?: boolean;
+  /** ID hồ sơ Tạm ứng công trường được trừ tiền */
+  linkedAdvanceId?: string;
 }
 
 export interface ContractVariation {
@@ -1194,6 +1200,7 @@ export interface FieldPoProposal {
   hasInvoice: boolean;
   /** true = Chi từ khoản Tạm ứng công trường (chờ PM duyệt trừ tạm ứng -> Purchasing lập PO lưu hồ sơ, KHÔNG lập ĐNTT); false = Nguồn tiền mới (chờ PM phê duyệt -> Purchasing lập PO & ĐNTT) */
   isPaidFromAdvance: boolean;
+  paymentSource?: 'DIRECT_DNTT' | 'SITE_ADVANCE' | string;
   linkedAdvanceId?: string;
   status: FieldPoProposalStatus;
   /** true khi PM/GĐDA đã duyệt đề xuất của Giám sát hoặc chính PM tự gửi đề xuất */
@@ -1677,6 +1684,7 @@ export interface PurchaseOrder {
   linkedContractorId?: string;
   /** Trường hợp A: Đã chi bằng nguồn Tạm ứng công trường -> KHÔNG tạo ĐNTT và không cộng trùng KT-02 */
   isPaidFromAdvance?: boolean;
+  paymentSource?: 'DIRECT_DNTT' | 'SITE_ADVANCE' | string;
   linkedAdvanceId?: string;
   linkedFieldProposalId?: string;
   /** Nguồn khởi tạo PO: từ đề xuất PM/Giám sát (tự động tạo Draft PO) hay Purchasing lập trực tiếp */

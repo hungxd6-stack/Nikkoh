@@ -1633,7 +1633,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                 ) : (
                   <div>
                     <label className="block font-semibold text-blue-950 mb-1">
-                      Chọn Khoản Tạm ứng Công trường đang mở của dự án *
+                      Trừ vào khoản tạm ứng nào: *
                     </label>
                     <select
                       value={linkedAdvanceId}

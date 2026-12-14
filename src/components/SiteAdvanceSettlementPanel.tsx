@@ -30,6 +30,8 @@ import {
   type CreateFieldPoProposalPayload,
   type CreateSiteAdvancePayload,
   type DisburseSiteAdvancePayload,
+  isFieldProposalPaidFromSiteAdvance,
+  resolveTargetAdvanceIdForUnlinkedItem,
   type SubmitSiteAdvanceSettlementPayload,
   syncConstructionAdvancesToSiteAdvances,
 } from '../utils/siteSupervisorWorkflow';
@@ -113,8 +115,13 @@ export const SiteAdvanceSettlementPanel: React.FC<
     project
   );
 
+  const allAdvances = useMemo(
+    () => syncConstructionAdvancesToSiteAdvances(project),
+    [project]
+  );
+
   const visibleAdvances = useMemo(() => {
-    const all = syncConstructionAdvancesToSiteAdvances(project);
+    const all = allAdvances;
     if (isGroup3PersonalView) {
       if (currentUser.role === 'SITE_SUPERVISOR') {
         // Giám sát thấy các khoản tạm ứng của mình và các khoản tạm ứng thi công đang mở của dự án
@@ -129,7 +136,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
       return all.filter((a) => a.createdById === currentUser.id);
     }
     return all;
-  }, [project, isGroup3PersonalView, currentUser.id, currentUser.name, currentUser.role]);
+  }, [allAdvances, isGroup3PersonalView, currentUser.id, currentUser.name, currentUser.role]);
 
   const displayedAdvances = useMemo(() => {
     if (!onlyShowActionable || !actionReasonByAdvanceId) return visibleAdvances;
@@ -1022,13 +1029,13 @@ export const SiteAdvanceSettlementPanel: React.FC<
 
                       <div className="rounded-lg border border-slate-200 bg-white p-2.5">
                         <span className="text-[11px] text-slate-500 block">
-                          Chi qua PO tạm ứng ({summary.linkedPoItems.length})
+                          Chi qua PO tạm ứng ({summary.linkedPoItems.length} đơn/khoản)
                         </span>
                         <span className="font-mono-tabular font-bold text-slate-900">
                           {formatVND(summary.linkedPoSpent)}
                         </span>
                         <span className="block text-[10px] text-slate-500 mt-0.5">
-                          Tự động cộng từ PO / đề xuất Phương án A
+                          Tự động cộng từ PO &amp; khoản chi Tạm ứng công trường
                         </span>
                       </div>
 
@@ -1074,11 +1081,22 @@ export const SiteAdvanceSettlementPanel: React.FC<
                     {/* Pending PM Advance Approval Proposals linked to this advance */}
                     {(() => {
                       const pendingForThisAdv = (project.fieldPoProposals ?? []).filter(
-                        (p) =>
-                          (p.status === 'PENDING_PM_APPROVAL' ||
-                            p.status === 'PENDING_PM_ADVANCE_APPROVAL') &&
-                          p.isPaidFromAdvance === true &&
-                          p.linkedAdvanceId === adv.id
+                        (p) => {
+                          if (
+                            p.status !== 'PENDING_PM_APPROVAL' &&
+                            p.status !== 'PENDING_PM_ADVANCE_APPROVAL'
+                          ) {
+                            return false;
+                          }
+                          if (!isFieldProposalPaidFromSiteAdvance(p)) return false;
+                          if (p.linkedAdvanceId) return p.linkedAdvanceId === adv.id;
+                          return (
+                            resolveTargetAdvanceIdForUnlinkedItem(
+                              allAdvances,
+                              p.createdById
+                            ) === adv.id
+                          );
+                        }
                       );
                       if (pendingForThisAdv.length === 0) return null;
                       return (
@@ -1207,44 +1225,84 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       );
                     })()}
 
-                    {/* Linked Case-A POs / Approved Proposals */}
+                    {/* Linked Site-Advance POs / Approved Proposals / Expenses / KT-02 */}
                     {summary.linkedPoItems.length > 0 && (
-                      <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5">
-                        <div className="text-[11px] font-bold text-slate-800 flex items-center gap-1.5">
-                          <FileText className="w-3.5 h-3.5 text-blue-700" />
-                          <span>
-                            Chứng từ Tổ thợ / Vật tư ngoài đã thanh toán bằng nguồn tạm ứng này:
+                      <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-800">
+                          <div className="flex items-center gap-1.5">
+                            <FileText className="w-3.5 h-3.5 text-blue-700" />
+                            <span>
+                              Danh sách PO &amp; khoản chi thanh toán bằng nguồn tạm ứng này (
+                              {summary.linkedPoItems.length} khoản):
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-semibold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded">
+                            Đã tự động trừ vào tạm ứng · Không cộng trùng Tổng Thực Chi
                           </span>
                         </div>
                         <div className="divide-y divide-slate-100">
-                          {summary.linkedPoItems.map((item) => (
-                            <div
-                              key={item.id}
-                              className="py-1 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                            >
-                              <div className="flex flex-wrap items-center gap-2">
-                                {item.source === 'PO' && onJumpToPurchaseOrdersTab ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => onJumpToPurchaseOrdersTab(item.id)}
-                                    className="font-semibold text-blue-700 hover:underline cursor-pointer"
+                          {summary.linkedPoItems.map((item) => {
+                            const sourceMeta =
+                              item.source === 'PO'
+                                ? { label: 'PO', cls: 'bg-blue-100 text-blue-800' }
+                                : item.source === 'PROPOSAL'
+                                ? { label: 'Đề xuất', cls: 'bg-indigo-100 text-indigo-800' }
+                                : item.source === 'EXPENSE'
+                                ? { label: 'Chi phí', cls: 'bg-teal-100 text-teal-800' }
+                                : { label: 'KT-02', cls: 'bg-violet-100 text-violet-800' };
+                            return (
+                              <div
+                                key={`${item.source}-${item.id}`}
+                                className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${sourceMeta.cls}`}
                                   >
-                                    {item.label}
-                                  </button>
-                                ) : (
-                                  <span className="font-semibold text-slate-900">
-                                    {item.label}
+                                    {sourceMeta.label}
                                   </span>
-                                )}
-                                <span className="text-slate-600">
-                                  · {item.partnerName} · ({item.statusLabel})
+                                  {item.source === 'PO' && onJumpToPurchaseOrdersTab ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onJumpToPurchaseOrdersTab(item.id)}
+                                      className="font-semibold text-blue-700 hover:underline cursor-pointer text-left"
+                                    >
+                                      {item.label}
+                                    </button>
+                                  ) : (
+                                    <span className="font-semibold text-slate-900">
+                                      {item.label}
+                                    </span>
+                                  )}
+                                  {item.partnerName && item.partnerName !== item.label && (
+                                    <span className="text-slate-600">· {item.partnerName}</span>
+                                  )}
+                                  {item.date && (
+                                    <span className="text-slate-500 font-mono-tabular">
+                                      · {formatDateVN(item.date)}
+                                    </span>
+                                  )}
+                                  <span className="text-slate-500">({item.statusLabel})</span>
+                                  {item.autoLinked && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                                      Tự động nhận diện
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="font-mono-tabular font-bold text-slate-900 shrink-0">
+                                  {formatVND(item.amount)}
                                 </span>
                               </div>
-                              <span className="font-mono-tabular font-bold text-slate-900">
-                                {formatVND(item.amount)}
-                              </span>
-                            </div>
-                          ))}
+                            );
+                          })}
+                        </div>
+                        <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-slate-700">
+                            Tổng chi qua PO / khoản tạm ứng ({summary.linkedPoItems.length} khoản)
+                          </span>
+                          <span className="font-mono-tabular font-extrabold text-blue-900">
+                            {formatVND(summary.linkedPoSpent)}
+                          </span>
                         </div>
                       </div>
                     )}

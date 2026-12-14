@@ -49,6 +49,7 @@ import {
   buildContractPdfFilename,
   computePoFinancials,
   formatPoDisplayNumber,
+  isPurchaseOrderPaidFromSiteAdvance,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   resolveSmartInitialWorkspaceTab,
   UpsertPurchaseOrderPayload,
@@ -704,11 +705,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   );
 
   const isPoUnlocked = isPoUnlockedForDntt(effectivePo);
+  const effectivePoPaidFromAdvance = isPurchaseOrderPaidFromSiteAdvance(effectivePo);
 
   const canCreateAdHocDntt = Boolean(
     editingPo &&
       isPoUnlocked &&
-      !effectivePo?.isPaidFromAdvance &&
+      !effectivePoPaidFromAdvance &&
       !isFullyPaidLocked &&
       onCreateAdHocPaymentRequest &&
       dnttRemainingSummary &&
@@ -859,7 +861,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     if (target === 'DNTT' && !livePaymentRequest) {
       setBanner({
         type: 'err',
-        text: effectivePo.isPaidFromAdvance
+        text: effectivePoPaidFromAdvance
           ? 'PO chi từ quỹ Tạm ứng công trường — không lập Phiếu ĐNTT.'
           : 'Vui lòng thêm ít nhất 1 đợt thanh toán ở Tab PO để xuất Phiếu ĐNTT.',
       });
@@ -985,13 +987,13 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       testId: 'unified-tab-dntt',
       label: 'PHIẾU ĐNTT',
       badge:
-        editingPo && !effectivePo?.isPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment
+        editingPo && !effectivePoPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment
           ? '🔒 Chờ duyệt PO'
           : installments.length > 1
           ? `${installments.length} đợt`
           : undefined,
       icon:
-        editingPo && !effectivePo?.isPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment ? (
+        editingPo && !effectivePoPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment ? (
           <Lock className="w-3.5 h-3.5 shrink-0" />
         ) : (
           <Receipt className="w-3.5 h-3.5 shrink-0" />
@@ -1179,7 +1181,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-slate-500 shrink-0 w-16">Nguồn chi:</span>
               <span className="text-slate-800 truncate">
-                {effectivePo?.isPaidFromAdvance
+                {effectivePoPaidFromAdvance
                   ? 'Tạm ứng công trường'
                   : 'Thanh toán trực tiếp (ĐNTT)'}
               </span>
@@ -1648,7 +1650,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     </div>
                     <div className="text-[11px] text-slate-600 mt-0.5">
                       Giá trị sau thuế: <strong className="font-mono-tabular">{formatVND(fin?.totalAmount ?? 0)}</strong> ·{' '}
-                      {effectivePo.isPaidFromAdvance
+                      {effectivePoPaidFromAdvance
                         ? 'Chi từ Tạm ứng công trường (không lập ĐNTT)'
                         : `${installments.length} đợt thanh toán`}{' '}
                       · {fin?.needsContract ? 'Có lập Hợp đồng' : 'Miễn Hợp đồng'}
@@ -1896,7 +1898,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                     ? 'Gói Nhân công / Tổ thợ dưới 5.000.000 VNĐ được miễn lập HĐGKTG và miễn khấu trừ thuế TNCN.'
                     : 'PO nhóm Nhà thầu phụ / Nhà cung cấp có giá trị từ 5.000.000 VNĐ trở xuống chỉ cần Đơn đặt hàng (PO) và Phiếu ĐNTT.'}
                 </p>
-                {!effectivePo.isPaidFromAdvance && (
+                {!effectivePoPaidFromAdvance && (
                   <button
                     type="button"
                     onClick={() => switchTab('DNTT')}
@@ -1921,7 +1923,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                 : 'hidden'
             }
           >
-            {!effectivePo.isPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment ? (
+            {!effectivePoPaidFromAdvance && !isPoUnlocked && !hasAnyPaidInstallment ? (
               <div
                 data-testid="unified-dntt-locked-by-po-card"
                 className="p-8 sm:p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-amber-300 shadow-xs space-y-3"
@@ -1950,7 +1952,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               </div>
             ) : (
             <>
-            {!effectivePo.isPaidFromAdvance &&
+            {!effectivePoPaidFromAdvance &&
               (installments.length > 0 || canCreateAdHocDntt) && (
                 <div
                   data-testid="dntt-installment-switcher-bar"
@@ -2188,12 +2190,12 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
               <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-2">
                 <Receipt className="w-10 h-10 text-slate-400 mx-auto" />
                 <h3 className="text-sm font-bold text-slate-900">
-                  {effectivePo.isPaidFromAdvance
+                  {effectivePoPaidFromAdvance
                     ? 'PO chi từ quỹ Tạm ứng công trường'
                     : 'Chưa có đợt thanh toán'}
                 </h3>
                 <p className="text-xs text-slate-600">
-                  {effectivePo.isPaidFromAdvance
+                  {effectivePoPaidFromAdvance
                     ? 'Khoản chi này được đối trừ trực tiếp vào Sổ Tạm ứng & Hoàn ứng công trường nên không lập Phiếu ĐNTT.'
                     : 'Bấm nút Sửa bên dưới để bổ sung ít nhất 1 đợt thanh toán.'}
                 </p>
