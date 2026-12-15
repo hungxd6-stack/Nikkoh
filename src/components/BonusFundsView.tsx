@@ -244,7 +244,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenProject(project.id)}
-                      className="text-lg font-extrabold text-slate-900 hover:text-blue-700 text-left cursor-pointer leading-snug"
+                      className="text-xl font-extrabold text-slate-900 hover:text-blue-700 text-left cursor-pointer leading-snug"
                     >
                       <span className="font-mono-tabular text-indigo-700">{project.code}</span>
                       <span className="mx-1.5 text-slate-300 font-normal">—</span>
@@ -619,7 +619,7 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenProject(project.id)}
-                        className="text-left text-xl font-extrabold text-slate-900 hover:text-blue-700 transition-colors cursor-pointer leading-snug"
+                        className="text-left text-xl sm:text-2xl font-extrabold text-slate-900 hover:text-blue-700 transition-colors cursor-pointer leading-snug"
                       >
                         <span className="font-mono-tabular text-indigo-700">
                           {project.code}

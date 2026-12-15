@@ -559,14 +559,69 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     );
   };
 
+  const buildBoqAddendumText = (
+    items: WinningBidBoqItem[],
+    totalValue: number
+  ): string => {
+    if (items.length === 0) return '';
+    const rowsText = items
+      .map(
+        (it) =>
+          `${it.stt}. ${it.description} | ĐVT: ${it.unit} | KL: ${it.quantity} | Đơn giá: ${formatVND(
+            it.unitPrice
+          )} | Thành tiền: ${formatVND(it.totalPrice)}`
+      )
+      .join('\n');
+    const sum = items.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0);
+    return [
+      '\n\n================================================================',
+      'PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG & ĐƠN GIÁ TRÚNG THẦU (BOQ)',
+      `Dự án: ${project.name} (${project.code})`,
+      '================================================================',
+      rowsText,
+      '----------------------------------------------------------------',
+      `TỔNG CỘNG BẢNG BOQ: ${formatVND(totalValue || sum)}`,
+    ].join('\n');
+  };
+
+  const handleAppendBoqToDraft = async () => {
+    const ws = cm.draftWorkspace;
+    if (!ws || boqItems.length === 0) return;
+    const appendix = buildBoqAddendumText(boqItems, winningBidValue || boqSumTotal);
+    const nextContent = ws.content.includes('PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG')
+      ? ws.content.replace(
+          /\n*={10,}\nPHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG[\s\S]*$/m,
+          appendix
+        )
+      : `${ws.content.trim()}${appendix}`;
+    setDraftManualText(nextContent);
+    await persistCm(
+      {
+        draftWorkspace: {
+          ...ws,
+          content: nextContent,
+          updatedAt: new Date().toISOString(),
+          updatedByName: currentUser.name,
+        },
+      },
+      `Đã cập nhật Bảng Phụ lục BOQ (${boqItems.length} hạng mục) vào Dự thảo Hợp đồng!`
+    );
+  };
+
   const handleExportDraftContract = async (mode: 'original' | 'doc' | 'pdf') => {
     const ws = cm.draftWorkspace;
     if (!ws) return;
+    const boqAppendix =
+      boqItems.length > 0 && !ws.content.includes('PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG')
+        ? buildBoqAddendumText(boqItems, winningBidValue || boqSumTotal)
+        : '';
+    const fullExportContent = `${ws.content}${boqAppendix}`;
+
     if (mode === 'pdf') {
       exportStandardDocumentToPdfPrint({
         title: `Hợp đồng Thi công — ${project.name}`,
         subtitle: `Số HĐ: ${contractNumber || 'Dự thảo'}`,
-        content: ws.content,
+        content: fullExportContent,
         project,
         verifiedAt: new Date().toISOString(),
       });
@@ -575,7 +630,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     if (mode === 'doc') {
       downloadWordRtfFallbackFile({
         title: `Hop_Dong_${project.code}`,
-        content: ws.content,
+        content: fullExportContent,
         projectCode: project.code,
       });
       return;
@@ -597,17 +652,17 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     if (!res.ok) {
       downloadWordRtfFallbackFile({
         title: `Hop_Dong_${project.code}`,
-        content: ws.content,
+        content: fullExportContent,
         projectCode: project.code,
       });
       setFeedback({
         type: 'ok',
-        text: 'Đã tải về file Word (.doc) vì bản mẫu này không có tệp gốc .docx/.xlsx nhị phân.',
+        text: 'Đã tải về file Word (.rtf) kèm Phụ lục BOQ.',
       });
     } else {
       setFeedback({
         type: 'ok',
-        text: `Đã xuất file chuẩn "${res.fileName}" giữ nguyên 100% Logo, Bảng biểu và định dạng gốc!`,
+        text: `Đã xuất file chuẩn "${res.fileName}" giữ nguyên 100% định dạng gốc!`,
       });
     }
   };
@@ -1197,18 +1252,14 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
       {/* KHỐI 2: Báo giá trúng thầu & Bảng Phụ lục Hợp đồng (BOQ) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-sky-700">
               Bước 2 · Báo giá Trúng thầu &amp; Bảng Phụ lục Hợp đồng (BOQ)
             </div>
-            <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
-              Upload Báo giá trúng thầu (Excel/PDF/Word) → AI tự trích xuất giá trị &amp; Bảng BOQ
-            </h4>
             {cm.winningQuotation?.fileName && (
               <div className="text-[11px] text-slate-500 mt-0.5">
-                Tệp gốc: <strong>{cm.winningQuotation.fileName}</strong> · Cập nhật{' '}
-                {formatDateVN(cm.winningQuotation.uploadedAt)}
+                {cm.winningQuotation.fileName} · {formatDateVN(cm.winningQuotation.uploadedAt)}
               </div>
             )}
           </div>
@@ -1388,14 +1439,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Cột trái (7/12): Soạn thảo Hợp đồng mẫu + AI tự điền + Highlight + Xuất giữ nguyên định dạng */}
         <div className="xl:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
-                Bước 3A · Soạn thảo Hợp đồng từ Mẫu (AI tự điền &amp; Giữ 100% Format gốc)
-              </div>
-              <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
-                Chọn Hợp đồng mẫu từ Kho Ô 04 hoặc upload file mẫu mới
-              </h4>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+              Bước 3A · Soạn thảo Hợp đồng &amp; Phụ lục BOQ
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -1424,11 +1470,36 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             </div>
           </div>
 
+          {/* Liên kết tự động Bảng Phụ lục BOQ trúng thầu sang Hợp đồng & đối chiếu Nghiệm thu/Quyết toán */}
+          {boqItems.length > 0 && (
+            <div className="rounded-xl bg-sky-50/80 border border-sky-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-sky-900">
+                <FileSpreadsheet className="w-4 h-4 text-sky-600 shrink-0" />
+                <span>
+                  Phụ lục BOQ liên kết: <strong>{boqItems.length} hạng mục</strong> ·{' '}
+                  <span className="font-mono-tabular">{formatVND(winningBidValue || boqSumTotal)}</span>
+                  <span className="text-[11px] font-normal text-sky-700 ml-1.5">
+                    (Tự động đính kèm khi xuất HĐ &amp; làm chuẩn AI soi Nghiệm thu / Quyết toán)
+                  </span>
+                </span>
+              </div>
+              {cm.draftWorkspace?.content && (
+                <button
+                  type="button"
+                  onClick={() => void handleAppendBoqToDraft()}
+                  className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-extrabold cursor-pointer"
+                >
+                  Chèn bảng BOQ vào dự thảo
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Gợi ý Hợp đồng mẫu từ Ô 04 */}
           {partnerContractTemplates.length > 0 && (
             <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-2.5 flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-extrabold text-indigo-800">
-                Mẫu Hợp đồng đã lưu của {matchedPartnerProfile?.partnerName}:
+                Mẫu HĐ từ Ô 04 ({matchedPartnerProfile?.partnerName}):
               </span>
               {partnerContractTemplates.map((tpl) => (
                 <button
@@ -1593,14 +1664,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
         {/* Cột phải (5/12): Upload Bản Hợp đồng đã ký & Thông tin pháp lý đồng bộ sang toàn bộ biểu mẫu */}
         <div className="xl:col-span-5 rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
-                Bước 3B · Hợp đồng Đã Ký &amp; Đồng bộ Biểu mẫu
-              </div>
-              <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
-                Upload bản đã ký → Chốt HĐ &amp; Tự động đề xuất form các đợt
-              </h4>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
+              Bước 3B · Hợp đồng Đã Ký &amp; Đồng bộ Biểu mẫu
             </div>
             {cm.status === 'SIGNED' && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
@@ -1610,13 +1676,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           </div>
 
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-emerald-950 min-w-0">
-              <div className="font-extrabold">
-                {cm.signedFileName ? `Bản đã ký: ${cm.signedFileName}` : 'Chưa tải bản Hợp đồng đã ký'}
-              </div>
-              <div className="text-[11px] text-emerald-800">
-                AI tự đọc số HĐ, điều khoản thanh toán &amp; đề xuất danh sách hồ sơ từng đợt.
-              </div>
+            <div className="text-xs text-emerald-950 min-w-0 font-extrabold truncate">
+              {cm.signedFileName ? `Bản đã ký: ${cm.signedFileName}` : 'Chưa tải bản Hợp đồng đã ký'}
             </div>
             <input
               ref={signedContractInputRef}
@@ -1739,19 +1800,39 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               {cm.extractedPaymentSummary}
             </div>
           )}
+          {(project.clientPaymentTerms?.settlementAddenda ?? []).length > 0 && (
+            <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-extrabold text-indigo-900">
+                <span>Phụ lục HĐ (Đồng bộ từ KT-02)</span>
+                <span className="font-mono-tabular">
+                  QT chốt: {formatVND(schedule.effectiveContractValue)}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {(project.clientPaymentTerms?.settlementAddenda ?? []).map((ad) => (
+                  <span
+                    key={ad.id}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                      ad.adjustmentType === 'DECREASE'
+                        ? 'bg-rose-100 text-rose-800'
+                        : 'bg-white text-indigo-800 border border-indigo-200'
+                    }`}
+                  >
+                    {ad.addendumNumber} ({ad.adjustmentType === 'DECREASE' ? '-' : '+'}
+                    {formatVND(Math.abs(ad.amount))})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
       {/* KHỐI 4: Hồ sơ Tạm ứng Đợt 1 & Đề xuất Form cho tất cả các đợt ngay tại Ô 01 */}
       <div className="rounded-2xl border border-indigo-200 bg-white p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
-              Bước 4 · Hồ sơ Tạm ứng Đợt 1 &amp; Đề xuất Biểu mẫu Toàn dự án
-            </div>
-            <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
-              Hoàn thiện ngay Hồ sơ Tạm ứng Đợt 1 (AI quét đối chiếu Báo giá trúng thầu &amp; Hợp đồng đã ký)
-            </h4>
+          <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+            Bước 4 · Hồ sơ Tạm ứng Đợt 1
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 font-bold text-amber-800">

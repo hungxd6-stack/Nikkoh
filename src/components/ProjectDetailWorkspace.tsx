@@ -2115,7 +2115,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       )}
 
       {/* BANNER LỆNH KHỞI CÔNG 12H (GHIM ĐẦU KHÔNG GIAN LÀM VIỆC) */}
-      {!isPartner && onAcknowledgeLaunchOrder && (
+      {!isPartner && activeStage !== 'client_contract' && onAcknowledgeLaunchOrder && (
         <LaunchOrderBanner
           projects={[project]}
           currentUser={currentUser}
@@ -2137,16 +2137,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           {/* INTERNAL STAFF: OPEN CENTER OVERVIEW (NO LEFT SUB-TABS) */}
           {!isPartner && isProjectOpenCanvas && (
             <div className="space-y-4">
-              <div className="bg-white/85 backdrop-blur-md border border-[#cbd5e1] rounded-2xl px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                  <span className="px-2.5 py-1 rounded-xl bg-[#3b4b72] text-white text-xs font-extrabold font-mono-tabular shrink-0">
+              <div className="bg-white/90 backdrop-blur-md border border-[#cbd5e1] rounded-2xl px-4 sm:px-5 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 min-w-0">
+                  <span className="px-3 py-1 rounded-xl bg-[#3b4b72] text-white text-xs font-extrabold font-mono-tabular shrink-0">
                     {project.code}
                   </span>
                   <div className="min-w-0">
-                    <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                    <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-tight">
                       {project.name}
                     </h1>
-                    <p className="text-[11px] font-medium text-slate-500 truncate">
+                    <p className="text-xs font-semibold text-slate-500 mt-0.5 truncate">
                       {project.client} · {formatDateVN(project.startDate)} – {formatDateVN(project.endDate)}
                     </p>
                   </div>
@@ -2222,8 +2222,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-2xl overflow-hidden'
               }
             >
-              {!isPartner && (
-                <div className="no-print hud-header-bar px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+              {!isPartner && activeStage !== 'client_contract' && (
+                <div className="no-print hud-header-bar px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       type="button"
@@ -2235,12 +2235,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       <span>Tổng quan</span>
                     </button>
                     <div className="min-w-0">
-                      <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
-                        {activeProjectPopupTitle}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-white/20 text-white text-[11px] font-extrabold font-mono-tabular shrink-0">
+                          {project.code}
+                        </span>
+                        <span className="text-xs font-bold text-indigo-100">
+                          {activeProjectPopupTitle}
+                        </span>
+                      </div>
+                      <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight leading-snug truncate mt-0.5">
+                        {project.name}
                       </h2>
-                      <p className="text-[11px] text-slate-200/90 font-mono-tabular truncate">
-                        {project.code} · {project.name}
-                      </p>
                     </div>
                   </div>
                   {renderDirectorQuickButtons()}
@@ -4446,8 +4451,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </aside>
       )}
 
-      {/* INTERNAL STAFF: FIXED RIGHT FLOATING 3-STAGE DOCK */}
-      {!isPartner && (
+      {/* INTERNAL STAFF: FIXED RIGHT FLOATING 3-STAGE DOCK (HIDDEN IN CLIENT CONTRACT HUB) */}
+      {!isPartner && activeStage !== 'client_contract' && (
         <>
           <aside
             aria-label="3 giai đoạn vòng đời dự án"
@@ -4523,8 +4528,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </>
       )}
 
-      {/* BOTTOM ACTION BAR (Internal Staff Only — Fixed Bottom Edge HUD) */}
-      {!isPartner && (
+      {/* BOTTOM ACTION BAR (Internal Staff Only — Hidden in Client Contract Hub) */}
+      {!isPartner && activeStage !== 'client_contract' && (
         <div
           data-testid="hud-bottom-action-bar"
           className="no-print fixed bottom-3 inset-x-3 z-40 flex items-center justify-between gap-2 sm:gap-4 pointer-events-none"

@@ -61,17 +61,12 @@ export const ReadonlyContractProgressBarCard: React.FC<
       className="bg-white border border-slate-200/90 rounded-2xl shadow-sm p-4 sm:p-5 space-y-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-extrabold text-slate-900">
-            Theo dõi Tiến độ Hợp đồng &amp; Hồ sơ Thanh Quyết Toán (Chỉ xem)
-          </h3>
-          <p className="text-[11px] text-slate-500">
-            Đồng bộ tự động từ Bảng Quản lý Hợp đồng · Hiển thị Tiến độ hoàn thành (%) và Dải màu cảnh báo thời hạn (Xanh → Vàng → Đỏ).
-          </p>
-        </div>
+        <h3 className="text-sm font-extrabold text-slate-900">
+          Tiến độ Hợp đồng &amp; Hồ sơ Thanh Quyết Toán (Chỉ xem)
+        </h3>
         {canAccessClientContractHub(currentUser) && (
           <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
-            Mở nút “HĐ &amp; Thu CĐT” góc trên phải để xử lý hồ sơ
+            HĐ &amp; Thu CĐT (Góc trên phải)
           </span>
         )}
       </div>

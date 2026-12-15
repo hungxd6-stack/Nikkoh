@@ -209,27 +209,26 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
 
   return (
     <div className="space-y-4" data-testid="client-contract-hub-tab">
-      {/* Header gọn gàng: Tách biệt hoàn toàn Quản lý Hồ sơ & Định dạng khỏi Dòng tiền KT-02 */}
+      {/* Header nổi bật Tên Dự Án & Trạng thái Hợp đồng */}
       <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-5 py-4 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[10px] font-extrabold uppercase tracking-wider">
-                <ShieldAlert className="w-3 h-3" /> Chỉ Giám đốc &amp; Kế toán
+              <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 font-mono-tabular text-xs font-extrabold">
+                {project.code}
               </span>
-              <span className="text-[11px] text-slate-300 font-semibold">
-                {project.code} · {project.client}
+              <span className="text-xs text-slate-300 font-semibold truncate">
+                {project.client}
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[10px] font-extrabold uppercase tracking-wider">
+                <ShieldAlert className="w-3 h-3" /> Giám đốc &amp; Kế toán
               </span>
             </div>
-            <h2 className="text-lg font-extrabold tracking-tight flex items-center gap-2">
-              <FileSignature className="w-5 h-5 text-indigo-300" />
-              Bảng Quản Lý Hợp Đồng &amp; Hồ Sơ Thanh Quyết Toán CĐT
-            </h2>
-            <p className="text-[11px] text-slate-300">
-              Không gian độc lập xử lý pháp lý, phụ lục BOQ, mẫu biểu gốc giữ nguyên định dạng &amp; AI kiểm tra lỗi. (Theo dõi dòng tiền thực thu giữ nguyên tại Tổng quan / KT-02.)
-            </p>
+            <h1 className="text-2xl font-extrabold tracking-tight text-white leading-tight">
+              {project.name}
+            </h1>
           </div>
-          <div className="text-right">
+          <div className="text-right shrink-0">
             <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
               Trạng thái Hợp đồng
             </div>

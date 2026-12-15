@@ -1091,80 +1091,123 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               }}
             />
           </div>
-          <div className="text-[11px] text-slate-500">
-            Thanh cảnh báo chạy liên tục từ trước ngày kết thúc thi công (
-            {formatDateVN(project.preliminarySchedule?.constructionEnd || project.endDate)}) 5 ngày cho tới ngày dự kiến xong Quyết toán.
-          </div>
         </div>
       )}
 
       {/* KỊCH BẢN THANH TOÁN 100% QUYẾT TOÁN Ở GĐ 2 */}
       {phase === 'STAGE_2' && isSettlement100Only && (
-        <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 flex items-start gap-3 text-xs text-sky-950">
-          <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
-            <div className="font-bold">
-              Hợp đồng thanh toán 100% sau khi hoàn thành (Không có đợt tạm ứng / thanh toán giữa kỳ)
-            </div>
-            <p className="text-sky-900/90">
-              Toàn bộ hồ sơ Quyết toán được tập trung tại <strong>Giai đoạn 03. Kết thúc · Quyết toán HĐ</strong>.
-            </p>
-          </div>
+        <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5 flex items-center gap-2.5 text-xs font-bold text-sky-950">
+          <Info className="w-4 h-4 text-sky-600 shrink-0" />
+          <span>Hợp đồng thanh toán 100% Quyết toán (Hồ sơ tập trung tại Ô 03. Kết thúc)</span>
         </div>
       )}
 
-      {/* GIAI ĐOẠN 3: TẢI BẢNG GIÁ TRỊ QUYẾT TOÁN -> ĐỒNG BỘ 2 CHIỀU */}
+      {/* GIAI ĐOẠN 3: TẢI BẢNG GIÁ TRỊ QUYẾT TOÁN & ĐỒNG BỘ PHỤ LỤC TỪ KT-02 */}
       {phase === 'STAGE_3' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0 flex-1">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <FileSpreadsheet className="w-4 h-4 text-indigo-600 shrink-0" />
-              <span>Bảng giá trị Quyết toán (Excel / PDF) · Đồng bộ 2 chiều</span>
-            </div>
-            <p className="text-xs text-slate-600">
-              Tải bảng chốt giá trị Quyết toán với CĐT để AI bóc tách và đồng bộ sang <strong>HĐ &amp; Thu CĐT · KT-02 · Quỹ thưởng</strong>, làm nguồn tự điền cho các biểu mẫu bên dưới.
-            </p>
-            {cm.settlementSheetUrl && (
-              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
-                <a
-                  href={cm.settlementSheetUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  {cm.settlementSheetName || 'Bảng giá trị Quyết toán đã tải'}
-                </a>
-                {cm.settlementSheetSummary && (
-                  <span className="text-slate-500">· {cm.settlementSheetSummary}</span>
-                )}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <FileSpreadsheet className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>Bảng giá trị Quyết toán &amp; Phụ lục HĐ (Đồng bộ tự động KT-02)</span>
               </div>
+              {cm.settlementSheetUrl && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <a
+                    href={cm.settlementSheetUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-indigo-700 hover:underline inline-flex items-center gap-1"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {cm.settlementSheetName || 'Bảng giá trị Quyết toán đã tải'}
+                  </a>
+                  {cm.settlementSheetSummary && (
+                    <span className="text-slate-500">· {cm.settlementSheetSummary}</span>
+                  )}
+                </div>
+              )}
+            </div>
+            {canUploadSettlement && (
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0 transition-colors">
+                {busySettlementUpload ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Đang đọc &amp; đồng bộ...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    Tải Bảng Quyết Toán
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.pdf,image/*"
+                  disabled={busySettlementUpload}
+                  onChange={(e) => {
+                    void handleUploadSettlementSheet(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
             )}
           </div>
-          {canUploadSettlement && (
-            <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0 transition-colors">
-              {busySettlementUpload ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Đang đọc &amp; đồng bộ...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  Tải Bảng Quyết Toán
-                </>
-              )}
-              <input
-                type="file"
-                accept=".xlsx,.xls,.csv,.pdf,image/*"
-                disabled={busySettlementUpload}
-                onChange={(e) => {
-                  void handleUploadSettlementSheet(e.target.files?.[0]);
-                  e.target.value = '';
-                }}
-                className="hidden"
-              />
-            </label>
+
+          {/* Đồng bộ trực tiếp Phụ lục tăng/giảm & Giá trị Quyết toán từ KT-02 */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 text-xs">
+            <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-slate-500">HĐ gốc / Nghiệm thu</div>
+              <div className="font-extrabold text-slate-900 font-mono-tabular mt-0.5">
+                {formatVND(project.clientPaymentTerms?.actualOriginalContractValue ?? project.contractValue)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-slate-500">
+                Phụ lục HĐ ({(project.clientPaymentTerms?.settlementAddenda ?? []).length} PL)
+              </div>
+              <div className="font-extrabold text-indigo-700 font-mono-tabular mt-0.5">
+                {(() => {
+                  const netAdd = (project.clientPaymentTerms?.settlementAddenda ?? []).reduce(
+                    (sum, a) => sum + (a.adjustmentType === 'DECREASE' ? -Math.abs(a.amount) : Math.abs(a.amount)),
+                    0
+                  );
+                  return `${netAdd >= 0 ? '+' : ''}${formatVND(netAdd)}`;
+                })()}
+              </div>
+            </div>
+            <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Giá trị Quyết toán chốt</div>
+              <div className="font-extrabold text-emerald-900 font-mono-tabular mt-0.5">
+                {formatVND(schedule.effectiveContractValue)}
+              </div>
+            </div>
+          </div>
+
+          {(project.clientPaymentTerms?.settlementAddenda ?? []).length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {(project.clientPaymentTerms?.settlementAddenda ?? []).map((ad) => {
+                const isDec = ad.adjustmentType === 'DECREASE';
+                return (
+                  <span
+                    key={ad.id}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                      isDec
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                    }`}
+                  >
+                    <span>{ad.addendumNumber}</span>
+                    {ad.description && <span className="font-normal opacity-80">· {ad.description}</span>}
+                    <span className="font-mono-tabular">
+                      ({isDec ? '-' : '+'}
+                      {formatVND(Math.abs(ad.amount))})
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
           )}
         </div>
       )}
