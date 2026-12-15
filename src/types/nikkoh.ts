@@ -1125,6 +1125,14 @@ export interface ContractDraftAuditReport {
   summary: string;
 }
 
+export type OfficeTemplateFormat = 'docx' | 'xlsx';
+
+export interface DocumentTextReplacement {
+  oldText: string;
+  newText: string;
+  source?: 'ai' | 'user';
+}
+
 export interface ProjectDocumentTemplate {
   id: string;
   owner: 'CLIENT' | 'NIKKOH';
@@ -1133,6 +1141,10 @@ export interface ProjectDocumentTemplate {
   clientName?: string;
   fileName?: string;
   fileUrl?: string;
+  /** Tệp nhị phân gốc (.docx / .xlsx) dạng Base64 để ghi đè in-place giữ nguyên 100% format gốc */
+  originalFileBase64?: string;
+  originalFileMimeType?: string;
+  originalFileFormat?: OfficeTemplateFormat;
   content: string;
   placeholders: string[];
   uploadedByName: string;
@@ -1164,6 +1176,12 @@ export interface ProjectPaymentStageForm {
   content: string;
   sourceFileName?: string;
   sourceFileUrl?: string;
+  /** Tệp nhị phân gốc (.docx / .xlsx) dạng Base64 phục vụ xuất file giữ nguyên 100% định dạng */
+  originalFileBase64?: string;
+  originalFileMimeType?: string;
+  originalFileFormat?: OfficeTemplateFormat;
+  /** Danh sách các cặp chuỗi (giá trị cũ -> giá trị mới) từ AI tự điền & Kế toán sửa trực tiếp */
+  textReplacements?: DocumentTextReplacement[];
   amount?: number;
   percent?: number;
   checked: boolean;

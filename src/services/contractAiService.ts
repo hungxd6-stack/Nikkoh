@@ -2,6 +2,7 @@ import {
   ContractAuditIssue,
   ContractDraftAuditReport,
   ContractPaymentScenario,
+  DocumentTextReplacement,
   PreliminaryScheduleData,
   Project,
   StageFormCheckIssue,
@@ -16,6 +17,16 @@ import {
 } from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import { numberToVietnameseCurrencyWords } from '../utils/contractWorkflow';
+import {
+  inferReplacementsFromTextDiff,
+  normalizeReplacementList,
+} from '../utils/formatPreservingExport';
+
+export {
+  applyReplacementsToDocxBuffer,
+  applyReplacementsToXlsxBuffer,
+  exportFormatPreservingOfficeFile,
+} from '../utils/formatPreservingExport';
 
 type AiDocumentTask =
   | 'RECEIPT_OCR'
@@ -355,15 +366,26 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
       prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư.
-Hãy thực hiện ĐỒNG THỜI 2 việc:
-1. TỰ ĐỘNG ĐIỀN ĐẦY ĐỦ DỮ LIỆU từ Dữ liệu Hợp đồng đã ký & Bảng giá trị Quyết toán sau đây vào đúng các chỗ trống / dấu chấm (...) / ô thông tin trong Form mẫu (giữ nguyên cấu trúc form của CĐT, chỉ điền chuẩn xác Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Giá trị HĐ, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ tiếng Việt chuẩn):
+Hãy thực hiện ĐỒNG THỜI 3 việc:
+1. TỰ ĐỘNG ĐIỀN ĐẦY ĐỦ DỮ LIỆU từ Dữ liệu Hợp đồng đã ký & Bảng giá trị Quyết toán sau đây vào đúng các chỗ trống / dấu chấm (...) / biến mẫu / thông tin cũ trong Form mẫu (giữ nguyên cấu trúc form của CĐT, chỉ điền chuẩn xác Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Giá trị HĐ, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ tiếng Việt chuẩn):
 ${baselineJson}
 Trả kết quả đã điền vào trường "filledContent".
-2. KIỂM TRA LỖI ngay trên bản đã điền (3 nhóm: spellingErrors, formatErrors, mismatchErrors). Nếu sạch 0 lỗi, trả về passed: true và totalErrors: 0; nếu vẫn còn chỗ trống chưa có dữ liệu hoặc điểm chưa khớp, ghi rõ vào danh sách lỗi (location, excerpt, suggestion), passed: false.`,
+2. TRẢ DANH SÁCH CẶP THAY THẾ CHÍNH XÁC vào trường "replacements": mỗi phần tử gồm { oldText, newText } trong đó "oldText" là ĐÚNG NGUYÊN VĂN chuỗi gốc xuất hiện trong file mẫu (VD: "{{So_HD}}", "Số HĐ: ......", "450.000.000 đ") và "newText" là chuỗi mới đã điền vào vị trí đó để hệ thống ghi đè trực tiếp vào XML của file Word/Excel gốc mà giữ nguyên 100% định dạng.
+3. KIỂM TRA LỖI ngay trên bản đã điền (3 nhóm: spellingErrors, formatErrors, mismatchErrors). Nếu sạch 0 lỗi, trả về passed: true và totalErrors: 0; nếu vẫn còn chỗ trống chưa có dữ liệu hoặc điểm chưa khớp, ghi rõ vào danh sách lỗi (location, excerpt, suggestion), passed: false.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
           filledContent: { type: 'STRING' },
+          replacements: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                oldText: { type: 'STRING' },
+                newText: { type: 'STRING' },
+              },
+            },
+          },
           spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
@@ -904,6 +926,7 @@ export interface FormCrossCheckResult {
 
 export interface FormAutoFillAndCheckResult extends FormCrossCheckResult {
   filledContent: string;
+  replacements: DocumentTextReplacement[];
 }
 
 function buildContractBaseline(
@@ -1059,11 +1082,29 @@ export async function autoFillAndCheckClientFormWithAi(
       ? res.data.filledContent.trim()
       : inputPayload.documentText || '';
 
+  const aiReplacements: DocumentTextReplacement[] = Array.isArray(res.data.replacements)
+    ? res.data.replacements
+        .filter((x) => x && typeof x === 'object')
+        .map((x: Record<string, unknown>) => ({
+          oldText: typeof x.oldText === 'string' ? x.oldText.trim() : '',
+          newText: typeof x.newText === 'string' ? x.newText.trim() : '',
+          source: 'ai' as const,
+        }))
+        .filter((x) => Boolean(x.oldText && x.newText && x.oldText !== x.newText))
+    : [];
+
+  const diffFallback = inputPayload.documentText
+    ? inferReplacementsFromTextDiff(inputPayload.documentText, filledContent)
+    : [];
+
+  const replacements = normalizeReplacementList([...aiReplacements, ...diffFallback]);
+
   return {
     ok: true,
     data: {
       filledContent,
       extractedText: filledContent,
+      replacements,
       spellingErrors,
       formatErrors,
       mismatchErrors,

@@ -653,7 +653,16 @@ export function saveSilentClientTemplate(
       ),
     ].slice(0, 15);
     map[key] = deduped;
-    window.localStorage.setItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY, JSON.stringify(map));
+    try {
+      window.localStorage.setItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY, JSON.stringify(map));
+    } catch {
+      // Nếu vượt dung lượng localStorage do file nhị phân lớn, bỏ base64 ở bản cache cục bộ (vẫn giữ fileUrl trên Supabase Storage)
+      map[key] = deduped.map((item) => {
+        const { originalFileBase64: _drop, ...slim } = item;
+        return slim;
+      });
+      window.localStorage.setItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY, JSON.stringify(map));
+    }
   } catch {
     // Bỏ qua nếu bộ nhớ cục bộ bị giới hạn
   }
