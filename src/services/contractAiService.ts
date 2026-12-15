@@ -222,7 +222,11 @@ type GeminiRestPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
-const FAST_BOQ_AI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro'] as const;
+const FAST_BOQ_AI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
+] as const;
 const CONTRACT_AI_MODELS = [...GEMINI_VISION_MODELS] as const;
 const DEFAULT_AI_TIMEOUT_MS = 35000;
 

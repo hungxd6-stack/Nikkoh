@@ -12,9 +12,11 @@ import {
 
 export const GEMINI_VISION_MODEL = 'gemini-2.5-flash';
 export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-2.5-pro';
+export const GEMINI_VISION_TERTIARY_MODEL = 'gemini-3-flash-preview';
 export const GEMINI_VISION_MODELS = [
   GEMINI_VISION_MODEL,
   GEMINI_VISION_FALLBACK_MODEL,
+  GEMINI_VISION_TERTIARY_MODEL,
 ] as const;
 
 export const MISSING_GEMINI_KEY_MESSAGE =
