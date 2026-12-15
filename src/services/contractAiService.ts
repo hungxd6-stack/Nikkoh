@@ -223,12 +223,13 @@ type GeminiRestPart =
   | { inlineData: { mimeType: string; data: string } };
 
 const FAST_BOQ_AI_MODELS = [
+  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-3-flash-preview',
 ] as const;
 const CONTRACT_AI_MODELS = [...GEMINI_VISION_MODELS] as const;
-const DEFAULT_AI_TIMEOUT_MS = 35000;
+const DEFAULT_AI_TIMEOUT_MS = 65000;
 
 const ISSUE_ITEM_REST_SCHEMA = {
   type: 'OBJECT',
@@ -454,32 +455,17 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
 
   if (task === 'QUOTATION_EXTRACT') {
     return {
-      prompt: `Bạn là QS & Kế toán trưởng xây dựng Nikkoh Việt Nam. Hãy đọc TOÀN BỘ các trang của tệp Báo giá trúng thầu (Trang 1 Bảng Tổng hợp + Trang 2 trở đi Bảng chi tiết BOQ gồm các mục ITEM I, ITEM II, ITEM III...) và trích xuất CHÍNH XÁC JSON:
-
-1. Thông tin tổng hợp (thường ở Trang 1 & phần điều khoản):
-- projectName: tên dự án / công trình ghi trên báo giá.
-- clientName: tên Chủ đầu tư / Khách hàng nhận báo giá.
-- subtotal: tổng giá trị TRƯỚC VAT dạng số nguyên VNĐ (không dấu phẩy, không chữ).
-- vatRate: thuế suất VAT (8 hoặc 10; nếu không ghi thuế suất để 0).
-- vatAmount: tiền thuế VAT dạng số nguyên VNĐ (nếu không có để 0).
-- totalAfterVat: TỔNG CỘNG SAU VAT cuối cùng (Giá trị trúng thầu) dạng số nguyên VNĐ (VD: 57385800). Nếu báo giá không tách VAT thì lấy tổng cuối cùng.
-- warrantyMonths: thời gian bảo hành tính bằng số tháng (VD: 12; không có để 0).
-- constructionDays: thời gian thi công tính bằng số ngày (VD: 15; không có để 0).
-- paymentTerms: điều khoản thanh toán tóm tắt ngắn gọn (VD: "Thanh toán 100% sau khi hoàn thành", "Tạm ứng 30%, thanh toán 40%, quyết toán 30%").
-- scopeOfWork: mô tả ngắn gọn phạm vi công việc chính (1-2 câu).
-
-2. Bảng chi tiết BOQ ("boqItems" — BẮT BUỘC quét hết trang 2, trang 3...):
-- Bóc tách TẤT CẢ các dòng hạng mục chi tiết có đơn giá (unitPrice > 0) hoặc thành tiền (amount > 0) thuộc các phần ITEM I, ITEM II, ITEM III... (BỎ QUA các dòng tiêu đề nhóm lớn không có đơn giá & thành tiền, và bỏ qua dòng Tổng cộng cuối bảng).
-- Mỗi dòng gồm:
-  * stt: số thứ tự (VD: "1", "1.1", "I.1", "II.1").
-  * itemName: tên hạng mục công việc / vật tư chi tiết.
-  * specAndBrand: quy cách kỹ thuật, kích thước, vật liệu & hãng sản xuất (nếu có trong cột mô tả/quy cách/xuất xứ).
-  * unit: đơn vị tính (m2, md, cái, bộ, gói, hệ...).
-  * quantity: khối lượng dạng số (VD: 12.5).
-  * unitPrice: đơn giá VNĐ dạng số nguyên.
-  * amount: thành tiền VNĐ dạng số nguyên (= quantity * unitPrice).
-  * note: ghi chú ngắn nếu có.
-- summary: tóm tắt ngắn gọn báo giá trúng thầu bằng tiếng Việt (1-2 câu).`,
+      prompt: `Trích xuất nhanh & chính xác JSON từ toàn bộ các trang Báo giá trúng thầu (Trang Tổng hợp + các trang bảng chi tiết BOQ):
+- projectName: tên dự án/công trình.
+- clientName: tên Chủ đầu tư/Khách hàng.
+- subtotal: tổng trước VAT (số nguyên VNĐ).
+- vatRate: thuế suất VAT (8, 10 hoặc 0).
+- totalAfterVat: tổng sau VAT cuối cùng (số nguyên VNĐ).
+- paymentTerms: điều khoản thanh toán ngắn gọn.
+- warrantyMonths: số tháng bảo hành (số nguyên, không có để 0).
+- constructionDays: số ngày thi công (số nguyên, không có để 0).
+- scopeOfWork: tóm tắt phạm vi công việc (1 câu).
+- boqItems: MỌI dòng hạng mục chi tiết có unitPrice > 0 hoặc amount > 0 ở tất cả các trang (bỏ dòng tiêu đề nhóm & dòng Tổng cộng). Mỗi dòng gồm: stt, itemName, specAndBrand (quy cách/hãng nếu có), unit, quantity (số), unitPrice (VNĐ), amount (VNĐ).`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -487,11 +473,10 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
           clientName: { type: 'STRING' },
           subtotal: { type: 'NUMBER' },
           vatRate: { type: 'NUMBER' },
-          vatAmount: { type: 'NUMBER' },
           totalAfterVat: { type: 'NUMBER' },
+          paymentTerms: { type: 'STRING' },
           warrantyMonths: { type: 'NUMBER' },
           constructionDays: { type: 'NUMBER' },
-          paymentTerms: { type: 'STRING' },
           scopeOfWork: { type: 'STRING' },
           boqItems: {
             type: 'ARRAY',
@@ -505,11 +490,9 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
                 quantity: { type: 'NUMBER' },
                 unitPrice: { type: 'NUMBER' },
                 amount: { type: 'NUMBER' },
-                note: { type: 'STRING' },
               },
             },
           },
-          summary: { type: 'STRING' },
         },
       },
     };
@@ -758,6 +741,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
     new Set<string>(payload.fastMode ? FAST_BOQ_AI_MODELS : CONTRACT_AI_MODELS)
   );
   const totalBudgetMs = payload.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+  const totalBudgetSec = Math.round(totalBudgetMs / 1000);
   const startedAtMs = Date.now();
   let lastError = 'Không thể kết nối Google Gemini API lúc này. Vui lòng thử lại sau.';
 
@@ -766,8 +750,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
     if (remainingMs <= 1500) {
       return {
         ok: false,
-        error:
-          'Quá thời gian xử lý AI (35 giây). Vui lòng thử lại hoặc dùng tệp PDF/Excel rõ nét hơn.',
+        error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc dùng tệp PDF/Excel rõ nét hơn.`,
       };
     }
 
@@ -782,7 +765,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
       responseSchema,
       temperature: 0.1,
     };
-    // Tắt suy nghĩ sâu (thinkingBudget: 0) trên gemini-2.5-flash để trả JSON siêu nhanh 3-5 giây
+    // Tắt suy nghĩ sâu (thinkingBudget: 0) trên gemini-2.5-flash-lite & gemini-2.5-flash để phản hồi siêu nhanh 2-5 giây
     if (/^gemini-2\.5-flash/i.test(modelName)) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
@@ -794,8 +777,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
       if (attemptRemainingMs <= 1000) {
         return {
           ok: false,
-          error:
-            'Quá thời gian xử lý AI (35 giây). Vui lòng thử lại hoặc kiểm tra kết nối mạng.',
+          error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc kiểm tra kết nối mạng.`,
         };
       }
 
@@ -903,8 +885,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
         if (isAbort) {
           return {
             ok: false,
-            error:
-              'Hết thời gian chờ AI phản hồi (tối đa 35 giây). Dữ liệu hiện có được giữ nguyên — vui lòng thử lại.',
+            error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Dữ liệu hiện có được giữ nguyên — vui lòng thử lại.`,
           };
         }
         lastError =
@@ -1542,7 +1523,7 @@ export async function extractWinningQuotationWithAi(
     ...input,
     fileName: file.name,
     fastMode: true,
-    timeoutMs: 35000,
+    timeoutMs: 65000,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 

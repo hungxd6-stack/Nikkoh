@@ -10,14 +10,17 @@ import {
   sanitizeExtractedQuotationData,
 } from './quotationOcr.ts';
 
-export const GEMINI_VISION_MODEL = 'gemini-2.5-flash';
-export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-2.5-pro';
-export const GEMINI_VISION_TERTIARY_MODEL = 'gemini-3-flash-preview';
+export const GEMINI_VISION_MODEL = 'gemini-2.5-flash-lite';
+export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-2.5-flash';
+export const GEMINI_VISION_TERTIARY_MODEL = 'gemini-2.5-pro';
 export const GEMINI_VISION_MODELS = [
   GEMINI_VISION_MODEL,
   GEMINI_VISION_FALLBACK_MODEL,
   GEMINI_VISION_TERTIARY_MODEL,
+  'gemini-3-flash-preview',
 ] as const;
+
+const DIRECT_VISION_TIMEOUT_MS = 65000;
 
 export const MISSING_GEMINI_KEY_MESSAGE =
   'Chưa cấu hình VITE_GEMINI_API_KEY trên Vercel Settings — Vui lòng thêm biến môi trường hoặc nhập tay';
@@ -349,8 +352,17 @@ async function callGeminiVisionDirectRest(params: {
   responseSchema: Record<string, unknown>;
 }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; modelUsed?: string }> {
   let lastError = 'Không thể kết nối Gemini Vision API.';
+  const startedAtMs = Date.now();
 
   for (let modelIdx = 0; modelIdx < GEMINI_VISION_MODELS.length; modelIdx++) {
+    const remainingMs = DIRECT_VISION_TIMEOUT_MS - (Date.now() - startedAtMs);
+    if (remainingMs <= 1500) {
+      return {
+        ok: false,
+        error: 'Hết thời gian chờ AI phản hồi (tối đa 65 giây). Vui lòng thử lại.',
+      };
+    }
+
     const modelName = GEMINI_VISION_MODELS[modelIdx];
     const hasNextModel = modelIdx < GEMINI_VISION_MODELS.length - 1;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
@@ -367,10 +379,22 @@ async function callGeminiVisionDirectRest(params: {
     }
 
     for (let attempt = 1; attempt <= 2; attempt++) {
+      const attemptRemainingMs = DIRECT_VISION_TIMEOUT_MS - (Date.now() - startedAtMs);
+      if (attemptRemainingMs <= 1000) {
+        return {
+          ok: false,
+          error: 'Hết thời gian chờ AI phản hồi (tối đa 65 giây). Vui lòng thử lại.',
+        };
+      }
+
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), attemptRemainingMs);
+
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             contents: [{ role: 'user', parts: params.parts }],
             generationConfig,
@@ -402,7 +426,7 @@ async function callGeminiVisionDirectRest(params: {
           ) {
             lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
             if (hasNextModel) {
-              break; // Tự động chuyển sang model dự phòng (gemini-2.5-pro)
+              break; // Tự động chuyển sang model dự phòng tiếp theo
             }
             return { ok: false, error: lastError };
           }
@@ -410,7 +434,7 @@ async function callGeminiVisionDirectRest(params: {
             lastError =
               'Hệ thống AI tạm quá tải hạn mức. Vui lòng thử lại sau vài giây hoặc nhập tay.';
             if (hasNextModel) {
-              break; // Chuyển sang model dự phòng (gemini-2.5-pro)
+              break; // Chuyển sang model dự phòng tiếp theo
             }
             if (attempt < 2) {
               await new Promise((r) => setTimeout(r, 700 * attempt));
@@ -420,7 +444,7 @@ async function callGeminiVisionDirectRest(params: {
           }
           lastError = `Lỗi Gemini Vision (${modelName} - ${res.status}): ${apiMsg}`;
           if (hasNextModel) {
-            break; // Thử ngay model dự phòng gemini-2.5-pro
+            break; // Thử ngay model dự phòng tiếp theo
           }
           if (res.status >= 500 && attempt < 2) {
             await new Promise((r) => setTimeout(r, 700 * attempt));
@@ -446,17 +470,28 @@ async function callGeminiVisionDirectRest(params: {
           modelUsed: modelName,
         };
       } catch (err) {
+        const isAbort =
+          err instanceof Error &&
+          (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
+        if (isAbort) {
+          return {
+            ok: false,
+            error: 'Hết thời gian chờ AI phản hồi (tối đa 65 giây). Vui lòng thử lại.',
+          };
+        }
         lastError =
           err instanceof Error
             ? `Lỗi kết nối Gemini Vision (${modelName}): ${err.message}`
             : 'Không thể kết nối Gemini Vision API.';
         if (hasNextModel) {
-          break; // Chuyển sang model dự phòng gemini-2.5-pro
+          break; // Chuyển sang model dự phòng tiếp theo
         }
         if (attempt < 2) {
           await new Promise((r) => setTimeout(r, 600));
           continue;
         }
+      } finally {
+        clearTimeout(timerId);
       }
     }
   }
@@ -528,7 +563,7 @@ async function tryBackendExtractEndpoint(
 }
 
 /**
- * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (`gemini-2.5-flash`, dự phòng `gemini-2.5-pro`).
+ * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (`gemini-2.5-flash-lite`, dự phòng `gemini-2.5-flash`).
  * Tự động chuyển File mới chọn, chuỗi Base64 và URL Supabase Storage sang `inlineData`.
  * Hoạt động ổn định 100% trên cả Google AI Studio (backend proxy) lẫn Vercel (serverless hoặc VITE_GEMINI_API_KEY).
  */
@@ -680,7 +715,7 @@ async function spreadsheetToText(file: File): Promise<string> {
 }
 
 /**
- * Đọc Báo giá tự động (PDF Scan / Ảnh chụp / Excel .xls/.xlsx / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-2.5-flash`, dự phòng `gemini-2.5-pro`).
+ * Đọc Báo giá tự động (PDF Scan / Ảnh chụp / Excel .xls/.xlsx / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-2.5-flash-lite`, dự phòng `gemini-2.5-flash`).
  * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel.
  */
 export async function parseQuotationWithGeminiVision(
