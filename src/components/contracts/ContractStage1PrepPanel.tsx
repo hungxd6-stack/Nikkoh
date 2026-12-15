@@ -4,8 +4,10 @@ import {
   Check,
   CheckCircle2,
   CheckSquare,
+  ChevronUp,
   Download,
   Edit3,
+  Eye,
   FileCheck2,
   FileSignature,
   FileSpreadsheet,
@@ -149,12 +151,16 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     cm.clientBankName || matchedPartnerProfile?.partnerLegal?.bankName || ''
   );
 
-  // State Báo giá trúng thầu & BOQ
+  // State Báo giá trúng thầu & BOQ (mặc định ẩn gọn bảng chi tiết BOQ)
   const [boqItems, setBoqItems] = useState<WinningBidBoqItem[]>(cm.winningQuotation?.boqItems ?? []);
   const [winningBidValue, setWinningBidValue] = useState<number>(
-    cm.winningQuotation?.winningBidValue ?? project.contractValue ?? 0
+    cm.winningQuotation?.totalAfterVat ??
+      cm.winningQuotation?.winningBidValue ??
+      project.contractValue ??
+      0
   );
   const [scopeOfWork, setScopeOfWork] = useState<string>(cm.winningQuotation?.scopeOfWork ?? '');
+  const [isBoqExpanded, setIsBoqExpanded] = useState<boolean>(false);
 
   // State Soạn thảo Hợp đồng từ mẫu & highlight inline
   const [draftEditMode, setDraftEditMode] = useState(false);
@@ -191,8 +197,14 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     );
     setClientBankName(cm.clientBankName || matchedPartnerProfile?.partnerLegal?.bankName || '');
     setBoqItems(cm.winningQuotation?.boqItems ?? []);
-    setWinningBidValue(cm.winningQuotation?.winningBidValue ?? project.contractValue ?? 0);
+    setWinningBidValue(
+      cm.winningQuotation?.totalAfterVat ??
+        cm.winningQuotation?.winningBidValue ??
+        project.contractValue ??
+        0
+    );
     setScopeOfWork(cm.winningQuotation?.scopeOfWork ?? '');
+    setIsBoqExpanded(false);
     setDraftManualText(cm.draftWorkspace?.content || '');
     setEditingDraftIssueId(null);
     setDraftEditMode(false);
@@ -256,43 +268,87 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     });
   };
 
-  // 2. Upload Báo giá trúng thầu -> AI trích xuất giá trị & bảng BOQ
+  // 2. Upload Báo giá trúng thầu -> AI đọc nhanh 3-5s (gemini-2.5-flash, timeout 35s), giữ nguyên giá trị cũ trong lúc đọc & lưu ngầm ngay lên Supabase
   const handleUploadWinningQuotation = async (file: File) => {
     setBusyQuotation(true);
     setFeedback(null);
     try {
-      let fileUrl: string | undefined;
-      try {
-        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
-        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
-      } catch {
-        // Tiếp tục chạy AI kể cả khi Storage bận
-      }
+      // Chạy song song upload lưu trữ và AI đọc để không tốn thêm thời gian chờ
+      const [uploadOutcome, aiRes] = await Promise.all([
+        uploadFileToNikkohStorage(file, 'contract-templates').catch(() => ({
+          ok: false,
+          publicUrl: undefined as string | undefined,
+        })),
+        extractWinningQuotationWithAi(file),
+      ]);
 
-      const aiRes = await extractWinningQuotationWithAi(file);
+      const fileUrl =
+        uploadOutcome && uploadOutcome.ok && uploadOutcome.publicUrl
+          ? uploadOutcome.publicUrl
+          : cm.winningQuotation?.fileUrl;
+
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
-          text: aiRes.error || 'AI không thể đọc Báo giá trúng thầu này.',
+          text: aiRes.error || 'AI không thể đọc Báo giá trúng thầu này. Dữ liệu cũ vẫn được giữ nguyên.',
         });
         return;
       }
 
+      const extracted = aiRes.data;
+      const extractedValue =
+        (extracted.totalAfterVat ?? extracted.winningBidValue ?? 0) > 0
+          ? Math.round(extracted.totalAfterVat ?? extracted.winningBidValue ?? 0)
+          : 0;
+      const hasValidResult = extractedValue > 0 || extracted.boqItems.length > 0;
+
+      if (!hasValidResult) {
+        setFeedback({
+          type: 'err',
+          text: 'AI chưa trích xuất được giá trị hoặc dòng hạng mục BOQ nào. Giá trị hiện tại được giữ nguyên.',
+        });
+        return;
+      }
+
+      const finalValue = extractedValue > 0 ? extractedValue : winningBidValue;
+      const finalBoqItems = extracted.boqItems.length > 0 ? extracted.boqItems : boqItems;
+      const finalScope = extracted.scopeOfWork?.trim() || scopeOfWork;
+      const finalSubtotal =
+        extracted.subtotal && extracted.subtotal > 0
+          ? extracted.subtotal
+          : finalBoqItems.reduce((s, r) => s + (Number(r.totalPrice) || 0), 0);
+
       const nextQuotation: WinningQuotationData = {
-        ...aiRes.data,
+        ...cm.winningQuotation,
+        ...extracted,
         fileUrl,
+        winningBidValue: finalValue,
+        totalAfterVat: finalValue,
+        subtotal: finalSubtotal > 0 ? finalSubtotal : undefined,
+        scopeOfWork: finalScope || undefined,
+        boqItems: finalBoqItems,
+        uploadedAt: new Date().toISOString(),
         uploadedByName: currentUser.name,
       };
-      setBoqItems(nextQuotation.boqItems);
-      setWinningBidValue(nextQuotation.winningBidValue || 0);
-      setScopeOfWork(nextQuotation.scopeOfWork || '');
+
+      setBoqItems(finalBoqItems);
+      if (finalValue > 0) setWinningBidValue(finalValue);
+      if (finalScope) setScopeOfWork(finalScope);
 
       await persistCm(
         { winningQuotation: nextQuotation },
-        `AI đã trích xuất Báo giá trúng thầu (${formatVND(
-          nextQuotation.winningBidValue || 0
-        )} — ${nextQuotation.boqItems.length} hạng mục BOQ) sang Bảng Phụ lục Hợp đồng!`
+        `Đã lưu ngầm dữ liệu BOQ (${finalBoqItems.length} hạng mục · Sau VAT: ${formatVND(
+          finalValue
+        )}) lên Supabase!`
       );
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? `Lỗi đọc Báo giá: ${err.message}. Dữ liệu hiện tại được giữ nguyên.`
+            : 'Không thể đọc Báo giá trúng thầu. Dữ liệu hiện tại được giữ nguyên.',
+      });
     } finally {
       setBusyQuotation(false);
       if (quotationInputRef.current) quotationInputRef.current.value = '';
@@ -305,6 +361,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     const nextQuotation: WinningQuotationData = {
       ...(cm.winningQuotation ?? { boqItems: [] }),
       winningBidValue: effectiveVal,
+      totalAfterVat: effectiveVal,
+      subtotal: sumTotal > 0 ? sumTotal : cm.winningQuotation?.subtotal,
       scopeOfWork: scopeOfWork.trim() || undefined,
       boqItems,
       uploadedAt: cm.winningQuotation?.uploadedAt || new Date().toISOString(),
@@ -1318,121 +1376,225 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           </div>
         </div>
 
-        {/* Bảng BOQ chỉnh sửa trực tiếp */}
-        <div className="rounded-xl border border-slate-200 overflow-hidden">
-          <div className="bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
-            <span className="text-xs font-extrabold text-slate-800">
-              Bảng Phụ lục Hợp đồng — BOQ ({boqItems.length} hạng mục · Tổng: {formatVND(boqSumTotal)})
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleAddBoqRow}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700"
-              >
-                <Plus className="w-3 h-3" /> Thêm hạng mục
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSaveBoqEdits(false)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold"
-              >
-                <Save className="w-3 h-3" /> Lưu BOQ
-              </button>
-              {onUpdateProjectInfo && (
-                <button
-                  type="button"
-                  onClick={() => void handleSaveBoqEdits(true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
-                >
-                  <RefreshCw className="w-3 h-3" /> Lưu &amp; Đồng bộ Giá trị HĐ
-                </button>
+        {/* Thanh tóm tắt BOQ gọn gàng (Mặc định thu gọn, chỉ xổ bảng chi tiết khi bấm Xem chi tiết BOQ) */}
+        {(() => {
+          const effectiveSubtotal =
+            boqSumTotal > 0
+              ? boqSumTotal
+              : cm.winningQuotation?.subtotal ?? 0;
+          const effectiveAfterVat =
+            winningBidValue > 0
+              ? winningBidValue
+              : cm.winningQuotation?.totalAfterVat ?? effectiveSubtotal;
+          const qMeta = cm.winningQuotation;
+
+          return (
+            <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50/40">
+              <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-white">
+                <div className="min-w-0 flex-1 space-y-1">
+                  {boqItems.length > 0 ? (
+                    <div className="inline-flex flex-wrap items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>
+                        Đã lưu dữ liệu BOQ ({boqItems.length} hạng mục · Tổng trước VAT:{' '}
+                        <span className="font-mono-tabular">{formatVND(effectiveSubtotal)}</span> · Sau VAT:{' '}
+                        <span className="font-mono-tabular">{formatVND(effectiveAfterVat)}</span>) — Sẵn sàng đối chiếu nghiệm thu &amp; quyết toán
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-xs font-semibold text-slate-500">
+                      Chưa có dữ liệu BOQ — Tải file Báo giá trúng thầu để AI bóc tách ngầm hoặc thêm thủ công.
+                    </div>
+                  )}
+
+                  {(qMeta?.paymentTerms ||
+                    qMeta?.vatRate ||
+                    qMeta?.constructionDays ||
+                    qMeta?.warrantyMonths) && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {qMeta?.vatRate ? (
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                          VAT {qMeta.vatRate}%
+                        </span>
+                      ) : null}
+                      {qMeta?.constructionDays ? (
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                          Thi công: {qMeta.constructionDays} ngày
+                        </span>
+                      ) : null}
+                      {qMeta?.warrantyMonths ? (
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
+                          Bảo hành: {qMeta.warrantyMonths} tháng
+                        </span>
+                      ) : null}
+                      {qMeta?.paymentTerms ? (
+                        <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-bold">
+                          {qMeta.paymentTerms}
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setIsBoqExpanded((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-extrabold transition-colors cursor-pointer ${
+                      isBoqExpanded
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+                    }`}
+                  >
+                    {isBoqExpanded ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" /> Thu gọn BOQ
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5" /> Xem chi tiết BOQ ({boqItems.length})
+                      </>
+                    )}
+                  </button>
+                  {onUpdateProjectInfo && effectiveAfterVat > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveBoqEdits(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Đồng bộ Giá trị HĐ
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {isBoqExpanded && (
+                <div className="border-t border-slate-200 bg-white">
+                  <div className="bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
+                    <span className="text-xs font-extrabold text-slate-800">
+                      Chi tiết Bảng Phụ lục BOQ ({boqItems.length} hạng mục · Tổng trước VAT:{' '}
+                      {formatVND(boqSumTotal)})
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleAddBoqRow}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" /> Thêm hạng mục
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveBoqEdits(false)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <Save className="w-3 h-3" /> Lưu BOQ
+                      </button>
+                    </div>
+                  </div>
+
+                  {boqItems.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500">
+                      Chưa có dòng BOQ nào. Bấm "+ Thêm hạng mục" hoặc tải file Báo giá trúng thầu ở trên.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50/95 text-[11px] font-bold text-slate-600 sticky top-0">
+                          <tr>
+                            <th className="px-2.5 py-2 text-left w-14">STT</th>
+                            <th className="px-2.5 py-2 text-left min-w-[180px]">Hạng mục công việc</th>
+                            <th className="px-2.5 py-2 text-left min-w-[160px]">Quy cách &amp; Hãng SX</th>
+                            <th className="px-2.5 py-2 text-left w-20">ĐVT</th>
+                            <th className="px-2.5 py-2 text-right w-20">KL</th>
+                            <th className="px-2.5 py-2 text-right w-32">Đơn giá</th>
+                            <th className="px-2.5 py-2 text-right w-36">Thành tiền</th>
+                            <th className="px-2 py-2 w-9"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {boqItems.map((row) => (
+                            <tr key={row.id} className="hover:bg-slate-50/50">
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="text"
+                                  value={row.stt}
+                                  onChange={(e) => handleUpdateBoqRow(row.id, 'stt', e.target.value)}
+                                  className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="text"
+                                  value={row.description}
+                                  onChange={(e) =>
+                                    handleUpdateBoqRow(row.id, 'description', e.target.value)
+                                  }
+                                  placeholder="Tên hạng mục"
+                                  className="w-full rounded border border-slate-200 px-2 py-1 text-xs font-medium"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="text"
+                                  value={row.specAndBrand || ''}
+                                  onChange={(e) =>
+                                    handleUpdateBoqRow(row.id, 'specAndBrand', e.target.value)
+                                  }
+                                  placeholder="Quy cách / Hãng"
+                                  className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-600"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="text"
+                                  value={row.unit}
+                                  onChange={(e) => handleUpdateBoqRow(row.id, 'unit', e.target.value)}
+                                  className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="number"
+                                  value={row.quantity}
+                                  onChange={(e) =>
+                                    handleUpdateBoqRow(row.id, 'quantity', Number(e.target.value) || 0)
+                                  }
+                                  className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <CurrencyInput
+                                  value={row.unitPrice}
+                                  onChangeValue={(v) => handleUpdateBoqRow(row.id, 'unitPrice', v)}
+                                  className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
+                                />
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right font-extrabold text-slate-900 font-mono-tabular">
+                                {formatVND(row.totalPrice)}
+                              </td>
+                              <td className="px-1.5 py-1.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBoqItems((prev) => prev.filter((x) => x.id !== row.id))
+                                  }
+                                  className="p-1 rounded text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          </div>
-
-          {boqItems.length === 0 ? (
-            <div className="p-4 text-center text-xs text-slate-500">
-              Chưa có dòng BOQ nào. Tải file Báo giá trúng thầu để AI tự trích xuất hoặc bấm "+ Thêm hạng mục".
-            </div>
-          ) : (
-            <div className="overflow-x-auto max-h-64 overflow-y-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50/90 text-[11px] font-bold text-slate-600 sticky top-0">
-                  <tr>
-                    <th className="px-2.5 py-2 text-left w-14">STT</th>
-                    <th className="px-2.5 py-2 text-left">Hạng mục công việc</th>
-                    <th className="px-2.5 py-2 text-left w-20">ĐVT</th>
-                    <th className="px-2.5 py-2 text-right w-20">KL</th>
-                    <th className="px-2.5 py-2 text-right w-32">Đơn giá</th>
-                    <th className="px-2.5 py-2 text-right w-36">Thành tiền</th>
-                    <th className="px-2 py-2 w-9"></th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {boqItems.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50/50">
-                      <td className="px-2 py-1.5">
-                        <input
-                          type="text"
-                          value={row.stt}
-                          onChange={(e) => handleUpdateBoqRow(row.id, 'stt', e.target.value)}
-                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
-                        />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <input
-                          type="text"
-                          value={row.description}
-                          onChange={(e) => handleUpdateBoqRow(row.id, 'description', e.target.value)}
-                          placeholder="Tên hạng mục"
-                          className="w-full rounded border border-slate-200 px-2 py-1 text-xs"
-                        />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <input
-                          type="text"
-                          value={row.unit}
-                          onChange={(e) => handleUpdateBoqRow(row.id, 'unit', e.target.value)}
-                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
-                        />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <input
-                          type="number"
-                          value={row.quantity}
-                          onChange={(e) =>
-                            handleUpdateBoqRow(row.id, 'quantity', Number(e.target.value) || 0)
-                          }
-                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
-                        />
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <CurrencyInput
-                          value={row.unitPrice}
-                          onChangeValue={(v) => handleUpdateBoqRow(row.id, 'unitPrice', v)}
-                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
-                        />
-                      </td>
-                      <td className="px-2.5 py-1.5 text-right font-extrabold text-slate-900 font-mono-tabular">
-                        {formatVND(row.totalPrice)}
-                      </td>
-                      <td className="px-1.5 py-1.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => setBoqItems((prev) => prev.filter((x) => x.id !== row.id))}
-                          className="p-1 rounded text-slate-400 hover:text-rose-600"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+          );
+        })()}
       </div>
 
       {/* KHỐI 3: Soạn thảo Hợp đồng từ Mẫu & Tải Bản Hợp đồng đã ký */}
