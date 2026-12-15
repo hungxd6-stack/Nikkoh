@@ -1,4 +1,3 @@
-import mammoth from 'mammoth';
 import {
   ContractAuditIssue,
   ContractDraftAuditReport,
@@ -17,6 +16,125 @@ type AiDocumentTask =
   | 'FORM_CROSS_CHECK'
   | 'SETTLEMENT_EXTRACT';
 
+async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Trình duyệt không hỗ trợ DecompressionStream.');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  void writer.write(copy).then(() => writer.close());
+  const buf = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+function decodeXmlEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function wordXmlToPlainText(xml: string): string {
+  const prepared = xml
+    .replace(/<w:tab\b[^>]*\/>/g, '\t')
+    .replace(/<w:br\b[^>]*\/>/g, '\n')
+    .replace(/<w:cr\b[^>]*\/>/g, '\n')
+    .replace(/<\/w:tc>/g, ' | ')
+    .replace(/<\/w:tr>/g, '\n')
+    .replace(/<\/w:p>/g, '\n');
+  const stripped = prepared.replace(/<[^>]+>/g, '');
+  return decodeXmlEntities(stripped)
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Đọc trực tiếp nội dung văn bản sạch từ file .docx (giải nén ZIP lấy word/document.xml, header, footer)
+ * không phụ thuộc thư viện ngoài (mammoth/jszip).
+ */
+export async function extractDocxRawText(arrayBuffer: ArrayBuffer): Promise<string> {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+
+  // Tìm End of Central Directory (EOCD signature 0x06054b50)
+  const minEocdOffset = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minEocdOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('Không tìm thấy cấu trúc ZIP hợp lệ trong tệp .docx.');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+
+  const extractedParts: Array<{ name: string; text: string }> = [];
+  let cursor = centralDirOffset;
+
+  for (let i = 0; i < totalEntries && cursor + 46 <= bytes.length; i++) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break;
+    const compressionMethod = view.getUint16(cursor + 10, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+
+    const fileName = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    const isTargetXml =
+      fileName === 'word/document.xml' ||
+      /^word\/header\d*\.xml$/i.test(fileName) ||
+      /^word\/footer\d*\.xml$/i.test(fileName);
+    if (!isTargetXml) continue;
+
+    if (localHeaderOffset + 30 > bytes.length) continue;
+    if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) continue;
+
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const compressedSlice = bytes.subarray(dataStart, dataStart + compressedSize);
+
+    let xmlBytes: Uint8Array;
+    if (compressionMethod === 0) {
+      xmlBytes = compressedSlice;
+    } else if (compressionMethod === 8) {
+      xmlBytes = await inflateRawBytes(compressedSlice);
+    } else {
+      continue;
+    }
+
+    const xmlText = decoder.decode(xmlBytes);
+    const plain = wordXmlToPlainText(xmlText);
+    if (plain) {
+      extractedParts.push({ name: fileName, text: plain });
+    }
+  }
+
+  // Ưu tiên thứ tự: header -> document -> footer
+  extractedParts.sort((a, b) => {
+    const rank = (n: string) =>
+      n.includes('header') ? 0 : n === 'word/document.xml' ? 1 : 2;
+    return rank(a.name) - rank(b.name);
+  });
+
+  return extractedParts.map((p) => p.text).join('\n\n').trim();
+}
+
 async function fileToAiInput(file: File): Promise<{
   filePayload?: { mimeType: string; data: string };
   documentText?: string;
@@ -24,8 +142,16 @@ async function fileToAiInput(file: File): Promise<{
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.docx')) {
     const buf = await file.arrayBuffer();
-    const res = await mammoth.extractRawText({ arrayBuffer: buf });
-    return { documentText: (res.value || '').trim() };
+    try {
+      const text = await extractDocxRawText(buf);
+      if (text) {
+        return { documentText: text };
+      }
+    } catch {
+      // Fallback sang đọc text thuần nếu file không chuẩn ZIP DOCX
+    }
+    const fallbackText = await file.text();
+    return { documentText: fallbackText.trim() };
   }
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
     const buf = await file.arrayBuffer();
