@@ -640,7 +640,7 @@ function isSpreadsheetFile(file: File): boolean {
   );
 }
 
-function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
+export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
   const workbook = XLSX.read(buf, { type: 'array' });
   const sections: string[] = [];
   for (const sheetName of workbook.SheetNames.slice(0, 4)) {

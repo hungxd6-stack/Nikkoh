@@ -17,11 +17,14 @@ import {
   OtherExpenseDnttData,
   PartnerAccessStage,
   PaymentRequest,
+  PreliminaryScheduleData,
   Project,
   ProjectBonusShareItem,
+  ProjectContractManagement,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
   ProjectInitiationData,
+  ProjectPaymentStageForm,
   ProjectRevenueBonusConfig,
   ProjectTabStatus,
   PurchaseOrder,
@@ -33,6 +36,11 @@ import {
   WarehouseItem,
   WarrantyIncident,
 } from './types/nikkoh';
+import {
+  canIssueLaunchOrder,
+  createProjectLaunchOrder,
+} from './utils/contractWorkflow';
+import { LaunchOrderBanner } from './components/LaunchOrderBanner';
 import { formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
 import { COMPANY_LEGAL_NAME } from './utils/companyInfo';
 import {
@@ -6749,11 +6757,11 @@ export default function App() {
       id: `n-site-adv-rec-${advanceId}-${action}-${Date.now()}`,
       title:
         action === 'PM_APPROVE_OVERAGE'
-          ? `PM đã duyệt chi bổ sung vượt tạm ứng — ${project.code}`
+          ? `Giám đốc đã duyệt chi bổ sung vượt tạm ứng — ${project.code}`
           : `Đã tất toán hoàn ứng công trường — ${project.code}`,
       message:
         action === 'PM_APPROVE_OVERAGE'
-          ? `${currentUser.name} đã duyệt chi bổ sung ${formatVND(summary.overageAmount)} cho "${adv.description}". Chờ Kế toán thanh toán.`
+          ? `${currentUser.name} đã duyệt chi bổ sung ${formatVND(summary.overageAmount)} cho "${adv.description}". Chờ Kế toán thanh toán bổ sung.`
           : `${currentUser.name} đã xác nhận hoàn ứng "${adv.description}" với tổng thực chi ${formatVND(summary.totalActualSpent)}.`,
       type: action === 'PM_APPROVE_OVERAGE' ? 'info' : 'success',
       targetRoles:
@@ -8938,6 +8946,186 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleSavePreliminarySchedule = async (
+    projectId: string,
+    schedule: PreliminaryScheduleData
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const updatedProj: Project = {
+      ...target,
+      preliminarySchedule: schedule,
+      startDate: schedule.constructionStart || target.startDate,
+      endDate: schedule.constructionEnd || target.endDate,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Không thể lưu Tiến độ sơ bộ lên Supabase.',
+      };
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleIssueLaunchOrder = async (
+    projectId: string,
+    note?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    if (!canIssueLaunchOrder(currentUser)) {
+      return {
+        ok: false,
+        error: 'Chỉ Giám đốc (SUPER_ADMIN) mới có quyền phát lệnh đồng ý thực hiện dự án.',
+      };
+    }
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const launchOrder = createProjectLaunchOrder(currentUser, note);
+    const shouldUnlockStage =
+      target.stage === 'WAITING_DIRECTOR_APPROVAL' ||
+      target.stage === 'WAITING_DIRECTOR_CLAIM' ||
+      target.stage === 'OPEN_QUEST_BOARD';
+
+    const updatedProj: Project = {
+      ...target,
+      launchOrder,
+      stage: shouldUnlockStage ? 'IN_EXECUTION' : target.stage,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Không thể phát lệnh triển khai dự án lên Supabase.',
+      };
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+
+    dispatchAppNotification({
+      id: `n-launch-order-${projectId}-${Date.now()}`,
+      title: `🚀 Lệnh triển khai dự án (12h) — ${target.code}`,
+      message: `${currentUser.name} đã đồng ý thực hiện dự án "${target.name}". Các bộ phận liên quan vui lòng xem tiến độ sơ bộ và bấm xác nhận đã nắm thông tin.`,
+      type: 'warning',
+      targetRoles: ['PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR', 'PURCHASING', 'ACCOUNTANT'],
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+    return { ok: true };
+  };
+
+  const handleAcknowledgeLaunchOrder = async (
+    projectId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target || !target.launchOrder) {
+      return { ok: false, error: 'Không tìm thấy lệnh triển khai đang hoạt động.' };
+    }
+
+    const updatedProj: Project = {
+      ...target,
+      launchOrder: {
+        ...target.launchOrder,
+        acknowledgedBy: {
+          ...(target.launchOrder.acknowledgedBy ?? {}),
+          [currentUser.id]: {
+            userId: currentUser.id,
+            userName: currentUser.name,
+            role: currentUser.role,
+            at: new Date().toISOString(),
+          },
+        },
+      },
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Không thể lưu xác nhận đã nắm thông tin lên Supabase.',
+      };
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleSaveContractManagement = async (
+    projectId: string,
+    next: ProjectContractManagement
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const nextInitiationData: ProjectInitiationData | undefined =
+      next.status === 'SIGNED' && target.initiationData?.clientContract
+        ? {
+            ...target.initiationData,
+            clientContract: {
+              ...target.initiationData.clientContract,
+              status: 'SIGNED',
+              signedDate:
+                next.signedDate ||
+                target.initiationData.clientContract.signedDate,
+            },
+          }
+        : target.initiationData;
+
+    const updatedProj: Project = {
+      ...target,
+      contractManagement: next,
+      initiationData: nextInitiationData,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Không thể lưu hồ sơ Hợp đồng CĐT lên Supabase.',
+      };
+    }
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
+  const handleNotifyFormAssigned = (
+    projectId: string,
+    form: ProjectPaymentStageForm,
+    assignee: UserAccount
+  ) => {
+    if (!currentUser) return;
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return;
+    dispatchAppNotification({
+      id: `n-stage-form-assign-${form.id}-${Date.now()}`,
+      title: `👤 Bạn được giao xử lý hồ sơ — ${target.code}`,
+      message: `${currentUser.name} đã giao mục "${form.title}" (${
+        form.phase === 'STAGE_3' ? 'Giai đoạn 3 · Quyết toán HĐ' : 'Giai đoạn 2 · Hồ sơ Thanh toán CĐT'
+      }) cho ${assignee.name}.${form.assignmentNote ? ` Ghi chú: ${form.assignmentNote}` : ''}`,
+      type: 'warning',
+      targetRoles: [assignee.role, 'SUPER_ADMIN'],
+      targetUserIds: [assignee.id],
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+  };
+
   const handleUpdateClientPaymentTerms = async (
     projectId: string,
     payload: UpdateClientPaymentTermsPayload
@@ -10001,10 +10189,25 @@ export default function App() {
             onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
             onUpdateProjectBonusConfig={handleUpdateProjectBonusConfig}
             onSaveInitiationData={handleSaveInitiationData}
+            onSavePreliminarySchedule={handleSavePreliminarySchedule}
+            onIssueLaunchOrder={handleIssueLaunchOrder}
+            onAcknowledgeLaunchOrder={handleAcknowledgeLaunchOrder}
+            onSaveContractManagement={handleSaveContractManagement}
+            onNotifyFormAssigned={handleNotifyFormAssigned}
             partnerDirectory={state.partnerDirectory ?? []}
           />
         ) : activeGlobalPopup === null ? (
-          <div className="w-full max-w-[1220px] mx-auto">
+          <div className="w-full max-w-[1220px] mx-auto space-y-4">
+            <LaunchOrderBanner
+              projects={state.projects}
+              currentUser={currentUser}
+              onAcknowledgeLaunchOrder={handleAcknowledgeLaunchOrder}
+              onOpenProject={(pid) => {
+                setNotificationDeepLink(null);
+                setWorkspaceInitialTab('overview');
+                setSelectedProjectId(pid);
+              }}
+            />
             <ProjectListView
               currentUser={currentUser}
               users={state.users}

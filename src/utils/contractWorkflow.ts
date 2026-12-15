@@ -1,0 +1,750 @@
+import {
+  Project,
+  ProjectContractManagement,
+  ProjectDocumentTemplate,
+  ProjectLaunchOrder,
+  ProjectPaymentStageForm,
+  RoleId,
+  UserAccount,
+} from '../types/nikkoh';
+import { formatDateVN, formatVND } from './formatters';
+import {
+  calculateClientPaymentSchedule,
+  normalizeClientPaymentTerms,
+} from './clientPayments';
+
+// ============================================================================
+// 1. PHÂN QUYỀN NGHIÊM NGẶT (RBAC) CHO HỢP ĐỒNG CĐT, CẢNH BÁO & GIAO VIỆC
+// ============================================================================
+
+/** CHỈ Giám đốc (SUPER_ADMIN) và Kế toán (ACCOUNTANT) mới thấy & truy cập Tab "Hợp đồng CĐT" */
+export function canAccessClientContractHub(user: Pick<UserAccount, 'role'> | null | undefined): boolean {
+  if (!user) return false;
+  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
+}
+
+/** CHỈ Giám đốc, Kế toán, GĐDA và PM được xem thanh cảnh báo chuyển màu Hợp đồng / 5 ngày Đợt TT / Quyết toán */
+export function canViewContractAndPaymentWarnings(
+  user: Pick<UserAccount, 'role'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return (
+    user.role === 'SUPER_ADMIN' ||
+    user.role === 'ACCOUNTANT' ||
+    user.role === 'PROJECT_DIRECTOR' ||
+    user.role === 'PM'
+  );
+}
+
+/** CHỈ Giám đốc (SUPER_ADMIN) được bấm nút "Đồng ý thực hiện dự án" (Lệnh Khởi Công 12h) */
+export function canIssueLaunchOrder(user: Pick<UserAccount, 'role'> | null | undefined): boolean {
+  return Boolean(user && user.role === 'SUPER_ADMIN');
+}
+
+/** Giám đốc & GĐDA được nhập / tải Tiến độ sơ bộ (GĐ 1) */
+export function canEditPreliminarySchedule(
+  user: Pick<UserAccount, 'role'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return user.role === 'SUPER_ADMIN' || user.role === 'PROJECT_DIRECTOR';
+}
+
+/** Kế toán & Giám đốc có quyền Giao việc xử lý biểu mẫu GĐ 2 & 3 cho nhân sự */
+export function canAssignStageFormTask(
+  user: Pick<UserAccount, 'role'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
+}
+
+/** Kế toán có toàn quyền Edit mọi biểu mẫu; Giám đốc / PM / GĐDA / nhân sự được giao việc cũng được chỉnh sửa biểu mẫu liên quan */
+export function canEditStageForm(
+  user: Pick<UserAccount, 'id' | 'role'> | null | undefined,
+  form?: ProjectPaymentStageForm | null
+): boolean {
+  if (!user) return false;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (form && form.assignedToUserId && form.assignedToUserId === user.id) return true;
+  if (user.role === 'PROJECT_DIRECTOR' || user.role === 'PM') return true;
+  return false;
+}
+
+/** PM / GĐDA / Giám đốc / Kế toán được tải Bảng giá trị quyết toán (GĐ 3) */
+export function canUploadSettlementSheet(
+  user: Pick<UserAccount, 'role'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return (
+    user.role === 'SUPER_ADMIN' ||
+    user.role === 'ACCOUNTANT' ||
+    user.role === 'PROJECT_DIRECTOR' ||
+    user.role === 'PM'
+  );
+}
+
+// ============================================================================
+// 2. LỆNH KHỞI CÔNG 12 GIỜ (DIRECTOR LAUNCH ORDER)
+// ============================================================================
+
+export const LAUNCH_ORDER_DURATION_MS = 12 * 60 * 60 * 1000;
+
+export const LAUNCH_ORDER_NOTIFY_ROLES: RoleId[] = [
+  'PROJECT_DIRECTOR',
+  'PM',
+  'SITE_SUPERVISOR',
+  'PURCHASING',
+  'ACCOUNTANT',
+];
+
+export function createProjectLaunchOrder(
+  actor: Pick<UserAccount, 'id' | 'name' | 'role'>,
+  note?: string,
+  nowMs = Date.now()
+): ProjectLaunchOrder {
+  const issuedAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + LAUNCH_ORDER_DURATION_MS).toISOString();
+  return {
+    issuedAt,
+    expiresAt,
+    issuedById: actor.id,
+    issuedByName: actor.name,
+    note: note?.trim() || undefined,
+    acknowledgedBy: {
+      [actor.id]: {
+        userId: actor.id,
+        userName: actor.name,
+        role: actor.role,
+        at: issuedAt,
+      },
+    },
+  };
+}
+
+export function isLaunchOrderActive(
+  order: ProjectLaunchOrder | undefined | null,
+  nowMs = Date.now()
+): boolean {
+  if (!order?.expiresAt) return false;
+  return new Date(order.expiresAt).getTime() > nowMs;
+}
+
+export function formatLaunchCountdownHMS(expiresAt: string, nowMs = Date.now()): string {
+  const remainingMs = Math.max(0, new Date(expiresAt).getTime() - nowMs);
+  const totalSec = Math.floor(remainingMs / 1000);
+  const hh = Math.floor(totalSec / 3600);
+  const mm = Math.floor((totalSec % 3600) / 60);
+  const ss = totalSec % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+/** Xác định nhân sự có cần thấy Banner Lệnh Khởi Công 12h của 1 dự án hay không */
+export function shouldUserSeeLaunchOrderBanner(
+  user: UserAccount,
+  project: Project,
+  nowMs = Date.now()
+): boolean {
+  if (!isLaunchOrderActive(project.launchOrder, nowMs)) return false;
+  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT' || user.role === 'PURCHASING') {
+    return true;
+  }
+  const isMember =
+    project.directorId === user.id ||
+    project.leadPmId === user.id ||
+    (project.teamMemberIds ?? []).includes(user.id) ||
+    (project.questSlots ?? []).some((s) => s.claimedUserIds.includes(user.id));
+  if (isMember) return true;
+  if (user.role === 'PROJECT_DIRECTOR' && !project.directorId) return true;
+  return false;
+}
+
+export function hasUserAcknowledgedLaunchOrder(
+  order: ProjectLaunchOrder | undefined | null,
+  userId: string
+): boolean {
+  if (!order?.acknowledgedBy) return false;
+  return Boolean(order.acknowledgedBy[userId]);
+}
+
+// ============================================================================
+// 3. HỆ THỐNG CẢNH BÁO CHUYỂN MÀU GRADIENT (XANH -> VÀNG -> CAM -> ĐỎ)
+// ============================================================================
+
+export interface GradientWarningState {
+  active: boolean;
+  percent: number;
+  daysRemaining: number;
+  urgency: 'safe' | 'warn' | 'danger' | 'overdue';
+  cssGradient: string;
+  badgeClass: string;
+  label: string;
+  subLabel: string;
+}
+
+function parseIsoDayStart(dateStr?: string): number | null {
+  if (!dateStr) return null;
+  const clean = dateStr.split('T')[0];
+  const parts = clean.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return null;
+  return Date.UTC(parts[0], parts[1] - 1, parts[2]);
+}
+
+export function diffDaysIso(fromDateStr: string, toDateStr: string): number {
+  const a = parseIsoDayStart(fromDateStr);
+  const b = parseIsoDayStart(toDateStr);
+  if (a === null || b === null) return 0;
+  return Math.round((b - a) / (24 * 60 * 60 * 1000));
+}
+
+export function computeGradientWarningProgress(
+  windowStartDate: string | undefined,
+  dueDate: string | undefined,
+  todayStr: string,
+  titlePrefix: string
+): GradientWarningState {
+  const todayMs = parseIsoDayStart(todayStr) ?? Date.now();
+  const dueMs = parseIsoDayStart(dueDate);
+  if (dueMs === null) {
+    return {
+      active: false,
+      percent: 0,
+      daysRemaining: 0,
+      urgency: 'safe',
+      cssGradient: 'linear-gradient(90deg, #10b981 0%, #34d399 100%)',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      label: `${titlePrefix}: Chưa đặt mốc thời hạn`,
+      subLabel: 'Cập nhật ngày mục tiêu để kích hoạt cảnh báo tự động',
+    };
+  }
+
+  const startMs = parseIsoDayStart(windowStartDate) ?? dueMs - 7 * 24 * 60 * 60 * 1000;
+  const daysRemaining = Math.round((dueMs - todayMs) / (24 * 60 * 60 * 1000));
+  const totalSpan = Math.max(1, dueMs - startMs);
+  const elapsed = todayMs - startMs;
+  const rawPercent = Math.round((elapsed / totalSpan) * 100);
+  const percent = Math.max(8, Math.min(100, rawPercent));
+
+  if (daysRemaining < 0) {
+    return {
+      active: true,
+      percent: 100,
+      daysRemaining,
+      urgency: 'overdue',
+      cssGradient: 'linear-gradient(90deg, #22c55e 0%, #f59e0b 45%, #ef4444 80%, #b91c1c 100%)',
+      badgeClass: 'bg-rose-100 text-rose-800 border-rose-300',
+      label: `${titlePrefix}: QUÁ HẠN ${Math.abs(daysRemaining)} NGÀY`,
+      subLabel: `Hạn chót ${formatDateVN(dueDate)} — Cần xử lý khẩn cấp ngay`,
+    };
+  }
+  if (daysRemaining <= 2 || percent >= 80) {
+    return {
+      active: true,
+      percent,
+      daysRemaining,
+      urgency: 'danger',
+      cssGradient: 'linear-gradient(90deg, #10b981 0%, #f59e0b 55%, #ef4444 100%)',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+      label:
+        daysRemaining === 0
+          ? `${titlePrefix}: ĐẾN HẠN HÔM NAY`
+          : `${titlePrefix}: Còn ${daysRemaining} ngày (Mức Đỏ)`,
+      subLabel: `Hạn mục tiêu: ${formatDateVN(dueDate)}`,
+    };
+  }
+  if (daysRemaining <= 5 || percent >= 50) {
+    return {
+      active: true,
+      percent,
+      daysRemaining,
+      urgency: 'warn',
+      cssGradient: 'linear-gradient(90deg, #10b981 0%, #84cc16 45%, #f59e0b 100%)',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+      label: `${titlePrefix}: Còn ${daysRemaining} ngày`,
+      subLabel: `Hạn mục tiêu: ${formatDateVN(dueDate)}`,
+    };
+  }
+  return {
+    active: true,
+    percent,
+    daysRemaining,
+    urgency: 'safe',
+    cssGradient: 'linear-gradient(90deg, #10b981 0%, #22c55e 70%, #84cc16 100%)',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    label: `${titlePrefix}: Còn ${daysRemaining} ngày (An toàn)`,
+    subLabel: `Hạn mục tiêu: ${formatDateVN(dueDate)}`,
+  };
+}
+
+/** GĐ 1: Tiến trình ký Hợp đồng CĐT (Xanh -> Đỏ) */
+export function computeStage1ContractGradient(
+  project: Project,
+  todayStr: string
+): GradientWarningState {
+  const isSigned =
+    project.contractManagement?.status === 'SIGNED' ||
+    project.initiationData?.clientContract?.status === 'SIGNED';
+  if (isSigned) {
+    return {
+      active: false,
+      percent: 100,
+      daysRemaining: 0,
+      urgency: 'safe',
+      cssGradient: 'linear-gradient(90deg, #059669 0%, #10b981 100%)',
+      badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      label: 'Hợp đồng CĐT đã hoàn thành ký kết',
+      subLabel: `Ngày ký: ${formatDateVN(
+        project.contractManagement?.signedDate || project.initiationData?.clientContract?.signedDate
+      )}`,
+    };
+  }
+  const startDate =
+    project.preliminarySchedule?.prepContractStart || project.startDate || todayStr;
+  const dueDate =
+    project.contractManagement?.targetSignDate ||
+    project.preliminarySchedule?.prepContractEnd ||
+    project.initiationData?.clientContract?.expectedSignDate ||
+    project.startDate;
+  return computeGradientWarningProgress(startDate, dueDate, todayStr, 'Hoàn thiện ký Hợp đồng CĐT');
+}
+
+export interface Stage2PaymentStageWarning {
+  stageKey: string;
+  stageLabel: string;
+  expectedDate: string;
+  amount: number;
+  percent: number;
+  received: boolean;
+  warning: GradientWarningState;
+}
+
+/** GĐ 2: Cảnh báo trước 5 ngày chuyển màu Xanh -> Đỏ cho từng đợt tạm ứng / thanh toán dự kiến */
+export function computeStage2PaymentWarnings(
+  project: Project,
+  todayStr: string
+): Stage2PaymentStageWarning[] {
+  const schedule = calculateClientPaymentSchedule(project);
+  const stage2Rows = schedule.stages.filter(
+    (s) => s.stage === 'ADVANCE_1' || s.stage === 'PAYMENT_2'
+  );
+
+  const out: Stage2PaymentStageWarning[] = [];
+  for (const st of stage2Rows) {
+    if (!st.expectedDate || st.received) continue;
+    const daysLeft = diffDaysIso(todayStr, st.expectedDate);
+    // Kích hoạt cảnh báo từ trước 5 ngày (hoặc đã quá hạn)
+    if (daysLeft <= 5) {
+      const dueMs = parseIsoDayStart(st.expectedDate) ?? Date.now();
+      const fiveDaysBeforeIso = new Date(dueMs - 5 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      const stageLabel = `${st.label} (${st.percent}%)`;
+      out.push({
+        stageKey: st.stage,
+        stageLabel,
+        expectedDate: st.expectedDate,
+        amount: st.expectedAmount,
+        percent: st.percent,
+        received: st.received,
+        warning: computeGradientWarningProgress(
+          fiveDaysBeforeIso,
+          st.expectedDate,
+          todayStr,
+          `Chuẩn bị hồ sơ ${stageLabel}`
+        ),
+      });
+    }
+  }
+  return out;
+}
+
+/** GĐ 3: Cảnh báo Quyết toán chạy liên tục từ trước ngày kết thúc thi công 5 ngày đến ngày PM dự kiến xong quyết toán */
+export function computeStage3SettlementGradient(
+  project: Project,
+  todayStr: string
+): GradientWarningState {
+  const schedule = calculateClientPaymentSchedule(project);
+  const settlementRow = schedule.stages.find((s) => s.stage === 'SETTLEMENT');
+  const isCompleted = Boolean(project.settlementCompletedDate || settlementRow?.received);
+  if (isCompleted) {
+    return {
+      active: false,
+      percent: 100,
+      daysRemaining: 0,
+      urgency: 'safe',
+      cssGradient: 'linear-gradient(90deg, #059669 0%, #10b981 100%)',
+      badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      label: 'Đã hoàn thành Quyết toán CĐT',
+      subLabel: `Ngày hoàn tất: ${formatDateVN(
+        project.settlementCompletedDate || settlementRow?.receivedDate
+      )}`,
+    };
+  }
+
+  const endDate =
+    project.preliminarySchedule?.constructionEnd || project.endDate || todayStr;
+  const endMs = parseIsoDayStart(endDate);
+  if (endMs === null) {
+    return computeGradientWarningProgress(undefined, undefined, todayStr, 'Hồ sơ Quyết toán CĐT');
+  }
+  const windowStartIso = new Date(endMs - 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const targetSettlementDate =
+    project.contractManagement?.settlementTargetDate ||
+    project.clientPaymentTerms?.expectedSettlementDate ||
+    new Date(endMs + Math.max(7, project.settlementDueDays || 30) * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
+  const daysUntilWindowStart = diffDaysIso(todayStr, windowStartIso);
+  if (daysUntilWindowStart > 0) {
+    return {
+      active: false,
+      percent: 0,
+      daysRemaining: diffDaysIso(todayStr, targetSettlementDate),
+      urgency: 'safe',
+      cssGradient: 'linear-gradient(90deg, #10b981 0%, #34d399 100%)',
+      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+      label: `Cảnh báo Quyết toán kích hoạt từ ${formatDateVN(windowStartIso)}`,
+      subLabel: `Mục tiêu hoàn thành Quyết toán: ${formatDateVN(targetSettlementDate)}`,
+    };
+  }
+
+  return computeGradientWarningProgress(
+    windowStartIso,
+    targetSettlementDate,
+    todayStr,
+    'Tiến trình Quyết toán Hợp đồng CĐT'
+  );
+}
+
+// ============================================================================
+// 4. ĐỌC SỐ TIỀN TIẾNG VIỆT & RENDER BIẾN ĐỘNG KHO FORM MẪU
+// ============================================================================
+
+const VN_DIGITS = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'];
+
+function readThreeDigits(num: number, full: boolean): string {
+  const hundred = Math.floor(num / 100);
+  const ten = Math.floor((num % 100) / 10);
+  const unit = num % 10;
+  let res = '';
+  if (full || hundred > 0) {
+    res += `${VN_DIGITS[hundred]} trăm`;
+    if (ten === 0 && unit > 0) res += ' linh';
+  }
+  if (ten > 1) {
+    res += `${res ? ' ' : ''}${VN_DIGITS[ten]} mươi`;
+    if (unit === 1) res += ' mốt';
+    else if (unit === 5) res += ' lăm';
+    else if (unit > 0) res += ` ${VN_DIGITS[unit]}`;
+  } else if (ten === 1) {
+    res += `${res ? ' ' : ''}mười`;
+    if (unit === 5) res += ' lăm';
+    else if (unit > 0) res += ` ${VN_DIGITS[unit]}`;
+  } else if (unit > 0) {
+    res += `${res ? ' ' : ''}${VN_DIGITS[unit]}`;
+  }
+  return res.trim();
+}
+
+export function numberToVietnameseCurrencyWords(amount: number): string {
+  const n = Math.max(0, Math.round(Number(amount) || 0));
+  if (n === 0) return 'Không đồng';
+  const scales = ['', 'nghìn', 'triệu', 'tỷ', 'nghìn tỷ', 'triệu tỷ'];
+  const groups: number[] = [];
+  let temp = n;
+  while (temp > 0) {
+    groups.push(temp % 1000);
+    temp = Math.floor(temp / 1000);
+  }
+  const parts: string[] = [];
+  for (let i = groups.length - 1; i >= 0; i--) {
+    const g = groups[i];
+    if (g === 0) continue;
+    const full = i < groups.length - 1;
+    const text = readThreeDigits(g, full);
+    const scale = scales[i] || '';
+    parts.push(scale ? `${text} ${scale}` : text);
+  }
+  const joined = parts.join(' ').replace(/\s+/g, ' ').trim();
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)} đồng chẵn`;
+}
+
+export const SUPPORTED_TEMPLATE_PLACEHOLDERS = [
+  '{{Ten_CDT}}',
+  '{{MST_CDT}}',
+  '{{Dia_Chi_CDT}}',
+  '{{STK_CDT}}',
+  '{{Ngan_Hang_CDT}}',
+  '{{Ma_Du_An}}',
+  '{{Ten_Du_An}}',
+  '{{Dia_Diem}}',
+  '{{So_HD}}',
+  '{{Ngay_Ky_HD}}',
+  '{{Gia_Tri_HD}}',
+  '{{Gia_Tri_Quyet_Toan}}',
+  '{{Ten_Dot}}',
+  '{{Ty_Le_Dot}}',
+  '{{Gia_Tri_Dot}}',
+  '{{Bang_Chu}}',
+  '{{Ngay_Hom_Nay}}',
+] as const;
+
+export function extractTemplatePlaceholders(content: string): string[] {
+  const matches = content.match(/\{\{[A-Za-z0-9_]+\}\}/g) ?? [];
+  return Array.from(new Set(matches));
+}
+
+export function renderTemplateWithProjectData(
+  templateContent: string,
+  project: Project,
+  override?: { stageLabel?: string; percent?: number; amount?: number }
+): string {
+  const cm = project.contractManagement;
+  const schedule = calculateClientPaymentSchedule(project);
+  const amount = Math.round(override?.amount ?? schedule.effectiveContractValue);
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  const values: Record<string, string> = {
+    '{{Ten_CDT}}': project.client || '[Tên Chủ đầu tư]',
+    '{{MST_CDT}}': cm?.clientTaxCode || '[Mã số thuế CĐT]',
+    '{{Dia_Chi_CDT}}': cm?.clientAddress || project.location || '[Địa chỉ CĐT]',
+    '{{STK_CDT}}': cm?.clientBankAccount || '[Số tài khoản CĐT]',
+    '{{Ngan_Hang_CDT}}': cm?.clientBankName || '[Ngân hàng CĐT]',
+    '{{Ma_Du_An}}': project.code || '',
+    '{{Ten_Du_An}}': project.name || '',
+    '{{Dia_Diem}}': project.location || '',
+    '{{So_HD}}': cm?.contractNumber || project.initiationData?.clientContract?.contractNumber || '[Số Hợp đồng]',
+    '{{Ngay_Ky_HD}}': formatDateVN(cm?.signedDate || project.initiationData?.clientContract?.signedDate),
+    '{{Gia_Tri_HD}}': formatVND(project.contractValue || 0),
+    '{{Gia_Tri_Quyet_Toan}}': formatVND(schedule.effectiveContractValue),
+    '{{Ten_Dot}}': override?.stageLabel || 'Đợt thanh toán',
+    '{{Ty_Le_Dot}}': override?.percent !== undefined ? `${override.percent}%` : '—',
+    '{{Gia_Tri_Dot}}': formatVND(amount),
+    '{{Bang_Chu}}': numberToVietnameseCurrencyWords(amount),
+    '{{Ngay_Hom_Nay}}': formatDateVN(todayStr),
+  };
+
+  let out = templateContent;
+  for (const [token, val] of Object.entries(values)) {
+    out = out.split(token).join(val);
+  }
+  return out;
+}
+
+// ============================================================================
+// 5. KHO FORM MẪU MẶC ĐỊNH & CHECKLIST TỰ ĐỘNG TỪ ĐIỀU KHOẢN HỢP ĐỒNG
+// ============================================================================
+
+export function buildDefaultProjectTemplates(): ProjectDocumentTemplate[] {
+  const now = new Date().toISOString();
+  return [
+    {
+      id: 'tpl-nikkoh-dntt-stage2',
+      owner: 'NIKKOH',
+      phase: 'STAGE_2',
+      title: 'Đề nghị Tạm ứng / Thanh toán theo đợt (Mẫu Nikkoh)',
+      content: `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n\nGIẤY ĐỀ NGHỊ THANH TOÁN ({{Ten_Dot}})\nNgày lập: {{Ngay_Hom_Nay}}\n\nKính gửi: {{Ten_CDT}}\nMã số thuế: {{MST_CDT}} — Địa chỉ: {{Dia_Chi_CDT}}\n\nCăn cứ Hợp đồng số {{So_HD}} ký ngày {{Ngay_Ky_HD}} về việc thi công dự án {{Ten_Du_An}} ({{Ma_Du_An}}) tại {{Dia_Diem}}.\nGiá trị Hợp đồng gốc: {{Gia_Tri_HD}}.\n\nCông ty Cổ phần Nikkoh Việt Nam kính đề nghị Quý Chủ đầu tư thanh toán {{Ten_Dot}} tương ứng {{Ty_Le_Dot}} giá trị Hợp đồng:\n- Số tiền đề nghị thanh toán: {{Gia_Tri_Dot}}\n- Bằng chữ: {{Bang_Chu}}\n\nĐề nghị Quý Công ty kiểm tra và chuyển khoản theo đúng điều khoản Hợp đồng đã ký.\nTrân trọng cảm ơn!`,
+      placeholders: extractTemplatePlaceholders(
+        '{{Ten_Dot}}{{Ngay_Hom_Nay}}{{Ten_CDT}}{{MST_CDT}}{{Dia_Chi_CDT}}{{So_HD}}{{Ngay_Ky_HD}}{{Ten_Du_An}}{{Ma_Du_An}}{{Dia_Diem}}{{Gia_Tri_HD}}{{Ty_Le_Dot}}{{Gia_Tri_Dot}}{{Bang_Chu}}'
+      ),
+      uploadedByName: 'Hệ thống Nikkoh',
+      uploadedAt: now,
+    },
+    {
+      id: 'tpl-nikkoh-bbnt-stage2',
+      owner: 'NIKKOH',
+      phase: 'STAGE_2',
+      title: 'Biên bản Nghiệm thu Khối lượng Hoàn thành theo đợt',
+      content: `BIÊN BẢN NGHIỆM THU KHỐI LƯỢNG HOÀN THÀNH\nDự án: {{Ten_Du_An}} ({{Ma_Du_An}})\nHợp đồng số: {{So_HD}} ký ngày {{Ngay_Ky_HD}}\nChủ đầu tư: {{Ten_CDT}}\nNgày nghiệm thu: {{Ngay_Hom_Nay}}\n\nHai bên thống nhất nghiệm thu khối lượng hoàn thành phục vụ thanh toán {{Ten_Dot}} ({{Ty_Le_Dot}}) với giá trị: {{Gia_Tri_Dot}} ({{Bang_Chu}}).\nChất lượng thi công đạt yêu cầu theo bản vẽ và tiêu chuẩn kỹ thuật.`,
+      placeholders: extractTemplatePlaceholders(
+        '{{Ten_Du_An}}{{Ma_Du_An}}{{So_HD}}{{Ngay_Ky_HD}}{{Ten_CDT}}{{Ngay_Hom_Nay}}{{Ten_Dot}}{{Ty_Le_Dot}}{{Gia_Tri_Dot}}{{Bang_Chu}}'
+      ),
+      uploadedByName: 'Hệ thống Nikkoh',
+      uploadedAt: now,
+    },
+    {
+      id: 'tpl-nikkoh-qt-stage3',
+      owner: 'NIKKOH',
+      phase: 'STAGE_3',
+      title: 'Biên bản Quyết toán & Thanh lý Hợp đồng (Mẫu Nikkoh)',
+      content: `CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n\nBIÊN BẢN QUYẾT TOÁN & THANH LÝ HỢP ĐỒNG\nNgày lập: {{Ngay_Hom_Nay}}\n\nCăn cứ Hợp đồng số {{So_HD}} ký ngày {{Ngay_Ky_HD}} giữa:\n- Bên A (Chủ đầu tư): {{Ten_CDT}} (MST: {{MST_CDT}})\n- Bên B (Nhà thầu): Công ty Cổ phần Nikkoh Việt Nam\nDự án: {{Ten_Du_An}} ({{Ma_Du_An}}) tại {{Dia_Diem}}.\n\n1. Giá trị Hợp đồng gốc: {{Gia_Tri_HD}}\n2. Tổng giá trị Quyết toán cuối cùng (bao gồm Phụ lục tăng/giảm): {{Gia_Tri_Quyet_Toan}}\n3. Giá trị đề nghị thanh toán đợt Quyết toán: {{Gia_Tri_Dot}}\n   Bằng chữ: {{Bang_Chu}}\n\nHai bên thống nhất xác nhận khối lượng, giá trị quyết toán và thực hiện thanh toán theo đúng điều khoản Hợp đồng.`,
+      placeholders: extractTemplatePlaceholders(
+        '{{Ngay_Hom_Nay}}{{So_HD}}{{Ngay_Ky_HD}}{{Ten_CDT}}{{MST_CDT}}{{Ten_Du_An}}{{Ma_Du_An}}{{Dia_Diem}}{{Gia_Tri_HD}}{{Gia_Tri_Quyet_Toan}}{{Gia_Tri_Dot}}{{Bang_Chu}}'
+      ),
+      uploadedByName: 'Hệ thống Nikkoh',
+      uploadedAt: now,
+    },
+    {
+      id: 'tpl-nikkoh-dntt-stage3',
+      owner: 'NIKKOH',
+      phase: 'STAGE_3',
+      title: 'Đề nghị Thanh toán Quyết toán & Bảo hành',
+      content: `GIẤY ĐỀ NGHỊ THANH TOÁN QUYẾT TOÁN\nNgày lập: {{Ngay_Hom_Nay}}\nKính gửi: {{Ten_CDT}} (MST: {{MST_CDT}})\n\nCăn cứ Hợp đồng số {{So_HD}} (ký ngày {{Ngay_Ky_HD}}) và Biên bản Nghiệm thu bàn giao công trình {{Ten_Du_An}} ({{Ma_Du_An}}).\nTổng giá trị quyết toán: {{Gia_Tri_Quyet_Toan}}.\nSố tiền đề nghị thanh toán đợt Quyết toán: {{Gia_Tri_Dot}} (Bằng chữ: {{Bang_Chu}}).`,
+      placeholders: extractTemplatePlaceholders(
+        '{{Ngay_Hom_Nay}}{{Ten_CDT}}{{MST_CDT}}{{So_HD}}{{Ngay_Ky_HD}}{{Ten_Du_An}}{{Ma_Du_An}}{{Gia_Tri_Quyet_Toan}}{{Gia_Tri_Dot}}{{Bang_Chu}}'
+      ),
+      uploadedByName: 'Hệ thống Nikkoh',
+      uploadedAt: now,
+    },
+  ];
+}
+
+export function getEffectiveContractManagement(project: Project): ProjectContractManagement {
+  const existing = project.contractManagement;
+  const templates =
+    existing?.templates && existing.templates.length > 0
+      ? existing.templates
+      : buildDefaultProjectTemplates();
+  const stageForms =
+    existing?.stageForms && existing.stageForms.length > 0
+      ? existing.stageForms
+      : buildDefaultStageFormsFromProject(project, templates);
+
+  return {
+    status:
+      existing?.status ??
+      (project.initiationData?.clientContract?.status === 'SIGNED' ? 'SIGNED' : 'DRAFTING'),
+    contractNumber:
+      existing?.contractNumber || project.initiationData?.clientContract?.contractNumber,
+    signedDate: existing?.signedDate || project.initiationData?.clientContract?.signedDate,
+    targetSignDate:
+      existing?.targetSignDate ||
+      project.preliminarySchedule?.prepContractEnd ||
+      project.initiationData?.clientContract?.expectedSignDate,
+    signedFileUrl: existing?.signedFileUrl,
+    signedFileName: existing?.signedFileName,
+    clientTaxCode: existing?.clientTaxCode,
+    clientAddress: existing?.clientAddress,
+    clientRepresentative: existing?.clientRepresentative,
+    clientBankAccount: existing?.clientBankAccount,
+    clientBankName: existing?.clientBankName,
+    extractedPaymentSummary: existing?.extractedPaymentSummary,
+    draftAuditReport: existing?.draftAuditReport,
+    templates,
+    stageForms,
+    settlementSheetUrl: existing?.settlementSheetUrl,
+    settlementSheetName: existing?.settlementSheetName,
+    settlementSheetExtractedAt: existing?.settlementSheetExtractedAt,
+    settlementSheetSummary: existing?.settlementSheetSummary,
+    settlementTargetDate:
+      existing?.settlementTargetDate || project.clientPaymentTerms?.expectedSettlementDate,
+    updatedAt: existing?.updatedAt,
+    updatedByName: existing?.updatedByName,
+  };
+}
+
+export function buildDefaultStageFormsFromProject(
+  project: Project,
+  templates: ProjectDocumentTemplate[] = buildDefaultProjectTemplates()
+): ProjectPaymentStageForm[] {
+  const schedule = calculateClientPaymentSchedule(project);
+  const terms = normalizeClientPaymentTerms(project);
+  const adv1 = schedule.stages.find((s) => s.stage === 'ADVANCE_1');
+  const pay2 = schedule.stages.find((s) => s.stage === 'PAYMENT_2');
+  const sett = schedule.stages.find((s) => s.stage === 'SETTLEMENT');
+  const now = new Date().toISOString();
+
+  const tplStage2Dntt = templates.find((t) => t.phase === 'STAGE_2' && t.id.includes('dntt')) ?? templates[0];
+  const tplStage2Bbnt = templates.find((t) => t.phase === 'STAGE_2' && t.id.includes('bbnt')) ?? templates[0];
+  const tplStage3Qt = templates.find((t) => t.phase === 'STAGE_3' && t.id.includes('qt')) ?? templates[0];
+  const tplStage3Dntt = templates.find((t) => t.phase === 'STAGE_3' && t.id.includes('dntt')) ?? templates[0];
+
+  const adv1Pct = adv1?.percent ?? terms.advance1Percent;
+  const adv1Amt = adv1?.expectedAmount ?? 0;
+  const pay2Pct = pay2?.percent ?? terms.payment2Percent;
+  const pay2Amt = pay2?.expectedAmount ?? 0;
+  const settPct = sett?.percent ?? schedule.validation.settlementPercent;
+  const settAmt = sett?.expectedAmount ?? 0;
+
+  return [
+    {
+      id: `form-s2-adv1-dntt`,
+      phase: 'STAGE_2',
+      stageKey: 'ADVANCE_1',
+      stageLabel: `Đợt 1 — Tạm ứng (${adv1Pct}%)`,
+      templateId: tplStage2Dntt?.id,
+      title: `Giấy đề nghị tạm ứng Đợt 1 (${adv1Pct}%)`,
+      content: renderTemplateWithProjectData(tplStage2Dntt?.content || '', project, {
+        stageLabel: `Đợt 1 — Tạm ứng`,
+        percent: adv1Pct,
+        amount: adv1Amt,
+      }),
+      amount: adv1Amt,
+      percent: adv1Pct,
+      checked: Boolean(adv1?.received),
+      expectedDate: adv1?.expectedDate,
+      updatedAt: now,
+    },
+    {
+      id: `form-s2-pay2-bbnt`,
+      phase: 'STAGE_2',
+      stageKey: 'PAYMENT_2',
+      stageLabel: `Đợt 2 — Thanh toán tiến độ (${pay2Pct}%)`,
+      templateId: tplStage2Bbnt?.id,
+      title: `Biên bản nghiệm thu khối lượng Đợt 2 (${pay2Pct}%)`,
+      content: renderTemplateWithProjectData(tplStage2Bbnt?.content || '', project, {
+        stageLabel: `Đợt 2 — Thanh toán tiến độ`,
+        percent: pay2Pct,
+        amount: pay2Amt,
+      }),
+      amount: pay2Amt,
+      percent: pay2Pct,
+      checked: Boolean(pay2?.received),
+      expectedDate: pay2?.expectedDate,
+      updatedAt: now,
+    },
+    {
+      id: `form-s2-pay2-dntt`,
+      phase: 'STAGE_2',
+      stageKey: 'PAYMENT_2',
+      stageLabel: `Đợt 2 — Thanh toán tiến độ (${pay2Pct}%)`,
+      templateId: tplStage2Dntt?.id,
+      title: `Giấy đề nghị thanh toán Đợt 2 (${pay2Pct}%)`,
+      content: renderTemplateWithProjectData(tplStage2Dntt?.content || '', project, {
+        stageLabel: `Đợt 2 — Thanh toán tiến độ`,
+        percent: pay2Pct,
+        amount: pay2Amt,
+      }),
+      amount: pay2Amt,
+      percent: pay2Pct,
+      checked: Boolean(pay2?.received),
+      expectedDate: pay2?.expectedDate,
+      updatedAt: now,
+    },
+    {
+      id: `form-s3-qt-bbqt`,
+      phase: 'STAGE_3',
+      stageKey: 'SETTLEMENT',
+      stageLabel: `Đợt 3 — Quyết toán (${settPct}%)`,
+      templateId: tplStage3Qt?.id,
+      title: `Biên bản Quyết toán & Thanh lý Hợp đồng`,
+      content: renderTemplateWithProjectData(tplStage3Qt?.content || '', project, {
+        stageLabel: `Đợt 3 — Quyết toán`,
+        percent: settPct,
+        amount: settAmt,
+      }),
+      amount: settAmt,
+      percent: settPct,
+      checked: Boolean(sett?.received),
+      expectedDate: sett?.expectedDate,
+      updatedAt: now,
+    },
+    {
+      id: `form-s3-qt-dntt`,
+      phase: 'STAGE_3',
+      stageKey: 'SETTLEMENT',
+      stageLabel: `Đợt 3 — Quyết toán (${settPct}%)`,
+      templateId: tplStage3Dntt?.id,
+      title: `Giấy đề nghị thanh toán Quyết toán`,
+      content: renderTemplateWithProjectData(tplStage3Dntt?.content || '', project, {
+        stageLabel: `Đợt 3 — Quyết toán`,
+        percent: settPct,
+        amount: settAmt,
+      }),
+      amount: settAmt,
+      percent: settPct,
+      checked: Boolean(sett?.received),
+      expectedDate: sett?.expectedDate,
+      updatedAt: now,
+    },
+  ];
+}

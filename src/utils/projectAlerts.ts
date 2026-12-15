@@ -1075,7 +1075,9 @@ export type RoleActionEntityKind =
   | 'MATERIAL'
   | 'SAMPLE'
   | 'ACCEPTANCE'
-  | 'WARRANTY';
+  | 'WARRANTY'
+  | 'STAGE_FORM'
+  | 'LAUNCH_ORDER';
 
 export interface RoleActionAlertItem {
   id: string;
@@ -1810,21 +1812,6 @@ export function evaluateRoleScopedTabActionItems(
             title: `Duyệt tạm ứng ${adv.code} (${formatVND(adv.requestedAmount)})`,
             severity: 'danger',
           });
-        } else if (
-          adv.status === 'SETTLEMENT_SUBMITTED' &&
-          rec.overageAmount > 0 &&
-          adv.reconciliationAction !== 'OVERAGE_PM_APPROVED'
-        ) {
-          result.expenses.push({
-            id: `pm-adv-overage-${adv.id}`,
-            tab: 'expenses',
-            entityKind: 'SITE_ADVANCE',
-            entityId: adv.id,
-            targetDomId: `alert-target-site-advance-${adv.id}`,
-            reason: `Chi vượt tạm ứng (${formatVND(rec.overageAmount)}) chờ PM duyệt bổ sung`,
-            title: `Duyệt chi vượt ${adv.code}`,
-            severity: 'danger',
-          });
         }
       }
     }
@@ -2034,6 +2021,25 @@ export function evaluateRoleScopedTabActionItems(
         });
       }
     }
+    for (const adv of siteAdvances) {
+      const rec = computeAdvanceReconciliation(adv, project);
+      if (
+        adv.status === 'SETTLEMENT_SUBMITTED' &&
+        rec.overageAmount > 0 &&
+        adv.reconciliationAction !== 'OVERAGE_PM_APPROVED'
+      ) {
+        result.expenses.push({
+          id: `dir-adv-overage-${adv.id}`,
+          tab: 'expenses',
+          entityKind: 'SITE_ADVANCE',
+          entityId: adv.id,
+          targetDomId: `alert-target-site-advance-${adv.id}`,
+          reason: `Chi vượt tạm ứng (${formatVND(rec.overageAmount)}) chờ Giám đốc bấm [Duyệt chi bổ sung]`,
+          title: `Duyệt chi bổ sung hoàn ứng ${adv.code}`,
+          severity: 'danger',
+        });
+      }
+    }
     for (const row of kt02) {
       if (row.status === 'Chờ duyệt chi') {
         result.expenses.push({
@@ -2169,6 +2175,59 @@ export function evaluateRoleScopedTabActionItems(
         reason: a.title,
         title: a.title,
         severity: a.severity,
+      });
+    }
+  }
+
+  // =========================================================================
+  // 8. GIAO VIỆC XỬ LÝ BIỂU MẪU HỒ SƠ GĐ 2 & GĐ 3 + LỆNH KHỞI CÔNG 12H
+  // =========================================================================
+  for (const form of project.contractManagement?.stageForms ?? []) {
+    if (form.assignedToUserId === viewer.id && !form.resubmittedAt) {
+      const targetTab: WorkspaceTabKey = form.phase === 'STAGE_3' ? 'handover' : 'expenses';
+      result[targetTab].push({
+        id: `form-task-${form.id}`,
+        tab: targetTab,
+        entityKind: 'STAGE_FORM',
+        entityId: form.id,
+        targetDomId: `alert-target-stage-form-${form.id}`,
+        assigneeUserId: viewer.id,
+        assigneeUserIds: [viewer.id],
+        reason: `${form.assignedByName || 'Kế toán'} giao xử lý biểu mẫu: ${form.assignmentNote || 'Cần kiểm tra & chỉnh sửa'}`,
+        title: `Xử lý hồ sơ: ${form.title}`,
+        locationPath:
+          form.phase === 'STAGE_3'
+            ? `03. Kết thúc → Quyết toán HĐ → Biểu mẫu "${form.title}"`
+            : `02. Thực hiện → Hồ sơ Thanh toán CĐT → Biểu mẫu "${form.title}"`,
+        severity: 'danger',
+      });
+    }
+  }
+
+  if (
+    project.launchOrder?.expiresAt &&
+    new Date(project.launchOrder.expiresAt).getTime() > Date.now() &&
+    !project.launchOrder.acknowledgedBy?.[viewer.id]
+  ) {
+    const isRelevant =
+      role === 'ACCOUNTANT' ||
+      role === 'PURCHASING' ||
+      project.directorId === viewer.id ||
+      project.leadPmId === viewer.id ||
+      (project.teamMemberIds ?? []).includes(viewer.id);
+    if (isRelevant) {
+      result.overview.push({
+        id: `launch-order-ack-${project.id}`,
+        tab: 'overview',
+        entityKind: 'LAUNCH_ORDER',
+        entityId: project.id,
+        targetDomId: `alert-target-launch-order-${project.id}`,
+        assigneeUserId: viewer.id,
+        assigneeUserIds: [viewer.id],
+        reason: `Giám đốc ${project.launchOrder.issuedByName} đã ban hành Lệnh Khởi Công (12h) — Vui lòng bấm [✓ Tôi đã nắm thông tin]`,
+        title: `🚀 Lệnh Khởi Công dự án ${project.code}`,
+        locationPath: `Đầu trang dự án → Banner Lệnh Khởi Công 12h → Nút [✓ Tôi đã nắm thông tin]`,
+        severity: 'danger',
       });
     }
   }

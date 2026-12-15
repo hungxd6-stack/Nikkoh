@@ -1052,6 +1052,148 @@ export interface Project {
   closureException?: ProjectClosureException;
   /** Dữ liệu Giai đoạn 1: Khởi tạo dự án (Hợp đồng CĐT, Hồ sơ ĐK thi công, Đặt cọc tòa nhà, Chuẩn bị mặt bằng) */
   initiationData?: ProjectInitiationData;
+  /** Tiến độ sơ bộ (Giai đoạn 1 — Chuẩn bị & Thi công) */
+  preliminarySchedule?: PreliminaryScheduleData;
+  /** Lệnh Khởi công 12h do Giám đốc ban hành (mở khóa thi công song song hoàn thiện HĐ) */
+  launchOrder?: ProjectLaunchOrder;
+  /** Quản trị Hợp đồng CĐT, AI Rà soát HĐ, Kho Form Mẫu & Hồ sơ Thanh/Quyết toán GĐ 2 & 3 */
+  contractManagement?: ProjectContractManagement;
+}
+
+export interface PreliminaryScheduleMilestone {
+  id: string;
+  category: 'PREP' | 'CONSTRUCTION';
+  title: string;
+  startDate?: string;
+  endDate?: string;
+  note?: string;
+}
+
+export interface PreliminaryScheduleData {
+  prepContractStart?: string;
+  prepContractEnd?: string;
+  shopDrawingStart?: string;
+  shopDrawingEnd?: string;
+  registrationStart?: string;
+  registrationEnd?: string;
+  constructionStart?: string;
+  constructionEnd?: string;
+  sourceFileUrl?: string;
+  sourceFileName?: string;
+  milestones?: PreliminaryScheduleMilestone[];
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export interface ProjectLaunchOrderAck {
+  userId: string;
+  userName: string;
+  role: RoleId;
+  at: string;
+}
+
+export interface ProjectLaunchOrder {
+  issuedAt: string;
+  expiresAt: string;
+  issuedById: string;
+  issuedByName: string;
+  note?: string;
+  acknowledgedBy: Record<string, ProjectLaunchOrderAck>;
+}
+
+export interface ContractAuditIssue {
+  id?: string;
+  location: string;
+  excerpt: string;
+  suggestion: string;
+  riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
+}
+
+export interface ContractDraftAuditReport {
+  scannedAt: string;
+  fileName: string;
+  fileUrl?: string;
+  spellingErrors: ContractAuditIssue[];
+  formatErrors: ContractAuditIssue[];
+  mismatchErrors: ContractAuditIssue[];
+  unfavorableClauses: ContractAuditIssue[];
+  summary: string;
+}
+
+export interface ProjectDocumentTemplate {
+  id: string;
+  owner: 'CLIENT' | 'NIKKOH';
+  phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
+  title: string;
+  fileName?: string;
+  fileUrl?: string;
+  content: string;
+  placeholders: string[];
+  uploadedByName: string;
+  uploadedAt: string;
+}
+
+export interface StageFormCheckIssue {
+  location: string;
+  excerpt: string;
+  suggestion: string;
+}
+
+export interface ProjectPaymentStageForm {
+  id: string;
+  phase: 'STAGE_2' | 'STAGE_3';
+  stageKey: string;
+  stageLabel: string;
+  templateId?: string;
+  title: string;
+  content: string;
+  amount?: number;
+  percent?: number;
+  checked: boolean;
+  expectedDate?: string;
+  lastAuditAt?: string;
+  auditPassed?: boolean;
+  auditErrorCount?: number;
+  spellingErrors?: StageFormCheckIssue[];
+  formatErrors?: StageFormCheckIssue[];
+  mismatchErrors?: StageFormCheckIssue[];
+  auditSummary?: string;
+  savedStandardAt?: string;
+  savedStandardByName?: string;
+  assignedToUserId?: string;
+  assignedToUserName?: string;
+  assignedById?: string;
+  assignedByName?: string;
+  assignedAt?: string;
+  assignmentNote?: string;
+  resubmittedAt?: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
+export interface ProjectContractManagement {
+  status: 'DRAFTING' | 'SIGNED';
+  contractNumber?: string;
+  signedDate?: string;
+  targetSignDate?: string;
+  signedFileUrl?: string;
+  signedFileName?: string;
+  clientTaxCode?: string;
+  clientAddress?: string;
+  clientRepresentative?: string;
+  clientBankAccount?: string;
+  clientBankName?: string;
+  extractedPaymentSummary?: string;
+  draftAuditReport?: ContractDraftAuditReport;
+  templates: ProjectDocumentTemplate[];
+  stageForms: ProjectPaymentStageForm[];
+  settlementSheetUrl?: string;
+  settlementSheetName?: string;
+  settlementSheetExtractedAt?: string;
+  settlementSheetSummary?: string;
+  settlementTargetDate?: string;
+  updatedAt?: string;
+  updatedByName?: string;
 }
 
 export interface ProjectInitiationAttachment {
@@ -1263,6 +1405,16 @@ export interface SiteAdvanceAttachment {
   uploadedByName: string;
 }
 
+export interface SiteAdvanceExpenseLineItem {
+  id: string;
+  date: string;
+  description: string;
+  amount: number;
+  receiptUrl?: string;
+  receiptName?: string;
+  aiExtracted?: boolean;
+}
+
 export interface SiteAdvanceRequest {
   id: string;
   code: string;
@@ -1292,12 +1444,16 @@ export interface SiteAdvanceRequest {
   disbursedAt?: string;
   /** Số tiền chi tiêu trực tiếp ngoài các PO đã gắn tạm ứng */
   manualSpentAmount?: number;
+  /** Bảng kê chi tiết các khoản chi lẻ ngoài công trường (Ngày · Nội dung · Số tiền · Ảnh hóa đơn) */
+  expenseItems?: SiteAdvanceExpenseLineItem[];
   settlementNote?: string;
   settlementAttachments?: SiteAdvanceAttachment[];
   settlementSubmittedAt?: string;
   settlementSubmittedByName?: string;
   reconciliationAction?: SiteAdvanceReconciliationAction;
+  overageApprovedById?: string;
   overageApprovedByName?: string;
+  overageApprovedByRole?: RoleId;
   overageApprovedAt?: string;
   settledById?: string;
   settledByName?: string;

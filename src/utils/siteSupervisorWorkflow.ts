@@ -9,6 +9,7 @@ import {
   Project,
   PurchaseOrder,
   SiteAdvanceAttachment,
+  SiteAdvanceExpenseLineItem,
   SiteAdvanceRequest,
   UserAccount,
 } from '../types/nikkoh';
@@ -101,6 +102,7 @@ export interface DisburseSiteAdvancePayload {
 
 export interface SubmitSiteAdvanceSettlementPayload {
   manualSpentAmount: number;
+  expenseItems?: SiteAdvanceExpenseLineItem[];
   attachments: SiteAdvanceAttachment[];
   note?: string;
 }
@@ -125,7 +127,10 @@ export interface AdvanceReconciliationSummary {
     autoLinked?: boolean;
   }>;
   linkedPoSpent: number;
+  /** Tổng bảng kê chi lẻ (nếu có expenseItems thì cộng từ expenseItems, ngược lại fallback về manualSpentAmount cũ để bảo toàn dữ liệu Supabase) */
   manualSpentAmount: number;
+  expenseItemsTotal: number;
+  expenseItemsCount: number;
   totalActualSpent: number;
   /** > 0: Dư tạm ứng cần hoàn trả công ty; < 0: Chi vượt tạm ứng cần thanh toán bổ sung; 0: Khớp */
   difference: number;
@@ -578,7 +583,15 @@ export function computeAdvanceReconciliation(
   project: Project
 ): AdvanceReconciliationSummary {
   const disbursedAmount = Math.max(0, Math.round(Number(advance.disbursedAmount) || 0));
-  const manualSpentAmount = Math.max(0, Math.round(Number(advance.manualSpentAmount) || 0));
+  const rawExpenseItems = Array.isArray(advance.expenseItems) ? advance.expenseItems : [];
+  const expenseItemsTotal = rawExpenseItems.reduce(
+    (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
+    0
+  );
+  const manualSpentAmount =
+    rawExpenseItems.length > 0
+      ? expenseItemsTotal
+      : Math.max(0, Math.round(Number(advance.manualSpentAmount) || 0));
 
   const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
   const validAdvanceIds = new Set(
@@ -755,6 +768,8 @@ export function computeAdvanceReconciliation(
     linkedPoItems,
     linkedPoSpent,
     manualSpentAmount,
+    expenseItemsTotal,
+    expenseItemsCount: rawExpenseItems.length,
     totalActualSpent,
     difference,
     surplusAmount: difference > 0 ? difference : 0,
@@ -1600,16 +1615,51 @@ export function submitSiteAdvanceSettlement(
     return { ok: false, error: 'Khoản tạm ứng chưa giải ngân hoặc đã hoàn ứng tất toán.' };
   }
 
-  const manualSpentAmount = Math.max(0, Math.round(Number(payload.manualSpentAmount) || 0));
+  const normalizedExpenseItems: SiteAdvanceExpenseLineItem[] | undefined = Array.isArray(
+    payload.expenseItems
+  )
+    ? payload.expenseItems
+        .filter(
+          (row) =>
+            (row.description && row.description.trim().length > 0) ||
+            (Number(row.amount) || 0) > 0 ||
+            Boolean(row.receiptUrl)
+        )
+        .map((row) => ({
+          id: row.id || `adv-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          date: row.date || nowIso.slice(0, 10),
+          description: (row.description || '').trim() || 'Khoản chi lẻ công trường',
+          amount: Math.max(0, Math.round(Number(row.amount) || 0)),
+          receiptUrl: row.receiptUrl,
+          receiptName: row.receiptName,
+          aiExtracted: row.aiExtracted,
+        }))
+    : existing.expenseItems;
+
+  const computedItemsSum = (normalizedExpenseItems ?? []).reduce(
+    (sum, item) => sum + item.amount,
+    0
+  );
+  const manualSpentAmount =
+    normalizedExpenseItems && normalizedExpenseItems.length > 0
+      ? computedItemsSum
+      : Math.max(0, Math.round(Number(payload.manualSpentAmount) || 0));
   const nextAttachments = payload.attachments ?? [];
+  const hasAnyRowReceipt = (normalizedExpenseItems ?? []).some((row) => Boolean(row.receiptUrl));
   const nextCandidate: SiteAdvanceRequest = {
     ...existing,
     manualSpentAmount,
+    expenseItems: normalizedExpenseItems,
     settlementNote: payload.note?.trim() || '',
     settlementAttachments: nextAttachments,
   };
   const summary = computeAdvanceReconciliation(nextCandidate, project);
-  if (summary.totalActualSpent > 0 && nextAttachments.length === 0 && summary.linkedPoItems.length === 0) {
+  if (
+    summary.totalActualSpent > 0 &&
+    nextAttachments.length === 0 &&
+    !hasAnyRowReceipt &&
+    summary.linkedPoItems.length === 0
+  ) {
     return {
       ok: false,
       error: 'Vui lòng tải lên ít nhất 1 ảnh hóa đơn / chứng từ chi tiêu thực tế để hoàn ứng.',
@@ -1658,8 +1708,11 @@ export function reconcileSiteAdvanceDifference(
   const summary = computeAdvanceReconciliation(existing, project);
 
   if (action === 'PM_APPROVE_OVERAGE') {
-    if (!canApproveSiteAdvance(actor as UserAccount, project)) {
-      return { ok: false, error: 'Chỉ PM phụ trách / GĐDA / Giám đốc mới được duyệt chi bổ sung phần vượt tạm ứng.' };
+    if (actor.role !== 'SUPER_ADMIN') {
+      return {
+        ok: false,
+        error: 'Chỉ Giám đốc mới có quyền duyệt chi bổ sung phần chi vượt tạm ứng.',
+      };
     }
     if (summary.overageAmount <= 0) {
       return { ok: false, error: 'Khoản tạm ứng này không phát sinh chi vượt.' };
@@ -1668,7 +1721,9 @@ export function reconcileSiteAdvanceDifference(
       ...existing,
       status: 'SETTLEMENT_SUBMITTED',
       reconciliationAction: 'OVERAGE_PM_APPROVED',
+      overageApprovedById: actor.id,
       overageApprovedByName: actor.name,
+      overageApprovedByRole: actor.role,
       overageApprovedAt: nowIso,
       reconciliationNote: note.trim() || existing.reconciliationNote,
       updatedAt: nowIso,
@@ -1709,12 +1764,12 @@ export function reconcileSiteAdvanceDifference(
     if (summary.overageAmount <= 0) {
       return { ok: false, error: 'Khoản tạm ứng không có phần chi vượt cần thanh toán bổ sung.' };
     }
-    if (
-      existing.reconciliationAction !== 'OVERAGE_PM_APPROVED' &&
-      actor.role !== 'SUPER_ADMIN' &&
-      actor.role !== 'ACCOUNTANT'
-    ) {
-      return { ok: false, error: 'Cần PM phụ trách duyệt chi bổ sung trước khi thanh toán phần vượt tạm ứng.' };
+    if (existing.reconciliationAction !== 'OVERAGE_PM_APPROVED') {
+      return {
+        ok: false,
+        error:
+          'Cần Giám đốc bấm [Duyệt chi bổ sung] trước khi Kế toán xác nhận [Đã thanh toán bổ sung].',
+      };
     }
     const updated: SiteAdvanceRequest = {
       ...existing,

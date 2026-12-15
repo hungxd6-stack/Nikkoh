@@ -11,9 +11,11 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   'application/vnd.ms-excel',
   'text/csv',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 ]);
 
-const ALLOWED_EXTENSIONS = /\.(jpg|jpeg|png|webp|gif|pdf|xlsx|xls|csv)$/i;
+const ALLOWED_EXTENSIONS = /\.(jpg|jpeg|png|webp|gif|pdf|xlsx|xls|csv|doc|docx)$/i;
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -28,7 +30,12 @@ export type StorageFolder =
   | 'purchase-orders'
   | 'field-proposals'
   | 'site-advances'
-  | 'signatures';
+  | 'signatures'
+  | 'preliminary-schedules'
+  | 'contract-drafts'
+  | 'signed-contracts'
+  | 'contract-templates'
+  | 'settlement-sheets';
 
 export interface UploadResult {
   ok: boolean;

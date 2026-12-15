@@ -609,7 +609,13 @@ export function calculateProjectFinancials(
     }
 
     if (adv.status === 'DISBURSED_OPEN' || adv.status === 'SETTLEMENT_SUBMITTED') {
-      group2SiteAdvancesOpenPaid += Math.max(0, Math.round(Number(adv.disbursedAmount) || 0));
+      const disbursed = Math.max(0, Math.round(Number(adv.disbursedAmount) || 0));
+      if (adv.status === 'SETTLEMENT_SUBMITTED' && adv.reconciliationAction === 'OVERAGE_PM_APPROVED') {
+        const recon = computeAdvanceReconciliation(adv, project);
+        group2SiteAdvancesOpenPaid += Math.max(disbursed, Math.round(recon.totalActualSpent));
+      } else {
+        group2SiteAdvancesOpenPaid += disbursed;
+      }
     } else if (adv.status === 'SETTLED') {
       const recon = computeAdvanceReconciliation(adv, project);
       group2SiteAdvancesSettledPaid += Math.max(0, Math.round(recon.totalActualSpent));

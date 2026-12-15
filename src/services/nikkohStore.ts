@@ -23,14 +23,17 @@ import {
   Payment70WorkflowState,
   PaymentRequest,
   PenaltyAdjustmentState,
+  PreliminaryScheduleData,
   Project,
   ProjectBonusSettlement,
   ProjectBonusShareItem,
   ProjectBudgetMode,
   ProjectClosureException,
+  ProjectContractManagement,
   ProjectContractor,
   ProjectDefectItem,
   ProjectInitiationData,
+  ProjectLaunchOrder,
   ProjectMemberHandoverRecord,
   ProjectRevenueBonusConfig,
   ProjectWorkflowStage,
@@ -431,6 +434,9 @@ type DuAnSampleHeaderPayload = SampleHeaderInfo & {
   _profitThresholdPercent?: number;
   _excessProfitTeamSharePercent?: number;
   _initiationData?: ProjectInitiationData;
+  _preliminarySchedule?: PreliminaryScheduleData;
+  _launchOrder?: ProjectLaunchOrder;
+  _contractManagement?: ProjectContractManagement;
 };
 
 interface DuAnRow {
@@ -581,6 +587,9 @@ function toDuAnRow(p: Project): DuAnRow {
         ? { _excessProfitTeamSharePercent: p.excessProfitTeamSharePercent }
         : {}),
       ...(p.initiationData ? { _initiationData: p.initiationData } : {}),
+      ...(p.preliminarySchedule ? { _preliminarySchedule: p.preliminarySchedule } : {}),
+      ...(p.launchOrder ? { _launchOrder: p.launchOrder } : {}),
+      ...(p.contractManagement ? { _contractManagement: p.contractManagement } : {}),
     },
     trinh_duyet_mau: p.samples ?? [],
     tien_do_chi_tiet: p.scheduleTasks ?? [],
@@ -638,6 +647,9 @@ function fromDuAnRow(
     _profitThresholdPercent,
     _excessProfitTeamSharePercent,
     _initiationData,
+    _preliminarySchedule,
+    _launchOrder,
+    _contractManagement,
     ...cleanSampleHeader
   } = rawHeader;
 
@@ -769,6 +781,18 @@ function fromDuAnRow(
     initiationData:
       _initiationData && typeof _initiationData === 'object'
         ? _initiationData
+        : undefined,
+    preliminarySchedule:
+      _preliminarySchedule && typeof _preliminarySchedule === 'object'
+        ? _preliminarySchedule
+        : undefined,
+    launchOrder:
+      _launchOrder && typeof _launchOrder === 'object'
+        ? _launchOrder
+        : undefined,
+    contractManagement:
+      _contractManagement && typeof _contractManagement === 'object'
+        ? _contractManagement
         : undefined,
     expenses,
     contractVariations,
