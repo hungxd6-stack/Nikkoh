@@ -20,18 +20,28 @@ import {
   InitiationDepositStatus,
   InitiationPermitStatus,
   InitiationSitePrepItem,
+  PreliminaryScheduleData,
   Project,
+  ProjectContractManagement,
   ProjectInitiationAttachment,
   ProjectInitiationData,
   UserAccount,
 } from '../../types/nikkoh';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
-import { calculateClientPaymentSchedule } from '../../utils/clientPayments';
+import {
+  calculateClientPaymentSchedule,
+  UpdateClientPaymentTermsPayload,
+} from '../../utils/clientPayments';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { isExternalPartner } from '../../utils/permissions';
 import { CurrencyInput } from '../CurrencyInput';
+import {
+  Stage1ContractAiAndTemplatesPanel,
+  Stage1PreliminaryScheduleAndLaunchPanel,
+} from '../Stage1ContractAndLaunchPanels';
 
 export type InitiationSubTabId =
+  | 'init_schedule'
   | 'init_contract'
   | 'init_permit'
   | 'init_deposit'
@@ -162,6 +172,22 @@ interface ProjectInitiationTabProps {
     projectId: string,
     data: ProjectInitiationData
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSavePreliminarySchedule?: (
+    projectId: string,
+    schedule: PreliminaryScheduleData
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onIssueLaunchOrder?: (
+    projectId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveContractManagement?: (
+    projectId: string,
+    next: ProjectContractManagement
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateClientPaymentTerms?: (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
   onOpenClientCashflowTab?: () => void;
 }
 
@@ -201,6 +227,10 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
   currentUser,
   activeSubTab,
   onSaveInitiationData,
+  onSavePreliminarySchedule,
+  onIssueLaunchOrder,
+  onSaveContractManagement,
+  onUpdateClientPaymentTerms,
   onOpenClientCashflowTab,
 }) => {
   const canEdit = !isExternalPartner(currentUser);
@@ -316,9 +346,28 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
         </div>
       )}
 
-      {/* SUB-TAB 1: HỢP ĐỒNG CĐT */}
+      {/* SUB-TAB 0: TIẾN ĐỘ SƠ BỘ & LỆNH KHỞI CÔNG 12H */}
+      {activeSubTab === 'init_schedule' && (
+        <Stage1PreliminaryScheduleAndLaunchPanel
+          project={project}
+          currentUser={currentUser}
+          onSavePreliminarySchedule={onSavePreliminarySchedule}
+          onIssueLaunchOrder={onIssueLaunchOrder}
+        />
+      )}
+
+      {/* SUB-TAB 1: HỢP ĐỒNG CĐT (AI RÀ SOÁT 4 NHÓM LỖI + TIẾN TRÌNH GRADIENT + KHO FORM MẪU) */}
       {activeSubTab === 'init_contract' && (
-        <div className="hud-card p-5 space-y-5">
+        <div className="space-y-4">
+          {onSaveContractManagement && (
+            <Stage1ContractAiAndTemplatesPanel
+              project={project}
+              currentUser={currentUser}
+              onSaveContractManagement={onSaveContractManagement}
+              onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            />
+          )}
+          <div className="hud-card p-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center">
@@ -525,6 +574,7 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
               </div>
             )}
           </div>
+        </div>
         </div>
       )}
 

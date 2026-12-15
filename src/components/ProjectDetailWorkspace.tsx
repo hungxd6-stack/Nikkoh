@@ -51,11 +51,14 @@ import {
   OtherExpenseDnttData,
   PartnerAccessStage,
   PaymentRequest,
+  PreliminaryScheduleData,
   Project,
   ProjectBonusShareItem,
+  ProjectContractManagement,
   ProjectContractor,
   ProjectInfoBudgetUpdate,
   ProjectInitiationData,
+  ProjectPaymentStageForm,
   ProjectRevenueBonusConfig,
   PurchaseOrder,
   RoleId,
@@ -66,6 +69,10 @@ import {
   WarehouseItem,
   WarrantyIncident,
 } from '../types/nikkoh';
+import { ClientContractHubTab } from './tabs/ClientContractHubTab';
+import { LaunchOrderBanner } from './LaunchOrderBanner';
+import { StageDocumentFormsPanel } from './StageDocumentFormsPanel';
+import { canAccessClientContractHub } from '../utils/contractWorkflow';
 import {
   formatCountdown,
   formatDateVN,
@@ -869,6 +876,26 @@ interface ProjectDetailWorkspaceProps {
     projectId: string,
     data: ProjectInitiationData
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSavePreliminarySchedule?: (
+    projectId: string,
+    schedule: PreliminaryScheduleData
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onIssueLaunchOrder?: (
+    projectId: string,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onAcknowledgeLaunchOrder?: (
+    projectId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveContractManagement?: (
+    projectId: string,
+    next: ProjectContractManagement
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onNotifyFormAssigned?: (
+    projectId: string,
+    form: ProjectPaymentStageForm,
+    assignee: UserAccount
+  ) => void;
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -1038,6 +1065,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onUpdateProjectTaxConfig,
   onUpdateProjectBonusConfig,
   onSaveInitiationData,
+  onSavePreliminarySchedule,
+  onIssueLaunchOrder,
+  onAcknowledgeLaunchOrder,
+  onSaveContractManagement,
+  onNotifyFormAssigned,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -1095,10 +1127,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   const [activeTab, setActiveTab] = useState<DetailTab>(defaultTabForUser);
   const [activeStage, setActiveStage] = useState<
-    'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close'
+    'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close' | 'client_contract'
   >(() => (isExternalClient ? 'overview' : resolveStageFromDetailTab(defaultTabForUser)));
-  const [stage1SubTab, setStage1SubTab] = useState<InitiationSubTabId>('init_contract');
+  const [stage1SubTab, setStage1SubTab] = useState<InitiationSubTabId>('init_schedule');
   const [stage2ShowClientCashflow, setStage2ShowClientCashflow] = useState(false);
+  const [stage2ShowForms, setStage2ShowForms] = useState(false);
   const [stage3SubTab, setStage3SubTab] = useState<
     'handover_defect' | 'warranty' | 'handover_settlement' | 'handover_profit'
   >(() => (defaultTabForUser === 'warranty' ? 'warranty' : 'handover_defect'));
@@ -1152,10 +1185,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     if (opts?.clientCashflow) {
       setActiveStage('stage2_exec');
       setStage2ShowClientCashflow(true);
+      setStage2ShowForms(false);
       setActiveTab('expenses');
       return;
     }
     setStage2ShowClientCashflow(false);
+    setStage2ShowForms(false);
     if (tab === 'overview') {
       setActiveStage('overview');
       setOverviewSection(opts?.overviewSub ?? 'schematic');
@@ -1182,13 +1217,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   };
 
   const navigateToStage = (
-    stage: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close'
+    stage: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close' | 'client_contract'
   ) => {
     setActiveStage(stage);
     setStage2ShowClientCashflow(false);
+    setStage2ShowForms(false);
     if (stage === 'overview') {
       setActiveTab('overview');
       setOverviewSection('schematic');
+    } else if (stage === 'client_contract') {
+      setActiveTab('overview');
     } else if (stage === 'stage1_init') {
       setActiveTab('overview');
     } else if (stage === 'stage2_exec') {
@@ -1624,36 +1662,55 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     stage3_close: tabPendingCounts.handover + tabPendingCounts.warranty,
   };
 
-  const rightStageDockItems = [
+  const canSeeClientContractHub = canAccessClientContractHub(currentUser);
+
+  const rightStageDockItems: Array<{
+    id: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close' | 'client_contract';
+    shortLabel: string;
+    stageCode: string;
+    icon: typeof LayoutGrid;
+    badge: number;
+  }> = [
     {
-      id: 'overview' as const,
+      id: 'overview',
       shortLabel: 'Tổng quan',
       stageCode: '',
       icon: LayoutGrid,
       badge: 0,
     },
+    ...(canSeeClientContractHub
+      ? [
+          {
+            id: 'client_contract' as const,
+            shortLabel: 'Hợp đồng CĐT',
+            stageCode: 'HĐ',
+            icon: FileSignature,
+            badge: 0,
+          },
+        ]
+      : []),
     {
-      id: 'stage1_init' as const,
+      id: 'stage1_init',
       shortLabel: 'Khởi tạo',
       stageCode: '01',
       icon: Rocket,
       badge: stageBadgeCounts.stage1_init,
     },
     {
-      id: 'stage2_exec' as const,
+      id: 'stage2_exec',
       shortLabel: 'Thực hiện',
       stageCode: '02',
       icon: Hammer,
       badge: stageBadgeCounts.stage2_exec,
     },
     {
-      id: 'stage3_close' as const,
+      id: 'stage3_close',
       shortLabel: 'Kết thúc',
       stageCode: '03',
       icon: Flag,
       badge: stageBadgeCounts.stage3_close,
     },
-  ] as const;
+  ];
 
   const clientDockTabs = (
     [
@@ -1675,12 +1732,20 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     overviewSection === 'schematic';
 
   const leftContextualSubTabs = useMemo(() => {
-    if (isPartner || activeStage === 'overview') return [];
+    if (isPartner || activeStage === 'overview' || activeStage === 'client_contract') return [];
     if (activeStage === 'stage1_init') {
       return [
         {
+          id: 'init_schedule',
+          label: 'Tiến độ sơ bộ & Khởi công',
+          icon: Rocket,
+          badge: 0,
+          active: stage1SubTab === 'init_schedule',
+          onSelect: () => setStage1SubTab('init_schedule'),
+        },
+        {
           id: 'init_contract',
-          label: 'Hợp đồng CĐT',
+          label: 'Hợp đồng CĐT & AI',
           icon: FileSignature,
           badge: 0,
           active: stage1SubTab === 'init_contract',
@@ -1713,15 +1778,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       ];
     }
     if (activeStage === 'stage2_exec') {
+      const assignedS2Count = (project.contractManagement?.stageForms ?? []).filter(
+        (f) => f.phase === 'STAGE_2' && f.assignedToUserId === currentUser.id && !f.resubmittedAt
+      ).length;
       return [
         {
           id: 'purchaseOrders',
           label: 'Đặt hàng (PO)',
           icon: ShoppingCart,
           badge: tabPendingCounts.purchaseOrders,
-          active: !stage2ShowClientCashflow && activeTab === 'purchaseOrders',
+          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'purchaseOrders',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
+            setStage2ShowForms(false);
             setActiveTab('purchaseOrders');
           },
         },
@@ -1732,9 +1801,22 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             : 'Chi phí (KT-02)',
           icon: Receipt,
           badge: tabPendingCounts.expenses,
-          active: !stage2ShowClientCashflow && activeTab === 'expenses',
+          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'expenses',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
+            setStage2ShowForms(false);
+            setActiveTab('expenses');
+          },
+        },
+        {
+          id: 'stage2_forms',
+          label: 'Hồ sơ Thanh toán CĐT',
+          icon: FileText,
+          badge: assignedS2Count,
+          active: stage2ShowForms,
+          onSelect: () => {
+            setStage2ShowClientCashflow(false);
+            setStage2ShowForms(true);
             setActiveTab('expenses');
           },
         },
@@ -1745,8 +1827,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 label: 'Dòng tiền CĐT',
                 icon: Coins,
                 badge: payment70MyActionReason ? 1 : 0,
-                active: stage2ShowClientCashflow,
+                active: stage2ShowClientCashflow && !stage2ShowForms,
                 onSelect: () => {
+                  setStage2ShowForms(false);
                   setStage2ShowClientCashflow(true);
                   setActiveTab('expenses');
                 },
@@ -1758,9 +1841,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           label: 'Vật tư & Mẫu',
           icon: Package,
           badge: tabPendingCounts.materials,
-          active: !stage2ShowClientCashflow && activeTab === 'materials',
+          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'materials',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
+            setStage2ShowForms(false);
             setActiveTab('materials');
           },
         },
@@ -1769,15 +1853,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           label: 'Tiến độ & Báo cáo',
           icon: Calendar,
           badge: tabPendingCounts.schedule,
-          active: !stage2ShowClientCashflow && activeTab === 'schedule',
+          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'schedule',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
+            setStage2ShowForms(false);
             setActiveTab('schedule');
           },
         },
       ];
     }
     // stage3_close
+    const assignedS3Count = (project.contractManagement?.stageForms ?? []).filter(
+      (f) => f.phase === 'STAGE_3' && f.assignedToUserId === currentUser.id && !f.resubmittedAt
+    ).length;
     return [
       {
         id: 'handover_defect',
@@ -1805,7 +1893,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         id: 'handover_settlement',
         label: 'Quyết toán HĐ',
         icon: Scale,
-        badge: 0,
+        badge: assignedS3Count,
         active: stage3SubTab === 'handover_settlement' && activeTab === 'handover',
         onSelect: () => {
           setStage3SubTab('handover_settlement');
@@ -1829,6 +1917,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     activeStage,
     stage1SubTab,
     stage2ShowClientCashflow,
+    stage2ShowForms,
     stage3SubTab,
     activeTab,
     tabPendingCounts,
@@ -1841,6 +1930,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   ]);
 
   const activeStageHeading = (() => {
+    if (activeStage === 'client_contract') return 'Hợp đồng CĐT';
     if (activeStage === 'stage1_init') return '01. Khởi tạo dự án';
     if (activeStage === 'stage2_exec') return '02. Thực hiện dự án';
     if (activeStage === 'stage3_close') return '03. Kết thúc dự án';
@@ -1848,13 +1938,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   })();
 
   const activeProjectPopupTitle = (() => {
+    if (activeStage === 'client_contract') return 'Hợp đồng Chủ đầu tư (Bảo mật GĐ & Kế toán)';
     if (activeStage === 'stage1_init') {
-      if (stage1SubTab === 'init_contract') return '01. Khởi tạo · Hợp đồng CĐT';
+      if (stage1SubTab === 'init_schedule') return '01. Khởi tạo · Tiến độ sơ bộ & Lệnh Khởi công';
+      if (stage1SubTab === 'init_contract') return '01. Khởi tạo · Hợp đồng CĐT & AI Rà soát';
       if (stage1SubTab === 'init_permit') return '01. Khởi tạo · Hồ sơ ĐK thi công';
       if (stage1SubTab === 'init_deposit') return '01. Khởi tạo · Đặt cọc & Tạm ứng';
       return '01. Khởi tạo · Chuẩn bị mặt bằng';
     }
     if (activeStage === 'stage2_exec') {
+      if (stage2ShowForms) return '02. Thực hiện · Hồ sơ Thanh toán CĐT (AI Đối chiếu)';
       if (stage2ShowClientCashflow) return '02. Thực hiện · Dòng tiền CĐT & Phụ lục HĐ';
       if (activeTab === 'purchaseOrders') return '02. Thực hiện · Đặt hàng (PO) & Hợp đồng';
       if (activeTab === 'expenses') {
@@ -2046,13 +2139,22 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
+      {/* BANNER LỆNH KHỞI CÔNG 12H (GHIM ĐẦU KHÔNG GIAN LÀM VIỆC) */}
+      {!isPartner && onAcknowledgeLaunchOrder && (
+        <LaunchOrderBanner
+          projects={[project]}
+          currentUser={currentUser}
+          onAcknowledgeLaunchOrder={onAcknowledgeLaunchOrder}
+        />
+      )}
+
       {/* OPEN CENTER CANVAS OR STAGE WORKSPACE */}
       <div
         className={
           isPartner
             ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
             : `space-y-4 transition-[padding] duration-200 ${
-                activeStage !== 'overview' ? 'md:pl-52' : ''
+                activeStage !== 'overview' && activeStage !== 'client_contract' ? 'md:pl-52' : ''
               }`
         }
       >
@@ -2308,13 +2410,32 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
                 )}
 
-                {/* STAGE 1: KHỞI TẠO DỰ ÁN (4 TAB BÊN TRÁI) */}
+                {/* TAB CHUYÊN BIỆT: HỢP ĐỒNG CĐT (CHỈ GIÁM ĐỐC & KẾ TOÁN) */}
+                {!isPartner && activeStage === 'client_contract' && onSaveContractManagement && (
+                  <ClientContractHubTab
+                    project={project}
+                    currentUser={currentUser}
+                    onUpdateProjectInfo={onUpdateProjectInfo}
+                    onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                    onSaveContractManagement={onSaveContractManagement}
+                    onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                    onConfirmClientPaymentStage={onConfirmClientPaymentStage}
+                    onRevokeClientPaymentStage={onRevokeClientPaymentStage}
+                    onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+                  />
+                )}
+
+                {/* STAGE 1: KHỞI TẠO DỰ ÁN */}
                 {!isPartner && activeStage === 'stage1_init' && (
                   <ProjectInitiationTab
                     project={project}
                     currentUser={currentUser}
                     activeSubTab={stage1SubTab}
                     onSaveInitiationData={onSaveInitiationData}
+                    onSavePreliminarySchedule={onSavePreliminarySchedule}
+                    onIssueLaunchOrder={onIssueLaunchOrder}
+                    onSaveContractManagement={onSaveContractManagement}
+                    onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
                     onOpenClientCashflowTab={
                       canSeeClientPaymentBlock
                         ? () => navigateToDetailTab('expenses', { clientCashflow: true })
@@ -3833,10 +3954,24 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
+      {/* STAGE 2 SUB-TAB: HỒ SƠ THANH TOÁN CĐT (CHECKLIST + CẢNH BÁO 5 NGÀY + AI ĐỐI CHIẾU + GIAO VIỆC) */}
+      {!isPartner && activeStage === 'stage2_exec' && stage2ShowForms && onSaveContractManagement && (
+        <StageDocumentFormsPanel
+          phase="STAGE_2"
+          project={project}
+          currentUser={currentUser}
+          users={users}
+          onSaveContractManagement={onSaveContractManagement}
+          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+          onNotifyFormAssigned={onNotifyFormAssigned}
+        />
+      )}
+
       {/* STAGE 2 SUB-TAB 3: DÒNG TIỀN CĐT & PHỤ LỤC HỢP ĐỒNG */}
       {!isPartner &&
         activeStage === 'stage2_exec' &&
         stage2ShowClientCashflow &&
+        !stage2ShowForms &&
         canSeeClientPaymentBlock && (
           <div className="space-y-4" data-testid="stage2-client-cashflow-panel">
             {payment70.isUrgentOpen && (
@@ -3904,7 +4039,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         )}
 
       {/* TAB 3: EXPENSES & FORM KT-02 (Tuyệt đối ẩn với Khách hàng / Đối tác) */}
-      {!isPartner && !stage2ShowClientCashflow && activeTab === 'expenses' && (
+      {!isPartner && !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
           allProjects={allProjects ?? [project]}
@@ -4207,6 +4342,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             onCreateDefect={onCreateDefect}
             onMarkDefectFixed={onMarkDefectFixed}
             onReviewDefect={onReviewDefect}
+            onSaveContractManagement={onSaveContractManagement}
+            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onNotifyFormAssigned={onNotifyFormAssigned}
           />
         ))}
 

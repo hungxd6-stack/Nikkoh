@@ -4,8 +4,11 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
+  Loader2,
   Plus,
   Receipt,
+  Sparkles,
+  Trash2,
   Upload,
   Wallet,
   X,
@@ -13,9 +16,11 @@ import {
 import {
   Project,
   SiteAdvanceAttachment,
+  SiteAdvanceExpenseLineItem,
   SiteAdvanceRequest,
   UserAccount,
 } from '../types/nikkoh';
+import { extractReceiptWithAi } from '../services/contractAiService';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   canApproveSiteAdvance,
@@ -188,6 +193,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
       string,
       {
         manualSpentAmount: number;
+        expenseItems: SiteAdvanceExpenseLineItem[];
         note: string;
         attachments: SiteAdvanceAttachment[];
       }
@@ -196,6 +202,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
   const [uploadingReceiptId, setUploadingReceiptId] = useState<string | null>(
     null
   );
+  const [scanningRowKey, setScanningRowKey] = useState<string | null>(null);
   const [busyAdvanceId, setBusyAdvanceId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
@@ -212,9 +219,107 @@ export const SiteAdvanceSettlementPanel: React.FC<
   const getSettlementDraft = (adv: SiteAdvanceRequest) =>
     settlementDraftMap[adv.id] ?? {
       manualSpentAmount: adv.manualSpentAmount ?? 0,
+      expenseItems: Array.isArray(adv.expenseItems) ? adv.expenseItems : [],
       note: adv.settlementNote ?? '',
       attachments: adv.settlementAttachments ?? [],
     };
+
+  const updateSettlementExpenseItems = (
+    adv: SiteAdvanceRequest,
+    updater: (items: SiteAdvanceExpenseLineItem[]) => SiteAdvanceExpenseLineItem[]
+  ) => {
+    setSettlementDraftMap((prev) => {
+      const cur = prev[adv.id] ?? {
+        manualSpentAmount: adv.manualSpentAmount ?? 0,
+        expenseItems: Array.isArray(adv.expenseItems) ? adv.expenseItems : [],
+        note: adv.settlementNote ?? '',
+        attachments: adv.settlementAttachments ?? [],
+      };
+      const nextItems = updater(cur.expenseItems);
+      const nextSum = nextItems.reduce(
+        (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
+        0
+      );
+      return {
+        ...prev,
+        [adv.id]: {
+          ...cur,
+          expenseItems: nextItems,
+          manualSpentAmount: nextItems.length > 0 ? nextSum : cur.manualSpentAmount,
+        },
+      };
+    });
+  };
+
+  const handleUploadExpenseRowReceipt = async (
+    adv: SiteAdvanceRequest,
+    rowId: string,
+    file?: File | null
+  ) => {
+    if (!file) return;
+    const key = `${adv.id}:${rowId}`;
+    setScanningRowKey(key);
+    try {
+      const uploadRes = await uploadFileToNikkohStorage(
+        file,
+        'site-advances',
+        project.id
+      );
+      if (!uploadRes.ok || !uploadRes.publicUrl) {
+        setFeedback({
+          type: 'err',
+          text: uploadRes.error || 'Không thể tải ảnh hóa đơn chi lẻ.',
+        });
+        return;
+      }
+
+      // Gắn file hóa đơn ngay lập tức
+      updateSettlementExpenseItems(adv, (items) =>
+        items.map((it) =>
+          it.id === rowId
+            ? {
+                ...it,
+                receiptUrl: uploadRes.publicUrl!,
+                receiptName: uploadRes.fileName || file.name,
+              }
+            : it
+        )
+      );
+
+      // AI đọc nhanh Ngày / Nội dung / Số tiền từ ảnh hóa đơn (nếu hỗ trợ)
+      const aiRes = await extractReceiptWithAi(file);
+      if (aiRes.ok && aiRes.data) {
+        const extracted = aiRes.data;
+        updateSettlementExpenseItems(adv, (items) =>
+          items.map((it) =>
+            it.id === rowId
+              ? {
+                  ...it,
+                  date: extracted.date || it.date || new Date().toISOString().slice(0, 10),
+                  description:
+                    it.description && it.description.trim()
+                      ? it.description
+                      : extracted.description || it.description,
+                  amount:
+                    it.amount > 0
+                      ? it.amount
+                      : extracted.amount > 0
+                      ? extracted.amount
+                      : it.amount,
+                  aiExtracted: true,
+                }
+              : it
+          )
+        );
+        setFeedback({
+          type: 'ok',
+          text: `Đã tải hóa đơn "${file.name}" và AI tự động điền thông tin chi lẻ.`,
+        });
+      }
+    } finally {
+      setScanningRowKey(null);
+    }
+  };
 
   const handleUploadRequestAttachment = async (file?: File | null) => {
     if (!file) return;
@@ -670,10 +775,18 @@ export const SiteAdvanceSettlementPanel: React.FC<
                 adv.status === 'SETTLEMENT_SUBMITTED') &&
               isOwnerOrMgr;
 
+            const draftItemsSum = settleDraft.expenseItems.reduce(
+              (sum, it) => sum + Math.max(0, Math.round(Number(it.amount) || 0)),
+              0
+            );
             const effectiveCandidate: SiteAdvanceRequest = canEditSettlement
               ? {
                   ...adv,
-                  manualSpentAmount: settleDraft.manualSpentAmount,
+                  expenseItems: settleDraft.expenseItems,
+                  manualSpentAmount:
+                    settleDraft.expenseItems.length > 0
+                      ? draftItemsSum
+                      : settleDraft.manualSpentAmount,
                   settlementAttachments: settleDraft.attachments,
                   settlementNote: settleDraft.note,
                 }
@@ -1041,28 +1154,14 @@ export const SiteAdvanceSettlementPanel: React.FC<
 
                       <div className="rounded-lg border border-slate-200 bg-white p-2.5">
                         <span className="text-[11px] text-slate-500 block">
-                          Chi trực tiếp ngoài PO
+                          Tổng bảng kê chi lẻ ({summary.expenseItemsCount} dòng)
                         </span>
-                        {canEditSettlement ? (
-                          <CurrencyInput
-                            value={settleDraft.manualSpentAmount}
-                            onChangeValue={(val) =>
-                              setSettlementDraftMap((m) => ({
-                                ...m,
-                                [adv.id]: {
-                                  ...settleDraft,
-                                  manualSpentAmount: val,
-                                },
-                              }))
-                            }
-                            aria-label="Chi trực tiếp ngoài PO"
-                            className="w-full mt-1 px-2 py-1 rounded border border-slate-300 bg-white font-mono-tabular font-bold"
-                          />
-                        ) : (
-                          <span className="font-mono-tabular font-bold text-slate-900">
-                            {formatVND(summary.manualSpentAmount)}
-                          </span>
-                        )}
+                        <span className="font-mono-tabular font-bold text-slate-900">
+                          {formatVND(summary.manualSpentAmount)}
+                        </span>
+                        <span className="block text-[10px] text-slate-500 mt-0.5">
+                          Tự động cộng từ Bảng kê chi lẻ bên dưới
+                        </span>
                       </div>
 
                       <div className="rounded-lg border border-slate-200 bg-white p-2.5">
@@ -1073,7 +1172,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                           {formatVND(summary.totalActualSpent)}
                         </span>
                         <span className="block text-[10px] text-slate-500 mt-0.5">
-                          PO tạm ứng + Chi trực tiếp
+                          PO tạm ứng + Bảng kê chi lẻ
                         </span>
                       </div>
                     </div>
@@ -1307,7 +1406,244 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       </div>
                     )}
 
-                    {/* Settlement Attachments & Submit button */}
+                    {/* Bảng kê chi tiết các khoản chi lẻ ngoài công trường */}
+                    {(() => {
+                      const rows = canEditSettlement
+                        ? settleDraft.expenseItems
+                        : Array.isArray(adv.expenseItems)
+                        ? adv.expenseItems
+                        : [];
+                      const rowsTotal = rows.reduce(
+                        (s, it) => s + Math.max(0, Math.round(Number(it.amount) || 0)),
+                        0
+                      );
+                      return (
+                        <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                              <Receipt className="w-3.5 h-3.5 text-indigo-700" />
+                              <span>
+                                Bảng kê chi tiết các khoản chi lẻ ngoài công trường ({rows.length} dòng)
+                              </span>
+                            </div>
+                            {canEditSettlement && (
+                              <button
+                                type="button"
+                                data-testid={`add-petty-cash-row-${adv.id}`}
+                                onClick={() =>
+                                  updateSettlementExpenseItems(adv, (items) => [
+                                    ...items,
+                                    {
+                                      id: `adv-item-${Date.now()}-${Math.random()
+                                        .toString(36)
+                                        .slice(2, 6)}`,
+                                      date: new Date().toISOString().slice(0, 10),
+                                      description: '',
+                                      amount: 0,
+                                    },
+                                  ])
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Thêm dòng chi lẻ
+                              </button>
+                            )}
+                          </div>
+
+                          {rows.length === 0 ? (
+                            <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                Chưa có dòng chi lẻ nào. Nhấn <strong>+ Thêm dòng chi lẻ</strong> để kê khai từng khoản (xin phép BQL, mua vật tư phụ lẻ, vận chuyển...) kèm ảnh hóa đơn.
+                              </span>
+                              {!canEditSettlement && (adv.manualSpentAmount ?? 0) > 0 && (
+                                <span className="font-mono-tabular font-bold text-slate-800">
+                                  Tổng chi lẻ cũ: {formatVND(adv.manualSpentAmount ?? 0)}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-[11px] border-collapse">
+                                <thead>
+                                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 text-left">
+                                    <th className="py-1.5 px-2 font-semibold w-[125px]">Ngày chi</th>
+                                    <th className="py-1.5 px-2 font-semibold">Nội dung chi tiêu</th>
+                                    <th className="py-1.5 px-2 font-semibold text-right w-[155px]">
+                                      Số tiền (VNĐ)
+                                    </th>
+                                    <th className="py-1.5 px-2 font-semibold w-[195px]">
+                                      Ảnh hóa đơn / AI đọc nhanh
+                                    </th>
+                                    {canEditSettlement && <th className="py-1.5 px-1 w-8"></th>}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {rows.map((row) => {
+                                    const rowKey = `${adv.id}:${row.id}`;
+                                    const isScanning = scanningRowKey === rowKey;
+                                    return (
+                                      <tr key={row.id} className="hover:bg-slate-50/60">
+                                        <td className="py-1.5 px-2 align-top">
+                                          {canEditSettlement ? (
+                                            <input
+                                              type="date"
+                                              value={row.date}
+                                              onChange={(e) =>
+                                                updateSettlementExpenseItems(adv, (items) =>
+                                                  items.map((it) =>
+                                                    it.id === row.id
+                                                      ? { ...it, date: e.target.value }
+                                                      : it
+                                                  )
+                                                )
+                                              }
+                                              className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-mono-tabular"
+                                            />
+                                          ) : (
+                                            <span className="font-mono-tabular text-slate-700">
+                                              {formatDateVN(row.date)}
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-1.5 px-2 align-top">
+                                          {canEditSettlement ? (
+                                            <div className="space-y-0.5">
+                                              <input
+                                                type="text"
+                                                value={row.description}
+                                                onChange={(e) =>
+                                                  updateSettlementExpenseItems(adv, (items) =>
+                                                    items.map((it) =>
+                                                      it.id === row.id
+                                                        ? { ...it, description: e.target.value }
+                                                        : it
+                                                    )
+                                                  )
+                                                }
+                                                placeholder="VD: Chi tiền xin phép BQL, mua vật tư phụ lẻ..."
+                                                className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px]"
+                                              />
+                                              {row.aiExtracted && (
+                                                <span className="inline-flex items-center gap-1 text-[10px] text-indigo-700 font-semibold">
+                                                  <Sparkles className="w-2.5 h-2.5" /> AI đã đọc từ hóa đơn
+                                                </span>
+                                              )}
+                                            </div>
+                                          ) : (
+                                            <span className="font-medium text-slate-900">
+                                              {row.description}
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-1.5 px-2 align-top text-right">
+                                          {canEditSettlement ? (
+                                            <CurrencyInput
+                                              value={row.amount}
+                                              onChangeValue={(val) =>
+                                                updateSettlementExpenseItems(adv, (items) =>
+                                                  items.map((it) =>
+                                                    it.id === row.id ? { ...it, amount: val } : it
+                                                  )
+                                                )
+                                              }
+                                              aria-label="Số tiền chi lẻ"
+                                              className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-right font-mono-tabular font-bold"
+                                            />
+                                          ) : (
+                                            <span className="font-mono-tabular font-bold text-slate-900">
+                                              {formatVND(row.amount)}
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-1.5 px-2 align-top">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            {canEditSettlement && (
+                                              <label className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-semibold cursor-pointer">
+                                                {isScanning ? (
+                                                  <>
+                                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                                    Đang đọc AI...
+                                                  </>
+                                                ) : (
+                                                  <>
+                                                    <Sparkles className="w-3 h-3" />
+                                                    {row.receiptUrl ? 'Đổi ảnh' : 'Tải & AI đọc'}
+                                                  </>
+                                                )}
+                                                <input
+                                                  type="file"
+                                                  accept="image/*,.pdf"
+                                                  disabled={isScanning}
+                                                  onChange={(e) =>
+                                                    void handleUploadExpenseRowReceipt(
+                                                      adv,
+                                                      row.id,
+                                                      e.target.files?.[0]
+                                                    )
+                                                  }
+                                                  className="hidden"
+                                                />
+                                              </label>
+                                            )}
+                                            {row.receiptUrl && (
+                                              <a
+                                                href={row.receiptUrl}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className="inline-flex items-center gap-0.5 text-blue-700 hover:underline text-[10px] font-semibold truncate max-w-[110px]"
+                                                title={row.receiptName || 'Xem hóa đơn'}
+                                              >
+                                                <ExternalLink className="w-3 h-3 shrink-0" />
+                                                <span className="truncate">
+                                                  {row.receiptName || 'Hóa đơn'}
+                                                </span>
+                                              </a>
+                                            )}
+                                          </div>
+                                        </td>
+                                        {canEditSettlement && (
+                                          <td className="py-1.5 px-1 align-top text-center">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                updateSettlementExpenseItems(adv, (items) =>
+                                                  items.filter((it) => it.id !== row.id)
+                                                )
+                                              }
+                                              title="Xóa dòng chi lẻ"
+                                              className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </td>
+                                        )}
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                                <tfoot>
+                                  <tr className="border-t-2 border-slate-200 bg-indigo-50/50">
+                                    <td
+                                      colSpan={2}
+                                      className="py-2 px-2 font-bold text-slate-800"
+                                    >
+                                      Tổng bảng kê chi lẻ ({rows.length} dòng)
+                                    </td>
+                                    <td className="py-2 px-2 text-right font-mono-tabular font-extrabold text-indigo-900">
+                                      {formatVND(rowsTotal)}
+                                    </td>
+                                    <td colSpan={canEditSettlement ? 2 : 1}></td>
+                                  </tr>
+                                </tfoot>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Settlement Attachments (General multi-receipt) & Submit button */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex flex-wrap items-center gap-2">
                         {canEditSettlement && (
@@ -1316,7 +1652,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                             <span>
                               {uploadingReceiptId === adv.id
                                 ? 'Đang tải hóa đơn...'
-                                : '+ Tải ảnh hóa đơn / chứng từ hoàn ứng'}
+                                : '+ Đính kèm thêm ảnh hóa đơn chung của đợt hoàn ứng'}
                             </span>
                             <input
                               type="file"
@@ -1364,7 +1700,11 @@ export const SiteAdvanceSettlementPanel: React.FC<
                           />
                           <button
                             type="button"
-                            disabled={isBusy || uploadingReceiptId === adv.id}
+                            disabled={
+                              isBusy ||
+                              uploadingReceiptId === adv.id ||
+                              Boolean(scanningRowKey?.startsWith(`${adv.id}:`))
+                            }
                             onClick={async () => {
                               if (isBusy || settlingAdvanceRef.current) return;
                               settlingAdvanceRef.current = true;
@@ -1375,7 +1715,10 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                   adv.id,
                                   {
                                     manualSpentAmount:
-                                      settleDraft.manualSpentAmount,
+                                      settleDraft.expenseItems.length > 0
+                                        ? draftItemsSum
+                                        : settleDraft.manualSpentAmount,
+                                    expenseItems: settleDraft.expenseItems,
                                     attachments: settleDraft.attachments,
                                     note: settleDraft.note,
                                   }
@@ -1390,7 +1733,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                 } else {
                                   setFeedback({
                                     type: 'ok',
-                                    text: 'Đã gửi hồ sơ hoàn ứng để Kế toán và PM đối soát.',
+                                    text: 'Đã gửi hồ sơ hoàn ứng để Kế toán và Giám đốc đối soát.',
                                   });
                                 }
                               } finally {
@@ -1406,39 +1749,44 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       )}
                     </div>
 
-                    {/* Difference Reconciliation Banner & Actions */}
+                    {/* Difference Reconciliation Banner & Sequential Actions */}
                     {adv.status !== 'SETTLED' ? (
                       <div
-                        className={`rounded-lg border p-3 flex flex-wrap items-center justify-between gap-3 ${
+                        className={`rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
                           summary.difference > 0
-                            ? 'border-amber-300 bg-amber-50 text-amber-950'
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
                             : summary.difference < 0
-                            ? 'border-rose-200 bg-rose-50 text-rose-950'
+                            ? 'border-amber-300 bg-amber-50 text-amber-950'
                             : 'border-emerald-200 bg-emerald-50 text-emerald-950'
                         }`}
                       >
                         <div className="flex items-start gap-2 font-semibold">
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <div>
+                          <div className="space-y-0.5">
                             {summary.difference > 0 && (
-                              <span>
-                                Dư tạm ứng:{' '}
-                                <span className="font-mono-tabular font-bold">
+                              <div>
+                                💰 Số tiền dư phải hoàn trả công ty:{' '}
+                                <span className="font-mono-tabular font-extrabold text-emerald-800">
                                   {formatVND(summary.surplusAmount)}
-                                </span>{' '}
-                                — Giám sát phải hoàn trả lại công ty
-                              </span>
+                                </span>
+                                <span className="block text-[11px] font-normal text-emerald-800 mt-0.5">
+                                  (Tạm ứng {formatVND(summary.disbursedAmount)} − Tổng đã chi{' '}
+                                  {formatVND(summary.totalActualSpent)})
+                                </span>
+                              </div>
                             )}
                             {summary.difference < 0 && (
-                              <span>
-                                Chi vượt tạm ứng:{' '}
-                                <span className="font-mono-tabular font-bold">
+                              <div>
+                                ⚠️ Chi vượt tạm ứng (Đề nghị chi bổ sung):{' '}
+                                <span className="font-mono-tabular font-extrabold text-rose-700">
                                   {formatVND(summary.overageAmount)}
-                                </span>{' '}
-                                — Đề nghị thanh toán bổ sung
-                                {adv.reconciliationAction === 'OVERAGE_PM_APPROVED' &&
-                                  ` (PM ${adv.overageApprovedByName} đã duyệt chi bổ sung)`}
-                              </span>
+                                </span>
+                                <span className="block text-[11px] font-normal text-amber-900 mt-0.5">
+                                  Luồng duyệt tuần tự: 1. Gửi hồ sơ hoàn ứng → 2. Giám đốc [Duyệt chi bổ sung] → 3. Kế toán [Đã thanh toán bổ sung]
+                                  {adv.reconciliationAction === 'OVERAGE_PM_APPROVED' &&
+                                    ` · ✓ Giám đốc ${adv.overageApprovedByName} đã duyệt chi bổ sung`}
+                                </span>
+                              </div>
                             )}
                             {summary.difference === 0 && (
                               <span>
@@ -1450,41 +1798,44 @@ export const SiteAdvanceSettlementPanel: React.FC<
 
                         {onReconcileSiteAdvance && (
                           <div className="flex flex-wrap items-center gap-2">
-                            {summary.difference > 0 && canDisburseOrReconcile && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={async () => {
-                                  setBusyAdvanceId(adv.id);
-                                  const res = await onReconcileSiteAdvance(
-                                    project.id,
-                                    adv.id,
-                                    'CONFIRM_SURPLUS_RETURNED'
-                                  );
-                                  setBusyAdvanceId(null);
-                                  if (!res.ok) {
-                                    setFeedback({
-                                      type: 'err',
-                                      text:
-                                        res.error ||
-                                        'Không thể xác nhận thu hồi tiền thừa.',
-                                    });
-                                  } else {
-                                    setFeedback({
-                                      type: 'ok',
-                                      text: 'Đã xác nhận thu hồi tiền thừa và chốt hoàn ứng.',
-                                    });
-                                  }
-                                }}
-                                className="px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                Đã thu hồi tiền thừa
-                              </button>
-                            )}
+                            {summary.difference > 0 &&
+                              canDisburseOrReconcile &&
+                              adv.status === 'SETTLEMENT_SUBMITTED' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setBusyAdvanceId(adv.id);
+                                    const res = await onReconcileSiteAdvance(
+                                      project.id,
+                                      adv.id,
+                                      'CONFIRM_SURPLUS_RETURNED'
+                                    );
+                                    setBusyAdvanceId(null);
+                                    if (!res.ok) {
+                                      setFeedback({
+                                        type: 'err',
+                                        text:
+                                          res.error ||
+                                          'Không thể xác nhận thu hồi tiền dư.',
+                                      });
+                                    } else {
+                                      setFeedback({
+                                        type: 'ok',
+                                        text: 'Kế toán đã xác nhận thu hồi tiền dư và tất toán hoàn ứng.',
+                                      });
+                                    }
+                                  }}
+                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  ✓ Kế toán xác nhận đã thu hồi tiền dư
+                                </button>
+                              )}
 
                             {summary.difference < 0 &&
+                              adv.status === 'SETTLEMENT_SUBMITTED' &&
                               adv.reconciliationAction !== 'OVERAGE_PM_APPROVED' &&
-                              canApprove && (
+                              currentUser.role === 'SUPER_ADMIN' && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -1506,7 +1857,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                     } else {
                                       setFeedback({
                                         type: 'ok',
-                                        text: 'PM đã duyệt chi bổ sung phần vượt tạm ứng — chờ Kế toán chi trả.',
+                                        text: 'Giám đốc đã duyệt chi bổ sung phần vượt tạm ứng — chuyển Kế toán thanh toán.',
                                       });
                                     }
                                   }}
@@ -1517,10 +1868,9 @@ export const SiteAdvanceSettlementPanel: React.FC<
                               )}
 
                             {summary.difference < 0 &&
-                              canDisburseOrReconcile &&
-                              (adv.reconciliationAction === 'OVERAGE_PM_APPROVED' ||
-                                currentUser.role === 'SUPER_ADMIN' ||
-                                currentUser.role === 'ACCOUNTANT') && (
+                              adv.status === 'SETTLEMENT_SUBMITTED' &&
+                              adv.reconciliationAction === 'OVERAGE_PM_APPROVED' &&
+                              canDisburseOrReconcile && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
@@ -1542,7 +1892,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                     } else {
                                       setFeedback({
                                         type: 'ok',
-                                        text: 'Đã thanh toán bổ sung phần vượt tạm ứng và chốt hoàn ứng.',
+                                        text: 'Kế toán đã thanh toán bổ sung phần vượt tạm ứng và chốt hoàn ứng.',
                                       });
                                     }
                                   }}

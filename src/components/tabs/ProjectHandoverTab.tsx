@@ -19,11 +19,15 @@ import {
   AcceptanceType,
   DepartedBonusDecision,
   Project,
+  ProjectContractManagement,
+  ProjectPaymentStageForm,
   ProjectRevenueBonusConfig,
   ProjectTabStatus,
   UserAccount,
   WarrantyIncident,
 } from '../../types/nikkoh';
+import { UpdateClientPaymentTermsPayload } from '../../utils/clientPayments';
+import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   calculateBonusDistribution,
@@ -232,6 +236,19 @@ interface ProjectHandoverTabProps {
   focusSection?: 'ALL' | 'ACCEPTANCE_DEFECT' | 'SETTLEMENT' | 'PROFIT_BONUS';
   onJumpToClientCashflow?: () => void;
   onJumpToExpensesTab?: () => void;
+  onSaveContractManagement?: (
+    projectId: string,
+    next: ProjectContractManagement
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateClientPaymentTerms?: (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onNotifyFormAssigned?: (
+    projectId: string,
+    form: ProjectPaymentStageForm,
+    assignee: UserAccount
+  ) => void;
 }
 
 export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
@@ -248,6 +265,9 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
   onUpdateAcceptanceRecord,
   onAddWarrantyIncident,
   onToggleWarrantyStatus,
+  onSaveContractManagement,
+  onUpdateClientPaymentTerms,
+  onNotifyFormAssigned,
   onOpenBonusPopup,
   onDirectAdjustPenalty,
   onProposePenaltyAdjustment,
@@ -1345,6 +1365,20 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                   {project.completedDate ? formatDateVN(project.completedDate) : 'Chưa chốt'}
                 </p>
               </div>
+            </div>
+          )}
+
+          {onSaveContractManagement && (
+            <div className="pt-3 border-t border-slate-200">
+              <StageDocumentFormsPanel
+                phase="STAGE_3"
+                project={project}
+                currentUser={currentUser}
+                users={users}
+                onSaveContractManagement={onSaveContractManagement}
+                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+                onNotifyFormAssigned={onNotifyFormAssigned}
+              />
             </div>
           )}
         </div>
