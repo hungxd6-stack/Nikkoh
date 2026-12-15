@@ -1229,6 +1229,7 @@ export interface WinningBidBoqItem {
   id: string;
   stt: string;
   description: string;
+  specAndBrand?: string;
   unit: string;
   quantity: number;
   unitPrice: number;
@@ -1243,6 +1244,14 @@ export interface WinningQuotationData {
   uploadedByName?: string;
   winningBidValue?: number;
   projectName?: string;
+  clientName?: string;
+  subtotal?: number;
+  vatRate?: number;
+  vatAmount?: number;
+  totalAfterVat?: number;
+  warrantyMonths?: number;
+  constructionDays?: number;
+  paymentTerms?: string;
   scopeOfWork?: string;
   boqItems: WinningBidBoqItem[];
   summary?: string;

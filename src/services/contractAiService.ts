@@ -222,7 +222,9 @@ type GeminiRestPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
-const CONTRACT_AI_MODELS = ['gemini-4-hydrogen', ...GEMINI_VISION_MODELS] as const;
+const FAST_BOQ_AI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+const CONTRACT_AI_MODELS = ['gemini-2.5-flash', ...GEMINI_VISION_MODELS] as const;
+const DEFAULT_AI_TIMEOUT_MS = 35000;
 
 const ISSUE_ITEM_REST_SCHEMA = {
   type: 'OBJECT',
@@ -448,17 +450,44 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
 
   if (task === 'QUOTATION_EXTRACT') {
     return {
-      prompt: `Bạn là QS & Kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc tệp Báo giá trúng thầu (Excel/PDF/Word) và trích xuất chính xác JSON để tự động điền Hợp đồng & Bảng Phụ lục Hợp đồng (BOQ):
-- winningBidValue: tổng giá trị trúng thầu sau VAT dạng số nguyên VNĐ (nếu chỉ có trước VAT thì lấy tổng cuối cùng trên báo giá).
+      prompt: `Bạn là QS & Kế toán trưởng xây dựng Nikkoh Việt Nam. Hãy đọc TOÀN BỘ các trang của tệp Báo giá trúng thầu (Trang 1 Bảng Tổng hợp + Trang 2 trở đi Bảng chi tiết BOQ gồm các mục ITEM I, ITEM II, ITEM III...) và trích xuất CHÍNH XÁC JSON:
+
+1. Thông tin tổng hợp (thường ở Trang 1 & phần điều khoản):
 - projectName: tên dự án / công trình ghi trên báo giá.
-- scopeOfWork: mô tả ngắn gọn phạm vi công việc / gói thầu chính (1-3 câu).
-- boqItems: danh sách tối đa 60 hạng mục chính của Bảng báo giá chi tiết (stt, description, unit, quantity, unitPrice, totalPrice, note).
-- summary: tóm tắt ngắn gọn báo giá trúng thầu bằng tiếng Việt.`,
+- clientName: tên Chủ đầu tư / Khách hàng nhận báo giá.
+- subtotal: tổng giá trị TRƯỚC VAT dạng số nguyên VNĐ (không dấu phẩy, không chữ).
+- vatRate: thuế suất VAT (8 hoặc 10; nếu không ghi thuế suất để 0).
+- vatAmount: tiền thuế VAT dạng số nguyên VNĐ (nếu không có để 0).
+- totalAfterVat: TỔNG CỘNG SAU VAT cuối cùng (Giá trị trúng thầu) dạng số nguyên VNĐ (VD: 57385800). Nếu báo giá không tách VAT thì lấy tổng cuối cùng.
+- warrantyMonths: thời gian bảo hành tính bằng số tháng (VD: 12; không có để 0).
+- constructionDays: thời gian thi công tính bằng số ngày (VD: 15; không có để 0).
+- paymentTerms: điều khoản thanh toán tóm tắt ngắn gọn (VD: "Thanh toán 100% sau khi hoàn thành", "Tạm ứng 30%, thanh toán 40%, quyết toán 30%").
+- scopeOfWork: mô tả ngắn gọn phạm vi công việc chính (1-2 câu).
+
+2. Bảng chi tiết BOQ ("boqItems" — BẮT BUỘC quét hết trang 2, trang 3...):
+- Bóc tách TẤT CẢ các dòng hạng mục chi tiết có đơn giá (unitPrice > 0) hoặc thành tiền (amount > 0) thuộc các phần ITEM I, ITEM II, ITEM III... (BỎ QUA các dòng tiêu đề nhóm lớn không có đơn giá & thành tiền, và bỏ qua dòng Tổng cộng cuối bảng).
+- Mỗi dòng gồm:
+  * stt: số thứ tự (VD: "1", "1.1", "I.1", "II.1").
+  * itemName: tên hạng mục công việc / vật tư chi tiết.
+  * specAndBrand: quy cách kỹ thuật, kích thước, vật liệu & hãng sản xuất (nếu có trong cột mô tả/quy cách/xuất xứ).
+  * unit: đơn vị tính (m2, md, cái, bộ, gói, hệ...).
+  * quantity: khối lượng dạng số (VD: 12.5).
+  * unitPrice: đơn giá VNĐ dạng số nguyên.
+  * amount: thành tiền VNĐ dạng số nguyên (= quantity * unitPrice).
+  * note: ghi chú ngắn nếu có.
+- summary: tóm tắt ngắn gọn báo giá trúng thầu bằng tiếng Việt (1-2 câu).`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
-          winningBidValue: { type: 'NUMBER' },
           projectName: { type: 'STRING' },
+          clientName: { type: 'STRING' },
+          subtotal: { type: 'NUMBER' },
+          vatRate: { type: 'NUMBER' },
+          vatAmount: { type: 'NUMBER' },
+          totalAfterVat: { type: 'NUMBER' },
+          warrantyMonths: { type: 'NUMBER' },
+          constructionDays: { type: 'NUMBER' },
+          paymentTerms: { type: 'STRING' },
           scopeOfWork: { type: 'STRING' },
           boqItems: {
             type: 'ARRAY',
@@ -466,11 +495,12 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
               type: 'OBJECT',
               properties: {
                 stt: { type: 'STRING' },
-                description: { type: 'STRING' },
+                itemName: { type: 'STRING' },
+                specAndBrand: { type: 'STRING' },
                 unit: { type: 'STRING' },
                 quantity: { type: 'NUMBER' },
                 unitPrice: { type: 'NUMBER' },
-                totalPrice: { type: 'NUMBER' },
+                amount: { type: 'NUMBER' },
                 note: { type: 'STRING' },
               },
             },
@@ -654,6 +684,8 @@ async function callAnalyzeDocumentApi<T>(payload: {
   documentText?: string;
   fileName?: string;
   contractBaseline?: Record<string, unknown>;
+  fastMode?: boolean;
+  timeoutMs?: number;
 }): Promise<{ ok: boolean; data?: T; error?: string }> {
   const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
@@ -718,26 +750,62 @@ async function callAnalyzeDocumentApi<T>(payload: {
   );
   parts.push({ text: prompt });
 
+  const modelList = Array.from(
+    new Set<string>(payload.fastMode ? FAST_BOQ_AI_MODELS : CONTRACT_AI_MODELS)
+  );
+  const totalBudgetMs = payload.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+  const startedAtMs = Date.now();
   let lastError = 'Không thể kết nối Google Gemini API lúc này. Vui lòng thử lại sau.';
 
-  for (let modelIdx = 0; modelIdx < CONTRACT_AI_MODELS.length; modelIdx++) {
-    const modelName = CONTRACT_AI_MODELS[modelIdx];
-    const hasNextModel = modelIdx < CONTRACT_AI_MODELS.length - 1;
+  for (let modelIdx = 0; modelIdx < modelList.length; modelIdx++) {
+    const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
+    if (remainingMs <= 1500) {
+      return {
+        ok: false,
+        error:
+          'Quá thời gian xử lý AI (35 giây). Vui lòng thử lại hoặc dùng tệp PDF/Excel rõ nét hơn.',
+      };
+    }
+
+    const modelName = modelList[modelIdx];
+    const hasNextModel = modelIdx < modelList.length - 1;
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
       apiKey
     )}`;
 
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema,
+      temperature: 0.1,
+    };
+    // Tắt suy nghĩ sâu (thinkingBudget: 0) trên dòng gemini-2.5 để trả JSON siêu nhanh 3-5 giây
+    if (/^gemini-2\.5/i.test(modelName)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    const maxAttempts = payload.fastMode ? 1 : 2;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const attemptRemainingMs = totalBudgetMs - (Date.now() - startedAtMs);
+      if (attemptRemainingMs <= 1000) {
+        return {
+          ok: false,
+          error:
+            'Quá thời gian xử lý AI (35 giây). Vui lòng thử lại hoặc kiểm tra kết nối mạng.',
+        };
+      }
+
+      const controller = new AbortController();
+      const timerId = setTimeout(() => controller.abort(), attemptRemainingMs);
+
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             contents: [{ role: 'user', parts }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              responseSchema,
-            },
+            generationConfig,
           }),
         });
 
@@ -780,7 +848,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
             lastError =
               'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây hoặc nhập tay.';
             if (hasNextModel) break;
-            if (attempt < 2) {
+            if (attempt < maxAttempts) {
               await new Promise((r) => setTimeout(r, 700 * attempt));
               continue;
             }
@@ -789,7 +857,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
 
           lastError = `Lỗi Gemini AI (${modelName} - HTTP ${res.status}): ${apiMsg}`;
           if (hasNextModel) break;
-          if (res.status >= 500 && attempt < 2) {
+          if (res.status >= 500 && attempt < maxAttempts) {
             await new Promise((r) => setTimeout(r, 700 * attempt));
             continue;
           }
@@ -816,15 +884,27 @@ async function callAnalyzeDocumentApi<T>(payload: {
 
         return { ok: true, data: parsedData as T };
       } catch (err) {
+        const isAbort =
+          err instanceof Error &&
+          (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
+        if (isAbort) {
+          return {
+            ok: false,
+            error:
+              'Hết thời gian chờ AI phản hồi (tối đa 35 giây). Dữ liệu hiện có được giữ nguyên — vui lòng thử lại.',
+          };
+        }
         lastError =
           err instanceof Error
             ? `Lỗi kết nối Gemini AI (${modelName}): ${err.message}`
             : 'Không thể kết nối Google Gemini API.';
         if (hasNextModel) break;
-        if (attempt < 2) {
+        if (attempt < maxAttempts) {
           await new Promise((r) => setTimeout(r, 600));
           continue;
         }
+      } finally {
+        clearTimeout(timerId);
       }
     }
   }
@@ -1112,9 +1192,10 @@ function buildContractBaseline(
   const cm = project.contractManagement;
   const partnerProfile = findPartnerKnowledgeProfileByName(project.client);
   const amountVal = Math.max(0, Math.round(form.amount ?? 0));
-  const boqBaseline = (cm?.winningQuotation?.boqItems ?? []).slice(0, 60).map((item) => ({
+  const boqBaseline = (cm?.winningQuotation?.boqItems ?? []).slice(0, 120).map((item) => ({
     stt: item.stt,
     description: item.description,
+    specAndBrand: item.specAndBrand || '',
     unit: item.unit,
     quantity: item.quantity,
     unitPrice: item.unitPrice,
@@ -1406,6 +1487,39 @@ export async function extractTemplateTextFromFile(file: File): Promise<string> {
   return `Biểu mẫu tải lên từ file: ${file.name}\n\n[Vui lòng nhập hoặc dán nội dung mẫu kèm các biến {{Ten_CDT}}, {{So_HD}}, {{Gia_Tri_Dot}}, {{Bang_Chu}}...]`;
 }
 
+function parseFlexibleVndNumber(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw !== 'string') return 0;
+  const cleaned = raw
+    .trim()
+    .replace(/[^\d.,-]/g, '');
+  if (!cleaned) return 0;
+  // Nếu có cả dấu chấm và dấu phẩy hoặc nhiều hơn 1 dấu ngăn cách hàng nghìn
+  const dotCount = (cleaned.match(/\./g) || []).length;
+  const commaCount = (cleaned.match(/,/g) || []).length;
+  let normalized = cleaned;
+  if (dotCount > 1 && commaCount === 0) {
+    normalized = cleaned.replace(/\./g, '');
+  } else if (commaCount > 1 && dotCount === 0) {
+    normalized = cleaned.replace(/,/g, '');
+  } else if (dotCount === 1 && commaCount === 0 && /\.\d{3}$/.test(cleaned)) {
+    normalized = cleaned.replace(/\./g, '');
+  } else if (commaCount === 1 && dotCount === 0 && /,\d{3}$/.test(cleaned)) {
+    normalized = cleaned.replace(/,/g, '');
+  } else if (dotCount > 0 && commaCount > 0) {
+    normalized =
+      cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')
+        ? cleaned.replace(/\./g, '').replace(',', '.')
+        : cleaned.replace(/,/g, '');
+  } else {
+    normalized = cleaned.replace(',', '.');
+  }
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : 0;
+}
+
 export async function extractWinningQuotationWithAi(
   file: File
 ): Promise<{ ok: boolean; data?: WinningQuotationData; error?: string }> {
@@ -1414,48 +1528,94 @@ export async function extractWinningQuotationWithAi(
     task: 'QUOTATION_EXTRACT',
     ...input,
     fileName: file.name,
+    fastMode: true,
+    timeoutMs: 35000,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   const rawBoq = Array.isArray(res.data.boqItems) ? res.data.boqItems : [];
   const boqItems: WinningBidBoqItem[] = rawBoq
     .filter((x) => x && typeof x === 'object')
     .map((x: Record<string, unknown>, idx: number) => {
-      const qty = Number(x.quantity) || 0;
-      const unitPrice = Math.max(0, Math.round(Number(x.unitPrice) || 0));
-      const totalPrice =
-        Math.max(0, Math.round(Number(x.totalPrice) || 0)) || Math.round(qty * unitPrice);
+      const qty = Math.max(0, parseFlexibleVndNumber(x.quantity));
+      const unitPrice = Math.max(0, Math.round(parseFlexibleVndNumber(x.unitPrice)));
+      const rawAmount = Math.max(
+        0,
+        Math.round(parseFlexibleVndNumber(x.amount ?? x.totalPrice))
+      );
+      const totalPrice = rawAmount > 0 ? rawAmount : Math.round(qty * unitPrice);
+      const name = str(x.itemName) || str(x.description) || '';
+      const spec = str(x.specAndBrand);
       return {
         id: `boq-${Date.now()}-${idx}`,
-        stt: typeof x.stt === 'string' && x.stt.trim() ? x.stt.trim() : String(idx + 1),
-        description:
-          typeof x.description === 'string' && x.description.trim()
-            ? x.description.trim()
-            : `Hạng mục #${idx + 1}`,
-        unit: typeof x.unit === 'string' && x.unit.trim() ? x.unit.trim() : 'Gói',
-        quantity: qty || 1,
+        stt: str(x.stt) || String(idx + 1),
+        description: name || `Hạng mục #${idx + 1}`,
+        specAndBrand: spec,
+        unit: str(x.unit) || 'Gói',
+        quantity: qty > 0 ? qty : 1,
         unitPrice,
         totalPrice,
-        note: typeof x.note === 'string' && x.note.trim() ? x.note.trim() : undefined,
+        note: str(x.note),
       };
-    });
+    })
+    // Chỉ giữ các dòng hạng mục thực tế có đơn giá > 0 hoặc thành tiền > 0
+    .filter((item) => item.unitPrice > 0 || item.totalPrice > 0);
 
   const sumBoq = boqItems.reduce((s, it) => s + it.totalPrice, 0);
-  const winningBidValue = Math.max(0, Math.round(Number(res.data.winningBidValue) || 0)) || sumBoq;
+  const rawSubtotal = Math.max(0, Math.round(parseFlexibleVndNumber(res.data.subtotal)));
+  const rawVatRate = Math.max(0, parseFlexibleVndNumber(res.data.vatRate));
+  const vatRate = rawVatRate > 0 ? rawVatRate : undefined;
+  const subtotal = rawSubtotal > 0 ? rawSubtotal : sumBoq;
+  const rawVatAmount = Math.max(0, Math.round(parseFlexibleVndNumber(res.data.vatAmount)));
+  const vatAmount =
+    rawVatAmount > 0
+      ? rawVatAmount
+      : vatRate && subtotal > 0
+      ? Math.round((subtotal * vatRate) / 100)
+      : 0;
+
+  const rawAfterVat = Math.max(
+    0,
+    Math.round(parseFlexibleVndNumber(res.data.totalAfterVat ?? res.data.winningBidValue))
+  );
+  const totalAfterVat =
+    rawAfterVat > 0 ? rawAfterVat : subtotal > 0 ? subtotal + vatAmount : sumBoq;
+
+  if (totalAfterVat <= 0 && boqItems.length === 0) {
+    return {
+      ok: false,
+      error:
+        'AI chưa nhận diện được dòng hạng mục BOQ hoặc giá trị trúng thầu nào từ tệp này. Dữ liệu cũ vẫn được giữ nguyên.',
+    };
+  }
+
+  const warrantyMonths = Math.max(0, Math.round(parseFlexibleVndNumber(res.data.warrantyMonths)));
+  const constructionDays = Math.max(
+    0,
+    Math.round(parseFlexibleVndNumber(res.data.constructionDays))
+  );
 
   return {
     ok: true,
     data: {
       fileName: file.name,
       uploadedAt: new Date().toISOString(),
-      winningBidValue,
-      projectName: typeof res.data.projectName === 'string' ? res.data.projectName.trim() : undefined,
-      scopeOfWork: typeof res.data.scopeOfWork === 'string' ? res.data.scopeOfWork.trim() : undefined,
+      winningBidValue: totalAfterVat,
+      projectName: str(res.data.projectName),
+      clientName: str(res.data.clientName),
+      subtotal: subtotal > 0 ? subtotal : undefined,
+      vatRate,
+      vatAmount: vatAmount > 0 ? vatAmount : undefined,
+      totalAfterVat: totalAfterVat > 0 ? totalAfterVat : undefined,
+      warrantyMonths: warrantyMonths > 0 ? warrantyMonths : undefined,
+      constructionDays: constructionDays > 0 ? constructionDays : undefined,
+      paymentTerms: str(res.data.paymentTerms),
+      scopeOfWork: str(res.data.scopeOfWork),
       boqItems,
       summary:
-        typeof res.data.summary === 'string' && res.data.summary.trim()
-          ? res.data.summary.trim()
-          : `AI đã đọc Báo giá trúng thầu (${boqItems.length} hạng mục BOQ).`,
+        str(res.data.summary) ||
+        `AI đã bóc tách ${boqItems.length} hạng mục BOQ (Sau VAT: ${totalAfterVat.toLocaleString('vi-VN')} đ).`,
     },
   };
 }
