@@ -1262,6 +1262,7 @@ export interface ContractDraftWorkspaceData {
 }
 
 export type PartnerKnowledgeTemplateCategory =
+  | 'CHANGE_NOTICE'
   | 'CONTRACT'
   | 'QUOTATION'
   | 'ADVANCE_REQUEST'
@@ -1271,6 +1272,30 @@ export type PartnerKnowledgeTemplateCategory =
   | 'HANDOVER'
   | 'SETTLEMENT'
   | 'OTHER';
+
+export type PartnerSignatoryScope = 'ACCEPTANCE' | 'VOLUME' | 'HANDOVER' | 'CONTRACT';
+
+export interface PartnerSignatoryPerson {
+  id: string;
+  fullName: string;
+  title: string;
+  phone?: string;
+  email?: string;
+  scopes: PartnerSignatoryScope[];
+  note?: string;
+}
+
+export interface PartnerChangeNotice {
+  id: string;
+  title: string;
+  effectiveDate?: string;
+  fileName?: string;
+  fileUrl?: string;
+  summary: string;
+  rawText?: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
 
 export interface PartnerLegalInfo {
   companyName?: string;
@@ -1294,6 +1319,9 @@ export interface PartnerKnowledgeProfile {
   partnerType: 'CLIENT' | 'GENERAL_CONTRACTOR';
   partnerLegal: PartnerLegalInfo;
   nikkohLegal: PartnerLegalInfo;
+  signatories?: PartnerSignatoryPerson[];
+  changeNotices?: PartnerChangeNotice[];
+  latestChangeNoticeSummary?: string;
   templates: PartnerKnowledgeTemplate[];
   learnedSummary?: string;
   updatedAt: string;

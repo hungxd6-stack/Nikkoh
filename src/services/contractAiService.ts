@@ -5,6 +5,8 @@ import {
   DocumentTextReplacement,
   PartnerKnowledgeTemplateCategory,
   PartnerLegalInfo,
+  PartnerSignatoryPerson,
+  PartnerSignatoryScope,
   PreliminaryScheduleData,
   Project,
   StageFormCheckIssue,
@@ -20,7 +22,10 @@ import {
   resolveGeminiApiKey,
 } from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
-import { numberToVietnameseCurrencyWords } from '../utils/contractWorkflow';
+import {
+  findPartnerKnowledgeProfileByName,
+  numberToVietnameseCurrencyWords,
+} from '../utils/contractWorkflow';
 import {
   inferReplacementsFromTextDiff,
   normalizeReplacementList,
@@ -41,7 +46,8 @@ type AiDocumentTask =
   | 'FORM_AUTO_FILL_AND_CHECK'
   | 'SETTLEMENT_EXTRACT'
   | 'QUOTATION_EXTRACT'
-  | 'PARTNER_PACK_LEARN';
+  | 'PARTNER_PACK_LEARN'
+  | 'PARTNER_SINGLE_DOC_ANALYZE';
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
@@ -371,13 +377,19 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   if (task === 'FORM_AUTO_FILL_AND_CHECK') {
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
-      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư.
-Hãy thực hiện ĐỒNG THỜI 3 việc:
-1. TỰ ĐỘNG ĐIỀN ĐẦY ĐỦ DỮ LIỆU từ Dữ liệu Hợp đồng đã ký & Bảng giá trị Quyết toán sau đây vào đúng các chỗ trống / dấu chấm (...) / biến mẫu / thông tin cũ trong Form mẫu (giữ nguyên cấu trúc form của CĐT, chỉ điền chuẩn xác Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Giá trị HĐ, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ tiếng Việt chuẩn):
+      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư / Tổng thầu.
+Hãy thực hiện ĐỒNG THỜI 3 việc căn cứ tuyệt đối vào Dữ liệu gốc Hợp đồng, Bảng BOQ trúng thầu, Nhân sự có quyền ký và Thông báo thay đổi mới nhất từ CĐT dưới đây:
 ${baselineJson}
-Trả kết quả đã điền vào trường "filledContent".
-2. TRẢ DANH SÁCH CẶP THAY THẾ CHÍNH XÁC vào trường "replacements": mỗi phần tử gồm { oldText, newText } trong đó "oldText" là ĐÚNG NGUYÊN VĂN chuỗi gốc xuất hiện trong file mẫu (VD: "{{So_HD}}", "Số HĐ: ......", "450.000.000 đ") và "newText" là chuỗi mới đã điền vào vị trí đó để hệ thống ghi đè trực tiếp vào XML của file Word/Excel gốc mà giữ nguyên 100% định dạng.
-3. KIỂM TRA LỖI ngay trên bản đã điền (3 nhóm: spellingErrors, formatErrors, mismatchErrors). Nếu sạch 0 lỗi, trả về passed: true và totalErrors: 0; nếu vẫn còn chỗ trống chưa có dữ liệu hoặc điểm chưa khớp, ghi rõ vào danh sách lỗi (location, excerpt, suggestion), passed: false.`,
+
+QUY TẮC BẮT BUỘC:
+- Nếu có "latestClientChangeNotices", ưu tiên TUYỆT ĐỐI thông tin mới nhất trong thông báo thay đổi từ CĐT (địa chỉ, MST, STK, người đại diện, người ký, quy định biểu mẫu) làm chuẩn mới nhất.
+- Khi điền Biên bản nghiệm thu / Xác nhận khối lượng / Bàn giao, tự động điền đúng Họ tên & Chức vụ người có thẩm quyền ký từ "authorizedSignatories".
+- Khi điền Hợp đồng / Phụ lục / Nghiệm thu / Quyết toán, giữ chuẩn đơn giá & khối lượng từ "boqBaseline" và tổng giá trị từ "settlementAddenda" / "effectiveSettlementValueVND".
+
+3 nhiệm vụ trả về JSON:
+1. "filledContent": Nội dung form đã điền đầy đủ, chính xác (Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Người ký nghiệm thu/đại diện, Giá trị HĐ, Phụ lục phát sinh, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ tiếng Việt chuẩn).
+2. "replacements": Danh sách cặp { oldText, newText } trong đó "oldText" là ĐÚNG NGUYÊN VĂN chuỗi gốc trong file mẫu để hệ thống ghi đè trực tiếp vào XML của file Word/Excel gốc giữ nguyên 100% định dạng.
+3. Kiểm tra lỗi trên bản đã điền (spellingErrors, formatErrors, mismatchErrors). ĐẶC BIỆT: nếu có bảng khối lượng / nghiệm thu / thanh toán / quyết toán mà đơn giá hoặc khối lượng lệch so với "boqBaseline", hoặc dùng thông tin cũ trái với "latestClientChangeNotices", bắt buộc báo rõ trong mismatchErrors! Nếu sạch 0 lỗi: passed = true, totalErrors = 0.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -407,13 +419,16 @@ Trả kết quả đã điền vào trường "filledContent".
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
       prompt: `Bạn là hệ thống kiểm tra chứng từ thanh quyết toán Nikkoh Việt Nam.
-Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký & Bảng giá trị Quyết toán:
+Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký, Bảng Báo giá trúng thầu (BOQ), Phụ lục phát sinh (KT-02), Nhân sự được quyền ký phía CĐT và Thông báo thay đổi mới nhất từ CĐT:
 ${baselineJson}
 
-Kiểm tra 3 nhóm lỗi:
+Kiểm tra kỹ 3 nhóm lỗi:
 1. spellingErrors: lỗi chính tả tiếng Việt, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
 2. formatErrors: lỗi trình bày, thiếu ngày lập / quốc hiệu / căn cứ / chữ ký hoặc sai cấu trúc.
-3. mismatchErrors: sai lệch so với Hợp đồng gốc / Bảng quyết toán (số Hợp đồng, ngày ký, tên Chủ đầu tư, MST, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán hoặc giá trị đợt sai lệch).
+3. mismatchErrors:
+   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư, MST, STK, địa chỉ, người đại diện / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices" (Thông báo thay đổi mới nhất từ CĐT luôn là chuẩn cao nhất).
+   - Sai lệch ĐƠN GIÁ hoặc KHỐI LƯỢNG từng hạng mục trên Biên bản nghiệm thu khối lượng / Đề nghị thanh toán / Biên bản quyết toán so với "boqBaseline" (Báo giá trúng thầu & Phụ lục HĐ).
+   - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán, hoặc thiếu/lệch Phụ lục phát sinh so với "settlementAddenda" & "effectiveSettlementValueVND".
 Đồng thời trích xuất toàn văn sạch vào trường "extractedText" (nếu đầu vào là file PDF/Ảnh).
 Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: true và totalErrors: 0. Nếu có >= 1 lỗi, trả về passed: false và totalErrors = tổng số lỗi.`,
       responseSchema: {
@@ -466,6 +481,69 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
     };
   }
 
+  if (task === 'PARTNER_SINGLE_DOC_ANALYZE') {
+    const metaJson = JSON.stringify(contractBaseline ?? {}, null, 2);
+    return {
+      prompt: `Bạn là chuyên gia quản trị hồ sơ pháp lý & đối tác của Nikkoh Việt Nam.
+Kế toán vừa tải lên MỘT tài liệu riêng lẻ cho đối tác (Chủ đầu tư / Tổng thầu) kèm thông tin phân loại:
+${metaJson}
+
+Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác:
+1. partnerLegal: các thông tin pháp nhân Chủ đầu tư / Tổng thầu xuất hiện hoặc ĐƯỢC CẬP NHẬT MỚI trong tệp (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email). Trường nào không xuất hiện trong tệp thì để chuỗi rỗng "".
+2. nikkohLegal: thông tin pháp nhân Nikkoh nếu có trong tệp.
+3. signatories: danh sách nhân sự quản lý dự án phía CĐT / Tổng thầu có thẩm quyền ký nghiệm thu, xác nhận khối lượng, bàn giao hoặc hợp đồng xuất hiện trong tệp (fullName, title, phone, email, scopes gồm các giá trị trong: "ACCEPTANCE" | "VOLUME" | "HANDOVER" | "CONTRACT", note).
+4. effectiveDate: ngày hiệu lực của thông báo / văn bản (YYYY-MM-DD nếu có, không có để "").
+5. summary: nếu là Thông báo thay đổi thông tin từ CĐT (CHANGE_NOTICE), tóm tắt ngắn gọn, súc tích và CHÍNH XÁC mọi điểm thay đổi (VD: đổi STK, đổi địa chỉ, đổi người ký nghiệm thu, đổi quy trình thanh toán...) để làm cơ sở đối chiếu mới nhất cho AI. Nếu là form mẫu, tóm tắt 1-2 câu về mục đích và cấu trúc mẫu.`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          partnerLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+              phone: { type: 'STRING' },
+              email: { type: 'STRING' },
+            },
+          },
+          nikkohLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+            },
+          },
+          signatories: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                fullName: { type: 'STRING' },
+                title: { type: 'STRING' },
+                phone: { type: 'STRING' },
+                email: { type: 'STRING' },
+                scopes: { type: 'ARRAY', items: { type: 'STRING' } },
+                note: { type: 'STRING' },
+              },
+            },
+          },
+          effectiveDate: { type: 'STRING' },
+          summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
   if (task === 'PARTNER_PACK_LEARN') {
     return {
       prompt: `Bạn là chuyên gia phân tích hồ sơ đấu thầu & hợp đồng xây dựng của Nikkoh Việt Nam.
@@ -473,7 +551,7 @@ Giám đốc/Kế toán vừa tải lên bộ hồ sơ hoàn chỉnh của các 
 Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩn xác:
 1. partnerLegal: thông tin pháp nhân Chủ đầu tư / Tổng thầu (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email).
 2. nikkohLegal: thông tin pháp nhân chuẩn Công ty Cổ phần Nikkoh Việt Nam xuất hiện trong hồ sơ (companyName, taxCode, address, representative, title, bankAccount, bankName).
-3. fileClassifications: phân loại từng tệp đã tải lên (fileName, title ngắn gọn dễ hiểu, category thuộc một trong: "CONTRACT" | "QUOTATION" | "ADVANCE_REQUEST" | "ACCEPTANCE_70" | "VOLUME_ACCEPTANCE" | "PAYMENT_REQUEST" | "HANDOVER" | "SETTLEMENT" | "OTHER", phase thuộc "STAGE_2" | "STAGE_3" | "BOTH").
+3. fileClassifications: phân loại từng tệp đã tải lên (fileName, title ngắn gọn dễ hiểu, category thuộc một trong: "CHANGE_NOTICE" | "CONTRACT" | "QUOTATION" | "ADVANCE_REQUEST" | "ACCEPTANCE_70" | "VOLUME_ACCEPTANCE" | "PAYMENT_REQUEST" | "HANDOVER" | "SETTLEMENT" | "OTHER", phase thuộc "STAGE_2" | "STAGE_3" | "BOTH").
 4. learnedSummary: tóm tắt 2-3 câu về đặc thù bộ hồ sơ và lưu ý format của đối tác này.`,
       responseSchema: {
         type: 'OBJECT',
@@ -1032,28 +1110,57 @@ function buildContractBaseline(
 ): Record<string, unknown> {
   const schedule = calculateClientPaymentSchedule(project);
   const cm = project.contractManagement;
+  const partnerProfile = findPartnerKnowledgeProfileByName(project.client);
   const amountVal = Math.max(0, Math.round(form.amount ?? 0));
+  const boqBaseline = (cm?.winningQuotation?.boqItems ?? []).slice(0, 60).map((item) => ({
+    stt: item.stt,
+    description: item.description,
+    unit: item.unit,
+    quantity: item.quantity,
+    unitPrice: item.unitPrice,
+    totalPrice: item.totalPrice,
+  }));
+  const authorizedSignatories = (partnerProfile?.signatories ?? []).map((s) => ({
+    fullName: s.fullName,
+    title: s.title,
+    phone: s.phone || '',
+    email: s.email || '',
+    scopes: s.scopes,
+    note: s.note || '',
+  }));
+  const latestClientChangeNotices = (partnerProfile?.changeNotices ?? [])
+    .slice(0, 8)
+    .map((n) => ({
+      title: n.title,
+      effectiveDate: n.effectiveDate || n.updatedAt.slice(0, 10),
+      summary: n.summary,
+    }));
+
   return {
     projectCode: project.code,
     projectName: project.name,
     location: project.location,
-    clientName: project.client,
-    clientTaxCode: cm?.clientTaxCode || '',
-    clientAddress: cm?.clientAddress || project.location || '',
-    clientRepresentative: cm?.clientRepresentative || '',
-    clientBankAccount: cm?.clientBankAccount || '',
-    clientBankName: cm?.clientBankName || '',
+    clientName: partnerProfile?.partnerLegal?.companyName || project.client,
+    clientTaxCode: partnerProfile?.partnerLegal?.taxCode || cm?.clientTaxCode || '',
+    clientAddress:
+      partnerProfile?.partnerLegal?.address || cm?.clientAddress || project.location || '',
+    clientRepresentative:
+      partnerProfile?.partnerLegal?.representative || cm?.clientRepresentative || '',
+    clientBankAccount: partnerProfile?.partnerLegal?.bankAccount || cm?.clientBankAccount || '',
+    clientBankName: partnerProfile?.partnerLegal?.bankName || cm?.clientBankName || '',
+    nikkohLegal: partnerProfile?.nikkohLegal ?? undefined,
+    authorizedSignatories,
+    latestClientChangeNotices,
     contractNumber:
       cm?.contractNumber || project.initiationData?.clientContract?.contractNumber || '',
     signedDate: cm?.signedDate || project.initiationData?.clientContract?.signedDate || '',
     originalContractValueVND: project.contractValue,
     winningQuotationValueVND: cm?.winningQuotation?.winningBidValue ?? project.contractValue,
     winningQuotationScopeOfWork: cm?.winningQuotation?.scopeOfWork || '',
-    winningQuotationBoqCount: cm?.winningQuotation?.boqItems?.length ?? 0,
-    winningQuotationBoqPreview: (cm?.winningQuotation?.boqItems ?? [])
-      .slice(0, 15)
-      .map((item) => `${item.stt}. ${item.description} (${item.quantity} ${item.unit} × ${item.unitPrice} = ${item.totalPrice})`)
-      .join('; '),
+    winningQuotationBoqCount: boqBaseline.length,
+    boqBaseline,
+    actualOriginalContractValueVND:
+      project.clientPaymentTerms?.actualOriginalContractValue ?? project.contractValue,
     effectiveSettlementValueVND: schedule.effectiveContractValue,
     settlementAddenda: project.clientPaymentTerms?.settlementAddenda ?? [],
     settlementSheetSummary: cm?.settlementSheetSummary || '',
@@ -1366,6 +1473,7 @@ export interface PartnerPackLearnResult {
 }
 
 const VALID_PARTNER_CATEGORIES: PartnerKnowledgeTemplateCategory[] = [
+  'CHANGE_NOTICE',
   'CONTRACT',
   'QUOTATION',
   'ADVANCE_REQUEST',
@@ -1376,6 +1484,115 @@ const VALID_PARTNER_CATEGORIES: PartnerKnowledgeTemplateCategory[] = [
   'SETTLEMENT',
   'OTHER',
 ];
+
+export interface PartnerSingleDocAnalyzeResult {
+  partnerLegal: PartnerLegalInfo;
+  nikkohLegal: PartnerLegalInfo;
+  signatories: PartnerSignatoryPerson[];
+  effectiveDate?: string;
+  summary: string;
+}
+
+const VALID_SIGNATORY_SCOPES: PartnerSignatoryScope[] = [
+  'ACCEPTANCE',
+  'VOLUME',
+  'HANDOVER',
+  'CONTRACT',
+];
+
+export async function analyzePartnerSingleDocumentWithAi(params: {
+  partnerName: string;
+  partnerType: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  docTitle: string;
+  category: PartnerKnowledgeTemplateCategory;
+  file: File;
+}): Promise<{ ok: boolean; data?: PartnerSingleDocAnalyzeResult; error?: string }> {
+  const input = await fileToAiInput(params.file);
+  const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
+    task: 'PARTNER_SINGLE_DOC_ANALYZE',
+    ...input,
+    fileName: params.file.name,
+    contractBaseline: {
+      partnerName: params.partnerName,
+      partnerType: params.partnerType,
+      docTitle: params.docTitle,
+      category: params.category,
+      isChangeNotice: params.category === 'CHANGE_NOTICE',
+    },
+  });
+
+  if (!res.ok || !res.data) {
+    return {
+      ok: true,
+      data: {
+        partnerLegal: {},
+        nikkohLegal: {},
+        signatories: [],
+        summary:
+          params.category === 'CHANGE_NOTICE'
+            ? `Đã lưu thông báo thay đổi "${params.docTitle}" (${params.file.name}).`
+            : `Đã lưu biểu mẫu "${params.docTitle}" (${params.file.name}).`,
+      },
+    };
+  }
+
+  const pickLegal = (raw: unknown): PartnerLegalInfo => {
+    if (!raw || typeof raw !== 'object') return {};
+    const o = raw as Record<string, unknown>;
+    const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    return {
+      companyName: s(o.companyName),
+      taxCode: s(o.taxCode),
+      address: s(o.address),
+      representative: s(o.representative),
+      title: s(o.title),
+      bankAccount: s(o.bankAccount),
+      bankName: s(o.bankName),
+      phone: s(o.phone),
+      email: s(o.email),
+    };
+  };
+
+  const rawSignatories = Array.isArray(res.data.signatories) ? res.data.signatories : [];
+  const signatories: PartnerSignatoryPerson[] = rawSignatories
+    .filter((x) => x && typeof x === 'object')
+    .map((x: Record<string, unknown>, idx: number) => {
+      const fullName = typeof x.fullName === 'string' ? x.fullName.trim() : '';
+      const rawScopes = Array.isArray(x.scopes) ? x.scopes : [];
+      const scopes = rawScopes
+        .map((sc) => (typeof sc === 'string' ? sc.trim().toUpperCase() : ''))
+        .filter((sc): sc is PartnerSignatoryScope =>
+          VALID_SIGNATORY_SCOPES.includes(sc as PartnerSignatoryScope)
+        );
+      return {
+        id: `sig-ai-${Date.now()}-${idx}`,
+        fullName,
+        title: typeof x.title === 'string' ? x.title.trim() : '',
+        phone: typeof x.phone === 'string' && x.phone.trim() ? x.phone.trim() : undefined,
+        email: typeof x.email === 'string' && x.email.trim() ? x.email.trim() : undefined,
+        scopes: scopes.length > 0 ? scopes : (['ACCEPTANCE', 'VOLUME'] as PartnerSignatoryScope[]),
+        note: typeof x.note === 'string' && x.note.trim() ? x.note.trim() : undefined,
+      };
+    })
+    .filter((s) => Boolean(s.fullName));
+
+  return {
+    ok: true,
+    data: {
+      partnerLegal: pickLegal(res.data.partnerLegal),
+      nikkohLegal: pickLegal(res.data.nikkohLegal),
+      signatories,
+      effectiveDate:
+        typeof res.data.effectiveDate === 'string' && res.data.effectiveDate.trim()
+          ? res.data.effectiveDate.trim()
+          : undefined,
+      summary:
+        typeof res.data.summary === 'string' && res.data.summary.trim()
+          ? res.data.summary.trim()
+          : `Đã phân tích và lưu "${params.docTitle}".`,
+    },
+  };
+}
 
 function inferCategoryFromFileName(name: string): {
   category: PartnerKnowledgeTemplateCategory;

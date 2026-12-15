@@ -40,6 +40,7 @@ import {
   canAccessClientContractHub,
   canIssueLaunchOrder,
   createProjectLaunchOrder,
+  getEffectiveContractManagement,
 } from './utils/contractWorkflow';
 import { LaunchOrderBanner } from './components/LaunchOrderBanner';
 import { formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
@@ -368,6 +369,7 @@ import { AccountManagementView } from './components/AccountManagementView';
 import { BonusFundsView } from './components/BonusFundsView';
 import { CompanyWarehouseView } from './components/CompanyWarehouseView';
 import { PartnerDirectoryView } from './components/PartnerDirectoryView';
+import { ContractHubPortfolioView } from './components/contracts/ContractHubPortfolioView';
 import { ProjectCreateModal } from './components/ProjectCreateModal';
 import { ProjectEditModal } from './components/ProjectEditModal';
 import { StaffProfileModal } from './components/StaffProfileModal';
@@ -423,6 +425,8 @@ export default function App() {
   const [activeGlobalPopup, setActiveGlobalPopup] = useState<GlobalHudPopupId>(null);
   const [clientContractToggleNonce, setClientContractToggleNonce] = useState(0);
   const [isClientContractActive, setIsClientContractActive] = useState(false);
+  const [showGlobalContractHub, setShowGlobalContractHub] = useState(false);
+  const [contractHubProjectId, setContractHubProjectId] = useState<string | null>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [projectTabNonce, setProjectTabNonce] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -9160,7 +9164,61 @@ export default function App() {
       return { ok: false, error: result.error };
     }
 
-    const updatedProj = result.project;
+    const nextSchedule = calculateClientPaymentSchedule(result.project);
+    const existingCm = getEffectiveContractManagement(result.project);
+    const syncedAt = new Date().toISOString();
+    const advPlanned =
+      nextSchedule.stages.find((s) => s.stage === 'ADVANCE_1')?.expectedAmount ?? 0;
+    const pay2Planned =
+      nextSchedule.stages.find((s) => s.stage === 'PAYMENT_2')?.expectedAmount ?? 0;
+    const settPlanned =
+      nextSchedule.stages.find((s) => s.stage === 'SETTLEMENT')?.expectedAmount ??
+      nextSchedule.effectiveContractValue;
+
+    const syncedStageForms = existingCm.stageForms.map((f) => {
+      if (f.stageKey === 'ADVANCE_1') {
+        return {
+          ...f,
+          percent: nextSchedule.validation.advance1Percent,
+          amount: advPlanned,
+          expectedDate: result.project.clientPaymentTerms?.expectedAdvance1Date || f.expectedDate,
+          updatedAt: syncedAt,
+        };
+      }
+      if (f.stageKey === 'PAYMENT_2') {
+        return {
+          ...f,
+          percent: nextSchedule.validation.payment2Percent,
+          amount: pay2Planned,
+          expectedDate: result.project.clientPaymentTerms?.expectedPayment2Date || f.expectedDate,
+          updatedAt: syncedAt,
+        };
+      }
+      if (f.phase === 'STAGE_3' || f.stageKey === 'SETTLEMENT') {
+        return {
+          ...f,
+          percent: nextSchedule.validation.settlementPercent,
+          amount: settPlanned,
+          expectedDate:
+            result.project.clientPaymentTerms?.expectedSettlementDate || f.expectedDate,
+          updatedAt: syncedAt,
+        };
+      }
+      return f;
+    });
+
+    const updatedProj: Project = {
+      ...result.project,
+      contractManagement: {
+        ...existingCm,
+        stageForms: syncedStageForms,
+        settlementTargetDate:
+          result.project.clientPaymentTerms?.expectedSettlementDate ||
+          existingCm.settlementTargetDate,
+        updatedAt: syncedAt,
+        updatedByName: currentUser.name,
+      },
+    };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) {
       return { ok: false, error: dbRes.error || 'Không thể lưu điều khoản thanh toán lên Supabase.' };
@@ -9962,28 +10020,38 @@ export default function App() {
           setActiveToastNotif(null);
           setCurrentUserId(null);
           setSelectedProjectId(null);
+          setShowGlobalContractHub(false);
+          setContractHubProjectId(null);
         }}
       />
 
-      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + Thông báo Bell & Popover */}
+      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + HĐ & Thu CĐT + Thông báo Bell & Popover */}
       <HudTopRightBar
         currentUser={currentUser}
         notifications={state.notifications}
         companyLogoUrl={state.companyLogoUrl}
         pendingApprovalsCount={pendingApprovalsCount}
-        isAccountsActive={!selectedProject && activeGlobalPopup === 'accounts'}
+        isAccountsActive={!selectedProject && !showGlobalContractHub && activeGlobalPopup === 'accounts'}
         onOpenAccountsPopup={() => {
+          setShowGlobalContractHub(false);
+          setContractHubProjectId(null);
           setSelectedProjectId(null);
           setIsClientContractActive(false);
           handleOpenGlobalPopup('accounts');
         }}
-        showClientContractBtn={Boolean(
-          selectedProject && canAccessClientContractHub(currentUser)
-        )}
-        isClientContractActive={Boolean(selectedProject && isClientContractActive)}
+        showClientContractBtn={canAccessClientContractHub(currentUser)}
+        isClientContractActive={showGlobalContractHub}
         onToggleClientContract={() => {
           setActiveGlobalPopup(null);
-          setClientContractToggleNonce((n) => n + 1);
+          setIsClientContractActive(false);
+          setShowGlobalContractHub((prev) => {
+            if (prev) {
+              setContractHubProjectId(null);
+              return false;
+            }
+            setContractHubProjectId(null);
+            return true;
+          });
         }}
         onMarkNotificationRead={handleMarkNotificationRead}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
@@ -9992,6 +10060,8 @@ export default function App() {
           const found = state.projects.find((p) => p.id === pid);
           if (found && canViewProject(found, currentUser)) {
             touchActivity();
+            setShowGlobalContractHub(false);
+            setContractHubProjectId(null);
             setSelectedProjectId(pid);
           }
         }}
@@ -10002,6 +10072,8 @@ export default function App() {
             state.projects.find((p) => p.id === notif.projectId);
           if (!found || !canViewProject(found, currentUser)) return;
           touchActivity();
+          setShowGlobalContractHub(false);
+          setContractHubProjectId(null);
           const resolved = resolveNotificationNavigationTarget(notif, found);
           setSelectedProjectId(found.id);
           setWorkspaceInitialTab(resolved.targetTab as DetailTab);
@@ -10026,6 +10098,8 @@ export default function App() {
             state.projects.find((p) => p.id === notif.projectId);
           if (!found || !canViewProject(found, currentUser)) return;
           touchActivity();
+          setShowGlobalContractHub(false);
+          setContractHubProjectId(null);
           const resolved = resolveNotificationNavigationTarget(notif, found);
           setSelectedProjectId(found.id);
           setWorkspaceInitialTab(resolved.targetTab as DetailTab);
@@ -10036,8 +10110,8 @@ export default function App() {
         }}
       />
 
-      {/* 3. GLOBAL RIGHT FLOATING 3D BLUE ICON DOCK (only when not inside a project) */}
-      {!selectedProject && (
+      {/* 3. GLOBAL RIGHT FLOATING 3D BLUE ICON DOCK (only when not inside a project or Contract Hub) */}
+      {!selectedProject && !showGlobalContractHub && (
         <HudGlobalRightDock
           activePopup={activeGlobalPopup}
           pendingProjectsBadge={globalAlertBadges.pendingProjectsBadge}
@@ -10051,9 +10125,33 @@ export default function App() {
         />
       )}
 
-      {/* 4. OPEN CENTER CANVAS (Tất cả Dự án list by default OR Tasks/Mail Popup OR Project Workspace) */}
-      <main className="min-h-screen pt-20 sm:pt-24 pb-28 md:pb-24 px-3.5 sm:px-6 md:pl-8 md:pr-24 max-w-[1460px] w-full mx-auto">
-        {selectedProject ? (
+      {/* 4. OPEN CENTER CANVAS (Standalone Contract Hub OR Tất cả Dự án OR Tasks/Mail Popup OR Project Workspace) */}
+      <main
+        className={`min-h-screen pt-20 sm:pt-24 pb-28 md:pb-24 px-3.5 sm:px-6 ${
+          showGlobalContractHub ? 'md:px-8' : 'md:pl-8 md:pr-24'
+        } max-w-[1460px] w-full mx-auto`}
+      >
+        {showGlobalContractHub && canAccessClientContractHub(currentUser) ? (
+          <ContractHubPortfolioView
+            projects={state.projects.filter((p) => canViewProject(p, currentUser))}
+            currentUser={currentUser}
+            users={state.users}
+            selectedProjectId={contractHubProjectId}
+            onSelectProjectId={setContractHubProjectId}
+            onCloseHub={() => {
+              setShowGlobalContractHub(false);
+              setContractHubProjectId(null);
+            }}
+            onUpdateProjectInfo={handleUpdateProjectInfo}
+            onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
+            onSaveContractManagement={handleSaveContractManagement}
+            onUpdateClientPaymentTerms={handleUpdateClientPaymentTerms}
+            onConfirmClientPaymentStage={handleConfirmClientPaymentStage}
+            onRevokeClientPaymentStage={handleRevokeClientPaymentStage}
+            onConfirmWarrantyRecovery={handleConfirmWarrantyRecovery}
+            onNotifyFormAssigned={handleNotifyFormAssigned}
+          />
+        ) : selectedProject ? (
           <ProjectDetailWorkspace
             project={selectedProject}
             allProjects={state.projects}
@@ -10369,7 +10467,7 @@ export default function App() {
       </main>
 
       {/* 5. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task) */}
-      {!selectedProject && (
+      {!selectedProject && !showGlobalContractHub && (
         <HudBottomActionBar
           currentUser={currentUser}
           priorityTasks={globalPriorityTasks}
