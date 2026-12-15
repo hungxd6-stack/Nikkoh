@@ -1,4 +1,5 @@
 import {
+  PartnerKnowledgeProfile,
   Project,
   ProjectContractManagement,
   ProjectDocumentTemplate,
@@ -674,23 +675,265 @@ export function getSilentClientTemplates(
 ): ProjectDocumentTemplate[] {
   const key = normalizeClientTemplateKey(clientName);
   const fromProject = projectTemplates.filter((t) => t.owner === 'CLIENT');
-  if (!key || typeof window === 'undefined') return fromProject;
+  const partnerProfile = findPartnerKnowledgeProfileByName(clientName);
+  const fromPartnerKb = partnerProfile?.templates ?? [];
+
+  if (!key || typeof window === 'undefined') {
+    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb]);
+  }
   try {
     const raw = window.localStorage.getItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, ProjectDocumentTemplate[]>) : {};
     const stored = Array.isArray(map[key]) ? map[key] : [];
-    const seen = new Set<string>();
-    const merged: ProjectDocumentTemplate[] = [];
-    for (const item of [...fromProject, ...stored]) {
-      const sig = `${item.phase}::${item.title.trim().toLowerCase()}`;
-      if (seen.has(sig)) continue;
-      seen.add(sig);
-      merged.push(item);
-    }
-    return merged;
+    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb, ...stored]);
   } catch {
-    return fromProject;
+    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb]);
   }
+}
+
+function mergeUniqueTemplates(list: ProjectDocumentTemplate[]): ProjectDocumentTemplate[] {
+  const seen = new Set<string>();
+  const merged: ProjectDocumentTemplate[] = [];
+  for (const item of list) {
+    const sig = `${item.phase}::${item.title.trim().toLowerCase()}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    merged.push(item);
+  }
+  return merged;
+}
+
+const PARTNER_KNOWLEDGE_STORAGE_KEY = 'nikkoh_partner_knowledge_base_v1';
+
+export const DEFAULT_NIKKOH_LEGAL_INFO = {
+  companyName: 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM',
+  taxCode: '',
+  address: '',
+  representative: '',
+  title: 'Giám đốc',
+  bankAccount: '',
+  bankName: '',
+};
+
+export function loadPartnerKnowledgeBase(): PartnerKnowledgeProfile[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(PARTNER_KNOWLEDGE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as PartnerKnowledgeProfile[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePartnerKnowledgeProfile(
+  profile: PartnerKnowledgeProfile
+): PartnerKnowledgeProfile[] {
+  const current = loadPartnerKnowledgeBase();
+  const normTarget = normalizeClientTemplateKey(profile.partnerName);
+  const next = [
+    profile,
+    ...current.filter(
+      (p) => p.id !== profile.id && normalizeClientTemplateKey(p.partnerName) !== normTarget
+    ),
+  ].slice(0, 40);
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Nếu vượt quota do nhiều file nhị phân, bỏ base64 ở các hồ sơ cũ nhất (vẫn giữ fileUrl)
+      const slimmed = next.map((p, idx) =>
+        idx === 0
+          ? p
+          : {
+              ...p,
+              templates: p.templates.map((t) => {
+                const { originalFileBase64: _drop, ...rest } = t;
+                return rest;
+              }),
+            }
+      );
+      try {
+        window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(slimmed));
+      } catch {
+        // Fallback giữ nguyên mảng không có base64 trong localStorage
+        const ultraSlim = next.map((p) => ({
+          ...p,
+          templates: p.templates.map((t) => {
+            const { originalFileBase64: _drop, ...rest } = t;
+            return rest;
+          }),
+        }));
+        try {
+          window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(ultraSlim));
+        } catch {
+          // Bỏ qua nếu bộ nhớ cục bộ bị khóa
+        }
+      }
+    }
+  }
+  return next;
+}
+
+export function deletePartnerKnowledgeProfile(profileId: string): PartnerKnowledgeProfile[] {
+  const next = loadPartnerKnowledgeBase().filter((p) => p.id !== profileId);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Bỏ qua
+    }
+  }
+  return next;
+}
+
+export function findPartnerKnowledgeProfileByName(
+  partnerName: string
+): PartnerKnowledgeProfile | null {
+  const target = normalizeClientTemplateKey(partnerName);
+  if (!target) return null;
+  const all = loadPartnerKnowledgeBase();
+  const exact = all.find((p) => normalizeClientTemplateKey(p.partnerName) === target);
+  if (exact) return exact;
+  return (
+    all.find((p) => {
+      const k = normalizeClientTemplateKey(p.partnerName);
+      return k.length >= 4 && (target.includes(k) || k.includes(target));
+    }) ?? null
+  );
+}
+
+export interface ContractStageOverviewMetrics {
+  activeStageId: 'stage1' | 'stage2' | 'stage3';
+  stage1: {
+    workPercent: number;
+    completedSteps: number;
+    totalSteps: number;
+    gradient: GradientWarningState;
+  };
+  stage2: {
+    workPercent: number;
+    completedForms: number;
+    totalForms: number;
+    isSettlement100Only: boolean;
+    gradient: GradientWarningState;
+  };
+  stage3: {
+    workPercent: number;
+    completedForms: number;
+    totalForms: number;
+    gradient: GradientWarningState;
+  };
+}
+
+/**
+ * Tính đồng bộ 100% Tiến độ hoàn thành (%) + Dải màu Gradient cảnh báo của 3 giai đoạn hợp đồng
+ * (dùng chung cho 4 Ô trong Bảng Quản lý Hợp đồng VÀ bản chỉ-xem ở Tab Tổng quan cho PM & GĐDA).
+ */
+export function computeContractStageOverviewMetrics(
+  project: Project,
+  todayStr: string
+): ContractStageOverviewMetrics {
+  const cm = getEffectiveContractManagement(project);
+  const steps = cm.prepSteps ?? {};
+  const completedSteps = [
+    Boolean(steps.negotiated),
+    Boolean(steps.drafted),
+    Boolean(steps.submittedForSign),
+    Boolean(steps.signed || cm.status === 'SIGNED'),
+  ].filter(Boolean).length;
+  const stage1WorkPercent = Math.round((completedSteps / 4) * 100);
+  const g1 = computeStage1ContractGradient(project, todayStr);
+
+  const isSettlement100Only = cm.paymentScenario === 'SETTLEMENT_100_ONLY';
+  const stage2Forms = cm.stageForms.filter((f) => f.phase === 'STAGE_2');
+  const stage2Done = stage2Forms.filter((f) => f.checked || (f.auditPassed && (f.auditErrorCount ?? 0) === 0)).length;
+  const g2Warnings = computeStage2PaymentWarnings(project, todayStr, true);
+  const stage2WorkPercent = isSettlement100Only
+    ? 100
+    : stage2Forms.length > 0
+    ? Math.round((stage2Done / stage2Forms.length) * 100)
+    : g2Warnings.length === 0 && cm.status === 'SIGNED'
+    ? 100
+    : 0;
+  const g2Primary: GradientWarningState = isSettlement100Only
+    ? {
+        active: false,
+        percent: 100,
+        daysRemaining: 0,
+        urgency: 'safe',
+        cssGradient: 'linear-gradient(90deg, #0ea5e9 0%, #38bdf8 100%)',
+        badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+        label: 'Thanh toán 100% sau hoàn thành (Chuyển sang GĐ 3)',
+        subLabel: 'Không phát sinh đợt tạm ứng/thanh toán giữa kỳ',
+      }
+    : g2Warnings[0]?.warning ?? {
+        active: false,
+        percent: stage2WorkPercent > 0 ? stage2WorkPercent : 10,
+        daysRemaining: 0,
+        urgency: 'safe',
+        cssGradient: 'linear-gradient(90deg, #22c55e 0%, #eab308 55%, #ef4444 100%)',
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        label:
+          stage2Forms.length > 0 && stage2Done === stage2Forms.length
+            ? 'Đã hoàn thiện hồ sơ các đợt thanh toán'
+            : 'Cảnh báo làm hồ sơ trước 5 ngày mỗi đợt',
+        subLabel:
+          stage2Forms.length > 0
+            ? `${stage2Done}/${stage2Forms.length} biểu mẫu đạt chuẩn`
+            : 'Đang chờ kích hoạt đợt thanh toán',
+      };
+
+  const stage3Forms = cm.stageForms.filter((f) => f.phase === 'STAGE_3');
+  const stage3Done = stage3Forms.filter((f) => f.checked || (f.auditPassed && (f.auditErrorCount ?? 0) === 0)).length;
+  const g3 = computeStage3SettlementGradient(project, todayStr);
+  const stage3WorkPercent =
+    stage3Forms.length > 0
+      ? Math.round((stage3Done / stage3Forms.length) * 100)
+      : cm.settlementSheetUrl
+      ? 50
+      : 0;
+
+  // Tự động xác định giai đoạn hiện tại của dự án để làm sáng nổi bật ô tương ứng
+  let activeStageId: 'stage1' | 'stage2' | 'stage3' = 'stage1';
+  const isContractSigned = cm.status === 'SIGNED' || Boolean(steps.signed);
+  if (!isContractSigned && project.stage !== 'COMPLETED') {
+    activeStageId = 'stage1';
+  } else if (
+    project.stage === 'COMPLETED' ||
+    Boolean(cm.settlementSheetUrl) ||
+    isSettlement100Only ||
+    (g3.active && g3.daysRemaining <= 5)
+  ) {
+    activeStageId = 'stage3';
+  } else {
+    activeStageId = 'stage2';
+  }
+
+  return {
+    activeStageId,
+    stage1: {
+      workPercent: stage1WorkPercent,
+      completedSteps,
+      totalSteps: 4,
+      gradient: g1,
+    },
+    stage2: {
+      workPercent: stage2WorkPercent,
+      completedForms: stage2Done,
+      totalForms: stage2Forms.length,
+      isSettlement100Only,
+      gradient: g2Primary,
+    },
+    stage3: {
+      workPercent: stage3WorkPercent,
+      completedForms: stage3Done,
+      totalForms: stage3Forms.length,
+      gradient: g3,
+    },
+  };
 }
 
 /**
@@ -877,6 +1120,9 @@ export function getEffectiveContractManagement(project: Project): ProjectContrac
     paymentScenario: existing?.paymentScenario,
     prepSteps: defaultPrepSteps,
     draftAuditReport: existing?.draftAuditReport,
+    winningQuotation: existing?.winningQuotation,
+    draftWorkspace: existing?.draftWorkspace,
+    partnerLegalSnapshot: existing?.partnerLegalSnapshot,
     // Không tự đề xuất mẫu cứng của Nikkoh; chỉ giữ các form mẫu thực tế đã lưu
     templates: existing?.templates ?? [],
     stageForms: existing?.stageForms ?? [],

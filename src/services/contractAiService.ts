@@ -3,9 +3,13 @@ import {
   ContractDraftAuditReport,
   ContractPaymentScenario,
   DocumentTextReplacement,
+  PartnerKnowledgeTemplateCategory,
+  PartnerLegalInfo,
   PreliminaryScheduleData,
   Project,
   StageFormCheckIssue,
+  WinningBidBoqItem,
+  WinningQuotationData,
 } from '../types/nikkoh';
 import {
   arrayBufferToSpreadsheetText,
@@ -35,7 +39,9 @@ type AiDocumentTask =
   | 'CONTRACT_EXTRACT_TERMS'
   | 'FORM_CROSS_CHECK'
   | 'FORM_AUTO_FILL_AND_CHECK'
-  | 'SETTLEMENT_EXTRACT';
+  | 'SETTLEMENT_EXTRACT'
+  | 'QUOTATION_EXTRACT'
+  | 'PARTNER_PACK_LEARN';
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
@@ -420,6 +426,97 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
           totalErrors: { type: 'NUMBER' },
           passed: { type: 'BOOLEAN' },
           summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
+  if (task === 'QUOTATION_EXTRACT') {
+    return {
+      prompt: `Bạn là QS & Kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc tệp Báo giá trúng thầu (Excel/PDF/Word) và trích xuất chính xác JSON để tự động điền Hợp đồng & Bảng Phụ lục Hợp đồng (BOQ):
+- winningBidValue: tổng giá trị trúng thầu sau VAT dạng số nguyên VNĐ (nếu chỉ có trước VAT thì lấy tổng cuối cùng trên báo giá).
+- projectName: tên dự án / công trình ghi trên báo giá.
+- scopeOfWork: mô tả ngắn gọn phạm vi công việc / gói thầu chính (1-3 câu).
+- boqItems: danh sách tối đa 60 hạng mục chính của Bảng báo giá chi tiết (stt, description, unit, quantity, unitPrice, totalPrice, note).
+- summary: tóm tắt ngắn gọn báo giá trúng thầu bằng tiếng Việt.`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          winningBidValue: { type: 'NUMBER' },
+          projectName: { type: 'STRING' },
+          scopeOfWork: { type: 'STRING' },
+          boqItems: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                stt: { type: 'STRING' },
+                description: { type: 'STRING' },
+                unit: { type: 'STRING' },
+                quantity: { type: 'NUMBER' },
+                unitPrice: { type: 'NUMBER' },
+                totalPrice: { type: 'NUMBER' },
+                note: { type: 'STRING' },
+              },
+            },
+          },
+          summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
+  if (task === 'PARTNER_PACK_LEARN') {
+    return {
+      prompt: `Bạn là chuyên gia phân tích hồ sơ đấu thầu & hợp đồng xây dựng của Nikkoh Việt Nam.
+Giám đốc/Kế toán vừa tải lên bộ hồ sơ hoàn chỉnh của các dự án cũ thực hiện với Chủ đầu tư / Tổng thầu để AI học và lưu vào Kho Tri Thức Đối Tác.
+Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩn xác:
+1. partnerLegal: thông tin pháp nhân Chủ đầu tư / Tổng thầu (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email).
+2. nikkohLegal: thông tin pháp nhân chuẩn Công ty Cổ phần Nikkoh Việt Nam xuất hiện trong hồ sơ (companyName, taxCode, address, representative, title, bankAccount, bankName).
+3. fileClassifications: phân loại từng tệp đã tải lên (fileName, title ngắn gọn dễ hiểu, category thuộc một trong: "CONTRACT" | "QUOTATION" | "ADVANCE_REQUEST" | "ACCEPTANCE_70" | "VOLUME_ACCEPTANCE" | "PAYMENT_REQUEST" | "HANDOVER" | "SETTLEMENT" | "OTHER", phase thuộc "STAGE_2" | "STAGE_3" | "BOTH").
+4. learnedSummary: tóm tắt 2-3 câu về đặc thù bộ hồ sơ và lưu ý format của đối tác này.`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          partnerLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+              phone: { type: 'STRING' },
+              email: { type: 'STRING' },
+            },
+          },
+          nikkohLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+            },
+          },
+          fileClassifications: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                fileName: { type: 'STRING' },
+                title: { type: 'STRING' },
+                category: { type: 'STRING' },
+                phase: { type: 'STRING' },
+              },
+            },
+          },
+          learnedSummary: { type: 'STRING' },
         },
       },
     };
@@ -950,6 +1047,13 @@ function buildContractBaseline(
       cm?.contractNumber || project.initiationData?.clientContract?.contractNumber || '',
     signedDate: cm?.signedDate || project.initiationData?.clientContract?.signedDate || '',
     originalContractValueVND: project.contractValue,
+    winningQuotationValueVND: cm?.winningQuotation?.winningBidValue ?? project.contractValue,
+    winningQuotationScopeOfWork: cm?.winningQuotation?.scopeOfWork || '',
+    winningQuotationBoqCount: cm?.winningQuotation?.boqItems?.length ?? 0,
+    winningQuotationBoqPreview: (cm?.winningQuotation?.boqItems ?? [])
+      .slice(0, 15)
+      .map((item) => `${item.stt}. ${item.description} (${item.quantity} ${item.unit} × ${item.unitPrice} = ${item.totalPrice})`)
+      .join('; '),
     effectiveSettlementValueVND: schedule.effectiveContractValue,
     settlementAddenda: project.clientPaymentTerms?.settlementAddenda ?? [],
     settlementSheetSummary: cm?.settlementSheetSummary || '',
@@ -1193,4 +1297,220 @@ export async function extractTemplateTextFromFile(file: File): Promise<string> {
   const input = await fileToAiInput(file);
   if (input.documentText) return input.documentText;
   return `Biểu mẫu tải lên từ file: ${file.name}\n\n[Vui lòng nhập hoặc dán nội dung mẫu kèm các biến {{Ten_CDT}}, {{So_HD}}, {{Gia_Tri_Dot}}, {{Bang_Chu}}...]`;
+}
+
+export async function extractWinningQuotationWithAi(
+  file: File
+): Promise<{ ok: boolean; data?: WinningQuotationData; error?: string }> {
+  const input = await fileToAiInput(file);
+  const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
+    task: 'QUOTATION_EXTRACT',
+    ...input,
+    fileName: file.name,
+  });
+  if (!res.ok || !res.data) return { ok: false, error: res.error };
+
+  const rawBoq = Array.isArray(res.data.boqItems) ? res.data.boqItems : [];
+  const boqItems: WinningBidBoqItem[] = rawBoq
+    .filter((x) => x && typeof x === 'object')
+    .map((x: Record<string, unknown>, idx: number) => {
+      const qty = Number(x.quantity) || 0;
+      const unitPrice = Math.max(0, Math.round(Number(x.unitPrice) || 0));
+      const totalPrice =
+        Math.max(0, Math.round(Number(x.totalPrice) || 0)) || Math.round(qty * unitPrice);
+      return {
+        id: `boq-${Date.now()}-${idx}`,
+        stt: typeof x.stt === 'string' && x.stt.trim() ? x.stt.trim() : String(idx + 1),
+        description:
+          typeof x.description === 'string' && x.description.trim()
+            ? x.description.trim()
+            : `Hạng mục #${idx + 1}`,
+        unit: typeof x.unit === 'string' && x.unit.trim() ? x.unit.trim() : 'Gói',
+        quantity: qty || 1,
+        unitPrice,
+        totalPrice,
+        note: typeof x.note === 'string' && x.note.trim() ? x.note.trim() : undefined,
+      };
+    });
+
+  const sumBoq = boqItems.reduce((s, it) => s + it.totalPrice, 0);
+  const winningBidValue = Math.max(0, Math.round(Number(res.data.winningBidValue) || 0)) || sumBoq;
+
+  return {
+    ok: true,
+    data: {
+      fileName: file.name,
+      uploadedAt: new Date().toISOString(),
+      winningBidValue,
+      projectName: typeof res.data.projectName === 'string' ? res.data.projectName.trim() : undefined,
+      scopeOfWork: typeof res.data.scopeOfWork === 'string' ? res.data.scopeOfWork.trim() : undefined,
+      boqItems,
+      summary:
+        typeof res.data.summary === 'string' && res.data.summary.trim()
+          ? res.data.summary.trim()
+          : `AI đã đọc Báo giá trúng thầu (${boqItems.length} hạng mục BOQ).`,
+    },
+  };
+}
+
+export interface PartnerPackLearnResult {
+  partnerLegal: PartnerLegalInfo;
+  nikkohLegal: PartnerLegalInfo;
+  fileClassifications: Array<{
+    fileName: string;
+    title: string;
+    category: PartnerKnowledgeTemplateCategory;
+    phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
+  }>;
+  learnedSummary: string;
+}
+
+const VALID_PARTNER_CATEGORIES: PartnerKnowledgeTemplateCategory[] = [
+  'CONTRACT',
+  'QUOTATION',
+  'ADVANCE_REQUEST',
+  'ACCEPTANCE_70',
+  'VOLUME_ACCEPTANCE',
+  'PAYMENT_REQUEST',
+  'HANDOVER',
+  'SETTLEMENT',
+  'OTHER',
+];
+
+function inferCategoryFromFileName(name: string): {
+  category: PartnerKnowledgeTemplateCategory;
+  phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
+} {
+  const norm = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  if (/hop.?dong|contract|hdkt|hdtc/.test(norm)) return { category: 'CONTRACT', phase: 'BOTH' };
+  if (/bao.?gia|boq|quotation/.test(norm)) return { category: 'QUOTATION', phase: 'BOTH' };
+  if (/tam.?ung|advance/.test(norm)) return { category: 'ADVANCE_REQUEST', phase: 'STAGE_2' };
+  if (/70%|70/.test(norm)) return { category: 'ACCEPTANCE_70', phase: 'STAGE_2' };
+  if (/quyet.?toan|settlement|thanh.?ly/.test(norm)) return { category: 'SETTLEMENT', phase: 'STAGE_3' };
+  if (/ban.?giao|handover/.test(norm)) return { category: 'HANDOVER', phase: 'STAGE_3' };
+  if (/nghiem.?thu|acceptance|khoi.?luong/.test(norm)) {
+    return { category: 'VOLUME_ACCEPTANCE', phase: 'STAGE_2' };
+  }
+  if (/thanh.?toan|dntt|payment/.test(norm)) return { category: 'PAYMENT_REQUEST', phase: 'STAGE_2' };
+  return { category: 'OTHER', phase: 'BOTH' };
+}
+
+export async function learnPartnerKnowledgePackWithAi(params: {
+  partnerName: string;
+  partnerType: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  fileTexts: Array<{ fileName: string; text: string }>;
+}): Promise<{ ok: boolean; data?: PartnerPackLearnResult; error?: string }> {
+  const combinedDoc = [
+    `ĐỐI TÁC: ${params.partnerName} (${
+      params.partnerType === 'GENERAL_CONTRACTOR' ? 'Tổng thầu' : 'Chủ đầu tư'
+    })`,
+    ...params.fileTexts.map(
+      (f, idx) =>
+        `\n===== TỆP #${idx + 1}: ${f.fileName} =====\n${(f.text || '').slice(0, 14000)}`
+    ),
+  ].join('\n');
+
+  const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
+    task: 'PARTNER_PACK_LEARN',
+    documentText: combinedDoc,
+    fileName: `${params.partnerName}_Bo_Ho_So.txt`,
+  });
+
+  if (!res.ok || !res.data) {
+    // Graceful fallback phân loại theo tên file nếu chưa cấu hình API key hoặc AI bận
+    return {
+      ok: true,
+      data: {
+        partnerLegal: { companyName: params.partnerName },
+        nikkohLegal: { companyName: 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM' },
+        fileClassifications: params.fileTexts.map((f) => {
+          const inferred = inferCategoryFromFileName(f.fileName);
+          return {
+            fileName: f.fileName,
+            title: f.fileName.replace(/\.[^.]+$/, ''),
+            category: inferred.category,
+            phase: inferred.phase,
+          };
+        }),
+        learnedSummary:
+          res.error ||
+          `Đã lưu trọn bộ ${params.fileTexts.length} tệp mẫu vào Kho đối tác ${params.partnerName} để tái sử dụng cho dự án mới.`,
+      },
+    };
+  }
+
+  const pickLegal = (raw: unknown): PartnerLegalInfo => {
+    if (!raw || typeof raw !== 'object') return {};
+    const o = raw as Record<string, unknown>;
+    const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    return {
+      companyName: s(o.companyName),
+      taxCode: s(o.taxCode),
+      address: s(o.address),
+      representative: s(o.representative),
+      title: s(o.title),
+      bankAccount: s(o.bankAccount),
+      bankName: s(o.bankName),
+      phone: s(o.phone),
+      email: s(o.email),
+    };
+  };
+
+  const rawClassifications = Array.isArray(res.data.fileClassifications)
+    ? res.data.fileClassifications
+    : [];
+
+  const fileClassifications = params.fileTexts.map((f) => {
+    const matched = rawClassifications.find(
+      (c) =>
+        c &&
+        typeof c === 'object' &&
+        typeof (c as Record<string, unknown>).fileName === 'string' &&
+        (c as Record<string, unknown>).fileName === f.fileName
+    ) as Record<string, unknown> | undefined;
+
+    const inferred = inferCategoryFromFileName(f.fileName);
+    const rawCat =
+      typeof matched?.category === 'string'
+        ? (matched.category.trim().toUpperCase() as PartnerKnowledgeTemplateCategory)
+        : inferred.category;
+    const category = VALID_PARTNER_CATEGORIES.includes(rawCat) ? rawCat : inferred.category;
+    const rawPhase = typeof matched?.phase === 'string' ? matched.phase.trim().toUpperCase() : '';
+    const phase: 'STAGE_2' | 'STAGE_3' | 'BOTH' =
+      rawPhase === 'STAGE_2' || rawPhase === 'STAGE_3' || rawPhase === 'BOTH'
+        ? rawPhase
+        : inferred.phase;
+
+    return {
+      fileName: f.fileName,
+      title:
+        typeof matched?.title === 'string' && matched.title.trim()
+          ? matched.title.trim()
+          : f.fileName.replace(/\.[^.]+$/, ''),
+      category,
+      phase,
+    };
+  });
+
+  const partnerLegal = pickLegal(res.data.partnerLegal);
+  if (!partnerLegal.companyName) partnerLegal.companyName = params.partnerName;
+
+  const nikkohLegal = pickLegal(res.data.nikkohLegal);
+  if (!nikkohLegal.companyName) nikkohLegal.companyName = 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM';
+
+  return {
+    ok: true,
+    data: {
+      partnerLegal,
+      nikkohLegal,
+      fileClassifications,
+      learnedSummary:
+        typeof res.data.learnedSummary === 'string' && res.data.learnedSummary.trim()
+          ? res.data.learnedSummary.trim()
+          : `AI đã đọc và lưu trữ ${params.fileTexts.length} biểu mẫu chuẩn cho đối tác ${params.partnerName}.`,
+    },
+  };
 }

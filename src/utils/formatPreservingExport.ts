@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import {
   DocumentTextReplacement,
@@ -76,8 +75,11 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
  * 3. Tải lại trực tiếp từ Supabase Storage URL gốc (`sourceFileUrl` / `template.fileUrl`)
  */
 export async function resolveOriginalOfficeBuffer(params: {
-  form: ProjectPaymentStageForm;
-  template?: ProjectDocumentTemplate | null;
+  form: Pick<
+    ProjectPaymentStageForm,
+    'id' | 'templateId' | 'originalFileBase64' | 'sourceFileUrl'
+  >;
+  template?: Pick<ProjectDocumentTemplate, 'id' | 'originalFileBase64' | 'fileUrl'> | null;
 }): Promise<ArrayBuffer | null> {
   const { form, template } = params;
 
@@ -87,6 +89,11 @@ export async function resolveOriginalOfficeBuffer(params: {
   if (form.templateId) {
     const fromTplCache = getCachedOriginalFileBuffer(form.templateId);
     if (fromTplCache) return fromTplCache;
+  }
+
+  if (template?.id) {
+    const fromDirectTplCache = getCachedOriginalFileBuffer(template.id);
+    if (fromDirectTplCache) return fromDirectTplCache;
   }
 
   if (form.originalFileBase64) {
@@ -124,6 +131,247 @@ export async function resolveOriginalOfficeBuffer(params: {
   }
 
   return null;
+}
+
+// ============================================================================
+// 0. ZERO-DEPENDENCY PURE TYPESCRIPT ZIP ENGINE (WEB COMPRESSION STREAMS API)
+//    Không phụ thuộc jszip hay bất kỳ thư viện npm ZIP bên ngoài nào.
+// ============================================================================
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeCrc32(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i++) {
+    crc = CRC32_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+async function inflateRawStream(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Môi trường hiện tại không hỗ trợ Web DecompressionStream.');
+  }
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  void writer.write(copy).then(() => writer.close());
+  const buf = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+async function deflateRawStream(raw: Uint8Array): Promise<{
+  data: Uint8Array;
+  method: number;
+}> {
+  if (typeof CompressionStream === 'undefined') {
+    // Fallback Store (method 0) hợp lệ 100% theo chuẩn ZIP/OOXML
+    return { data: raw, method: 0 };
+  }
+  try {
+    const cs = new CompressionStream('deflate-raw');
+    const writer = cs.writable.getWriter();
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    void writer.write(copy).then(() => writer.close());
+    const buf = await new Response(cs.readable).arrayBuffer();
+    return { data: new Uint8Array(buf), method: 8 };
+  } catch {
+    return { data: raw, method: 0 };
+  }
+}
+
+interface PureZipEntry {
+  name: string;
+  nameBytes: Uint8Array;
+  flags: number;
+  compressionMethod: number;
+  modTime: number;
+  modDate: number;
+  crc32: number;
+  compressedData: Uint8Array;
+  uncompressedSize: number;
+  externalAttrs: number;
+  isDir: boolean;
+}
+
+function readPureZipEntries(arrayBuffer: ArrayBuffer): PureZipEntry[] {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+
+  // Tìm End of Central Directory (signature 0x06054b50)
+  const minEocdOffset = Math.max(0, bytes.length - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= minEocdOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('Không tìm thấy cấu trúc ZIP/OOXML hợp lệ trong tệp gốc.');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder('utf-8');
+
+  const entries: PureZipEntry[] = [];
+  let cursor = centralDirOffset;
+
+  for (let i = 0; i < totalEntries && cursor + 46 <= bytes.length; i++) {
+    if (view.getUint32(cursor, true) !== 0x02014b50) break;
+
+    const flags = view.getUint16(cursor + 8, true);
+    const compressionMethod = view.getUint16(cursor + 10, true);
+    const modTime = view.getUint16(cursor + 12, true);
+    const modDate = view.getUint16(cursor + 14, true);
+    const crc32 = view.getUint32(cursor + 16, true);
+    const compressedSize = view.getUint32(cursor + 20, true);
+    const uncompressedSize = view.getUint32(cursor + 24, true);
+    const nameLen = view.getUint16(cursor + 28, true);
+    const extraLen = view.getUint16(cursor + 30, true);
+    const commentLen = view.getUint16(cursor + 32, true);
+    const externalAttrs = view.getUint32(cursor + 38, true);
+    const localHeaderOffset = view.getUint32(cursor + 42, true);
+
+    const nameBytes = bytes.slice(cursor + 46, cursor + 46 + nameLen);
+    const name = decoder.decode(nameBytes);
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (localHeaderOffset + 30 > bytes.length) continue;
+    if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) continue;
+
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = Math.min(bytes.length, dataStart + compressedSize);
+    const compressedData = bytes.slice(dataStart, dataEnd);
+
+    entries.push({
+      name,
+      nameBytes,
+      // Xóa cờ bit 3 (data descriptor) vì khi đóng gói lại ta ghi trực tiếp CRC & size vào local header
+      flags: flags & ~0x0008,
+      compressionMethod,
+      modTime,
+      modDate,
+      crc32,
+      compressedData,
+      uncompressedSize,
+      externalAttrs,
+      isDir: name.endsWith('/'),
+    });
+  }
+
+  return entries;
+}
+
+async function readZipEntryAsUtf8(entry: PureZipEntry): Promise<string> {
+  const decoder = new TextDecoder('utf-8');
+  if (entry.compressionMethod === 0) {
+    return decoder.decode(entry.compressedData);
+  }
+  if (entry.compressionMethod === 8) {
+    const raw = await inflateRawStream(entry.compressedData);
+    return decoder.decode(raw);
+  }
+  throw new Error(`Phương thức nén ZIP không hỗ trợ (${entry.compressionMethod}) cho ${entry.name}`);
+}
+
+async function updateZipEntryWithUtf8(entry: PureZipEntry, newContent: string): Promise<void> {
+  const encoder = new TextEncoder();
+  const rawBytes = encoder.encode(newContent);
+  const crc32 = computeCrc32(rawBytes);
+  const compressed = await deflateRawStream(rawBytes);
+  entry.compressionMethod = compressed.method;
+  entry.compressedData = compressed.data;
+  entry.uncompressedSize = rawBytes.byteLength;
+  entry.crc32 = crc32;
+  entry.flags = (entry.flags & ~0x0008) | 0x0800;
+}
+
+function buildPureZipArchive(entries: PureZipEntry[]): Uint8Array {
+  let localTotalSize = 0;
+  let centralDirSize = 0;
+
+  for (const e of entries) {
+    localTotalSize += 30 + e.nameBytes.length + e.compressedData.length;
+    centralDirSize += 46 + e.nameBytes.length;
+  }
+
+  const totalSize = localTotalSize + centralDirSize + 22;
+  const out = new Uint8Array(totalSize);
+  const view = new DataView(out.buffer);
+  const localOffsets: number[] = [];
+
+  let offset = 0;
+  for (const e of entries) {
+    localOffsets.push(offset);
+    // Local file header (30 bytes + name + compressed data)
+    view.setUint32(offset, 0x04034b50, true);
+    view.setUint16(offset + 4, 20, true); // version needed to extract (2.0)
+    view.setUint16(offset + 6, e.flags, true);
+    view.setUint16(offset + 8, e.compressionMethod, true);
+    view.setUint16(offset + 10, e.modTime, true);
+    view.setUint16(offset + 12, e.modDate, true);
+    view.setUint32(offset + 14, e.crc32 >>> 0, true);
+    view.setUint32(offset + 18, e.compressedData.length >>> 0, true);
+    view.setUint32(offset + 22, e.uncompressedSize >>> 0, true);
+    view.setUint16(offset + 26, e.nameBytes.length, true);
+    view.setUint16(offset + 28, 0, true); // extra field length
+    out.set(e.nameBytes, offset + 30);
+    offset += 30 + e.nameBytes.length;
+    out.set(e.compressedData, offset);
+    offset += e.compressedData.length;
+  }
+
+  const centralDirStart = offset;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    view.setUint32(offset, 0x02014b50, true);
+    view.setUint16(offset + 4, 20, true); // version made by
+    view.setUint16(offset + 6, 20, true); // version needed
+    view.setUint16(offset + 8, e.flags, true);
+    view.setUint16(offset + 10, e.compressionMethod, true);
+    view.setUint16(offset + 12, e.modTime, true);
+    view.setUint16(offset + 14, e.modDate, true);
+    view.setUint32(offset + 16, e.crc32 >>> 0, true);
+    view.setUint32(offset + 20, e.compressedData.length >>> 0, true);
+    view.setUint32(offset + 24, e.uncompressedSize >>> 0, true);
+    view.setUint16(offset + 28, e.nameBytes.length, true);
+    view.setUint16(offset + 30, 0, true); // extra len
+    view.setUint16(offset + 32, 0, true); // comment len
+    view.setUint16(offset + 34, 0, true); // disk number
+    view.setUint16(offset + 36, 0, true); // internal attrs
+    view.setUint32(offset + 38, e.externalAttrs >>> 0, true);
+    view.setUint32(offset + 42, localOffsets[i] >>> 0, true);
+    out.set(e.nameBytes, offset + 46);
+    offset += 46 + e.nameBytes.length;
+  }
+
+  // End of Central Directory (22 bytes)
+  view.setUint32(offset, 0x06054b50, true);
+  view.setUint16(offset + 4, 0, true);
+  view.setUint16(offset + 6, 0, true);
+  view.setUint16(offset + 8, entries.length, true);
+  view.setUint16(offset + 10, entries.length, true);
+  view.setUint32(offset + 12, centralDirSize >>> 0, true);
+  view.setUint32(offset + 16, centralDirStart >>> 0, true);
+  view.setUint16(offset + 20, 0, true);
+
+  return out;
 }
 
 // ============================================================================
@@ -190,25 +438,19 @@ function replaceInWordParagraphXml(
     const newText = rep.newText ?? '';
     if (!oldText || oldText === newText) continue;
 
-    // Lặp lại trong đoạn để thay thế tất cả lần xuất hiện của oldText (nếu có nhiều hơn 1)
     let safety = 0;
     while (safety < 40) {
       safety += 1;
       const joined = tokens.map((t) => t.text).join('');
       let matchStart = joined.indexOf(oldText);
-      let matchLen = oldText.length;
+      const matchLen = oldText.length;
 
       if (matchStart === -1) {
-        const lowerJoined = joined.toLowerCase();
-        const lowerOld = oldText.toLowerCase();
-        matchStart = lowerJoined.indexOf(lowerOld);
+        matchStart = joined.toLowerCase().indexOf(oldText.toLowerCase());
       }
-
       if (matchStart === -1) break;
 
       const matchEnd = matchStart + matchLen;
-
-      // Xác định vùng ảnh hưởng trên danh sách token <w:t>
       let charCursor = 0;
       let startTokenIdx = -1;
       let startOffsetInToken = 0;
@@ -238,7 +480,6 @@ function replaceInWordParagraphXml(
       if (startTokenIdx === endTokenIdx) {
         tokens[startTokenIdx].text = prefix + newText + suffix;
       } else {
-        // Giữ định dạng của run đầu tiên (startTokenIdx), dọn sạch phần khớp ở các run nối tiếp
         tokens[startTokenIdx].text = prefix + newText;
         for (let k = startTokenIdx + 1; k < endTokenIdx; k++) {
           tokens[k].text = '';
@@ -247,7 +488,6 @@ function replaceInWordParagraphXml(
       }
 
       changed = true;
-      // Tránh vòng lặp vô hạn nếu newText chứa lại oldText
       if (newText.toLowerCase().includes(oldText.toLowerCase())) {
         break;
       }
@@ -256,7 +496,6 @@ function replaceInWordParagraphXml(
 
   if (!changed) return paragraphXml;
 
-  // Ghép lại đúng các đoạn <w:t> đã cập nhật, giữ nguyên 100% mọi thẻ XML xung quanh
   let out = '';
   let lastIndex = 0;
   for (const tok of tokens) {
@@ -286,53 +525,45 @@ function applyReplacementsToWordXml(
 
 /**
  * Ghi đè trực tiếp các cặp chuỗi `(oldText -> newText)` vào bên trong `word/document.xml`,
- * `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc bằng JSZip.
- * Bảo toàn 100% hình ảnh/logo (`word/media/*`), bảng biểu, font chữ, kiểu đánh số và căn lề gốc.
+ * `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc bằng Pure TypeScript ZIP + Web Compression Streams.
+ * Mọi tệp media/logo (`word/media/*`), bảng biểu, font chữ, kiểu đánh số và căn lề được sao chép nguyên bản 100%.
  */
 export async function applyReplacementsToDocxBuffer(
   originalBuffer: ArrayBuffer,
   replacements: DocumentTextReplacement[]
 ): Promise<Uint8Array> {
-  const zip = await JSZip.loadAsync(originalBuffer);
+  const entries = readPureZipEntries(originalBuffer);
   const cleanReplacements = normalizeReplacementList(replacements);
 
   if (cleanReplacements.length > 0) {
-    const targetNames = Object.keys(zip.files).filter(
-      (name) =>
-        !zip.files[name].dir &&
-        (name === 'word/document.xml' ||
-          /^word\/header\d*\.xml$/i.test(name) ||
-          /^word\/footer\d*\.xml$/i.test(name) ||
-          name === 'word/footnotes.xml' ||
-          name === 'word/endnotes.xml')
-    );
+    for (const entry of entries) {
+      if (entry.isDir) continue;
+      const isTargetXml =
+        entry.name === 'word/document.xml' ||
+        /^word\/header\d*\.xml$/i.test(entry.name) ||
+        /^word\/footer\d*\.xml$/i.test(entry.name) ||
+        entry.name === 'word/footnotes.xml' ||
+        entry.name === 'word/endnotes.xml';
+      if (!isTargetXml) continue;
 
-    for (const partName of targetNames) {
-      const fileEntry = zip.file(partName);
-      if (!fileEntry) continue;
-      const xml = await fileEntry.async('string');
+      const xml = await readZipEntryAsUtf8(entry);
       const updatedXml = applyReplacementsToWordXml(xml, cleanReplacements);
       if (updatedXml !== xml) {
-        zip.file(partName, updatedXml);
+        await updateZipEntryWithUtf8(entry, updatedXml);
       }
     }
   }
 
-  return await zip.generateAsync({
-    type: 'uint8array',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-  });
+  return buildPureZipArchive(entries);
 }
 
 // ============================================================================
-// 2. IN-PLACE XLSX WORKBOOK REPLACEMENT (GIỮ NGUYÊN SHEET, CÔNG THỨC, FORMAT)
+// 2. IN-PLACE XLSX WORKBOOK REPLACEMENT (PURE ZIP OOXML + SHEETJS FALLBACK)
 // ============================================================================
 
 function parsePureNumericReplacement(text: string): number | null {
   const trimmed = (text || '').trim();
   if (!trimmed) return null;
-  // Chấp nhận số thuần hoặc số có dấu chấm/phẩy phân tách hàng nghìn (VD: "500.000.000")
   if (!/^-?\d{1,3}([.,]\d{3})+$/.test(trimmed) && !/^-?\d+(\.\d+)?$/.test(trimmed)) {
     return null;
   }
@@ -345,10 +576,6 @@ function parsePureNumericReplacement(text: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-/**
- * Thay thế chuỗi trong 1 phần tử `<si>` (sharedStrings) hoặc `<is>` (inlineStr) của Excel XML,
- * hỗ trợ cả chuỗi đơn `<t>` và chuỗi rich-text nhiều thẻ `<r><t>` mà giữ nguyên 100% `<rPr>`.
- */
 function replaceInSpreadsheetTextBlockXml(
   blockXml: string,
   replacements: DocumentTextReplacement[]
@@ -445,24 +672,22 @@ function replaceInSpreadsheetTextBlockXml(
   return out;
 }
 
-function replaceNumericCellsInWorksheetXml(
+function replaceCellsInWorksheetXml(
   sheetXml: string,
   replacements: DocumentTextReplacement[]
 ): string {
-  // Cập nhật các ô inlineStr (<is>...</is>) và các ô số thuần không chứa công thức (<f>)
   let nextXml = sheetXml.replace(/<is\b[^>]*>[\s\S]*?<\/is>/g, (isBlock) =>
     replaceInSpreadsheetTextBlockXml(isBlock, replacements)
   );
 
   nextXml = nextXml.replace(/<c\b([^>]*)>([\s\S]*?)<\/c>/g, (fullCell, attrs: string, inner: string) => {
-    // Tuyệt đối không đụng vào ô có công thức (<f>) hoặc ô kiểu sharedString (t="s" đã xử lý ở sharedStrings.xml)
     if (/<f\b/i.test(inner) || /\bt=["']s["']/i.test(attrs)) {
       return fullCell;
     }
     const vMatch = inner.match(/<v>([\s\S]*?)<\/v>/);
     if (!vMatch) return fullCell;
 
-    // 1. Ô chuỗi trực tiếp kiểu t="str" (Google Sheets / LibreOffice / SheetJS)
+    // 1. Ô chuỗi trực tiếp kiểu t="str"
     if (/\bt=["']str["']/i.test(attrs)) {
       let decoded = decodeXmlEntities(vMatch[1]);
       let modified = false;
@@ -502,7 +727,6 @@ function replaceNumericCellsInWorksheetXml(
         const updatedInner = inner.replace(/<v>[\s\S]*?<\/v>/, `<v>${newAsNum}</v>`);
         return `<c${attrs}>${updatedInner}</c>`;
       }
-      // Nếu giá trị mới là chữ, chuyển sang inlineStr mà giữ nguyên thuộc tính style s="..."
       const cleanAttrs = attrs.replace(/\s+\bt=["'][^"']*["']/i, '');
       return `<c${cleanAttrs} t="inlineStr"><is><t xml:space="preserve">${encodeXmlText(
         rep.newText
@@ -597,7 +821,7 @@ function applyReplacementsToXlsxFallbackViaSheetJs(
 }
 
 /**
- * Ghi đè trực tiếp vào lõi XML của tệp `.xlsx` gốc (xl/sharedStrings.xml & xl/worksheets/sheet*.xml)
+ * Ghi đè trực tiếp vào lõi XML của tệp `.xlsx` gốc bằng Pure TypeScript ZIP Engine
  * để bảo toàn 100% logo, màu nền, viền bảng, font chữ, độ rộng cột, merge cell và công thức Excel;
  * tự động fallback sang thư viện `xlsx` nếu tệp đầu vào không chuẩn ZIP OOXML.
  */
@@ -607,38 +831,28 @@ export async function applyReplacementsToXlsxBuffer(
 ): Promise<Uint8Array> {
   const cleanReplacements = normalizeReplacementList(replacements);
   try {
-    const zip = await JSZip.loadAsync(originalBuffer);
+    const entries = readPureZipEntries(originalBuffer);
     if (cleanReplacements.length > 0) {
-      const sharedStringsEntry = zip.file('xl/sharedStrings.xml');
-      if (sharedStringsEntry) {
-        const ssXml = await sharedStringsEntry.async('string');
-        const updatedSsXml = ssXml.replace(/<si\b[^>]*>[\s\S]*?<\/si>/g, (siBlock) =>
-          replaceInSpreadsheetTextBlockXml(siBlock, cleanReplacements)
-        );
-        if (updatedSsXml !== ssXml) {
-          zip.file('xl/sharedStrings.xml', updatedSsXml);
-        }
-      }
-
-      const sheetPaths = Object.keys(zip.files).filter(
-        (name) => !zip.files[name].dir && /^xl\/worksheets\/sheet\d+\.xml$/i.test(name)
-      );
-      for (const sheetPath of sheetPaths) {
-        const sheetEntry = zip.file(sheetPath);
-        if (!sheetEntry) continue;
-        const sheetXml = await sheetEntry.async('string');
-        const updatedSheetXml = replaceNumericCellsInWorksheetXml(sheetXml, cleanReplacements);
-        if (updatedSheetXml !== sheetXml) {
-          zip.file(sheetPath, updatedSheetXml);
+      for (const entry of entries) {
+        if (entry.isDir) continue;
+        if (entry.name === 'xl/sharedStrings.xml') {
+          const ssXml = await readZipEntryAsUtf8(entry);
+          const updatedSsXml = ssXml.replace(/<si\b[^>]*>[\s\S]*?<\/si>/g, (siBlock) =>
+            replaceInSpreadsheetTextBlockXml(siBlock, cleanReplacements)
+          );
+          if (updatedSsXml !== ssXml) {
+            await updateZipEntryWithUtf8(entry, updatedSsXml);
+          }
+        } else if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(entry.name)) {
+          const sheetXml = await readZipEntryAsUtf8(entry);
+          const updatedSheetXml = replaceCellsInWorksheetXml(sheetXml, cleanReplacements);
+          if (updatedSheetXml !== sheetXml) {
+            await updateZipEntryWithUtf8(entry, updatedSheetXml);
+          }
         }
       }
     }
-
-    return await zip.generateAsync({
-      type: 'uint8array',
-      compression: 'DEFLATE',
-      compressionOptions: { level: 6 },
-    });
+    return buildPureZipArchive(entries);
   } catch {
     return applyReplacementsToXlsxFallbackViaSheetJs(originalBuffer, cleanReplacements);
   }
@@ -656,7 +870,6 @@ export function normalizeReplacementList(
     const oldText = (item.oldText || '').trim();
     const newText = (item.newText ?? '').trim();
     if (!oldText || oldText === newText) continue;
-    // Bỏ qua nếu trùng y hệt cặp liền kề
     const prev = out[out.length - 1];
     if (prev && prev.oldText === oldText && prev.newText === newText) continue;
     out.push({ oldText, newText, source: item.source });
@@ -664,13 +877,8 @@ export function normalizeReplacementList(
   return out;
 }
 
-/**
- * Tổng hợp đầy đủ mọi cặp thay thế `(giá trị cũ -> giá trị mới)` theo đúng trình tự:
- * 1. Các cặp AI tự điền & Kế toán đã sửa lưu trong `form.textReplacements`
- * 2. Bổ sung thêm các mục `fixed` trong `form.inlineIssues` nếu chưa có trong danh sách
- */
 export function collectAllFormReplacements(
-  form: ProjectPaymentStageForm
+  form: Pick<ProjectPaymentStageForm, 'textReplacements' | 'inlineIssues'>
 ): DocumentTextReplacement[] {
   const combined: DocumentTextReplacement[] = [...(form.textReplacements ?? [])];
   const existingKeys = new Set(
@@ -692,10 +900,6 @@ export function collectAllFormReplacements(
   return normalizeReplacementList(combined);
 }
 
-/**
- * Suy luận thêm các cặp `(oldText -> newText)` bằng cách so sánh từng dòng giữa
- * văn bản gốc của file mẫu và văn bản đã điền (dự phòng khi AI trả thiếu mảng replacements).
- */
 export function inferReplacementsFromTextDiff(
   originalText: string,
   filledText: string
@@ -728,7 +932,6 @@ export function inferReplacementsFromTextDiff(
       if (matchedLine) {
         const newTail = matchedLine.slice(colonIdx + 1).trim();
         if (newTail && newTail !== oldTail) {
-          // Nếu phần đuôi gốc là dấu chấm/gạch chân ngắn (VD "......"), thay cả dòng "Nhãn: ......" để tránh thay nhầm chỗ khác
           if (/^[._…\-\s]+$/.test(oldTail)) {
             pushPair(orig, matchedLine);
           } else {
@@ -742,9 +945,76 @@ export function inferReplacementsFromTextDiff(
   return pairs;
 }
 
+/** Chuyển văn bản Unicode tiếng Việt sang chuỗi RTF chuẩn (mở trực tiếp bằng Word / LibreOffice / Google Docs) */
+export function encodeRtfUnicodeText(input: string): string {
+  const normalized = (input || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let out = '';
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code === 0x0a) {
+      out += '\\par\n';
+    } else if (code === 0x09) {
+      out += '\\tab ';
+    } else if (code === 0x5c || code === 0x7b || code === 0x7d) {
+      out += `\\${normalized[i]}`;
+    } else if (code >= 0x20 && code <= 0x7e) {
+      out += normalized[i];
+    } else {
+      const signed = code > 32767 ? code - 65536 : code;
+      out += `\\u${signed}?`;
+    }
+  }
+  return out;
+}
+
+/** Xuất tệp Word chuẩn định dạng Rich Text Format (.rtf) hỗ trợ 100% tiếng Việt Unicode */
+export function downloadRealRtfDocumentFile(params: {
+  title: string;
+  content: string;
+  projectCode?: string;
+}): void {
+  if (typeof document === 'undefined') return;
+  const rtfBody = encodeRtfUnicodeText(params.content);
+  const rtf = `{\\rtf1\\ansi\\ansicpg1258\\deff0\\uc1{\\fonttbl{\\f0\\froman\\fcharset163 Times New Roman;}}\\paperw11906\\paperh16838\\margl1134\\margr1134\\margt1134\\margb1134\\f0\\fs26\\sl300\\slmult1 ${rtfBody}}`;
+  const blob = new Blob([rtf], { type: 'application/rtf;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeBase = (params.title || 'Bieu_Mau').replace(/[\\/:*?"<>|]+/g, '_');
+  a.href = url;
+  a.download = `Ban_Chuan_${params.projectCode ? `${params.projectCode}_` : ''}${safeBase}.rtf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1800);
+}
+
+/** Xuất văn bản sạch sang tệp Word (.rtf) hoặc tải trực tiếp tệp gốc .docx/.xlsx đã ghi đè in-place */
+export function downloadWordRtfFallbackFile(params: {
+  title: string;
+  content: string;
+  projectCode?: string;
+}): void {
+  downloadRealRtfDocumentFile(params);
+}
+
 export async function exportFormatPreservingOfficeFile(params: {
-  form: ProjectPaymentStageForm;
-  template?: ProjectDocumentTemplate | null;
+  form: Pick<
+    ProjectPaymentStageForm,
+    | 'id'
+    | 'title'
+    | 'templateId'
+    | 'sourceFileName'
+    | 'sourceFileUrl'
+    | 'originalFileBase64'
+    | 'originalFileMimeType'
+    | 'originalFileFormat'
+    | 'textReplacements'
+    | 'inlineIssues'
+  >;
+  template?: Pick<
+    ProjectDocumentTemplate,
+    'id' | 'fileName' | 'fileUrl' | 'originalFileBase64' | 'originalFileMimeType' | 'originalFileFormat'
+  > | null;
   projectCode?: string;
 }): Promise<{ ok: boolean; fileName?: string; format?: OfficeTemplateFormat; error?: string }> {
   const { form, template, projectCode } = params;

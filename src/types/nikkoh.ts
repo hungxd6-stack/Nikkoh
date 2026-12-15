@@ -1225,6 +1225,81 @@ export type ContractPaymentScenario =
   | 'EXPLICIT_DOCS'
   | 'UNSPECIFIED_DOCS';
 
+export interface WinningBidBoqItem {
+  id: string;
+  stt: string;
+  description: string;
+  unit: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+  note?: string;
+}
+
+export interface WinningQuotationData {
+  fileName?: string;
+  fileUrl?: string;
+  uploadedAt?: string;
+  uploadedByName?: string;
+  winningBidValue?: number;
+  projectName?: string;
+  scopeOfWork?: string;
+  boqItems: WinningBidBoqItem[];
+  summary?: string;
+}
+
+export interface ContractDraftWorkspaceData {
+  fileName?: string;
+  fileUrl?: string;
+  originalFileBase64?: string;
+  originalFileMimeType?: string;
+  originalFileFormat?: OfficeTemplateFormat;
+  content: string;
+  textReplacements?: DocumentTextReplacement[];
+  inlineIssues?: StageFormCheckIssue[];
+  updatedAt?: string;
+  updatedByName?: string;
+}
+
+export type PartnerKnowledgeTemplateCategory =
+  | 'CONTRACT'
+  | 'QUOTATION'
+  | 'ADVANCE_REQUEST'
+  | 'ACCEPTANCE_70'
+  | 'VOLUME_ACCEPTANCE'
+  | 'PAYMENT_REQUEST'
+  | 'HANDOVER'
+  | 'SETTLEMENT'
+  | 'OTHER';
+
+export interface PartnerLegalInfo {
+  companyName?: string;
+  taxCode?: string;
+  address?: string;
+  representative?: string;
+  title?: string;
+  bankAccount?: string;
+  bankName?: string;
+  phone?: string;
+  email?: string;
+}
+
+export interface PartnerKnowledgeTemplate extends ProjectDocumentTemplate {
+  category?: PartnerKnowledgeTemplateCategory;
+}
+
+export interface PartnerKnowledgeProfile {
+  id: string;
+  partnerName: string;
+  partnerType: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  partnerLegal: PartnerLegalInfo;
+  nikkohLegal: PartnerLegalInfo;
+  templates: PartnerKnowledgeTemplate[];
+  learnedSummary?: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+
 export interface ProjectContractManagement {
   status: 'DRAFTING' | 'SIGNED';
   contractNumber?: string;
@@ -1241,6 +1316,9 @@ export interface ProjectContractManagement {
   paymentScenario?: ContractPaymentScenario;
   prepSteps?: ContractPrepStepState;
   draftAuditReport?: ContractDraftAuditReport;
+  winningQuotation?: WinningQuotationData;
+  draftWorkspace?: ContractDraftWorkspaceData;
+  partnerLegalSnapshot?: PartnerLegalInfo;
   templates: ProjectDocumentTemplate[];
   stageForms: ProjectPaymentStageForm[];
   settlementSheetUrl?: string;
