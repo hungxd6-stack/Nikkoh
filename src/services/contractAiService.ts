@@ -222,8 +222,8 @@ type GeminiRestPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
-const FAST_BOQ_AI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
-const CONTRACT_AI_MODELS = ['gemini-2.5-flash', ...GEMINI_VISION_MODELS] as const;
+const FAST_BOQ_AI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro'] as const;
+const CONTRACT_AI_MODELS = [...GEMINI_VISION_MODELS] as const;
 const DEFAULT_AI_TIMEOUT_MS = 35000;
 
 const ISSUE_ITEM_REST_SCHEMA = {
@@ -778,8 +778,8 @@ async function callAnalyzeDocumentApi<T>(payload: {
       responseSchema,
       temperature: 0.1,
     };
-    // Tắt suy nghĩ sâu (thinkingBudget: 0) trên dòng gemini-2.5 để trả JSON siêu nhanh 3-5 giây
-    if (/^gemini-2\.5/i.test(modelName)) {
+    // Tắt suy nghĩ sâu (thinkingBudget: 0) trên gemini-2.5-flash để trả JSON siêu nhanh 3-5 giây
+    if (/^gemini-2\.5-flash/i.test(modelName)) {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
 
@@ -842,6 +842,15 @@ async function callAnalyzeDocumentApi<T>(payload: {
               error:
                 'Tệp gửi lên quá dung lượng cho phép của Gemini API. Vui lòng nén nhỏ file PDF/Ảnh rồi thử lại.',
             };
+          }
+
+          if (
+            res.status === 404 ||
+            /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
+          ) {
+            lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
+            if (hasNextModel) break;
+            return { ok: false, error: lastError };
           }
 
           if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {

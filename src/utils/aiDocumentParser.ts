@@ -10,12 +10,11 @@ import {
   sanitizeExtractedQuotationData,
 } from './quotationOcr.ts';
 
-export const GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
-export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-3.5-flash';
+export const GEMINI_VISION_MODEL = 'gemini-2.5-flash';
+export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-2.5-pro';
 export const GEMINI_VISION_MODELS = [
   GEMINI_VISION_MODEL,
   GEMINI_VISION_FALLBACK_MODEL,
-  'gemini-3.1-flash-lite',
 ] as const;
 
 export const MISSING_GEMINI_KEY_MESSAGE =
@@ -356,6 +355,15 @@ async function callGeminiVisionDirectRest(params: {
       params.apiKey
     )}`;
 
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema: params.responseSchema,
+      temperature: 0.1,
+    };
+    if (/^gemini-2\.5-flash/i.test(modelName)) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const res = await fetch(endpoint, {
@@ -363,11 +371,7 @@ async function callGeminiVisionDirectRest(params: {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: params.parts }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              responseSchema: params.responseSchema,
-              temperature: 0.1,
-            },
+            generationConfig,
           }),
         });
 
@@ -390,11 +394,21 @@ async function callGeminiVisionDirectRest(params: {
                 'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trên Vercel Settings / Settings > Secrets.',
             };
           }
+          if (
+            res.status === 404 ||
+            /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
+          ) {
+            lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
+            if (hasNextModel) {
+              break; // Tự động chuyển sang model dự phòng (gemini-2.5-pro)
+            }
+            return { ok: false, error: lastError };
+          }
           if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {
             lastError =
               'Hệ thống AI tạm quá tải hạn mức. Vui lòng thử lại sau vài giây hoặc nhập tay.';
             if (hasNextModel) {
-              break; // Chuyển sang model dự phòng (gemini-3.5-flash)
+              break; // Chuyển sang model dự phòng (gemini-2.5-pro)
             }
             if (attempt < 2) {
               await new Promise((r) => setTimeout(r, 700 * attempt));
@@ -404,7 +418,7 @@ async function callGeminiVisionDirectRest(params: {
           }
           lastError = `Lỗi Gemini Vision (${modelName} - ${res.status}): ${apiMsg}`;
           if (hasNextModel) {
-            break; // Thử ngay model dự phòng gemini-3.5-flash
+            break; // Thử ngay model dự phòng gemini-2.5-pro
           }
           if (res.status >= 500 && attempt < 2) {
             await new Promise((r) => setTimeout(r, 700 * attempt));
@@ -435,7 +449,7 @@ async function callGeminiVisionDirectRest(params: {
             ? `Lỗi kết nối Gemini Vision (${modelName}): ${err.message}`
             : 'Không thể kết nối Gemini Vision API.';
         if (hasNextModel) {
-          break; // Chuyển sang model dự phòng gemini-3.5-flash
+          break; // Chuyển sang model dự phòng gemini-2.5-pro
         }
         if (attempt < 2) {
           await new Promise((r) => setTimeout(r, 600));
@@ -512,7 +526,7 @@ async function tryBackendExtractEndpoint(
 }
 
 /**
- * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (`gemini-3.5-flash-lite`, dự phòng `gemini-3.5-flash`).
+ * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (`gemini-2.5-flash`, dự phòng `gemini-2.5-pro`).
  * Tự động chuyển File mới chọn, chuỗi Base64 và URL Supabase Storage sang `inlineData`.
  * Hoạt động ổn định 100% trên cả Google AI Studio (backend proxy) lẫn Vercel (serverless hoặc VITE_GEMINI_API_KEY).
  */
@@ -664,7 +678,7 @@ async function spreadsheetToText(file: File): Promise<string> {
 }
 
 /**
- * Đọc Báo giá tự động (PDF Scan / Ảnh chụp / Excel .xls/.xlsx / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-3.5-flash-lite`, dự phòng `gemini-3.5-flash`).
+ * Đọc Báo giá tự động (PDF Scan / Ảnh chụp / Excel .xls/.xlsx / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-2.5-flash`, dự phòng `gemini-2.5-pro`).
  * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel.
  */
 export async function parseQuotationWithGeminiVision(
