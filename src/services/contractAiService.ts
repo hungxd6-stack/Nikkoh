@@ -1,6 +1,7 @@
 import {
   ContractAuditIssue,
   ContractDraftAuditReport,
+  ContractPaymentScenario,
   PreliminaryScheduleData,
   Project,
   StageFormCheckIssue,
@@ -14,6 +15,7 @@ import {
   resolveGeminiApiKey,
 } from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
+import { numberToVietnameseCurrencyWords } from '../utils/contractWorkflow';
 
 type AiDocumentTask =
   | 'RECEIPT_OCR'
@@ -21,6 +23,7 @@ type AiDocumentTask =
   | 'CONTRACT_AUDIT'
   | 'CONTRACT_EXTRACT_TERMS'
   | 'FORM_CROSS_CHECK'
+  | 'FORM_AUTO_FILL_AND_CHECK'
   | 'SETTLEMENT_EXTRACT';
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
@@ -291,17 +294,21 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
 
   if (task === 'CONTRACT_EXTRACT_TERMS') {
     return {
-      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất đầy đủ thông tin chuẩn xác để tạo Checklist hồ sơ thanh toán GĐ 2 & Quyết toán GĐ 3:
+      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh):
+1. Xác định paymentScenario:
+   - "SETTLEMENT_100_ONLY": Nếu Hợp đồng quy định thanh toán 100% sau khi hoàn thành/nghiệm thu (KHÔNG có tạm ứng / thanh toán đợt giữa chừng). Khi đó: advance1Percent = 0, payment2Percent = 0, settlementPercent = 100, requiredStage2Forms = [].
+   - "EXPLICIT_DOCS": Nếu Hợp đồng ghi RÕ TÊN từng loại giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán cho từng đợt (VD: Đợt 1: Đề nghị tạm ứng; Đợt 2: BB nghiệm thu khối lượng + Đề nghị thanh toán). Khi đó liệt kê CHÍNH XÁC tên từng giấy tờ ghi trong Hợp đồng vào requiredStage2Forms (stageKey: "ADVANCE_1" | "PAYMENT_2") và requiredStage3Forms.
+   - "UNSPECIFIED_DOCS": Nếu Hợp đồng có chia đợt tạm ứng / thanh toán / quyết toán NHƯNG không liệt kê chi tiết tên từng biểu mẫu giấy tờ. Khi đó trả về requiredStage2Forms = [] và requiredStage3Forms = [] để Kế toán tự thêm đầu mục giấy tờ.
+2. Trích xuất các trường:
 - contractNumber, signedDate (YYYY-MM-DD), clientName, clientTaxCode, clientAddress, clientRepresentative, clientBankAccount, clientBankName
-- contractValue (số nguyên VNĐ giá trị hợp đồng trước hoặc gồm VAT theo hợp đồng), vatPercent (8 hoặc 10)
-- advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent (tổng phải hợp lý)
+- contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
+- advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
-- requiredStage2Forms: danh sách tên biểu mẫu hồ sơ thanh toán/tạm ứng yêu cầu trong GĐ 2 ({ stageKey: "ADVANCE_1" | "PAYMENT_2", title })
-- requiredStage3Forms: danh sách tên biểu mẫu hồ sơ quyết toán/nghiệm thu yêu cầu trong GĐ 3 ({ title })
-- summary: tóm tắt điều khoản thanh toán bằng tiếng Việt.`,
+- summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
+          paymentScenario: { type: 'STRING' },
           contractNumber: { type: 'STRING' },
           signedDate: { type: 'STRING' },
           clientName: { type: 'STRING' },
@@ -344,21 +351,47 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
     };
   }
 
+  if (task === 'FORM_AUTO_FILL_AND_CHECK') {
+    const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
+    return {
+      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư.
+Hãy thực hiện ĐỒNG THỜI 2 việc:
+1. TỰ ĐỘNG ĐIỀN ĐẦY ĐỦ DỮ LIỆU từ Dữ liệu Hợp đồng đã ký & Bảng giá trị Quyết toán sau đây vào đúng các chỗ trống / dấu chấm (...) / ô thông tin trong Form mẫu (giữ nguyên cấu trúc form của CĐT, chỉ điền chuẩn xác Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Giá trị HĐ, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ tiếng Việt chuẩn):
+${baselineJson}
+Trả kết quả đã điền vào trường "filledContent".
+2. KIỂM TRA LỖI ngay trên bản đã điền (3 nhóm: spellingErrors, formatErrors, mismatchErrors). Nếu sạch 0 lỗi, trả về passed: true và totalErrors: 0; nếu vẫn còn chỗ trống chưa có dữ liệu hoặc điểm chưa khớp, ghi rõ vào danh sách lỗi (location, excerpt, suggestion), passed: false.`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          filledContent: { type: 'STRING' },
+          spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          totalErrors: { type: 'NUMBER' },
+          passed: { type: 'BOOLEAN' },
+          summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
   if (task === 'FORM_CROSS_CHECK') {
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
       prompt: `Bạn là hệ thống kiểm tra chứng từ thanh quyết toán Nikkoh Việt Nam.
-Hãy đối chiếu 100% nội dung biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký:
+Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký & Bảng giá trị Quyết toán:
 ${baselineJson}
 
 Kiểm tra 3 nhóm lỗi:
-1. spellingErrors: lỗi chính tả tiếng Việt, lỗi đánh máy, còn sót biến mẫu chưa điền như "{{...}}" hoặc "[...]".
-2. formatErrors: lỗi trình bày, thiếu ngày lập / quốc hiệu / căn cứ / chữ ký hoặc sai cấu trúc câu.
-3. mismatchErrors: sai lệch so với Hợp đồng gốc (số Hợp đồng, ngày ký, tên Chủ đầu tư, MST, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán hoặc giá trị đợt sai lệch).
+1. spellingErrors: lỗi chính tả tiếng Việt, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
+2. formatErrors: lỗi trình bày, thiếu ngày lập / quốc hiệu / căn cứ / chữ ký hoặc sai cấu trúc.
+3. mismatchErrors: sai lệch so với Hợp đồng gốc / Bảng quyết toán (số Hợp đồng, ngày ký, tên Chủ đầu tư, MST, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán hoặc giá trị đợt sai lệch).
+Đồng thời trích xuất toàn văn sạch vào trường "extractedText" (nếu đầu vào là file PDF/Ảnh).
 Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: true và totalErrors: 0. Nếu có >= 1 lỗi, trả về passed: false và totalErrors = tổng số lỗi.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
+          extractedText: { type: 'STRING' },
           spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
@@ -707,25 +740,42 @@ export async function auditContractDraftWithAi(params: {
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
+  const spellingErrors = normalizeAuditIssues(res.data.spellingErrors);
+  const formatErrors = normalizeAuditIssues(res.data.formatErrors);
+  const mismatchErrors = normalizeAuditIssues(res.data.mismatchErrors);
+  const unfavorableClauses = normalizeAuditIssues(res.data.unfavorableClauses);
+  const totalErrors =
+    spellingErrors.length +
+    formatErrors.length +
+    mismatchErrors.length +
+    unfavorableClauses.length;
+  const passed = totalErrors === 0;
+
   return {
     ok: true,
     data: {
       scannedAt: new Date().toISOString(),
       fileName,
       fileUrl: params.fileUrl,
-      spellingErrors: normalizeAuditIssues(res.data.spellingErrors),
-      formatErrors: normalizeAuditIssues(res.data.formatErrors),
-      mismatchErrors: normalizeAuditIssues(res.data.mismatchErrors),
-      unfavorableClauses: normalizeAuditIssues(res.data.unfavorableClauses),
+      draftTextPreview: input.documentText ? input.documentText.slice(0, 120000) : undefined,
+      spellingErrors,
+      formatErrors,
+      mismatchErrors,
+      unfavorableClauses,
+      totalErrors,
+      passed,
       summary:
         typeof res.data.summary === 'string' && res.data.summary.trim()
           ? res.data.summary.trim()
-          : 'AI đã hoàn tất rà soát dự thảo Hợp đồng.',
+          : passed
+          ? 'Dự thảo Hợp đồng đạt chuẩn 100% (0 lỗi) — Đã mở khóa Lưu bản chuẩn & Xuất PDF.'
+          : `Phát hiện ${totalErrors} lỗi / điểm cần hiệu chỉnh trước khi Lưu bản chuẩn & Xuất PDF.`,
     },
   };
 }
 
 export interface ExtractedContractTermsResult {
+  paymentScenario: ContractPaymentScenario;
   contractNumber?: string;
   signedDate?: string;
   clientName?: string;
@@ -759,28 +809,59 @@ export async function extractSignedContractTermsWithAi(
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-  const num = (v: unknown) => {
+  const numPos = (v: unknown) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : undefined;
   };
-  const s2 = Array.isArray(res.data.requiredStage2Forms)
+  const numNonNeg = (v: unknown) => {
+    if (v === null || v === undefined || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+
+  const advance1Percent = numNonNeg(res.data.advance1Percent);
+  const payment2Percent = numNonNeg(res.data.payment2Percent);
+  const settlementPercent = numNonNeg(res.data.settlementPercent);
+  const warrantyRetentionPercent = numNonNeg(res.data.warrantyRetentionPercent);
+
+  const rawS2 = Array.isArray(res.data.requiredStage2Forms)
     ? res.data.requiredStage2Forms
         .filter((x) => x && typeof x === 'object')
         .map((x: Record<string, unknown>) => ({
-          stageKey: str(x.stageKey) || 'ADVANCE_1',
-          title: str(x.title) || 'Hồ sơ thanh toán đợt',
+          stageKey: str(x.stageKey) === 'PAYMENT_2' ? 'PAYMENT_2' : 'ADVANCE_1',
+          title: str(x.title) || '',
         }))
+        .filter((x) => Boolean(x.title))
     : [];
-  const s3 = Array.isArray(res.data.requiredStage3Forms)
+  const rawS3 = Array.isArray(res.data.requiredStage3Forms)
     ? res.data.requiredStage3Forms
         .filter((x) => x && typeof x === 'object')
         .map((x: Record<string, unknown>) => ({
-          title: str(x.title) || 'Hồ sơ quyết toán',
+          title: str(x.title) || '',
         }))
+        .filter((x) => Boolean(x.title))
     : [];
+
+  const rawScenario = str(res.data.paymentScenario)?.toUpperCase();
+  const isSettlement100 =
+    rawScenario === 'SETTLEMENT_100_ONLY' ||
+    (advance1Percent === 0 &&
+      payment2Percent === 0 &&
+      (settlementPercent === undefined || settlementPercent >= 95));
+
+  let paymentScenario: ContractPaymentScenario;
+  if (isSettlement100) {
+    paymentScenario = 'SETTLEMENT_100_ONLY';
+  } else if (rawScenario === 'EXPLICIT_DOCS' || rawS2.length > 0 || rawS3.length > 0) {
+    paymentScenario = 'EXPLICIT_DOCS';
+  } else {
+    paymentScenario = 'UNSPECIFIED_DOCS';
+  }
+
   return {
     ok: true,
     data: {
+      paymentScenario,
       contractNumber: str(res.data.contractNumber),
       signedDate: str(res.data.signedDate),
       clientName: str(res.data.clientName),
@@ -789,23 +870,30 @@ export async function extractSignedContractTermsWithAi(
       clientRepresentative: str(res.data.clientRepresentative),
       clientBankAccount: str(res.data.clientBankAccount),
       clientBankName: str(res.data.clientBankName),
-      contractValue: num(res.data.contractValue),
-      vatPercent: num(res.data.vatPercent),
-      advance1Percent: num(res.data.advance1Percent),
-      payment2Percent: num(res.data.payment2Percent),
-      settlementPercent: num(res.data.settlementPercent),
-      warrantyRetentionPercent: num(res.data.warrantyRetentionPercent),
-      expectedAdvance1Date: str(res.data.expectedAdvance1Date),
-      expectedPayment2Date: str(res.data.expectedPayment2Date),
+      contractValue: numPos(res.data.contractValue),
+      vatPercent: numPos(res.data.vatPercent),
+      advance1Percent: isSettlement100 ? 0 : advance1Percent,
+      payment2Percent: isSettlement100 ? 0 : payment2Percent,
+      settlementPercent: isSettlement100 ? (settlementPercent ?? 100) : settlementPercent,
+      warrantyRetentionPercent,
+      expectedAdvance1Date: isSettlement100 ? undefined : str(res.data.expectedAdvance1Date),
+      expectedPayment2Date: isSettlement100 ? undefined : str(res.data.expectedPayment2Date),
       expectedSettlementDate: str(res.data.expectedSettlementDate),
-      requiredStage2Forms: s2,
-      requiredStage3Forms: s3,
-      summary: str(res.data.summary) || 'AI đã trích xuất điều khoản thanh toán từ Hợp đồng đã ký.',
+      requiredStage2Forms: paymentScenario === 'EXPLICIT_DOCS' ? rawS2 : [],
+      requiredStage3Forms: paymentScenario === 'UNSPECIFIED_DOCS' ? [] : rawS3,
+      summary:
+        str(res.data.summary) ||
+        (paymentScenario === 'SETTLEMENT_100_ONLY'
+          ? 'Hợp đồng thanh toán 100% sau khi hoàn thành (không có đợt tạm ứng/thanh toán giữa kỳ).'
+          : paymentScenario === 'EXPLICIT_DOCS'
+          ? 'AI đã trích xuất đúng tên các đầu mục hồ sơ thanh quyết toán ghi trong Hợp đồng.'
+          : 'Hợp đồng có chia đợt thanh toán nhưng không liệt kê tên giấy tờ cụ thể — Kế toán tự thêm đầu mục thực tế.'),
     },
   };
 }
 
 export interface FormCrossCheckResult {
+  extractedText?: string;
   spellingErrors: StageFormCheckIssue[];
   formatErrors: StageFormCheckIssue[];
   mismatchErrors: StageFormCheckIssue[];
@@ -814,64 +902,106 @@ export interface FormCrossCheckResult {
   summary: string;
 }
 
-export async function crossCheckStageFormWithAi(
+export interface FormAutoFillAndCheckResult extends FormCrossCheckResult {
+  filledContent: string;
+}
+
+function buildContractBaseline(
   project: Project,
-  form: { title: string; stageLabel: string; content: string; amount?: number; percent?: number }
-): Promise<{ ok: boolean; data?: FormCrossCheckResult; error?: string }> {
+  form: { title: string; stageLabel: string; amount?: number; percent?: number }
+): Record<string, unknown> {
   const schedule = calculateClientPaymentSchedule(project);
   const cm = project.contractManagement;
-
-  const contractBaseline = {
+  const amountVal = Math.max(0, Math.round(form.amount ?? 0));
+  return {
     projectCode: project.code,
     projectName: project.name,
     location: project.location,
     clientName: project.client,
     clientTaxCode: cm?.clientTaxCode || '',
     clientAddress: cm?.clientAddress || project.location || '',
+    clientRepresentative: cm?.clientRepresentative || '',
     clientBankAccount: cm?.clientBankAccount || '',
     clientBankName: cm?.clientBankName || '',
-    contractNumber: cm?.contractNumber || project.initiationData?.clientContract?.contractNumber || '',
+    contractNumber:
+      cm?.contractNumber || project.initiationData?.clientContract?.contractNumber || '',
     signedDate: cm?.signedDate || project.initiationData?.clientContract?.signedDate || '',
     originalContractValueVND: project.contractValue,
     effectiveSettlementValueVND: schedule.effectiveContractValue,
+    settlementAddenda: project.clientPaymentTerms?.settlementAddenda ?? [],
+    settlementSheetSummary: cm?.settlementSheetSummary || '',
     vatRatePercent: project.clientVatRatePercent ?? 8,
     advance1Percent: schedule.validation.advance1Percent,
     payment2Percent: schedule.validation.payment2Percent,
     settlementPercent: schedule.validation.settlementPercent,
+    targetFormTitle: form.title,
     targetStageLabel: form.stageLabel,
     expectedFormPercent: form.percent ?? null,
-    expectedFormAmountVND: form.amount ?? null,
+    expectedFormAmountVND: amountVal,
+    expectedFormAmountWords: amountVal > 0 ? numberToVietnameseCurrencyWords(amountVal) : '',
+    todayIso: new Date().toISOString().slice(0, 10),
   };
+}
+
+function normalizeStageFormIssues(arr: unknown): StageFormCheckIssue[] {
+  return Array.isArray(arr)
+    ? arr
+        .filter((x) => x && typeof x === 'object')
+        .map((x: Record<string, unknown>) => ({
+          location: typeof x.location === 'string' ? x.location.trim() : 'Nội dung',
+          excerpt: typeof x.excerpt === 'string' ? x.excerpt.trim() : '',
+          suggestion: typeof x.suggestion === 'string' ? x.suggestion.trim() : '',
+        }))
+        .filter((x) => x.excerpt || x.suggestion)
+    : [];
+}
+
+export async function crossCheckStageFormWithAi(
+  project: Project,
+  form: {
+    title: string;
+    stageLabel: string;
+    content: string;
+    amount?: number;
+    percent?: number;
+    file?: File;
+  }
+): Promise<{ ok: boolean; data?: FormCrossCheckResult; error?: string }> {
+  const contractBaseline = buildContractBaseline(project, form);
+  let inputPayload: { filePayload?: { mimeType: string; data: string }; documentText?: string };
+  let fileName = `${form.title}.txt`;
+
+  if (form.file) {
+    inputPayload = await fileToAiInput(form.file);
+    fileName = form.file.name;
+  } else {
+    inputPayload = {
+      documentText: `TIÊU ĐỀ BIỂU MẪU: ${form.title}\nĐỢT THANH TOÁN: ${form.stageLabel}\n\nNỘI DUNG:\n${form.content}`,
+    };
+  }
 
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'FORM_CROSS_CHECK',
-    documentText: `TIÊU ĐỀ BIỂU MẪU: ${form.title}\nĐỢT THANH TOÁN: ${form.stageLabel}\n\nNỘI DUNG:\n${form.content}`,
-    fileName: `${form.title}.txt`,
+    ...inputPayload,
+    fileName,
     contractBaseline,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
-  const normalize = (arr: unknown): StageFormCheckIssue[] =>
-    Array.isArray(arr)
-      ? arr
-          .filter((x) => x && typeof x === 'object')
-          .map((x: Record<string, unknown>) => ({
-            location: typeof x.location === 'string' ? x.location.trim() : 'Nội dung',
-            excerpt: typeof x.excerpt === 'string' ? x.excerpt.trim() : '',
-            suggestion: typeof x.suggestion === 'string' ? x.suggestion.trim() : '',
-          }))
-          .filter((x) => x.excerpt || x.suggestion)
-      : [];
-
-  const spellingErrors = normalize(res.data.spellingErrors);
-  const formatErrors = normalize(res.data.formatErrors);
-  const mismatchErrors = normalize(res.data.mismatchErrors);
+  const spellingErrors = normalizeStageFormIssues(res.data.spellingErrors);
+  const formatErrors = normalizeStageFormIssues(res.data.formatErrors);
+  const mismatchErrors = normalizeStageFormIssues(res.data.mismatchErrors);
   const totalErrors = spellingErrors.length + formatErrors.length + mismatchErrors.length;
   const passed = totalErrors === 0;
+  const extractedText =
+    typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
+      ? res.data.extractedText.trim()
+      : inputPayload.documentText;
 
   return {
     ok: true,
     data: {
+      extractedText,
       spellingErrors,
       formatErrors,
       mismatchErrors,
@@ -881,8 +1011,70 @@ export async function crossCheckStageFormWithAi(
         typeof res.data.summary === 'string' && res.data.summary.trim()
           ? res.data.summary.trim()
           : passed
-          ? 'Biểu mẫu đạt 0 lỗi, khớp 100% với Hợp đồng gốc — Đã mở khóa Lưu bản chuẩn & In ấn.'
-          : `Phát hiện ${totalErrors} lỗi cần hiệu chỉnh trước khi Lưu bản chuẩn & In ấn.`,
+          ? 'File đạt chuẩn 100% (0 lỗi), khớp Hợp đồng gốc — Đã mở khóa Lưu bản chuẩn & Xuất PDF.'
+          : `Phát hiện ${totalErrors} lỗi cần sửa trên file gốc rồi upload lại để AI kiểm tra.`,
+    },
+  };
+}
+
+export async function autoFillAndCheckClientFormWithAi(
+  project: Project,
+  params: {
+    file?: File;
+    templateText?: string;
+    title: string;
+    stageLabel: string;
+    amount?: number;
+    percent?: number;
+  }
+): Promise<{ ok: boolean; data?: FormAutoFillAndCheckResult; error?: string }> {
+  const contractBaseline = buildContractBaseline(project, params);
+  let inputPayload: { filePayload?: { mimeType: string; data: string }; documentText?: string };
+  let fileName = `${params.title}.docx`;
+
+  if (params.file) {
+    inputPayload = await fileToAiInput(params.file);
+    fileName = params.file.name;
+  } else if (params.templateText?.trim()) {
+    inputPayload = { documentText: params.templateText.trim() };
+  } else {
+    return { ok: false, error: 'Vui lòng chọn file Form mẫu của Chủ đầu tư để AI tự điền.' };
+  }
+
+  const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
+    task: 'FORM_AUTO_FILL_AND_CHECK',
+    ...inputPayload,
+    fileName,
+    contractBaseline,
+  });
+  if (!res.ok || !res.data) return { ok: false, error: res.error };
+
+  const spellingErrors = normalizeStageFormIssues(res.data.spellingErrors);
+  const formatErrors = normalizeStageFormIssues(res.data.formatErrors);
+  const mismatchErrors = normalizeStageFormIssues(res.data.mismatchErrors);
+  const totalErrors = spellingErrors.length + formatErrors.length + mismatchErrors.length;
+  const passed = totalErrors === 0;
+  const filledContent =
+    typeof res.data.filledContent === 'string' && res.data.filledContent.trim()
+      ? res.data.filledContent.trim()
+      : inputPayload.documentText || '';
+
+  return {
+    ok: true,
+    data: {
+      filledContent,
+      extractedText: filledContent,
+      spellingErrors,
+      formatErrors,
+      mismatchErrors,
+      totalErrors,
+      passed,
+      summary:
+        typeof res.data.summary === 'string' && res.data.summary.trim()
+          ? res.data.summary.trim()
+          : passed
+          ? 'AI đã tự động điền đầy đủ Form mẫu CĐT — Đạt chuẩn 100% (0 lỗi)!'
+          : `AI đã tự động điền Form mẫu CĐT và phát hiện ${totalErrors} điểm cần rà soát lại.`,
     },
   };
 }

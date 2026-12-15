@@ -37,6 +37,7 @@ import {
   WarrantyIncident,
 } from './types/nikkoh';
 import {
+  canAccessClientContractHub,
   canIssueLaunchOrder,
   createProjectLaunchOrder,
 } from './utils/contractWorkflow';
@@ -420,6 +421,8 @@ export default function App() {
   );
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [activeGlobalPopup, setActiveGlobalPopup] = useState<GlobalHudPopupId>(null);
+  const [clientContractToggleNonce, setClientContractToggleNonce] = useState(0);
+  const [isClientContractActive, setIsClientContractActive] = useState(false);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [projectTabNonce, setProjectTabNonce] = useState(0);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
@@ -9070,19 +9073,37 @@ export default function App() {
     const target = state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
-    const nextInitiationData: ProjectInitiationData | undefined =
-      next.status === 'SIGNED' && target.initiationData?.clientContract
-        ? {
-            ...target.initiationData,
-            clientContract: {
-              ...target.initiationData.clientContract,
-              status: 'SIGNED',
-              signedDate:
-                next.signedDate ||
-                target.initiationData.clientContract.signedDate,
-            },
-          }
-        : target.initiationData;
+    const derivedContractStatus: 'NEGOTIATING' | 'DRAFTING' | 'PENDING_SIGN' | 'SIGNED' =
+      next.status === 'SIGNED' || next.prepSteps?.signed
+        ? 'SIGNED'
+        : next.prepSteps?.submittedForSign
+        ? 'PENDING_SIGN'
+        : next.prepSteps?.drafted || next.prepSteps?.negotiated
+        ? 'DRAFTING'
+        : 'NEGOTIATING';
+
+    const existingInit = target.initiationData ?? {};
+    const existingContractInit = existingInit.clientContract ?? {
+      status: derivedContractStatus,
+      contractNumber: next.contractNumber || `HĐTC-${target.code}`,
+      expectedSignDate: next.targetSignDate || target.startDate || '',
+      signedDate: next.signedDate || '',
+      contactPerson: target.client || '',
+      note: '',
+      attachments: [],
+    };
+    const nextInitiationData: ProjectInitiationData = {
+      ...existingInit,
+      clientContract: {
+        ...existingContractInit,
+        status: derivedContractStatus,
+        contractNumber: next.contractNumber || existingContractInit.contractNumber,
+        expectedSignDate: next.targetSignDate || existingContractInit.expectedSignDate,
+        signedDate: next.signedDate || existingContractInit.signedDate,
+      },
+      updatedAt: new Date().toISOString(),
+      updatedByName: currentUser.name,
+    };
 
     const updatedProj: Project = {
       ...target,
@@ -9953,7 +9974,16 @@ export default function App() {
         isAccountsActive={!selectedProject && activeGlobalPopup === 'accounts'}
         onOpenAccountsPopup={() => {
           setSelectedProjectId(null);
+          setIsClientContractActive(false);
           handleOpenGlobalPopup('accounts');
+        }}
+        showClientContractBtn={Boolean(
+          selectedProject && canAccessClientContractHub(currentUser)
+        )}
+        isClientContractActive={Boolean(selectedProject && isClientContractActive)}
+        onToggleClientContract={() => {
+          setActiveGlobalPopup(null);
+          setClientContractToggleNonce((n) => n + 1);
         }}
         onMarkNotificationRead={handleMarkNotificationRead}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
@@ -10194,6 +10224,8 @@ export default function App() {
             onAcknowledgeLaunchOrder={handleAcknowledgeLaunchOrder}
             onSaveContractManagement={handleSaveContractManagement}
             onNotifyFormAssigned={handleNotifyFormAssigned}
+            clientContractToggleNonce={clientContractToggleNonce}
+            onClientContractActiveChange={setIsClientContractActive}
             partnerDirectory={state.partnerDirectory ?? []}
           />
         ) : activeGlobalPopup === null ? (

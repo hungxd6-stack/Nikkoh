@@ -1113,10 +1113,15 @@ export interface ContractDraftAuditReport {
   scannedAt: string;
   fileName: string;
   fileUrl?: string;
+  draftTextPreview?: string;
   spellingErrors: ContractAuditIssue[];
   formatErrors: ContractAuditIssue[];
   mismatchErrors: ContractAuditIssue[];
   unfavorableClauses: ContractAuditIssue[];
+  totalErrors?: number;
+  passed?: boolean;
+  standardSavedAt?: string;
+  standardSavedByName?: string;
   summary: string;
 }
 
@@ -1125,6 +1130,7 @@ export interface ProjectDocumentTemplate {
   owner: 'CLIENT' | 'NIKKOH';
   phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
   title: string;
+  clientName?: string;
   fileName?: string;
   fileUrl?: string;
   content: string;
@@ -1147,6 +1153,8 @@ export interface ProjectPaymentStageForm {
   templateId?: string;
   title: string;
   content: string;
+  sourceFileName?: string;
+  sourceFileUrl?: string;
   amount?: number;
   percent?: number;
   checked: boolean;
@@ -1171,6 +1179,23 @@ export interface ProjectPaymentStageForm {
   updatedByName?: string;
 }
 
+export interface ContractPrepStepState {
+  negotiated?: boolean;
+  negotiatedAt?: string;
+  drafted?: boolean;
+  draftedAt?: string;
+  draftPreparedBy?: 'NIKKOH' | 'CLIENT';
+  submittedForSign?: boolean;
+  submittedForSignAt?: string;
+  signed?: boolean;
+  signedAt?: string;
+}
+
+export type ContractPaymentScenario =
+  | 'SETTLEMENT_100_ONLY'
+  | 'EXPLICIT_DOCS'
+  | 'UNSPECIFIED_DOCS';
+
 export interface ProjectContractManagement {
   status: 'DRAFTING' | 'SIGNED';
   contractNumber?: string;
@@ -1184,6 +1209,8 @@ export interface ProjectContractManagement {
   clientBankAccount?: string;
   clientBankName?: string;
   extractedPaymentSummary?: string;
+  paymentScenario?: ContractPaymentScenario;
+  prepSteps?: ContractPrepStepState;
   draftAuditReport?: ContractDraftAuditReport;
   templates: ProjectDocumentTemplate[];
   stageForms: ProjectPaymentStageForm[];

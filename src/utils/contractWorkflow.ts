@@ -195,6 +195,9 @@ export function diffDaysIso(fromDateStr: string, toDateStr: string): number {
   return Math.round((b - a) / (24 * 60 * 60 * 1000));
 }
 
+export const VIVID_PROGRESS_GRADIENT =
+  'linear-gradient(90deg, #22c55e 0%, #f59e0b 55%, #ef4444 100%)';
+
 export function computeGradientWarningProgress(
   windowStartDate: string | undefined,
   dueDate: string | undefined,
@@ -206,13 +209,13 @@ export function computeGradientWarningProgress(
   if (dueMs === null) {
     return {
       active: false,
-      percent: 0,
+      percent: 18,
       daysRemaining: 0,
       urgency: 'safe',
-      cssGradient: 'linear-gradient(90deg, #10b981 0%, #34d399 100%)',
+      cssGradient: VIVID_PROGRESS_GRADIENT,
       badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
       label: `${titlePrefix}: Chưa đặt mốc thời hạn`,
-      subLabel: 'Cập nhật ngày mục tiêu để kích hoạt cảnh báo tự động',
+      subLabel: 'Cập nhật ngày mục tiêu để kích hoạt đếm ngược tự động',
     };
   }
 
@@ -221,7 +224,7 @@ export function computeGradientWarningProgress(
   const totalSpan = Math.max(1, dueMs - startMs);
   const elapsed = todayMs - startMs;
   const rawPercent = Math.round((elapsed / totalSpan) * 100);
-  const percent = Math.max(8, Math.min(100, rawPercent));
+  const percent = Math.max(12, Math.min(100, rawPercent));
 
   if (daysRemaining < 0) {
     return {
@@ -241,7 +244,7 @@ export function computeGradientWarningProgress(
       percent,
       daysRemaining,
       urgency: 'danger',
-      cssGradient: 'linear-gradient(90deg, #10b981 0%, #f59e0b 55%, #ef4444 100%)',
+      cssGradient: VIVID_PROGRESS_GRADIENT,
       badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
       label:
         daysRemaining === 0
@@ -256,7 +259,7 @@ export function computeGradientWarningProgress(
       percent,
       daysRemaining,
       urgency: 'warn',
-      cssGradient: 'linear-gradient(90deg, #10b981 0%, #84cc16 45%, #f59e0b 100%)',
+      cssGradient: VIVID_PROGRESS_GRADIENT,
       badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
       label: `${titlePrefix}: Còn ${daysRemaining} ngày`,
       subLabel: `Hạn mục tiêu: ${formatDateVN(dueDate)}`,
@@ -267,7 +270,7 @@ export function computeGradientWarningProgress(
     percent,
     daysRemaining,
     urgency: 'safe',
-    cssGradient: 'linear-gradient(90deg, #10b981 0%, #22c55e 70%, #84cc16 100%)',
+    cssGradient: VIVID_PROGRESS_GRADIENT,
     badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     label: `${titlePrefix}: Còn ${daysRemaining} ngày (An toàn)`,
     subLabel: `Hạn mục tiêu: ${formatDateVN(dueDate)}`,
@@ -319,34 +322,62 @@ export interface Stage2PaymentStageWarning {
 /** GĐ 2: Cảnh báo trước 5 ngày chuyển màu Xanh -> Đỏ cho từng đợt tạm ứng / thanh toán dự kiến */
 export function computeStage2PaymentWarnings(
   project: Project,
-  todayStr: string
+  todayStr: string,
+  includeUpcoming = false
 ): Stage2PaymentStageWarning[] {
+  if (project.contractManagement?.paymentScenario === 'SETTLEMENT_100_ONLY') {
+    return [];
+  }
   const schedule = calculateClientPaymentSchedule(project);
   const stage2Rows = schedule.stages.filter(
-    (s) => s.stage === 'ADVANCE_1' || s.stage === 'PAYMENT_2'
+    (s) => (s.stage === 'ADVANCE_1' || s.stage === 'PAYMENT_2') && s.percent > 0
   );
 
   const out: Stage2PaymentStageWarning[] = [];
   for (const st of stage2Rows) {
-    if (!st.expectedDate || st.received) continue;
-    const daysLeft = diffDaysIso(todayStr, st.expectedDate);
-    // Kích hoạt cảnh báo từ trước 5 ngày (hoặc đã quá hạn)
-    if (daysLeft <= 5) {
-      const dueMs = parseIsoDayStart(st.expectedDate) ?? Date.now();
+    if (st.received) continue;
+    const targetDate = st.expectedDate || undefined;
+    const stageLabel = `${st.label} (${st.percent}%)`;
+    if (!targetDate) {
+      if (includeUpcoming) {
+        out.push({
+          stageKey: st.stage,
+          stageLabel,
+          expectedDate: '',
+          amount: st.expectedAmount,
+          percent: st.percent,
+          received: false,
+          warning: computeGradientWarningProgress(
+            undefined,
+            undefined,
+            todayStr,
+            `Chuẩn bị hồ sơ ${stageLabel}`
+          ),
+        });
+      }
+      continue;
+    }
+
+    const daysLeft = diffDaysIso(todayStr, targetDate);
+    if (daysLeft <= 5 || includeUpcoming) {
+      const dueMs = parseIsoDayStart(targetDate) ?? Date.now();
       const fiveDaysBeforeIso = new Date(dueMs - 5 * 24 * 60 * 60 * 1000)
         .toISOString()
         .slice(0, 10);
-      const stageLabel = `${st.label} (${st.percent}%)`;
+      const windowStart =
+        daysLeft <= 5
+          ? fiveDaysBeforeIso
+          : project.startDate || fiveDaysBeforeIso;
       out.push({
         stageKey: st.stage,
         stageLabel,
-        expectedDate: st.expectedDate,
+        expectedDate: targetDate,
         amount: st.expectedAmount,
         percent: st.percent,
         received: st.received,
         warning: computeGradientWarningProgress(
-          fiveDaysBeforeIso,
-          st.expectedDate,
+          windowStart,
+          targetDate,
           todayStr,
           `Chuẩn bị hồ sơ ${stageLabel}`
         ),
@@ -396,13 +427,13 @@ export function computeStage3SettlementGradient(
   const daysUntilWindowStart = diffDaysIso(todayStr, windowStartIso);
   if (daysUntilWindowStart > 0) {
     return {
-      active: false,
-      percent: 0,
+      active: true,
+      percent: 14,
       daysRemaining: diffDaysIso(todayStr, targetSettlementDate),
       urgency: 'safe',
-      cssGradient: 'linear-gradient(90deg, #10b981 0%, #34d399 100%)',
-      badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
-      label: `Cảnh báo Quyết toán kích hoạt từ ${formatDateVN(windowStartIso)}`,
+      cssGradient: VIVID_PROGRESS_GRADIENT,
+      badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      label: `Cảnh báo Quyết toán kích hoạt từ ${formatDateVN(windowStartIso)} (trước ngày kết thúc thi công 5 ngày)`,
       subLabel: `Mục tiêu hoàn thành Quyết toán: ${formatDateVN(targetSettlementDate)}`,
     };
   }
@@ -588,21 +619,237 @@ export function buildDefaultProjectTemplates(): ProjectDocumentTemplate[] {
   ];
 }
 
+const SILENT_CLIENT_TEMPLATE_STORAGE_KEY = 'nikkoh_silent_client_templates_v1';
+
+export function normalizeClientTemplateKey(clientName: string): string {
+  return (clientName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Lưu ngầm form mẫu Kế toán đã tải lên theo Tên Chủ đầu tư để tự động gợi ý tái sử dụng
+ * cho các dự án sau của cùng Chủ đầu tư (không bày lộ thiên khối Kho Form Mẫu).
+ */
+export function saveSilentClientTemplate(
+  clientName: string,
+  template: ProjectDocumentTemplate
+): void {
+  const key = normalizeClientTemplateKey(clientName);
+  if (!key || typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, ProjectDocumentTemplate[]>) : {};
+    const existingList = Array.isArray(map[key]) ? map[key] : [];
+    const deduped = [
+      { ...template, clientName },
+      ...existingList.filter(
+        (t) =>
+          t.id !== template.id &&
+          t.title.trim().toLowerCase() !== template.title.trim().toLowerCase()
+      ),
+    ].slice(0, 15);
+    map[key] = deduped;
+    window.localStorage.setItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Bỏ qua nếu bộ nhớ cục bộ bị giới hạn
+  }
+}
+
+export function getSilentClientTemplates(
+  clientName: string,
+  projectTemplates: ProjectDocumentTemplate[] = []
+): ProjectDocumentTemplate[] {
+  const key = normalizeClientTemplateKey(clientName);
+  const fromProject = projectTemplates.filter((t) => t.owner === 'CLIENT');
+  if (!key || typeof window === 'undefined') return fromProject;
+  try {
+    const raw = window.localStorage.getItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, ProjectDocumentTemplate[]>) : {};
+    const stored = Array.isArray(map[key]) ? map[key] : [];
+    const seen = new Set<string>();
+    const merged: ProjectDocumentTemplate[] = [];
+    for (const item of [...fromProject, ...stored]) {
+      const sig = `${item.phase}::${item.title.trim().toLowerCase()}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      merged.push(item);
+    }
+    return merged;
+  } catch {
+    return fromProject;
+  }
+}
+
+/**
+ * Xuất file kiểm tra lỗi (.doc HTML chuẩn Word) để Kế toán đối chiếu và chỉnh sửa trực tiếp trên file gốc.
+ */
+export function downloadQaErrorReportFile(params: {
+  title: string;
+  fileName: string;
+  projectCode: string;
+  projectName: string;
+  clientName: string;
+  scannedAt: string;
+  summary: string;
+  groups: Array<{
+    label: string;
+    items: Array<{
+      location: string;
+      excerpt: string;
+      suggestion: string;
+      riskLevel?: string;
+    }>;
+  }>;
+}): void {
+  if (typeof document === 'undefined') return;
+  const esc = (s: string) =>
+    (s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\n/g, '<br/>');
+
+  const totalCount = params.groups.reduce((sum, g) => sum + g.items.length, 0);
+  const sectionsHtml = params.groups
+    .map((g) => {
+      if (g.items.length === 0) {
+        return `<h3 style="color:#047857;margin-top:16px;">${esc(g.label)} (0 lỗi)</h3><p style="color:#065f46;">✓ Không phát hiện lỗi ở nhóm này.</p>`;
+      }
+      const rows = g.items
+        .map(
+          (it, idx) => `<tr>
+            <td style="border:1px solid #cbd5e1;padding:6px 8px;text-align:center;">${idx + 1}</td>
+            <td style="border:1px solid #cbd5e1;padding:6px 8px;font-weight:bold;">${esc(it.location)}${it.riskLevel ? ` <span style="color:#b91c1c;">[RỦI RO ${esc(it.riskLevel)}]</span>` : ''}</td>
+            <td style="border:1px solid #cbd5e1;padding:6px 8px;color:#991b1b;">${esc(it.excerpt)}</td>
+            <td style="border:1px solid #cbd5e1;padding:6px 8px;color:#1d4ed8;">${esc(it.suggestion)}</td>
+          </tr>`
+        )
+        .join('');
+      return `<h3 style="color:#991b1b;margin-top:18px;">${esc(g.label)} (${g.items.length} lỗi)</h3>
+        <table style="border-collapse:collapse;width:100%;font-size:11pt;">
+          <thead>
+            <tr style="background:#f1f5f9;">
+              <th style="border:1px solid #cbd5e1;padding:6px 8px;width:40px;">STT</th>
+              <th style="border:1px solid #cbd5e1;padding:6px 8px;width:22%;">Vị trí / Điều khoản</th>
+              <th style="border:1px solid #cbd5e1;padding:6px 8px;width:36%;">Nội dung đang sai / Bất lợi</th>
+              <th style="border:1px solid #cbd5e1;padding:6px 8px;">Hướng dẫn sửa chuẩn</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    })
+    .join('');
+
+  const html = `\uFEFF<!doctype html><html><head><meta charset="utf-8"><title>Bao cao kiem tra loi - ${esc(params.title)}</title></head>
+  <body style="font-family:'Times New Roman',serif;font-size:12pt;line-height:1.5;color:#0f172a;padding:20px;">
+    <h2 style="margin:0 0 6px 0;color:#0f172a;">BÁO CÁO KIỂM TRA LỖI AI — ${esc(params.title)}</h2>
+    <p style="margin:0 0 12px 0;color:#475569;font-size:11pt;">
+      Dự án: <strong>${esc(params.projectCode)} — ${esc(params.projectName)}</strong> · Chủ đầu tư: <strong>${esc(params.clientName)}</strong><br/>
+      Tệp kiểm tra: <strong>${esc(params.fileName)}</strong> · Thời điểm quét: ${esc(formatDateVN(params.scannedAt))} · Tổng số lỗi cần sửa: <strong style="color:#b91c1c;">${totalCount}</strong>
+    </p>
+    <div style="background:#fef2f2;border:1px solid #fecaca;padding:10px 12px;margin-bottom:14px;">
+      <strong>Tóm tắt AI:</strong> ${esc(params.summary)}
+    </div>
+    ${sectionsHtml}
+    <p style="margin-top:20px;font-size:10.5pt;color:#475569;">
+      * Hướng dẫn: Kế toán mở file Word/Excel gốc, sửa lần lượt các mục trên rồi bấm [🔄 Upload lại file đã sửa để AI kiểm tra lại] trên hệ thống Nikkoh ERP. Khi đạt 0 lỗi, hệ thống sẽ tự động mở khóa Lưu bản chuẩn &amp; Xuất PDF in ấn.
+    </p>
+  </body></html>`;
+
+  const blob = new Blob([html], { type: 'application/msword;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeBase = params.fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  a.href = url;
+  a.download = `Kiem_Tra_Loi_${safeBase || 'Ho_So'}.doc`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Xuất in PDF chuẩn A4 (qua iframe ẩn — tương thích 100% trong iframe AI Studio & Vercel).
+ */
+export function exportStandardDocumentToPdfPrint(params: {
+  title: string;
+  subtitle?: string;
+  content: string;
+  project: Project;
+  verifiedAt: string;
+}): void {
+  if (typeof document === 'undefined') return;
+  const esc = (s: string) =>
+    (s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    const htmlBody = esc(params.content).replace(/\n/g, '<br/>');
+    doc.open();
+    doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(params.title)}</title>
+      <style>
+        @page { size: A4; margin: 18mm 16mm; }
+        body { font-family: 'Times New Roman', serif; font-size: 13pt; line-height: 1.6; color: #111; padding: 6mm; }
+        .meta { font-size: 9.5pt; color: #475569; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 18px; }
+        .badge { display: inline-block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 9pt; }
+        .content { white-space: normal; }
+        .sig { margin-top: 42px; display: flex; justify-content: space-between; font-weight: bold; page-break-inside: avoid; }
+        .sig div { width: 45%; text-align: center; }
+      </style></head><body>
+      <div class="meta">
+        <span class="badge">✓ BẢN CHUẨN ĐẠT 0 LỖI AI</span> &nbsp;
+        Dự án: <strong>${esc(params.project.code)} — ${esc(params.project.name)}</strong> · CĐT: ${esc(params.project.client)}
+        ${params.subtitle ? ` · ${esc(params.subtitle)}` : ''} · Kiểm định: ${esc(formatDateVN(params.verifiedAt))}
+      </div>
+      <div class="content">${htmlBody}</div>
+      <div class="sig">
+        <div>ĐẠI DIỆN CHỦ ĐẦU TƯ<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small></div>
+        <div>ĐẠI DIỆN CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small></div>
+      </div>
+    </body></html>`);
+    doc.close();
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    window.setTimeout(() => {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    }, 1800);
+  }
+}
+
 export function getEffectiveContractManagement(project: Project): ProjectContractManagement {
   const existing = project.contractManagement;
-  const templates =
-    existing?.templates && existing.templates.length > 0
-      ? existing.templates
-      : buildDefaultProjectTemplates();
-  const stageForms =
-    existing?.stageForms && existing.stageForms.length > 0
-      ? existing.stageForms
-      : buildDefaultStageFormsFromProject(project, templates);
+  const initStatus = project.initiationData?.clientContract?.status;
+  const isSigned = existing?.status === 'SIGNED' || initStatus === 'SIGNED';
+  const defaultPrepSteps = {
+    negotiated:
+      existing?.prepSteps?.negotiated ??
+      (initStatus === 'DRAFTING' || initStatus === 'PENDING_SIGN' || isSigned),
+    negotiatedAt: existing?.prepSteps?.negotiatedAt,
+    drafted: existing?.prepSteps?.drafted ?? (initStatus === 'PENDING_SIGN' || isSigned),
+    draftedAt: existing?.prepSteps?.draftedAt,
+    draftPreparedBy: existing?.prepSteps?.draftPreparedBy ?? 'NIKKOH',
+    submittedForSign: existing?.prepSteps?.submittedForSign ?? isSigned,
+    submittedForSignAt: existing?.prepSteps?.submittedForSignAt,
+    signed: existing?.prepSteps?.signed ?? isSigned,
+    signedAt: existing?.prepSteps?.signedAt,
+  };
 
   return {
-    status:
-      existing?.status ??
-      (project.initiationData?.clientContract?.status === 'SIGNED' ? 'SIGNED' : 'DRAFTING'),
+    status: isSigned ? 'SIGNED' : 'DRAFTING',
     contractNumber:
       existing?.contractNumber || project.initiationData?.clientContract?.contractNumber,
     signedDate: existing?.signedDate || project.initiationData?.clientContract?.signedDate,
@@ -618,9 +865,12 @@ export function getEffectiveContractManagement(project: Project): ProjectContrac
     clientBankAccount: existing?.clientBankAccount,
     clientBankName: existing?.clientBankName,
     extractedPaymentSummary: existing?.extractedPaymentSummary,
+    paymentScenario: existing?.paymentScenario,
+    prepSteps: defaultPrepSteps,
     draftAuditReport: existing?.draftAuditReport,
-    templates,
-    stageForms,
+    // Không tự đề xuất mẫu cứng của Nikkoh; chỉ giữ các form mẫu thực tế đã lưu
+    templates: existing?.templates ?? [],
+    stageForms: existing?.stageForms ?? [],
     settlementSheetUrl: existing?.settlementSheetUrl,
     settlementSheetName: existing?.settlementSheetName,
     settlementSheetExtractedAt: existing?.settlementSheetExtractedAt,
