@@ -5,7 +5,14 @@ import {
   Project,
   StageFormCheckIssue,
 } from '../types/nikkoh';
-import { arrayBufferToSpreadsheetText, imageSourceToBase64 } from '../utils/aiDocumentParser';
+import {
+  arrayBufferToSpreadsheetText,
+  GEMINI_VISION_MODELS,
+  imageSourceToBase64,
+  MISSING_GEMINI_KEY_MESSAGE,
+  parseGeminiJsonText,
+  resolveGeminiApiKey,
+} from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 
 type AiDocumentTask =
@@ -185,6 +192,232 @@ async function fileToAiInput(file: File): Promise<{
   return { documentText: fallbackText };
 }
 
+type GeminiRestPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+const CONTRACT_AI_MODELS = ['gemini-4-hydrogen', ...GEMINI_VISION_MODELS] as const;
+
+const ISSUE_ITEM_REST_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    location: { type: 'STRING' },
+    excerpt: { type: 'STRING' },
+    suggestion: { type: 'STRING' },
+    riskLevel: { type: 'STRING' },
+  },
+};
+
+function buildTaskPromptAndSchema(
+  task: AiDocumentTask,
+  contractBaseline?: Record<string, unknown>
+): { prompt: string; responseSchema: Record<string, unknown> } {
+  if (task === 'RECEIPT_OCR') {
+    return {
+      prompt: `Bạn là trợ lý kế toán xây dựng Nikkoh Việt Nam. Hãy đọc ảnh/PDF hóa đơn hoặc biên lai chi lẻ ngoài công trường và trích xuất CHÍNH XÁC JSON:
+- date: ngày chi định dạng YYYY-MM-DD (nếu không rõ trả về "").
+- description: nội dung chi ngắn gọn, rõ ràng bằng tiếng Việt (VD: "Mua đinh vít, keo silicon tại cửa hàng vật tư", "Chi tiền xin phép BQL tòa nhà").
+- amount: tổng số tiền thanh toán cuối cùng dạng số nguyên VNĐ (không dấu phẩy, không chữ).`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          date: { type: 'STRING' },
+          description: { type: 'STRING' },
+          amount: { type: 'NUMBER' },
+        },
+      },
+    };
+  }
+
+  if (task === 'SCHEDULE_EXTRACT') {
+    return {
+      prompt: `Bạn là kỹ sư quản lý tiến độ thi công nội thất Nikkoh. Hãy đọc file Tiến độ sơ bộ (Excel/PDF/Ảnh) và trích xuất các mốc ngày (định dạng YYYY-MM-DD, không có thì trả về ""):
+- prepContractStart, prepContractEnd: thời gian ký / hoàn thiện Hợp đồng.
+- shopDrawingStart, shopDrawingEnd: thời gian triển khai & duyệt bản vẽ Shop-drawing.
+- registrationStart, registrationEnd: thời gian Đăng ký thi công / xin phép BQL tòa nhà.
+- constructionStart, constructionEnd: ngày Bắt đầu thi công & Kết thúc thi công.
+- milestones: danh sách các mốc chính (category: "PREP" hoặc "CONSTRUCTION", title, startDate, endDate, note).`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          prepContractStart: { type: 'STRING' },
+          prepContractEnd: { type: 'STRING' },
+          shopDrawingStart: { type: 'STRING' },
+          shopDrawingEnd: { type: 'STRING' },
+          registrationStart: { type: 'STRING' },
+          registrationEnd: { type: 'STRING' },
+          constructionStart: { type: 'STRING' },
+          constructionEnd: { type: 'STRING' },
+          milestones: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                category: { type: 'STRING' },
+                title: { type: 'STRING' },
+                startDate: { type: 'STRING' },
+                endDate: { type: 'STRING' },
+                note: { type: 'STRING' },
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  if (task === 'CONTRACT_AUDIT') {
+    return {
+      prompt: `Bạn là chuyên gia pháp lý & kiểm soát hợp đồng xây dựng bảo vệ quyền lợi nhà thầu Công ty Cổ phần Nikkoh Việt Nam (Bên B).
+Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng được cung cấp và phân loại thành ĐÚNG 4 nhóm lỗi rõ ràng bằng tiếng Việt:
+1. spellingErrors: lỗi chính tả, đánh máy, sai tên riêng / chức danh / đơn vị tiền tệ.
+2. formatErrors: lỗi format, đánh số điều khoản bị nhảy số/trùng lặp, tham chiếu điều khoản sai, trình bày thiếu nhất quán.
+3. mismatchErrors: thông tin không khớp nhau trong cùng hợp đồng (VD: số tiền bằng số và bằng chữ không khớp, tổng % các đợt thanh toán khác 100%, sai số tài khoản/MST/tên công ty giữa các trang).
+4. unfavorableClauses: ⚠️ các điều khoản BẤT LỢI cho Nikkoh (phạt chậm tiến độ quá cao >8% hoặc không trần, thanh toán kéo dài quá lâu, giữ bảo hành >5% hoặc >12 tháng, đơn phương chấm dứt/tạm dừng bất lợi, rủi ro thuế/phát sinh không rõ ràng). Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".
+5. summary: tóm tắt tổng quan mức độ an toàn của hợp đồng (2-3 câu).
+Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          unfavorableClauses: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
+  if (task === 'CONTRACT_EXTRACT_TERMS') {
+    return {
+      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất đầy đủ thông tin chuẩn xác để tạo Checklist hồ sơ thanh toán GĐ 2 & Quyết toán GĐ 3:
+- contractNumber, signedDate (YYYY-MM-DD), clientName, clientTaxCode, clientAddress, clientRepresentative, clientBankAccount, clientBankName
+- contractValue (số nguyên VNĐ giá trị hợp đồng trước hoặc gồm VAT theo hợp đồng), vatPercent (8 hoặc 10)
+- advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent (tổng phải hợp lý)
+- expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
+- requiredStage2Forms: danh sách tên biểu mẫu hồ sơ thanh toán/tạm ứng yêu cầu trong GĐ 2 ({ stageKey: "ADVANCE_1" | "PAYMENT_2", title })
+- requiredStage3Forms: danh sách tên biểu mẫu hồ sơ quyết toán/nghiệm thu yêu cầu trong GĐ 3 ({ title })
+- summary: tóm tắt điều khoản thanh toán bằng tiếng Việt.`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          contractNumber: { type: 'STRING' },
+          signedDate: { type: 'STRING' },
+          clientName: { type: 'STRING' },
+          clientTaxCode: { type: 'STRING' },
+          clientAddress: { type: 'STRING' },
+          clientRepresentative: { type: 'STRING' },
+          clientBankAccount: { type: 'STRING' },
+          clientBankName: { type: 'STRING' },
+          contractValue: { type: 'NUMBER' },
+          vatPercent: { type: 'NUMBER' },
+          advance1Percent: { type: 'NUMBER' },
+          payment2Percent: { type: 'NUMBER' },
+          settlementPercent: { type: 'NUMBER' },
+          warrantyRetentionPercent: { type: 'NUMBER' },
+          expectedAdvance1Date: { type: 'STRING' },
+          expectedPayment2Date: { type: 'STRING' },
+          expectedSettlementDate: { type: 'STRING' },
+          requiredStage2Forms: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                stageKey: { type: 'STRING' },
+                title: { type: 'STRING' },
+              },
+            },
+          },
+          requiredStage3Forms: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                title: { type: 'STRING' },
+              },
+            },
+          },
+          summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
+  if (task === 'FORM_CROSS_CHECK') {
+    const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
+    return {
+      prompt: `Bạn là hệ thống kiểm tra chứng từ thanh quyết toán Nikkoh Việt Nam.
+Hãy đối chiếu 100% nội dung biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký:
+${baselineJson}
+
+Kiểm tra 3 nhóm lỗi:
+1. spellingErrors: lỗi chính tả tiếng Việt, lỗi đánh máy, còn sót biến mẫu chưa điền như "{{...}}" hoặc "[...]".
+2. formatErrors: lỗi trình bày, thiếu ngày lập / quốc hiệu / căn cứ / chữ ký hoặc sai cấu trúc câu.
+3. mismatchErrors: sai lệch so với Hợp đồng gốc (số Hợp đồng, ngày ký, tên Chủ đầu tư, MST, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán hoặc giá trị đợt sai lệch).
+Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: true và totalErrors: 0. Nếu có >= 1 lỗi, trả về passed: false và totalErrors = tổng số lỗi.`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          totalErrors: { type: 'NUMBER' },
+          passed: { type: 'BOOLEAN' },
+          summary: { type: 'STRING' },
+        },
+      },
+    };
+  }
+
+  return {
+    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc Bảng giá trị Quyết toán (Excel/PDF/Ảnh) và trích xuất chính xác các số liệu VNĐ:
+- actualOriginalContractValue: giá trị quyết toán phần Hợp đồng gốc (VNĐ).
+- addenda: danh sách các Phụ lục tăng/giảm (addendumNumber, description, adjustmentType: "INCREASE" | "DECREASE", amount số dương VNĐ).
+- finalSettlementValue: tổng giá trị Quyết toán cuối cùng (VNĐ).
+- retainedWarrantyAmount: giá trị giữ lại bảo hành nếu có (VNĐ, mặc định 0).
+- alreadyPaidByClient: tổng số tiền Chủ đầu tư đã thanh toán trước đó nếu có trong bảng (VNĐ, mặc định 0).
+- remainingPayable: số tiền còn lại CĐT phải thanh toán đợt Quyết toán (VNĐ).
+- summary: tóm tắt ngắn gọn kết quả đọc Bảng quyết toán bằng tiếng Việt.`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        actualOriginalContractValue: { type: 'NUMBER' },
+        addenda: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              addendumNumber: { type: 'STRING' },
+              description: { type: 'STRING' },
+              adjustmentType: { type: 'STRING' },
+              amount: { type: 'NUMBER' },
+            },
+          },
+        },
+        finalSettlementValue: { type: 'NUMBER' },
+        retainedWarrantyAmount: { type: 'NUMBER' },
+        alreadyPaidByClient: { type: 'NUMBER' },
+        remainingPayable: { type: 'NUMBER' },
+        summary: { type: 'STRING' },
+      },
+    },
+  };
+}
+
+function safeParseJsonObject(rawText: string): Record<string, unknown> | null {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function callAnalyzeDocumentApi<T>(payload: {
   task: AiDocumentTask;
   filePayload?: { mimeType: string; data: string };
@@ -192,26 +425,181 @@ async function callAnalyzeDocumentApi<T>(payload: {
   fileName?: string;
   contractBaseline?: Record<string, unknown>;
 }): Promise<{ ok: boolean; data?: T; error?: string }> {
-  try {
-    const resp = await fetch('/api/ai/analyze-document', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const json = (await resp.json()) as { ok?: boolean; data?: T; error?: string };
-    if (!resp.ok || !json.ok) {
-      return {
-        ok: false,
-        error: json.error || `Lỗi phân tích AI (HTTP ${resp.status}).`,
-      };
-    }
-    return { ok: true, data: json.data };
-  } catch (err) {
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Không thể kết nối máy chủ phân tích AI.',
+      error: MISSING_GEMINI_KEY_MESSAGE,
     };
   }
+
+  const cleanFileData = payload.filePayload?.data
+    ? payload.filePayload.data.replace(/^data:[^;]+;base64,/i, '').trim()
+    : '';
+  const hasBinaryFile =
+    Boolean(payload.filePayload?.mimeType) &&
+    /^(image\/(jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf)$/i.test(
+      payload.filePayload!.mimeType.trim()
+    ) &&
+    cleanFileData.length >= 16;
+
+  // Giới hạn an toàn cho payload inlineData gửi trực tiếp lên Gemini REST (~15MB gốc ≈ 20MB base64)
+  if (hasBinaryFile && cleanFileData.length > 20 * 1024 * 1024) {
+    return {
+      ok: false,
+      error:
+        'Tệp PDF/Ảnh vượt quá dung lượng cho phép (>15MB). Vui lòng nén nhỏ hoặc tách trang trước khi gửi AI phân tích.',
+    };
+  }
+
+  const cleanText =
+    typeof payload.documentText === 'string'
+      ? payload.documentText.trim().slice(0, 120000)
+      : '';
+
+  if (!hasBinaryFile && cleanText.length < 3) {
+    return {
+      ok: false,
+      error: 'Vui lòng cung cấp tệp (Ảnh, PDF, Word, Excel) hoặc nội dung văn bản hợp lệ.',
+    };
+  }
+
+  const parts: GeminiRestPart[] = [];
+  if (hasBinaryFile && payload.filePayload) {
+    parts.push({
+      text: `Tệp chứng từ đính kèm (${payload.fileName || 'document'}):`,
+    });
+    parts.push({
+      inlineData: {
+        mimeType: payload.filePayload.mimeType.trim(),
+        data: cleanFileData,
+      },
+    });
+  }
+  if (cleanText) {
+    parts.push({
+      text: `Nội dung văn bản / bảng tính (${payload.fileName || 'text'}):\n${cleanText}`,
+    });
+  }
+
+  const { prompt, responseSchema } = buildTaskPromptAndSchema(
+    payload.task,
+    payload.contractBaseline
+  );
+  parts.push({ text: prompt });
+
+  let lastError = 'Không thể kết nối Google Gemini API lúc này. Vui lòng thử lại sau.';
+
+  for (let modelIdx = 0; modelIdx < CONTRACT_AI_MODELS.length; modelIdx++) {
+    const modelName = CONTRACT_AI_MODELS[modelIdx];
+    const hasNextModel = modelIdx < CONTRACT_AI_MODELS.length - 1;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+      apiKey
+    )}`;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              responseSchema,
+            },
+          }),
+        });
+
+        const rawText = await res.text();
+        const jsonBody = safeParseJsonObject(rawText) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+          error?: { code?: number; message?: string; status?: string };
+        } | null;
+
+        if (!res.ok) {
+          const apiMsg =
+            jsonBody?.error?.message ||
+            (rawText.trim() ? rawText.trim().slice(0, 180) : `HTTP ${res.status}`);
+
+          if (
+            res.status === 403 ||
+            /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)
+          ) {
+            return {
+              ok: false,
+              error:
+                'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trong Vercel Settings.',
+            };
+          }
+
+          if (
+            res.status === 413 ||
+            /payload size|too large|exceeds the maximum/i.test(apiMsg)
+          ) {
+            return {
+              ok: false,
+              error:
+                'Tệp gửi lên quá dung lượng cho phép của Gemini API. Vui lòng nén nhỏ file PDF/Ảnh rồi thử lại.',
+            };
+          }
+
+          if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {
+            lastError =
+              'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây hoặc nhập tay.';
+            if (hasNextModel) break;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 700 * attempt));
+              continue;
+            }
+            return { ok: false, error: lastError };
+          }
+
+          lastError = `Lỗi Gemini AI (${modelName} - HTTP ${res.status}): ${apiMsg}`;
+          if (hasNextModel) break;
+          if (res.status >= 500 && attempt < 2) {
+            await new Promise((r) => setTimeout(r, 700 * attempt));
+            continue;
+          }
+          return { ok: false, error: lastError };
+        }
+
+        if (!jsonBody) {
+          lastError = `Phản hồi từ Gemini (${modelName}) không phải định dạng JSON hợp lệ.`;
+          if (hasNextModel) break;
+          return { ok: false, error: lastError };
+        }
+
+        const modelOutputText = (jsonBody.candidates?.[0]?.content?.parts ?? [])
+          .map((p) => (typeof p.text === 'string' ? p.text : ''))
+          .join('')
+          .trim();
+
+        const parsedData = parseGeminiJsonText(modelOutputText);
+        if (Object.keys(parsedData).length === 0) {
+          lastError = `AI (${modelName}) chưa trích xuất được dữ liệu cấu trúc từ tệp này. Vui lòng thử lại hoặc kiểm tra độ rõ nét của file.`;
+          if (hasNextModel) break;
+          return { ok: false, error: lastError };
+        }
+
+        return { ok: true, data: parsedData as T };
+      } catch (err) {
+        lastError =
+          err instanceof Error
+            ? `Lỗi kết nối Gemini AI (${modelName}): ${err.message}`
+            : 'Không thể kết nối Google Gemini API.';
+        if (hasNextModel) break;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+      }
+    }
+  }
+
+  return { ok: false, error: lastError };
 }
 
 export interface ReceiptOcrResult {
