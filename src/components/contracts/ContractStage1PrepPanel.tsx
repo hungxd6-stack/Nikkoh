@@ -1,0 +1,1812 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  CheckSquare,
+  Download,
+  Edit3,
+  FileCheck2,
+  FileSignature,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  Plus,
+  Printer,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  ClientPaymentTerms,
+  ContractDraftWorkspaceData,
+  DocumentTextReplacement,
+  Project,
+  ProjectContractManagement,
+  ProjectDocumentTemplate,
+  ProjectInfoBudgetUpdate,
+  ProjectPaymentStageForm,
+  StageFormCheckIssue,
+  UserAccount,
+  WinningBidBoqItem,
+  WinningQuotationData,
+} from '../../types/nikkoh';
+import {
+  buildDefaultProjectTemplates,
+  computeStage1ContractGradient,
+  downloadQaErrorReportFile,
+  exportStandardDocumentToPdfPrint,
+  findPartnerKnowledgeProfileByName,
+  getEffectiveContractManagement,
+  renderTemplateWithProjectData,
+  saveSilentClientTemplate,
+  extractTemplatePlaceholders,
+} from '../../utils/contractWorkflow';
+import {
+  calculateClientPaymentSchedule,
+  normalizeClientPaymentTerms,
+  UpdateClientPaymentTermsPayload,
+} from '../../utils/clientPayments';
+import {
+  applyInlineIssueFix,
+  buildInlineHighlightIssues,
+  confirmInlineIssueValid,
+  countPendingInlineIssues,
+  segmentDocumentWithHighlights,
+} from '../../utils/inlineFormHighlights';
+import {
+  arrayBufferToBase64,
+  cacheOriginalFileBuffer,
+  detectOfficeFormat,
+  downloadWordRtfFallbackFile,
+  exportFormatPreservingOfficeFile,
+  MAX_INLINE_BASE64_BYTES,
+  normalizeReplacementList,
+} from '../../utils/formatPreservingExport';
+import {
+  auditContractDraftWithAi,
+  autoFillAndCheckClientFormWithAi,
+  extractSignedContractTermsWithAi,
+  extractTemplateTextFromFile,
+  extractWinningQuotationWithAi,
+} from '../../services/contractAiService';
+import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { formatDateVN, formatVND } from '../../utils/formatters';
+import { CurrencyInput } from '../CurrencyInput';
+import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
+
+interface ContractStage1PrepPanelProps {
+  project: Project;
+  currentUser: UserAccount;
+  users: UserAccount[];
+  onSaveContractManagement: (
+    projectId: string,
+    next: ProjectContractManagement
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onUpdateClientPaymentTerms?: (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onUpdateProjectInfo?: (
+    projectId: string,
+    updates: ProjectInfoBudgetUpdate
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onNotifyFormAssigned?: (
+    projectId: string,
+    form: ProjectPaymentStageForm,
+    assignee: UserAccount
+  ) => void;
+  onJumpToStageTile?: (tile: 'stage2' | 'stage3' | 'partner_kb') => void;
+}
+
+export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = ({
+  project,
+  currentUser,
+  users,
+  onSaveContractManagement,
+  onUpdateClientPaymentTerms,
+  onUpdateProjectInfo,
+  onNotifyFormAssigned,
+  onJumpToStageTile,
+}) => {
+  const cm = useMemo(() => getEffectiveContractManagement(project), [project]);
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const g1 = useMemo(() => computeStage1ContractGradient(project, todayStr), [project, todayStr]);
+  const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
+  const matchedPartnerProfile = useMemo(
+    () => findPartnerKnowledgeProfileByName(project.client),
+    [project.client]
+  );
+  const partnerContractTemplates = useMemo(
+    () =>
+      (matchedPartnerProfile?.templates ?? []).filter(
+        (t) => t.category === 'CONTRACT' || /hợp đồng|hop dong|contract/i.test(t.title)
+      ),
+    [matchedPartnerProfile]
+  );
+
+  // State Thông tin hợp đồng & pháp nhân
+  const [targetSignDate, setTargetSignDate] = useState(cm.targetSignDate || '');
+  const [contractNumber, setContractNumber] = useState(cm.contractNumber || '');
+  const [signedDate, setSignedDate] = useState(cm.signedDate || '');
+  const [clientTaxCode, setClientTaxCode] = useState(
+    cm.clientTaxCode || matchedPartnerProfile?.partnerLegal?.taxCode || ''
+  );
+  const [clientAddress, setClientAddress] = useState(
+    cm.clientAddress || matchedPartnerProfile?.partnerLegal?.address || project.location || ''
+  );
+  const [clientRepresentative, setClientRepresentative] = useState(
+    cm.clientRepresentative || matchedPartnerProfile?.partnerLegal?.representative || ''
+  );
+  const [clientBankAccount, setClientBankAccount] = useState(
+    cm.clientBankAccount || matchedPartnerProfile?.partnerLegal?.bankAccount || ''
+  );
+  const [clientBankName, setClientBankName] = useState(
+    cm.clientBankName || matchedPartnerProfile?.partnerLegal?.bankName || ''
+  );
+
+  // State Báo giá trúng thầu & BOQ
+  const [boqItems, setBoqItems] = useState<WinningBidBoqItem[]>(cm.winningQuotation?.boqItems ?? []);
+  const [winningBidValue, setWinningBidValue] = useState<number>(
+    cm.winningQuotation?.winningBidValue ?? project.contractValue ?? 0
+  );
+  const [scopeOfWork, setScopeOfWork] = useState<string>(cm.winningQuotation?.scopeOfWork ?? '');
+
+  // State Soạn thảo Hợp đồng từ mẫu & highlight inline
+  const [draftEditMode, setDraftEditMode] = useState(false);
+  const [draftManualText, setDraftManualText] = useState(cm.draftWorkspace?.content || '');
+  const [editingDraftIssueId, setEditingDraftIssueId] = useState<string | null>(null);
+  const [editingDraftIssueValue, setEditingDraftIssueValue] = useState<string>('');
+
+  // Busy flags & feedback
+  const [busyQuotation, setBusyQuotation] = useState(false);
+  const [busyDraftTemplate, setBusyDraftTemplate] = useState(false);
+  const [busyAuditDraft, setBusyAuditDraft] = useState(false);
+  const [busySignedUpload, setBusySignedUpload] = useState(false);
+  const [busySavingMeta, setBusySavingMeta] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const quotationInputRef = useRef<HTMLInputElement | null>(null);
+  const draftTemplateInputRef = useRef<HTMLInputElement | null>(null);
+  const clientDraftAuditInputRef = useRef<HTMLInputElement | null>(null);
+  const signedContractInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setTargetSignDate(cm.targetSignDate || '');
+    setContractNumber(cm.contractNumber || '');
+    setSignedDate(cm.signedDate || '');
+    setClientTaxCode(cm.clientTaxCode || matchedPartnerProfile?.partnerLegal?.taxCode || '');
+    setClientAddress(
+      cm.clientAddress || matchedPartnerProfile?.partnerLegal?.address || project.location || ''
+    );
+    setClientRepresentative(
+      cm.clientRepresentative || matchedPartnerProfile?.partnerLegal?.representative || ''
+    );
+    setClientBankAccount(
+      cm.clientBankAccount || matchedPartnerProfile?.partnerLegal?.bankAccount || ''
+    );
+    setClientBankName(cm.clientBankName || matchedPartnerProfile?.partnerLegal?.bankName || '');
+    setBoqItems(cm.winningQuotation?.boqItems ?? []);
+    setWinningBidValue(cm.winningQuotation?.winningBidValue ?? project.contractValue ?? 0);
+    setScopeOfWork(cm.winningQuotation?.scopeOfWork ?? '');
+    setDraftManualText(cm.draftWorkspace?.content || '');
+    setEditingDraftIssueId(null);
+    setDraftEditMode(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
+
+  const persistCm = async (patch: Partial<ProjectContractManagement>, okMsg?: string) => {
+    const nextCm: ProjectContractManagement = {
+      ...cm,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+      updatedByName: currentUser.name,
+    };
+    const res = await onSaveContractManagement(project.id, nextCm);
+    if (!res.ok) {
+      setFeedback({ type: 'err', text: res.error || 'Không thể lưu dữ liệu Hợp đồng.' });
+      return false;
+    }
+    if (okMsg) setFeedback({ type: 'ok', text: okMsg });
+    return true;
+  };
+
+  // 1. Tick 4 bước tuần tự GĐ 1
+  const prepSteps = cm.prepSteps ?? {};
+  const togglePrepStep = async (
+    key: 'negotiated' | 'drafted' | 'submittedForSign' | 'signed'
+  ) => {
+    const now = new Date().toISOString();
+    const nextVal = !prepSteps[key];
+    const nextSteps = {
+      ...prepSteps,
+      [key]: nextVal,
+      [`${key}At`]: nextVal ? now : undefined,
+    };
+    // Tuần tự thông minh: tick bước sau tự tick bước trước
+    if (nextVal) {
+      if (key === 'drafted') nextSteps.negotiated = true;
+      if (key === 'submittedForSign') {
+        nextSteps.negotiated = true;
+        nextSteps.drafted = true;
+      }
+      if (key === 'signed') {
+        nextSteps.negotiated = true;
+        nextSteps.drafted = true;
+        nextSteps.submittedForSign = true;
+      }
+    }
+    await persistCm({
+      prepSteps: nextSteps,
+      status: nextSteps.signed ? 'SIGNED' : 'DRAFTING',
+      signedDate: nextSteps.signed ? signedDate || todayStr : cm.signedDate,
+    });
+  };
+
+  const setDraftPreparedBy = async (who: 'NIKKOH' | 'CLIENT') => {
+    await persistCm({
+      prepSteps: {
+        ...prepSteps,
+        draftPreparedBy: who,
+      },
+    });
+  };
+
+  // 2. Upload Báo giá trúng thầu -> AI trích xuất giá trị & bảng BOQ
+  const handleUploadWinningQuotation = async (file: File) => {
+    setBusyQuotation(true);
+    setFeedback(null);
+    try {
+      let fileUrl: string | undefined;
+      try {
+        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
+        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
+      } catch {
+        // Tiếp tục chạy AI kể cả khi Storage bận
+      }
+
+      const aiRes = await extractWinningQuotationWithAi(file);
+      if (!aiRes.ok || !aiRes.data) {
+        setFeedback({
+          type: 'err',
+          text: aiRes.error || 'AI không thể đọc Báo giá trúng thầu này.',
+        });
+        return;
+      }
+
+      const nextQuotation: WinningQuotationData = {
+        ...aiRes.data,
+        fileUrl,
+        uploadedByName: currentUser.name,
+      };
+      setBoqItems(nextQuotation.boqItems);
+      setWinningBidValue(nextQuotation.winningBidValue || 0);
+      setScopeOfWork(nextQuotation.scopeOfWork || '');
+
+      await persistCm(
+        { winningQuotation: nextQuotation },
+        `AI đã trích xuất Báo giá trúng thầu (${formatVND(
+          nextQuotation.winningBidValue || 0
+        )} — ${nextQuotation.boqItems.length} hạng mục BOQ) sang Bảng Phụ lục Hợp đồng!`
+      );
+    } finally {
+      setBusyQuotation(false);
+      if (quotationInputRef.current) quotationInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveBoqEdits = async (syncValueToProjectContract = false) => {
+    const sumTotal = boqItems.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0);
+    const effectiveVal = winningBidValue > 0 ? winningBidValue : sumTotal;
+    const nextQuotation: WinningQuotationData = {
+      ...(cm.winningQuotation ?? { boqItems: [] }),
+      winningBidValue: effectiveVal,
+      scopeOfWork: scopeOfWork.trim() || undefined,
+      boqItems,
+      uploadedAt: cm.winningQuotation?.uploadedAt || new Date().toISOString(),
+      uploadedByName: currentUser.name,
+    };
+
+    const ok = await persistCm({ winningQuotation: nextQuotation });
+    if (!ok) return;
+
+    if (syncValueToProjectContract && onUpdateProjectInfo && effectiveVal > 0) {
+      await onUpdateProjectInfo(project.id, {
+        name: project.name,
+        client: project.client,
+        location: project.location,
+        startDate: project.startDate,
+        endDate: project.endDate,
+        contractValue: Math.round(effectiveVal),
+        estimatedSubcontractorCost: project.estimatedSubcontractorCost,
+        estimatedMaterialCost: project.estimatedMaterialCost,
+        managementCost: project.managementCost,
+        diplomaticCost: project.diplomaticCost,
+        expectedProfitMargin: project.expectedProfitMargin,
+        bonusPoolRate: project.bonusPoolRate,
+        profitThresholdPercent: project.profitThresholdPercent,
+        excessProfitTeamSharePercent: project.excessProfitTeamSharePercent,
+        suppliers: project.suppliers ?? [],
+        budgetMode: project.budgetMode,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `Đã lưu Phụ lục BOQ & đồng bộ Giá trị Hợp đồng gốc (${formatVND(effectiveVal)}) sang toàn bộ dự án!`,
+      });
+    } else {
+      setFeedback({
+        type: 'ok',
+        text: `Đã lưu Bảng Phụ lục Hợp đồng BOQ (${boqItems.length} hạng mục — ${formatVND(effectiveVal)}).`,
+      });
+    }
+  };
+
+  const handleAddBoqRow = () => {
+    setBoqItems((prev) => [
+      ...prev,
+      {
+        id: `boq-manual-${Date.now()}`,
+        stt: String(prev.length + 1),
+        description: '',
+        unit: 'Gói',
+        quantity: 1,
+        unitPrice: 0,
+        totalPrice: 0,
+      },
+    ]);
+  };
+
+  const handleUpdateBoqRow = (
+    id: string,
+    field: keyof WinningBidBoqItem,
+    value: string | number
+  ) => {
+    setBoqItems((prev) =>
+      prev.map((row) => {
+        if (row.id !== id) return row;
+        const next = { ...row, [field]: value };
+        if (field === 'quantity' || field === 'unitPrice') {
+          next.totalPrice = Math.round((Number(next.quantity) || 0) * (Number(next.unitPrice) || 0));
+        }
+        return next;
+      })
+    );
+  };
+
+  // 3. Upload Hợp đồng mẫu hoặc chọn từ Kho Ô 04 -> AI tự điền & rà soát highlight
+  const handleAutoFillContractFromTemplate = async (params: {
+    file?: File;
+    savedTemplate?: ProjectDocumentTemplate;
+  }) => {
+    setBusyDraftTemplate(true);
+    setFeedback(null);
+    try {
+      let format = params.savedTemplate?.originalFileFormat ?? null;
+      let originalFileBase64 = params.savedTemplate?.originalFileBase64;
+      let originalFileMimeType = params.savedTemplate?.originalFileMimeType;
+      let fileUrl = params.savedTemplate?.fileUrl;
+      let fileName = params.savedTemplate?.fileName || `${params.savedTemplate?.title || 'Hop_Dong'}.docx`;
+      const workspaceCacheId = `contract-draft-${project.id}`;
+
+      if (params.file) {
+        fileName = params.file.name;
+        originalFileMimeType = params.file.type || undefined;
+        format = detectOfficeFormat(params.file.name, params.file.type);
+        if (format) {
+          const buf = await params.file.arrayBuffer();
+          cacheOriginalFileBuffer(workspaceCacheId, buf);
+          if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
+            originalFileBase64 = arrayBufferToBase64(buf);
+          }
+        }
+        try {
+          const up = await uploadFileToNikkohStorage(params.file, 'contract-templates');
+          if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
+        } catch {
+          // Tiếp tục chạy AI
+        }
+      }
+
+      const aiRes = await autoFillAndCheckClientFormWithAi(project, {
+        file: params.file,
+        templateText: params.savedTemplate?.content,
+        title: `Hợp đồng Thi công — ${project.name}`,
+        stageLabel: 'Hợp đồng Gốc',
+        amount: winningBidValue || project.contractValue,
+        percent: 100,
+      });
+
+      if (!aiRes.ok || !aiRes.data) {
+        setFeedback({
+          type: 'err',
+          text: aiRes.error || 'AI chưa điền được Hợp đồng mẫu này.',
+        });
+        return;
+      }
+
+      const issues = buildInlineHighlightIssues(
+        aiRes.data.filledContent,
+        aiRes.data.spellingErrors,
+        aiRes.data.formatErrors,
+        aiRes.data.mismatchErrors
+      );
+
+      const nextWorkspace: ContractDraftWorkspaceData = {
+        fileName,
+        fileUrl,
+        originalFileBase64,
+        originalFileMimeType,
+        originalFileFormat: format ?? undefined,
+        content: aiRes.data.filledContent,
+        textReplacements: aiRes.data.replacements,
+        inlineIssues: issues,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      };
+
+      // Lưu ngầm mẫu Hợp đồng vào Kho đối tác nếu là file mới upload
+      if (params.file) {
+        const rawText = await extractTemplateTextFromFile(params.file);
+        saveSilentClientTemplate(project.client, {
+          id: `tpl-contract-${Date.now()}`,
+          owner: 'CLIENT',
+          phase: 'BOTH',
+          title: `Hợp đồng mẫu — ${params.file.name.replace(/\.[^.]+$/, '')}`,
+          clientName: project.client,
+          fileName: params.file.name,
+          fileUrl,
+          originalFileBase64,
+          originalFileMimeType,
+          originalFileFormat: format ?? undefined,
+          content: rawText,
+          placeholders: extractTemplatePlaceholders(rawText),
+          uploadedByName: currentUser.name,
+          uploadedAt: new Date().toISOString(),
+        });
+      }
+
+      setDraftManualText(nextWorkspace.content);
+      const pendingCount = countPendingInlineIssues(issues);
+
+      await persistCm(
+        {
+          draftWorkspace: nextWorkspace,
+          prepSteps: {
+            ...prepSteps,
+            negotiated: true,
+            drafted: true,
+            draftedAt: new Date().toISOString(),
+          },
+        },
+        pendingCount === 0
+          ? 'AI đã tự động điền Hợp đồng mẫu từ Báo giá trúng thầu & Pháp nhân đối tác — Đạt 0 lỗi, sẵn sàng xuất file chuẩn giữ nguyên định dạng!'
+          : `AI đã tự động điền Hợp đồng mẫu và đánh dấu ${pendingCount} điểm highlight để Kế toán kiểm tra / sửa trực tiếp.`
+      );
+    } finally {
+      setBusyDraftTemplate(false);
+      if (draftTemplateInputRef.current) draftTemplateInputRef.current.value = '';
+    }
+  };
+
+  // Inline fix / confirm valid trên bản dự thảo Hợp đồng
+  const handleApplyDraftInlineFix = async (issue: StageFormCheckIssue, nextVal: string) => {
+    const ws = cm.draftWorkspace;
+    if (!ws) return;
+    const { content: nextContent, issues: nextIssues } = applyInlineIssueFix({
+      content: ws.content,
+      issues: ws.inlineIssues ?? [],
+      issueId: issue.id || '',
+      newValue: nextVal,
+      actorName: currentUser.name,
+    });
+    const nextReplacements = normalizeReplacementList([
+      ...(ws.textReplacements ?? []),
+      ...(issue.excerpt && nextVal.trim() && issue.excerpt.trim() !== nextVal.trim()
+        ? [{ oldText: issue.excerpt.trim(), newText: nextVal.trim(), source: 'user' as const }]
+        : []),
+    ]);
+    setDraftManualText(nextContent);
+    setEditingDraftIssueId(null);
+    await persistCm({
+      draftWorkspace: {
+        ...ws,
+        content: nextContent,
+        inlineIssues: nextIssues,
+        textReplacements: nextReplacements,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      },
+    });
+  };
+
+  const handleConfirmDraftInlineValid = async (issue: StageFormCheckIssue) => {
+    const ws = cm.draftWorkspace;
+    if (!ws) return;
+    const { issues: nextIssues } = confirmInlineIssueValid({
+      issues: ws.inlineIssues ?? [],
+      issueId: issue.id || '',
+      actorName: currentUser.name,
+    });
+    setEditingDraftIssueId(null);
+    await persistCm({
+      draftWorkspace: {
+        ...ws,
+        inlineIssues: nextIssues,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      },
+    });
+  };
+
+  const handleSaveManualDraftText = async () => {
+    const ws = cm.draftWorkspace;
+    if (!ws) return;
+    setDraftEditMode(false);
+    await persistCm(
+      {
+        draftWorkspace: {
+          ...ws,
+          content: draftManualText,
+          updatedAt: new Date().toISOString(),
+          updatedByName: currentUser.name,
+        },
+      },
+      'Đã lưu nội dung chỉnh sửa trực tiếp bản Hợp đồng!'
+    );
+  };
+
+  const handleExportDraftContract = async (mode: 'original' | 'doc' | 'pdf') => {
+    const ws = cm.draftWorkspace;
+    if (!ws) return;
+    if (mode === 'pdf') {
+      exportStandardDocumentToPdfPrint({
+        title: `Hợp đồng Thi công — ${project.name}`,
+        subtitle: `Số HĐ: ${contractNumber || 'Dự thảo'}`,
+        content: ws.content,
+        project,
+        verifiedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    if (mode === 'doc') {
+      downloadWordRtfFallbackFile({
+        title: `Hop_Dong_${project.code}`,
+        content: ws.content,
+        projectCode: project.code,
+      });
+      return;
+    }
+    const res = await exportFormatPreservingOfficeFile({
+      form: {
+        id: `contract-draft-${project.id}`,
+        title: `Hop_Dong_${project.code}`,
+        sourceFileName: ws.fileName,
+        sourceFileUrl: ws.fileUrl,
+        originalFileBase64: ws.originalFileBase64,
+        originalFileMimeType: ws.originalFileMimeType,
+        originalFileFormat: ws.originalFileFormat,
+        textReplacements: ws.textReplacements,
+        inlineIssues: ws.inlineIssues,
+      },
+      projectCode: project.code,
+    });
+    if (!res.ok) {
+      downloadWordRtfFallbackFile({
+        title: `Hop_Dong_${project.code}`,
+        content: ws.content,
+        projectCode: project.code,
+      });
+      setFeedback({
+        type: 'ok',
+        text: 'Đã tải về file Word (.doc) vì bản mẫu này không có tệp gốc .docx/.xlsx nhị phân.',
+      });
+    } else {
+      setFeedback({
+        type: 'ok',
+        text: `Đã xuất file chuẩn "${res.fileName}" giữ nguyên 100% Logo, Bảng biểu và định dạng gốc!`,
+      });
+    }
+  };
+
+  // 4. AI rà soát rủi ro khi CĐT gửi dự thảo Hợp đồng
+  const handleAuditClientContractDraft = async (file: File) => {
+    setBusyAuditDraft(true);
+    setFeedback(null);
+    try {
+      let fileUrl: string | undefined;
+      try {
+        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
+        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
+      } catch {
+        // Bỏ qua nếu Storage bận
+      }
+      const res = await auditContractDraftWithAi({ file, fileUrl });
+      if (!res.ok || !res.data) {
+        setFeedback({ type: 'err', text: res.error || 'AI chưa rà soát được dự thảo Hợp đồng.' });
+        return;
+      }
+      await persistCm(
+        {
+          draftAuditReport: res.data,
+          prepSteps: {
+            ...prepSteps,
+            negotiated: true,
+            drafted: true,
+            draftedAt: new Date().toISOString(),
+          },
+        },
+        res.data.passed
+          ? 'AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!'
+          : `AI Rà soát dự thảo CĐT: Phát hiện ${res.data.totalErrors ?? 0} điểm rủi ro / cần điều chỉnh.`
+      );
+    } finally {
+      setBusyAuditDraft(false);
+      if (clientDraftAuditInputRef.current) clientDraftAuditInputRef.current.value = '';
+    }
+  };
+
+  // 5. Upload Bản Hợp đồng đã ký -> AI trích xuất điều khoản, chốt HĐ & tự động đề xuất form cho tất cả các đợt!
+  const handleUploadSignedContract = async (file: File) => {
+    setBusySignedUpload(true);
+    setFeedback(null);
+    try {
+      let signedFileUrl: string | undefined;
+      try {
+        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
+        if (up.ok && up.publicUrl) signedFileUrl = up.publicUrl;
+      } catch {
+        // Tiếp tục chạy AI
+      }
+
+      const aiRes = await extractSignedContractTermsWithAi(file);
+      if (!aiRes.ok || !aiRes.data) {
+        setFeedback({
+          type: 'err',
+          text: aiRes.error || 'AI chưa trích xuất được điều khoản từ Hợp đồng đã ký.',
+        });
+        return;
+      }
+
+      const d = aiRes.data;
+      const now = new Date().toISOString();
+
+      // Đồng bộ tỷ lệ đợt thanh toán & ngày dự kiến
+      const currentTerms = normalizeClientPaymentTerms(project);
+      const nextTerms: ClientPaymentTerms = {
+        ...currentTerms,
+        advance1Percent: d.advance1Percent ?? currentTerms.advance1Percent,
+        payment2Percent: d.payment2Percent ?? currentTerms.payment2Percent,
+        expectedAdvance1Date: d.expectedAdvance1Date || currentTerms.expectedAdvance1Date,
+        expectedPayment2Date: d.expectedPayment2Date || currentTerms.expectedPayment2Date,
+        expectedSettlementDate: d.expectedSettlementDate || currentTerms.expectedSettlementDate,
+      };
+      if (onUpdateClientPaymentTerms) {
+        await onUpdateClientPaymentTerms(project.id, {
+          terms: nextTerms,
+          warrantyRetentionPercent: d.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
+        });
+      }
+
+      // Đề xuất danh sách Form thanh toán tự động cho TẤT CẢ các đợt (gồm Đợt 1 Tạm ứng tại Ô 01, Đợt 2 tại Ô 02, Đợt 3 Quyết toán tại Ô 03)
+      const baseValue = d.contractValue || winningBidValue || project.contractValue || 0;
+      const advPct = d.paymentScenario === 'SETTLEMENT_100_ONLY' ? 0 : nextTerms.advance1Percent;
+      const pay2Pct = d.paymentScenario === 'SETTLEMENT_100_ONLY' ? 0 : nextTerms.payment2Percent;
+      const settPct = Math.max(0, 100 - advPct - pay2Pct);
+
+      const defaultTpls = buildDefaultProjectTemplates();
+      const buildFormItem = (
+        phase: 'STAGE_2' | 'STAGE_3',
+        stageKey: string,
+        stageLabel: string,
+        title: string,
+        percent: number,
+        expectedDate?: string
+      ): ProjectPaymentStageForm => {
+        const amount = Math.round((baseValue * percent) / 100);
+        const tplFallback = defaultTpls.find((t) => t.phase === phase) ?? defaultTpls[0];
+        return {
+          id: `form-auto-${stageKey.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          phase,
+          stageKey,
+          stageLabel,
+          title,
+          content: renderTemplateWithProjectData(tplFallback?.content || '', project, {
+            stageLabel,
+            percent,
+            amount,
+          }),
+          amount,
+          percent,
+          checked: false,
+          expectedDate,
+          updatedAt: now,
+          updatedByName: currentUser.name,
+        };
+      };
+
+      const proposedForms: ProjectPaymentStageForm[] = [];
+
+      if (d.paymentScenario === 'SETTLEMENT_100_ONLY') {
+        if (d.requiredStage3Forms.length > 0) {
+          d.requiredStage3Forms.forEach((f) => {
+            proposedForms.push(
+              buildFormItem(
+                'STAGE_3',
+                'SETTLEMENT',
+                `Quyết toán (${settPct}%)`,
+                f.title,
+                settPct,
+                nextTerms.expectedSettlementDate
+              )
+            );
+          });
+        } else {
+          proposedForms.push(
+            buildFormItem(
+              'STAGE_3',
+              'SETTLEMENT',
+              `Quyết toán (100%)`,
+              'Biên bản Nghiệm thu Bàn giao & Quyết toán Hợp đồng',
+              100,
+              nextTerms.expectedSettlementDate
+            ),
+            buildFormItem(
+              'STAGE_3',
+              'SETTLEMENT',
+              `Quyết toán (100%)`,
+              'Giấy Đề nghị Thanh toán 100% Quyết toán',
+              100,
+              nextTerms.expectedSettlementDate
+            )
+          );
+        }
+      } else {
+        // Có chia đợt: ưu tiên danh sách ghi rõ trong Hợp đồng, nếu không thì đề xuất chuẩn theo các đợt
+        if (d.requiredStage2Forms.length > 0) {
+          d.requiredStage2Forms.forEach((f) => {
+            const isPay2 = f.stageKey === 'PAYMENT_2';
+            const pct = isPay2 ? pay2Pct : advPct;
+            proposedForms.push(
+              buildFormItem(
+                'STAGE_2',
+                isPay2 ? 'PAYMENT_2' : 'ADVANCE_1',
+                isPay2 ? `Đợt 2 — Thanh toán (${pct}%)` : `Đợt 1 — Tạm ứng (${pct}%)`,
+                f.title,
+                pct,
+                isPay2 ? nextTerms.expectedPayment2Date : nextTerms.expectedAdvance1Date
+              )
+            );
+          });
+        } else {
+          if (advPct > 0) {
+            proposedForms.push(
+              buildFormItem(
+                'STAGE_2',
+                'ADVANCE_1',
+                `Đợt 1 — Tạm ứng (${advPct}%)`,
+                `Giấy Đề nghị Tạm ứng Đợt 1 (${advPct}%)`,
+                advPct,
+                nextTerms.expectedAdvance1Date
+              )
+            );
+          }
+          if (pay2Pct > 0) {
+            proposedForms.push(
+              buildFormItem(
+                'STAGE_2',
+                'PAYMENT_2',
+                `Đợt 2 — Thanh toán (${pay2Pct}%)`,
+                `Biên bản Nghiệm thu Khối lượng Đợt 2 (${pay2Pct}%)`,
+                pay2Pct,
+                nextTerms.expectedPayment2Date
+              ),
+              buildFormItem(
+                'STAGE_2',
+                'PAYMENT_2',
+                `Đợt 2 — Thanh toán (${pay2Pct}%)`,
+                `Giấy Đề nghị Thanh toán Đợt 2 (${pay2Pct}%)`,
+                pay2Pct,
+                nextTerms.expectedPayment2Date
+              )
+            );
+          }
+        }
+
+        if (d.requiredStage3Forms.length > 0) {
+          d.requiredStage3Forms.forEach((f) => {
+            proposedForms.push(
+              buildFormItem(
+                'STAGE_3',
+                'SETTLEMENT',
+                `Đợt 3 — Quyết toán (${settPct}%)`,
+                f.title,
+                settPct,
+                nextTerms.expectedSettlementDate
+              )
+            );
+          });
+        } else {
+          proposedForms.push(
+            buildFormItem(
+              'STAGE_3',
+              'SETTLEMENT',
+              `Đợt 3 — Quyết toán (${settPct}%)`,
+              'Biên bản Quyết toán & Thanh lý Hợp đồng',
+              settPct,
+              nextTerms.expectedSettlementDate
+            ),
+            buildFormItem(
+              'STAGE_3',
+              'SETTLEMENT',
+              `Đợt 3 — Quyết toán (${settPct}%)`,
+              'Giấy Đề nghị Thanh toán Quyết toán',
+              settPct,
+              nextTerms.expectedSettlementDate
+            )
+          );
+        }
+      }
+
+      // Gộp thông minh: giữ lại các form Kế toán đã làm / đã tick, chỉ bổ sung các form mới đề xuất chưa tồn tại
+      const mergedForms: ProjectPaymentStageForm[] = [...cm.stageForms];
+      for (const pf of proposedForms) {
+        const exists = mergedForms.some(
+          (ef) =>
+            ef.phase === pf.phase &&
+            ef.stageKey === pf.stageKey &&
+            ef.title.trim().toLowerCase() === pf.title.trim().toLowerCase()
+        );
+        if (!exists) mergedForms.push(pf);
+      }
+
+      if (d.contractNumber) setContractNumber(d.contractNumber);
+      if (d.signedDate) setSignedDate(d.signedDate);
+      if (d.clientTaxCode) setClientTaxCode(d.clientTaxCode);
+      if (d.clientAddress) setClientAddress(d.clientAddress);
+      if (d.clientRepresentative) setClientRepresentative(d.clientRepresentative);
+      if (d.clientBankAccount) setClientBankAccount(d.clientBankAccount);
+      if (d.clientBankName) setClientBankName(d.clientBankName);
+
+      await persistCm(
+        {
+          status: 'SIGNED',
+          contractNumber: d.contractNumber || contractNumber || undefined,
+          signedDate: d.signedDate || signedDate || todayStr,
+          signedFileUrl,
+          signedFileName: file.name,
+          clientTaxCode: d.clientTaxCode || clientTaxCode || undefined,
+          clientAddress: d.clientAddress || clientAddress || undefined,
+          clientRepresentative: d.clientRepresentative || clientRepresentative || undefined,
+          clientBankAccount: d.clientBankAccount || clientBankAccount || undefined,
+          clientBankName: d.clientBankName || clientBankName || undefined,
+          paymentScenario: d.paymentScenario,
+          extractedPaymentSummary: d.summary,
+          stageForms: mergedForms,
+          prepSteps: {
+            ...prepSteps,
+            negotiated: true,
+            drafted: true,
+            submittedForSign: true,
+            signed: true,
+            signedAt: now,
+          },
+        },
+        d.paymentScenario === 'SETTLEMENT_100_ONLY'
+          ? 'AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & tự động chuyển đề xuất hồ sơ sang Ô 03 Kết thúc!'
+          : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedForms.length} biểu mẫu cho tất cả các đợt (gồm Đợt 1 Tạm ứng ngay tại Ô 01)!`
+      );
+    } finally {
+      setBusySignedUpload(false);
+      if (signedContractInputRef.current) signedContractInputRef.current.value = '';
+    }
+  };
+
+  // 6. Lưu thông tin HĐ & tự động cập nhật sang toàn bộ biểu mẫu thanh toán các đợt
+  const handleSaveAndPropagateContractMeta = async () => {
+    setBusySavingMeta(true);
+    setFeedback(null);
+    try {
+      const oldContractNum = cm.contractNumber || '';
+      const newContractNum = contractNumber.trim();
+      const oldTax = cm.clientTaxCode || '';
+      const newTax = clientTaxCode.trim();
+      const oldAddr = cm.clientAddress || '';
+      const newAddr = clientAddress.trim();
+
+      const autoPairs: DocumentTextReplacement[] = [];
+      if (oldContractNum && newContractNum && oldContractNum !== newContractNum) {
+        autoPairs.push({ oldText: oldContractNum, newText: newContractNum, source: 'user' });
+      }
+      if (oldTax && newTax && oldTax !== newTax) {
+        autoPairs.push({ oldText: oldTax, newText: newTax, source: 'user' });
+      }
+      if (oldAddr && newAddr && oldAddr !== newAddr) {
+        autoPairs.push({ oldText: oldAddr, newText: newAddr, source: 'user' });
+      }
+
+      const updatedForms = cm.stageForms.map((f) => {
+        let nextContent = f.content;
+        for (const pair of autoPairs) {
+          if (nextContent.includes(pair.oldText)) {
+            nextContent = nextContent.split(pair.oldText).join(pair.newText);
+          }
+        }
+        return {
+          ...f,
+          content: nextContent,
+          textReplacements: normalizeReplacementList([...(f.textReplacements ?? []), ...autoPairs]),
+          updatedAt: new Date().toISOString(),
+        };
+      });
+
+      await persistCm(
+        {
+          targetSignDate: targetSignDate || undefined,
+          contractNumber: newContractNum || undefined,
+          signedDate: signedDate || undefined,
+          clientTaxCode: newTax || undefined,
+          clientAddress: newAddr || undefined,
+          clientRepresentative: clientRepresentative.trim() || undefined,
+          clientBankAccount: clientBankAccount.trim() || undefined,
+          clientBankName: clientBankName.trim() || undefined,
+          stageForms: updatedForms,
+        },
+        `Đã lưu thông tin Hợp đồng & tự động cập nhật đồng bộ sang toàn bộ ${updatedForms.length} biểu mẫu thanh quyết toán!`
+      );
+    } finally {
+      setBusySavingMeta(false);
+    }
+  };
+
+  // Đếm form theo đợt để hiển thị tổng quan đề xuất ngay trong Ô 01
+  const adv1FormsCount = cm.stageForms.filter(
+    (f) => f.phase === 'STAGE_2' && f.stageKey === 'ADVANCE_1'
+  ).length;
+  const pay2FormsCount = cm.stageForms.filter(
+    (f) => f.phase === 'STAGE_2' && f.stageKey !== 'ADVANCE_1'
+  ).length;
+  const settFormsCount = cm.stageForms.filter((f) => f.phase === 'STAGE_3').length;
+  const boqSumTotal = boqItems.reduce((sum, r) => sum + (Number(r.totalPrice) || 0), 0);
+
+  const draftPendingCount = countPendingInlineIssues(cm.draftWorkspace?.inlineIssues ?? []);
+  const { segments: draftSegments } = useMemo(
+    () =>
+      cm.draftWorkspace?.content
+        ? segmentDocumentWithHighlights(
+            cm.draftWorkspace.content,
+            cm.draftWorkspace.inlineIssues ?? []
+          )
+        : { segments: [], unmatchedIssues: [] },
+    [cm.draftWorkspace?.content, cm.draftWorkspace?.inlineIssues]
+  );
+
+  const stepItems: Array<{
+    key: 'negotiated' | 'drafted' | 'submittedForSign' | 'signed';
+    num: string;
+    label: string;
+    done: boolean;
+    at?: string;
+  }> = [
+    { key: 'negotiated', num: '1', label: 'Đàm phán', done: Boolean(prepSteps.negotiated), at: prepSteps.negotiatedAt },
+    { key: 'drafted', num: '2', label: 'Soạn thảo HĐ', done: Boolean(prepSteps.drafted), at: prepSteps.draftedAt },
+    { key: 'submittedForSign', num: '3', label: 'Trình ký & Duyệt', done: Boolean(prepSteps.submittedForSign), at: prepSteps.submittedForSignAt },
+    { key: 'signed', num: '4', label: 'Đã ký chính thức', done: Boolean(prepSteps.signed || cm.status === 'SIGNED'), at: prepSteps.signedAt || cm.signedDate },
+  ];
+
+  return (
+    <div className="space-y-4">
+      {feedback && (
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2 ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* KHỐI 1: Dải Gradient cảnh báo & 4 bước Tick tuần tự ký Hợp đồng */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+              Bước 1 · Tiến trình ký Hợp đồng CĐT (4 bước tuần tự)
+            </div>
+            <div className="text-sm font-extrabold text-slate-900 mt-0.5">{g1.label}</div>
+            <div className="text-[11px] text-slate-500">{g1.subLabel}</div>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] font-bold text-slate-600">Hạn mục tiêu ký HĐ:</label>
+            <input
+              type="date"
+              value={targetSignDate}
+              onChange={(e) => {
+                setTargetSignDate(e.target.value);
+                void persistCm({ targetSignDate: e.target.value || undefined });
+              }}
+              className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-800"
+            />
+          </div>
+        </div>
+
+        {/* Thanh Gradient sống động */}
+        <div className="space-y-1">
+          <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all duration-500"
+              style={{ width: `${g1.percent}%`, background: g1.cssGradient }}
+            />
+          </div>
+        </div>
+
+        {/* 4 bước Tick */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {stepItems.map((st) => (
+            <button
+              key={st.key}
+              type="button"
+              onClick={() => void togglePrepStep(st.key)}
+              className={`rounded-xl border p-3 text-left transition-all flex items-start gap-2.5 ${
+                st.done
+                  ? 'bg-emerald-50/80 border-emerald-300 text-emerald-950'
+                  : 'bg-slate-50/60 border-slate-200 text-slate-700 hover:border-indigo-300'
+              }`}
+            >
+              {st.done ? (
+                <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold leading-tight">
+                  {st.num}. {st.label}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  {st.done && st.at ? `Xong ${formatDateVN(st.at)}` : 'Bấm để đánh dấu'}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        {/* Chọn bên soạn thảo HĐ + Rà soát AI khi CĐT gửi dự thảo */}
+        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-slate-600">Bên chuẩn bị dự thảo HĐ:</span>
+            <button
+              type="button"
+              onClick={() => void setDraftPreparedBy('NIKKOH')}
+              className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                (prepSteps.draftPreparedBy ?? 'NIKKOH') === 'NIKKOH'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Nikkoh chuẩn bị
+            </button>
+            <button
+              type="button"
+              onClick={() => void setDraftPreparedBy('CLIENT')}
+              className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                prepSteps.draftPreparedBy === 'CLIENT'
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              CĐT chuẩn bị (AI rà soát rủi ro)
+            </button>
+          </div>
+
+          {prepSteps.draftPreparedBy === 'CLIENT' && (
+            <div className="flex items-center gap-2">
+              <input
+                ref={clientDraftAuditInputRef}
+                type="file"
+                accept=".docx,.pdf,.txt,.png,.jpg,.jpeg"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleAuditClientContractDraft(f);
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={busyAuditDraft}
+                onClick={() => clientDraftAuditInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+              >
+                {busyAuditDraft ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                Upload dự thảo CĐT để AI rà soát điều khoản bất lợi
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Kết quả AI rà soát dự thảo CĐT (nếu có) */}
+        {cm.draftAuditReport && (
+          <div
+            className={`rounded-xl border p-3 space-y-2 ${
+              cm.draftAuditReport.passed
+                ? 'bg-emerald-50/70 border-emerald-200'
+                : 'bg-amber-50/70 border-amber-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                {cm.draftAuditReport.passed ? (
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600" />
+                )}
+                Kết quả AI Rà soát ({cm.draftAuditReport.fileName}): {cm.draftAuditReport.summary}
+              </div>
+              {!cm.draftAuditReport.passed && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadQaErrorReportFile({
+                      title: 'Dự thảo Hợp đồng CĐT',
+                      fileName: cm.draftAuditReport!.fileName,
+                      projectCode: project.code,
+                      projectName: project.name,
+                      clientName: project.client,
+                      scannedAt: cm.draftAuditReport!.scannedAt,
+                      summary: cm.draftAuditReport!.summary,
+                      groups: [
+                        { label: 'Điều khoản bất lợi / Rủi ro', items: cm.draftAuditReport!.unfavorableClauses },
+                        { label: 'Sai lệch số liệu / Mâu thuẫn', items: cm.draftAuditReport!.mismatchErrors },
+                        { label: 'Lỗi chính tả', items: cm.draftAuditReport!.spellingErrors },
+                        { label: 'Lỗi định dạng', items: cm.draftAuditReport!.formatErrors },
+                      ],
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-[11px] font-bold text-amber-900 hover:bg-amber-50"
+                >
+                  <Download className="w-3 h-3" /> Tải báo cáo lỗi (.doc)
+                </button>
+              )}
+            </div>
+            {cm.draftAuditReport.unfavorableClauses.length > 0 && (
+              <div className="space-y-1">
+                {cm.draftAuditReport.unfavorableClauses.slice(0, 4).map((it, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg bg-white/90 border border-amber-200/80 px-2.5 py-1.5 text-[11px]"
+                  >
+                    <span className="font-extrabold text-rose-700">[{it.location}]</span>{' '}
+                    <span className="text-slate-700">{it.excerpt}</span>{' '}
+                    <span className="font-semibold text-indigo-700">→ {it.suggestion}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* KHỐI 2: Báo giá trúng thầu & Bảng Phụ lục Hợp đồng (BOQ) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700">
+              Bước 2 · Báo giá Trúng thầu &amp; Bảng Phụ lục Hợp đồng (BOQ)
+            </div>
+            <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
+              Upload Báo giá trúng thầu (Excel/PDF/Word) → AI tự trích xuất giá trị &amp; Bảng BOQ
+            </h4>
+            {cm.winningQuotation?.fileName && (
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Tệp gốc: <strong>{cm.winningQuotation.fileName}</strong> · Cập nhật{' '}
+                {formatDateVN(cm.winningQuotation.uploadedAt)}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={quotationInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv,.pdf,.docx,.png,.jpg,.jpeg"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleUploadWinningQuotation(f);
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={busyQuotation}
+              onClick={() => quotationInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+            >
+              {busyQuotation ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang đọc Báo giá...
+                </>
+              ) : (
+                <>
+                  <FileSpreadsheet className="w-3.5 h-3.5" /> Upload Báo giá trúng thầu
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+              Giá trị Trúng thầu (VNĐ)
+            </label>
+            <CurrencyInput
+              value={winningBidValue}
+              onChangeValue={(val) => setWinningBidValue(val)}
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-extrabold text-slate-900 font-mono-tabular"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+              Phạm vi công việc (Scope of Work)
+            </label>
+            <input
+              type="text"
+              value={scopeOfWork}
+              onChange={(e) => setScopeOfWork(e.target.value)}
+              placeholder="VD: Thi công hoàn thiện nội thất, hệ thống MEP và biển hiệu showroom..."
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+        </div>
+
+        {/* Bảng BOQ chỉnh sửa trực tiếp */}
+        <div className="rounded-xl border border-slate-200 overflow-hidden">
+          <div className="bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
+            <span className="text-xs font-extrabold text-slate-800">
+              Bảng Phụ lục Hợp đồng — BOQ ({boqItems.length} hạng mục · Tổng: {formatVND(boqSumTotal)})
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAddBoqRow}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-700"
+              >
+                <Plus className="w-3 h-3" /> Thêm hạng mục
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveBoqEdits(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold"
+              >
+                <Save className="w-3 h-3" /> Lưu BOQ
+              </button>
+              {onUpdateProjectInfo && (
+                <button
+                  type="button"
+                  onClick={() => void handleSaveBoqEdits(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
+                >
+                  <RefreshCw className="w-3 h-3" /> Lưu &amp; Đồng bộ Giá trị HĐ
+                </button>
+              )}
+            </div>
+          </div>
+
+          {boqItems.length === 0 ? (
+            <div className="p-4 text-center text-xs text-slate-500">
+              Chưa có dòng BOQ nào. Tải file Báo giá trúng thầu để AI tự trích xuất hoặc bấm "+ Thêm hạng mục".
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-64 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50/90 text-[11px] font-bold text-slate-600 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-2 text-left w-14">STT</th>
+                    <th className="px-2.5 py-2 text-left">Hạng mục công việc</th>
+                    <th className="px-2.5 py-2 text-left w-20">ĐVT</th>
+                    <th className="px-2.5 py-2 text-right w-20">KL</th>
+                    <th className="px-2.5 py-2 text-right w-32">Đơn giá</th>
+                    <th className="px-2.5 py-2 text-right w-36">Thành tiền</th>
+                    <th className="px-2 py-2 w-9"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {boqItems.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/50">
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="text"
+                          value={row.stt}
+                          onChange={(e) => handleUpdateBoqRow(row.id, 'stt', e.target.value)}
+                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="text"
+                          value={row.description}
+                          onChange={(e) => handleUpdateBoqRow(row.id, 'description', e.target.value)}
+                          placeholder="Tên hạng mục"
+                          className="w-full rounded border border-slate-200 px-2 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="text"
+                          value={row.unit}
+                          onChange={(e) => handleUpdateBoqRow(row.id, 'unit', e.target.value)}
+                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="number"
+                          value={row.quantity}
+                          onChange={(e) =>
+                            handleUpdateBoqRow(row.id, 'quantity', Number(e.target.value) || 0)
+                          }
+                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <CurrencyInput
+                          value={row.unitPrice}
+                          onChangeValue={(v) => handleUpdateBoqRow(row.id, 'unitPrice', v)}
+                          className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
+                        />
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-extrabold text-slate-900 font-mono-tabular">
+                        {formatVND(row.totalPrice)}
+                      </td>
+                      <td className="px-1.5 py-1.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => setBoqItems((prev) => prev.filter((x) => x.id !== row.id))}
+                          className="p-1 rounded text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* KHỐI 3: Soạn thảo Hợp đồng từ Mẫu & Tải Bản Hợp đồng đã ký */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        {/* Cột trái (7/12): Soạn thảo Hợp đồng mẫu + AI tự điền + Highlight + Xuất giữ nguyên định dạng */}
+        <div className="xl:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+                Bước 3A · Soạn thảo Hợp đồng từ Mẫu (AI tự điền &amp; Giữ 100% Format gốc)
+              </div>
+              <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
+                Chọn Hợp đồng mẫu từ Kho Ô 04 hoặc upload file mẫu mới
+              </h4>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={draftTemplateInputRef}
+                type="file"
+                accept=".docx,.xlsx,.pdf,.txt"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleAutoFillContractFromTemplate({ file: f });
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={busyDraftTemplate}
+                onClick={() => draftTemplateInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+              >
+                {busyDraftTemplate ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                Upload Hợp đồng mẫu (.docx)
+              </button>
+            </div>
+          </div>
+
+          {/* Gợi ý Hợp đồng mẫu từ Ô 04 */}
+          {partnerContractTemplates.length > 0 && (
+            <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-2.5 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-extrabold text-indigo-800">
+                Mẫu Hợp đồng đã lưu của {matchedPartnerProfile?.partnerName}:
+              </span>
+              {partnerContractTemplates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  disabled={busyDraftTemplate}
+                  onClick={() => void handleAutoFillContractFromTemplate({ savedTemplate: tpl })}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-300 hover:bg-indigo-600 hover:text-white text-[11px] font-bold text-indigo-800 transition-colors"
+                >
+                  <Sparkles className="w-3 h-3" /> Dùng mẫu "{tpl.title}"
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Khung xem trước Hợp đồng kèm Highlight & nút Sửa / Xuất file */}
+          {cm.draftWorkspace?.content ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <FileText className="w-4 h-4 text-indigo-600" />
+                  <span className="font-extrabold text-slate-900">
+                    {cm.draftWorkspace.fileName || 'Hợp đồng dự thảo'}
+                  </span>
+                  {draftPendingCount === 0 ? (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                      ✓ 0 lỗi
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                      {draftPendingCount} vị trí highlight cần duyệt
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (draftEditMode) {
+                        void handleSaveManualDraftText();
+                      } else {
+                        setDraftManualText(cm.draftWorkspace?.content || '');
+                        setDraftEditMode(true);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                      draftEditMode
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    {draftEditMode ? 'Lưu nội dung đã sửa' : 'Toàn quyền sửa nội dung'}
+                  </button>
+                  {cm.draftWorkspace.originalFileFormat && (
+                    <button
+                      type="button"
+                      onClick={() => void handleExportDraftContract('original')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold"
+                    >
+                      <Download className="w-3 h-3" /> Xuất .{cm.draftWorkspace.originalFileFormat} gốc
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleExportDraftContract('doc')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-bold"
+                  >
+                    <Download className="w-3 h-3" /> .rtf
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportDraftContract('pdf')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-bold"
+                  >
+                    <Printer className="w-3 h-3" /> In PDF
+                  </button>
+                </div>
+              </div>
+
+              {draftEditMode ? (
+                <textarea
+                  value={draftManualText}
+                  onChange={(e) => setDraftManualText(e.target.value)}
+                  rows={14}
+                  className="w-full rounded-xl border border-indigo-300 bg-white p-3 text-xs font-mono leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-white p-4 max-h-80 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap text-slate-800">
+                  {draftSegments.map((seg, i) => {
+                    if (seg.type === 'text' || !seg.issue) {
+                      return <React.Fragment key={i}>{seg.text}</React.Fragment>;
+                    }
+                    const issue = seg.issue;
+                    const isEditing = editingDraftIssueId === issue.id;
+                    const isPending = (issue.status ?? 'pending') === 'pending';
+                    if (!isPending) {
+                      return (
+                        <span
+                          key={i}
+                          className="px-1 py-0.5 rounded bg-emerald-50 text-emerald-900 border-b border-emerald-300"
+                          title="Đã xác nhận hợp lệ"
+                        >
+                          {seg.text}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span key={i} className="inline-block align-baseline">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDraftIssueId(isEditing ? null : issue.id || null);
+                            setEditingDraftIssueValue(issue.excerpt || seg.text);
+                          }}
+                          className={`px-1 py-0.5 rounded font-semibold underline decoration-wavy ${
+                            issue.kind === 'missing'
+                              ? 'bg-amber-100 text-amber-950 decoration-amber-500'
+                              : 'bg-rose-100 text-rose-950 decoration-rose-500'
+                          }`}
+                          title={issue.suggestion}
+                        >
+                          {seg.text}
+                        </button>
+                        {isEditing && (
+                          <span className="inline-flex flex-wrap items-center gap-1.5 ml-1.5 my-1 p-1.5 rounded-lg bg-slate-900 text-white text-[11px] shadow-md">
+                            <input
+                              type="text"
+                              value={editingDraftIssueValue}
+                              onChange={(e) => setEditingDraftIssueValue(e.target.value)}
+                              className="rounded px-2 py-0.5 text-slate-900 text-[11px] min-w-[160px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleApplyDraftInlineFix(issue, editingDraftIssueValue)}
+                              className="px-2 py-0.5 rounded bg-indigo-500 hover:bg-indigo-600 font-bold"
+                            >
+                              Lưu sửa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmDraftInlineValid(issue)}
+                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 font-bold"
+                            >
+                              <Check className="w-3 h-3" /> Giữ nguyên (Hợp lệ)
+                            </button>
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
+              Upload Hợp đồng mẫu (.docx/.xlsx) hoặc bấm chọn mẫu đã lưu từ Ô 04 để AI tự động điền giá trị trúng thầu, BOQ và pháp nhân đối tác.
+            </div>
+          )}
+        </div>
+
+        {/* Cột phải (5/12): Upload Bản Hợp đồng đã ký & Thông tin pháp lý đồng bộ sang toàn bộ biểu mẫu */}
+        <div className="xl:col-span-5 rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                Bước 3B · Hợp đồng Đã Ký &amp; Đồng bộ Biểu mẫu
+              </div>
+              <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
+                Upload bản đã ký → Chốt HĐ &amp; Tự động đề xuất form các đợt
+              </h4>
+            </div>
+            {cm.status === 'SIGNED' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                <FileCheck2 className="w-3 h-3" /> ĐÃ KÝ
+              </span>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-emerald-950 min-w-0">
+              <div className="font-extrabold">
+                {cm.signedFileName ? `Bản đã ký: ${cm.signedFileName}` : 'Chưa tải bản Hợp đồng đã ký'}
+              </div>
+              <div className="text-[11px] text-emerald-800">
+                AI tự đọc số HĐ, điều khoản thanh toán &amp; đề xuất danh sách hồ sơ từng đợt.
+              </div>
+            </div>
+            <input
+              ref={signedContractInputRef}
+              type="file"
+              accept=".pdf,.docx,.png,.jpg,.jpeg"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleUploadSignedContract(f);
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={busySignedUpload}
+              onClick={() => signedContractInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+            >
+              {busySignedUpload ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang đọc...
+                </>
+              ) : (
+                <>
+                  <FileSignature className="w-3.5 h-3.5" /> Upload HĐ đã ký
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Thông tin pháp lý cốt lõi đồng bộ sang toàn bộ biểu mẫu */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Số Hợp đồng</label>
+              <input
+                type="text"
+                value={contractNumber}
+                onChange={(e) => setContractNumber(e.target.value)}
+                placeholder="VD: 12/2026/HĐTC-NIKKOH"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Ngày ký HĐ</label>
+              <input
+                type="date"
+                value={signedDate}
+                onChange={(e) => setSignedDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">MST Chủ đầu tư</label>
+              <input
+                type="text"
+                value={clientTaxCode}
+                onChange={(e) => setClientTaxCode(e.target.value)}
+                placeholder="Mã số thuế"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Người đại diện CĐT</label>
+              <input
+                type="text"
+                value={clientRepresentative}
+                onChange={(e) => setClientRepresentative(e.target.value)}
+                placeholder="Đại diện ký"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Địa chỉ CĐT</label>
+              <input
+                type="text"
+                value={clientAddress}
+                onChange={(e) => setClientAddress(e.target.value)}
+                placeholder="Địa chỉ ghi trên Hợp đồng"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">STK Chủ đầu tư</label>
+              <input
+                type="text"
+                value={clientBankAccount}
+                onChange={(e) => setClientBankAccount(e.target.value)}
+                placeholder="Số tài khoản"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-0.5">Ngân hàng CĐT</label>
+              <input
+                type="text"
+                value={clientBankName}
+                onChange={(e) => setClientBankName(e.target.value)}
+                placeholder="Ngân hàng"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={busySavingMeta}
+            onClick={() => void handleSaveAndPropagateContractMeta()}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold transition-colors"
+          >
+            {busySavingMeta ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            Lưu &amp; Tự động cập nhật sang toàn bộ biểu mẫu các đợt
+          </button>
+
+          {cm.extractedPaymentSummary && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] text-slate-700">
+              <strong className="text-slate-900">Điều khoản AI trích xuất:</strong>{' '}
+              {cm.extractedPaymentSummary}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* KHỐI 4: Hồ sơ Tạm ứng Đợt 1 & Đề xuất Form cho tất cả các đợt ngay tại Ô 01 */}
+      <div className="rounded-2xl border border-indigo-200 bg-white p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+              Bước 4 · Hồ sơ Tạm ứng Đợt 1 &amp; Đề xuất Biểu mẫu Toàn dự án
+            </div>
+            <h4 className="text-sm font-extrabold text-slate-900 mt-0.5">
+              Hoàn thiện ngay Hồ sơ Tạm ứng Đợt 1 (AI quét đối chiếu Báo giá trúng thầu &amp; Hợp đồng đã ký)
+            </h4>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 font-bold text-amber-800">
+              Đợt 1 Tạm ứng: {adv1FormsCount} mẫu
+            </span>
+            {onJumpToStageTile && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onJumpToStageTile('stage2')}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 font-bold text-indigo-800"
+                >
+                  Ô 02 Thanh toán ({pay2FormsCount} mẫu) →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onJumpToStageTile('stage3')}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 font-bold text-emerald-800"
+                >
+                  Ô 03 Quyết toán ({settFormsCount} mẫu) →
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {cm.paymentScenario === 'SETTLEMENT_100_ONLY' ? (
+          <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-sky-950">
+              <strong>Hợp đồng thanh toán 100% sau hoàn thành:</strong> Không phát sinh hồ sơ tạm ứng Đợt 1. Toàn bộ hồ sơ được định tuyến thẳng sang <strong>Ô 03. Kết thúc (Quyết toán)</strong>.
+            </div>
+            {onJumpToStageTile && (
+              <button
+                type="button"
+                onClick={() => onJumpToStageTile('stage3')}
+                className="px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold"
+              >
+                Mở Ô 03. Kết thúc ngay →
+              </button>
+            )}
+          </div>
+        ) : (
+          <StageDocumentFormsPanel
+            phase="STAGE_2"
+            stageKeyFilter="ADVANCE_1"
+            hidePhaseBanner
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            onSaveContractManagement={onSaveContractManagement}
+            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onNotifyFormAssigned={onNotifyFormAssigned}
+          />
+        )}
+      </div>
+    </div>
+  );
+};

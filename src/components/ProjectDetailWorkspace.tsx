@@ -70,15 +70,9 @@ import {
   WarrantyIncident,
 } from '../types/nikkoh';
 import { ClientContractHubTab } from './tabs/ClientContractHubTab';
+import { ReadonlyContractProgressBarCard } from './contracts/ReadonlyContractProgressBarCard';
 import { LaunchOrderBanner } from './LaunchOrderBanner';
-import { StageDocumentFormsPanel } from './StageDocumentFormsPanel';
-import {
-  canAccessClientContractHub,
-  canViewContractAndPaymentWarnings,
-  computeStage1ContractGradient,
-  computeStage2PaymentWarnings,
-  computeStage3SettlementGradient,
-} from '../utils/contractWorkflow';
+import { canAccessClientContractHub } from '../utils/contractWorkflow';
 import {
   formatCountdown,
   formatDateVN,
@@ -1141,7 +1135,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   >(() => (isExternalClient ? 'overview' : resolveStageFromDetailTab(defaultTabForUser)));
   const [stage1SubTab, setStage1SubTab] = useState<InitiationSubTabId>('init_schedule');
   const [stage2ShowClientCashflow, setStage2ShowClientCashflow] = useState(false);
-  const [stage2ShowForms, setStage2ShowForms] = useState(false);
   const [stage3SubTab, setStage3SubTab] = useState<
     'handover_defect' | 'warranty' | 'handover_settlement' | 'handover_profit'
   >(() => (defaultTabForUser === 'warranty' ? 'warranty' : 'handover_defect'));
@@ -1195,12 +1188,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     if (opts?.clientCashflow) {
       setActiveStage('stage2_exec');
       setStage2ShowClientCashflow(true);
-      setStage2ShowForms(false);
       setActiveTab('expenses');
       return;
     }
     setStage2ShowClientCashflow(false);
-    setStage2ShowForms(false);
     if (tab === 'overview') {
       setActiveStage('overview');
       setOverviewSection(opts?.overviewSub ?? 'schematic');
@@ -1231,7 +1222,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   ) => {
     setActiveStage(stage);
     setStage2ShowClientCashflow(false);
-    setStage2ShowForms(false);
     if (stage === 'overview') {
       setActiveTab('overview');
       setOverviewSection('schematic');
@@ -1267,7 +1257,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         return 'overview';
       }
       setStage2ShowClientCashflow(false);
-      setStage2ShowForms(false);
       setActiveTab('overview');
       return 'client_contract';
     });
@@ -1762,14 +1751,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onSelect: () => setStage1SubTab('init_schedule'),
         },
         {
-          id: 'init_contract',
-          label: 'Hợp đồng CĐT & AI',
-          icon: FileSignature,
-          badge: 0,
-          active: stage1SubTab === 'init_contract',
-          onSelect: () => setStage1SubTab('init_contract'),
-        },
-        {
           id: 'init_permit',
           label: 'Hồ sơ ĐK thi công',
           icon: Building2,
@@ -1796,19 +1777,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       ];
     }
     if (activeStage === 'stage2_exec') {
-      const assignedS2Count = (project.contractManagement?.stageForms ?? []).filter(
-        (f) => f.phase === 'STAGE_2' && f.assignedToUserId === currentUser.id && !f.resubmittedAt
-      ).length;
       return [
         {
           id: 'purchaseOrders',
           label: 'Đặt hàng (PO)',
           icon: ShoppingCart,
           badge: tabPendingCounts.purchaseOrders,
-          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'purchaseOrders',
+          active: !stage2ShowClientCashflow && activeTab === 'purchaseOrders',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
-            setStage2ShowForms(false);
             setActiveTab('purchaseOrders');
           },
         },
@@ -1819,22 +1796,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             : 'Chi phí (KT-02)',
           icon: Receipt,
           badge: tabPendingCounts.expenses,
-          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'expenses',
+          active: !stage2ShowClientCashflow && activeTab === 'expenses',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
-            setStage2ShowForms(false);
-            setActiveTab('expenses');
-          },
-        },
-        {
-          id: 'stage2_forms',
-          label: 'Hồ sơ Thanh toán CĐT',
-          icon: FileText,
-          badge: assignedS2Count,
-          active: stage2ShowForms,
-          onSelect: () => {
-            setStage2ShowClientCashflow(false);
-            setStage2ShowForms(true);
             setActiveTab('expenses');
           },
         },
@@ -1845,9 +1809,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 label: 'Dòng tiền CĐT',
                 icon: Coins,
                 badge: payment70MyActionReason ? 1 : 0,
-                active: stage2ShowClientCashflow && !stage2ShowForms,
+                active: stage2ShowClientCashflow,
                 onSelect: () => {
-                  setStage2ShowForms(false);
                   setStage2ShowClientCashflow(true);
                   setActiveTab('expenses');
                 },
@@ -1859,10 +1822,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           label: 'Vật tư & Mẫu',
           icon: Package,
           badge: tabPendingCounts.materials,
-          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'materials',
+          active: !stage2ShowClientCashflow && activeTab === 'materials',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
-            setStage2ShowForms(false);
             setActiveTab('materials');
           },
         },
@@ -1871,19 +1833,15 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           label: 'Tiến độ & Báo cáo',
           icon: Calendar,
           badge: tabPendingCounts.schedule,
-          active: !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'schedule',
+          active: !stage2ShowClientCashflow && activeTab === 'schedule',
           onSelect: () => {
             setStage2ShowClientCashflow(false);
-            setStage2ShowForms(false);
             setActiveTab('schedule');
           },
         },
       ];
     }
     // stage3_close
-    const assignedS3Count = (project.contractManagement?.stageForms ?? []).filter(
-      (f) => f.phase === 'STAGE_3' && f.assignedToUserId === currentUser.id && !f.resubmittedAt
-    ).length;
     return [
       {
         id: 'handover_defect',
@@ -1909,9 +1867,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       },
       {
         id: 'handover_settlement',
-        label: 'Quyết toán HĐ',
+        label: 'Hạn Quyết toán',
         icon: Scale,
-        badge: assignedS3Count,
+        badge: 0,
         active: stage3SubTab === 'handover_settlement' && activeTab === 'handover',
         onSelect: () => {
           setStage3SubTab('handover_settlement');
@@ -1935,7 +1893,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     activeStage,
     stage1SubTab,
     stage2ShowClientCashflow,
-    stage2ShowForms,
     stage3SubTab,
     activeTab,
     tabPendingCounts,
@@ -1956,16 +1913,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   })();
 
   const activeProjectPopupTitle = (() => {
-    if (activeStage === 'client_contract') return 'HĐ & Thu CĐT (Quản lý Dòng tiền — Bảo mật GĐ & Kế toán)';
+    if (activeStage === 'client_contract') {
+      return 'Bảng Quản lý Hợp đồng & Hồ sơ Thanh Quyết Toán CĐT (4 Giai đoạn)';
+    }
     if (activeStage === 'stage1_init') {
       if (stage1SubTab === 'init_schedule') return '01. Khởi tạo · Tiến độ sơ bộ & Lệnh Khởi công';
-      if (stage1SubTab === 'init_contract') return '01. Khởi tạo · Hợp đồng CĐT & AI Rà soát';
       if (stage1SubTab === 'init_permit') return '01. Khởi tạo · Hồ sơ ĐK thi công';
       if (stage1SubTab === 'init_deposit') return '01. Khởi tạo · Đặt cọc & Tạm ứng';
       return '01. Khởi tạo · Chuẩn bị mặt bằng';
     }
     if (activeStage === 'stage2_exec') {
-      if (stage2ShowForms) return '02. Thực hiện · Hồ sơ Thanh toán CĐT (AI Đối chiếu)';
       if (stage2ShowClientCashflow) return '02. Thực hiện · Dòng tiền CĐT & Phụ lục HĐ';
       if (activeTab === 'purchaseOrders') return '02. Thực hiện · Đặt hàng (PO) & Hợp đồng';
       if (activeTab === 'expenses') {
@@ -2249,6 +2206,9 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 }
                 onNavigateTab={(t) => navigateToDetailTab(t)}
               />
+
+              {/* Bảng chỉ-xem Tiến độ & Dải màu Gradient 3 giai đoạn Hợp đồng ngay trên Tab Tổng quan cho PM & GĐDA */}
+              <ReadonlyContractProgressBarCard project={project} currentUser={currentUser} />
             </div>
           )}
 
@@ -2428,11 +2388,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </div>
                 )}
 
-                {/* TAB CHUYÊN BIỆT: HỢP ĐỒNG CĐT (CHỈ GIÁM ĐỐC & KẾ TOÁN) */}
+                {/* BẢNG QUẢN LÝ HỢP ĐỒNG ĐỘC LẬP 4 Ô (CHỈ GIÁM ĐỐC & KẾ TOÁN) */}
                 {!isPartner && activeStage === 'client_contract' && onSaveContractManagement && (
                   <ClientContractHubTab
                     project={project}
                     currentUser={currentUser}
+                    users={users}
                     onUpdateProjectInfo={onUpdateProjectInfo}
                     onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
                     onSaveContractManagement={onSaveContractManagement}
@@ -2440,6 +2401,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     onConfirmClientPaymentStage={onConfirmClientPaymentStage}
                     onRevokeClientPaymentStage={onRevokeClientPaymentStage}
                     onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
+                    onNotifyFormAssigned={onNotifyFormAssigned}
                   />
                 )}
 
@@ -2811,152 +2773,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {/* Dải màu Gradient kiểm soát tiến độ 3 Giai đoạn (CHỈ Giám đốc, Kế toán, GĐDA, PM) */}
-                  {canViewContractAndPaymentWarnings(currentUser) && (() => {
-                    const todayIso = new Date().toISOString().slice(0, 10);
-                    const g1 = computeStage1ContractGradient(project, todayIso);
-                    const g2List = computeStage2PaymentWarnings(project, todayIso, true);
-                    const g3 = computeStage3SettlementGradient(project, todayIso);
-                    const is100Settle =
-                      project.contractManagement?.paymentScenario === 'SETTLEMENT_100_ONLY';
-                    return (
-                      <div className="bg-white border border-slate-200/90 rounded-xl shadow-sm p-5 space-y-3.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h3 className="text-sm font-extrabold text-slate-900">
-                              Kiểm soát Tiến độ Hợp đồng · Tạm ứng · Quyết toán (3 Giai đoạn)
-                            </h3>
-                            <p className="text-[11px] text-slate-500">
-                              Hiển thị riêng cho Giám đốc · Kế toán · GĐDA · PM (Dải màu Xanh → Vàng → Đỏ theo sát hạn chót)
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                          {/* GĐ 1: Chuẩn bị Hợp đồng */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveStage('stage1_init');
-                              setStage1SubTab('init_contract');
-                            }}
-                            className="text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 space-y-2 transition-all cursor-pointer"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-extrabold text-slate-900">
-                                01. Khởi tạo · Hợp đồng CĐT
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${g1.badgeClass}`}
-                              >
-                                {g1.percent}%
-                              </span>
-                            </div>
-                            <div className="h-3 w-full rounded-full bg-slate-200/80 overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-all duration-500"
-                                style={{
-                                  width: `${Math.max(12, g1.percent)}%`,
-                                  background: g1.cssGradient,
-                                }}
-                              />
-                            </div>
-                            <p className="text-[11px] font-semibold text-slate-700 truncate">
-                              {g1.label}
-                            </p>
-                            <p className="text-[10px] text-slate-500 truncate">{g1.subLabel}</p>
-                          </button>
-
-                          {/* GĐ 2: Tạm ứng / Thanh toán giữa kỳ */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveStage('stage2_exec');
-                              setStage2ShowForms(true);
-                              setStage2ShowClientCashflow(false);
-                            }}
-                            className="text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 space-y-2 transition-all cursor-pointer"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-extrabold text-slate-900">
-                                02. Thực hiện · Tạm ứng / Đợt TT
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-                                  g2List[0]?.warning.badgeClass ||
-                                  'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                }`}
-                              >
-                                {is100Settle
-                                  ? '0 đợt'
-                                  : g2List[0]
-                                  ? `${g2List[0].warning.percent}%`
-                                  : 'Đủ'}
-                              </span>
-                            </div>
-                            <div className="h-3 w-full rounded-full bg-slate-200/80 overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-all duration-500"
-                                style={{
-                                  width: is100Settle
-                                    ? '100%'
-                                    : `${Math.max(12, g2List[0]?.warning.percent ?? 100)}%`,
-                                  background: is100Settle
-                                    ? 'linear-gradient(90deg, #0ea5e9 0%, #38bdf8 100%)'
-                                    : g2List[0]?.warning.cssGradient ||
-                                      'linear-gradient(90deg, #059669 0%, #10b981 100%)',
-                                }}
-                              />
-                            </div>
-                            <p className="text-[11px] font-semibold text-slate-700 truncate">
-                              {is100Settle
-                                ? 'Thanh toán 100% ở GĐ 3 (Không có đợt GĐ 2)'
-                                : g2List[0]?.warning.label || 'Các đợt tạm ứng/TT đã hoàn tất'}
-                            </p>
-                            <p className="text-[10px] text-slate-500 truncate">
-                              {is100Settle
-                                ? 'Chuyển trực tiếp sang Quyết toán GĐ 3'
-                                : g2List[0]?.warning.subLabel || 'Cảnh báo tự động trước 5 ngày'}
-                            </p>
-                          </button>
-
-                          {/* GĐ 3: Quyết toán HĐ */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveStage('stage3_close');
-                              setStage3SubTab('handover_settlement');
-                            }}
-                            className="text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 space-y-2 transition-all cursor-pointer"
-                          >
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-extrabold text-slate-900">
-                                03. Kết thúc · Quyết toán HĐ
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${g3.badgeClass}`}
-                              >
-                                {g3.percent}%
-                              </span>
-                            </div>
-                            <div className="h-3 w-full rounded-full bg-slate-200/80 overflow-hidden">
-                              <div
-                                className="h-full rounded-full transition-all duration-500"
-                                style={{
-                                  width: `${Math.max(12, g3.percent)}%`,
-                                  background: g3.cssGradient,
-                                }}
-                              />
-                            </div>
-                            <p className="text-[11px] font-semibold text-slate-700 truncate">
-                              {g3.label}
-                            </p>
-                            <p className="text-[10px] text-slate-500 truncate">{g3.subLabel}</p>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
+                  {/* Bảng chỉ-xem (Review-only) Tiến độ & Dải màu Gradient Hợp đồng 3 Giai đoạn (Giám đốc · Kế toán · GĐDA · PM) */}
+                  <ReadonlyContractProgressBarCard project={project} currentUser={currentUser} />
 
                   <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4121,24 +3939,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         />
       )}
 
-      {/* STAGE 2 SUB-TAB: HỒ SƠ THANH TOÁN CĐT (CHECKLIST + CẢNH BÁO 5 NGÀY + AI ĐỐI CHIẾU + GIAO VIỆC) */}
-      {!isPartner && activeStage === 'stage2_exec' && stage2ShowForms && onSaveContractManagement && (
-        <StageDocumentFormsPanel
-          phase="STAGE_2"
-          project={project}
-          currentUser={currentUser}
-          users={users}
-          onSaveContractManagement={onSaveContractManagement}
-          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-          onNotifyFormAssigned={onNotifyFormAssigned}
-        />
-      )}
-
-      {/* STAGE 2 SUB-TAB 3: DÒNG TIỀN CĐT & PHỤ LỤC HỢP ĐỒNG */}
+      {/* STAGE 2 SUB-TAB: DÒNG TIỀN CĐT & PHỤ LỤC HỢP ĐỒNG */}
       {!isPartner &&
         activeStage === 'stage2_exec' &&
         stage2ShowClientCashflow &&
-        !stage2ShowForms &&
         canSeeClientPaymentBlock && (
           <div className="space-y-4" data-testid="stage2-client-cashflow-panel">
             {payment70.isUrgentOpen && (
@@ -4206,7 +4010,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         )}
 
       {/* TAB 3: EXPENSES & FORM KT-02 (Tuyệt đối ẩn với Khách hàng / Đối tác) */}
-      {!isPartner && !stage2ShowClientCashflow && !stage2ShowForms && activeTab === 'expenses' && (
+      {!isPartner && !stage2ShowClientCashflow && activeTab === 'expenses' && (
         <ProjectExpensesTab
           project={project}
           allProjects={allProjects ?? [project]}

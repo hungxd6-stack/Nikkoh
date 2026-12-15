@@ -1,41 +1,45 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  ClipboardCheck,
+  Database,
+  FileCheck2,
   FileSignature,
   Lock,
-  Percent,
-  RefreshCw,
-  Save,
   ShieldAlert,
-  TrendingUp,
-  Wallet,
 } from 'lucide-react';
 import {
   Project,
   ProjectContractManagement,
   ProjectInfoBudgetUpdate,
+  ProjectPaymentStageForm,
   UserAccount,
 } from '../../types/nikkoh';
 import {
-  calculateClientPaymentSchedule,
   ConfirmClientPaymentStagePayload,
   RevokeClientPaymentStagePayload,
   UpdateClientPaymentTermsPayload,
 } from '../../utils/clientPayments';
 import {
   canAccessClientContractHub,
+  computeContractStageOverviewMetrics,
+  findPartnerKnowledgeProfileByName,
   getEffectiveContractManagement,
+  loadPartnerKnowledgeBase,
 } from '../../utils/contractWorkflow';
-import { calculateProjectFinancials } from '../../utils/projectFinancials';
 import { ConfirmWarrantyRecoveryPayload } from '../../utils/warranty';
-import { formatDateVN, formatVND } from '../../utils/formatters';
-import { ClientPaymentTrackingPanel } from '../ClientPaymentTrackingPanel';
-import { CurrencyInput } from '../CurrencyInput';
+import { formatDateVN } from '../../utils/formatters';
+import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
+import { ContractStage1PrepPanel } from '../contracts/ContractStage1PrepPanel';
+import { PartnerKnowledgeBasePanel } from '../contracts/PartnerKnowledgeBasePanel';
+
+export type ContractHubTileId = 'stage1' | 'stage2' | 'stage3' | 'partner_kb';
 
 interface ClientContractHubTabProps {
   project: Project;
   currentUser: UserAccount;
+  users?: UserAccount[];
   onUpdateProjectInfo?: (
     projectId: string,
     updates: ProjectInfoBudgetUpdate
@@ -64,145 +68,171 @@ interface ClientContractHubTabProps {
     projectId: string,
     payload: ConfirmWarrantyRecoveryPayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+  onNotifyFormAssigned?: (
+    projectId: string,
+    form: ProjectPaymentStageForm,
+    assignee: UserAccount
+  ) => void;
 }
 
 export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
   project,
   currentUser,
+  users = [],
   onUpdateProjectInfo,
-  onUpdateProjectTaxConfig,
   onSaveContractManagement,
   onUpdateClientPaymentTerms,
-  onConfirmClientPaymentStage,
-  onRevokeClientPaymentStage,
-  onConfirmWarrantyRecovery,
+  onNotifyFormAssigned,
 }) => {
-  // BẢO MẬT TUYỆT ĐỐI: CHỈ Giám đốc (SUPER_ADMIN) và Kế toán (ACCOUNTANT) được truy cập
+  // BẢO MẬT TUYỆT ĐỐI: CHỈ Giám đốc (SUPER_ADMIN) và Kế toán (ACCOUNTANT) được mở Bảng Quản lý Hợp đồng
   if (!canAccessClientContractHub(currentUser)) {
     return (
       <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-8 text-center space-y-2">
         <Lock className="w-8 h-8 text-rose-600 mx-auto" />
         <h3 className="text-base font-extrabold text-rose-950">
-          Khu vực nội bộ — Chỉ dành cho Giám đốc và Kế toán
+          Khu vực bảo mật — Chỉ dành cho Giám đốc và Kế toán
         </h3>
         <p className="text-xs text-rose-800 max-w-md mx-auto">
-          Tab Hợp đồng CĐT chứa thông tin giá trị hợp đồng, dòng tiền thu CĐT, thuế VAT/TNDN và quỹ thưởng bảo mật của dự án.
+          Bảng Quản lý Hợp đồng &amp; Hồ sơ Thanh Quyết Toán CĐT chỉ phân quyền cho Giám đốc và Kế toán. PM / GĐDA vui lòng theo dõi tiến độ 3 giai đoạn ở thẻ tổng quan dự án.
         </p>
       </div>
     );
   }
 
+  const todayStr = new Date().toISOString().slice(0, 10);
   const cm = useMemo(() => getEffectiveContractManagement(project), [project]);
-  const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
-  const financials = useMemo(() => calculateProjectFinancials(project), [project]);
+  const metrics = useMemo(
+    () => computeContractStageOverviewMetrics(project, todayStr),
+    [project, todayStr]
+  );
 
-  const [contractValueDraft, setContractValueDraft] = useState<number>(project.contractValue || 0);
-  const [vatDraft, setVatDraft] = useState<number>(project.clientVatRatePercent ?? 8);
-  const [corpTaxDraft, setCorpTaxDraft] = useState<number>(project.corporateTaxRate ?? 17);
-  const [contractNumber, setContractNumber] = useState<string>(cm.contractNumber ?? '');
-  const [signedDate, setSignedDate] = useState<string>(cm.signedDate ?? '');
-  const [clientTaxCode, setClientTaxCode] = useState<string>(cm.clientTaxCode ?? '');
-  const [clientAddress, setClientAddress] = useState<string>(cm.clientAddress ?? project.location ?? '');
-  const [clientBankAccount, setClientBankAccount] = useState<string>(cm.clientBankAccount ?? '');
-  const [clientBankName, setClientBankName] = useState<string>(cm.clientBankName ?? '');
-  const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [kbRefreshTick, setKbRefreshTick] = useState(0);
+  const partnerKbCount = useMemo(
+    () => loadPartnerKnowledgeBase().length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kbRefreshTick, project.id]
+  );
+  const matchedPartner = useMemo(
+    () => findPartnerKnowledgeProfileByName(project.client),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kbRefreshTick, project.client]
+  );
 
-  const handleSaveMasterContract = async () => {
-    setSaving(true);
-    setFeedback(null);
-    try {
-      if (onUpdateProjectInfo && contractValueDraft !== project.contractValue) {
-        await onUpdateProjectInfo(project.id, {
-          name: project.name,
-          client: project.client,
-          location: project.location,
-          startDate: project.startDate,
-          endDate: project.endDate,
-          contractValue: Math.max(0, Math.round(contractValueDraft)),
-          estimatedSubcontractorCost: project.estimatedSubcontractorCost,
-          estimatedMaterialCost: project.estimatedMaterialCost,
-          managementCost: project.managementCost,
-          diplomaticCost: project.diplomaticCost,
-          expectedProfitMargin: project.expectedProfitMargin,
-          bonusPoolRate: project.bonusPoolRate,
-          profitThresholdPercent: project.profitThresholdPercent,
-          excessProfitTeamSharePercent: project.excessProfitTeamSharePercent,
-          suppliers: project.suppliers ?? [],
-          budgetMode: project.budgetMode,
-        });
-      }
-      if (
-        onUpdateProjectTaxConfig &&
-        (vatDraft !== (project.clientVatRatePercent ?? 8) ||
-          corpTaxDraft !== (project.corporateTaxRate ?? 17))
-      ) {
-        await onUpdateProjectTaxConfig(project.id, {
-          clientVatRatePercent: vatDraft,
-          corporateTaxRate: corpTaxDraft,
-        });
-      }
-      const nextCm: ProjectContractManagement = {
-        ...cm,
-        contractNumber: contractNumber.trim() || undefined,
-        signedDate: signedDate.trim() || undefined,
-        clientTaxCode: clientTaxCode.trim() || undefined,
-        clientAddress: clientAddress.trim() || undefined,
-        clientBankAccount: clientBankAccount.trim() || undefined,
-        clientBankName: clientBankName.trim() || undefined,
-        updatedAt: new Date().toISOString(),
-        updatedByName: currentUser.name,
-      };
-      const res = await onSaveContractManagement(project.id, nextCm);
-      if (!res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Không thể lưu thông tin Hợp đồng CĐT.' });
-        return;
-      }
-      setFeedback({
-        type: 'ok',
-        text: 'Đã lưu & đồng bộ 2 chiều dữ liệu Hợp đồng CĐT tới KT-02, thanh HUD THỰC THU CĐT, Lợi nhuận ròng, Quỹ thưởng và AI kiểm tra biểu mẫu!',
-      });
-    } finally {
-      setSaving(false);
-    }
-  };
+  // Mặc định mở đúng Ô giai đoạn hiện tại của dự án
+  const [selectedTile, setSelectedTile] = useState<ContractHubTileId>(metrics.activeStageId);
 
-  const collectedPercent =
-    schedule.effectiveContractValue > 0
-      ? Math.min(
-          100,
-          Math.round(
-            ((schedule.totalReceivedFromClient + schedule.totalSettlementDeductions) /
-              schedule.effectiveContractValue) *
-              100
-          )
-        )
-      : 0;
+  useEffect(() => {
+    setSelectedTile(metrics.activeStageId);
+  }, [project.id, metrics.activeStageId]);
+
+  const tileConfigs: Array<{
+    id: ContractHubTileId;
+    code: string;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    isCurrentProjectStage: boolean;
+    workPercent?: number;
+    workDetail?: string;
+    gradient?: {
+      percent: number;
+      cssGradient: string;
+      label: string;
+    };
+    partnerMeta?: {
+      matched: boolean;
+      templateCount: number;
+      totalProfiles: number;
+    };
+  }> = [
+    {
+      id: 'stage1',
+      code: '01',
+      title: 'Chuẩn bị',
+      subtitle: 'Ký HĐ · Báo giá BOQ · Tạm ứng Đợt 1',
+      icon: <FileSignature className="w-4 h-4" />,
+      isCurrentProjectStage: metrics.activeStageId === 'stage1',
+      workPercent: metrics.stage1.workPercent,
+      workDetail: `${metrics.stage1.completedSteps}/${metrics.stage1.totalSteps} bước ký HĐ`,
+      gradient: {
+        percent: metrics.stage1.gradient.percent,
+        cssGradient: metrics.stage1.gradient.cssGradient,
+        label: metrics.stage1.gradient.label,
+      },
+    },
+    {
+      id: 'stage2',
+      code: '02',
+      title: 'Thực hiện',
+      subtitle: 'Hồ sơ Thanh toán đợt · Cảnh báo 5 ngày',
+      icon: <ClipboardCheck className="w-4 h-4" />,
+      isCurrentProjectStage: metrics.activeStageId === 'stage2',
+      workPercent: metrics.stage2.workPercent,
+      workDetail: metrics.stage2.isSettlement100Only
+        ? '100% Quyết toán (Chuyển Ô 03)'
+        : `${metrics.stage2.completedForms}/${metrics.stage2.totalForms} biểu mẫu đạt chuẩn`,
+      gradient: {
+        percent: metrics.stage2.gradient.percent,
+        cssGradient: metrics.stage2.gradient.cssGradient,
+        label: metrics.stage2.gradient.label,
+      },
+    },
+    {
+      id: 'stage3',
+      code: '03',
+      title: 'Kết thúc',
+      subtitle: 'Bảng Quyết toán · Hồ sơ Nghiệm thu & Thanh lý',
+      icon: <FileCheck2 className="w-4 h-4" />,
+      isCurrentProjectStage: metrics.activeStageId === 'stage3',
+      workPercent: metrics.stage3.workPercent,
+      workDetail: `${metrics.stage3.completedForms}/${metrics.stage3.totalForms} biểu mẫu QT đạt chuẩn`,
+      gradient: {
+        percent: metrics.stage3.gradient.percent,
+        cssGradient: metrics.stage3.gradient.cssGradient,
+        label: metrics.stage3.gradient.label,
+      },
+    },
+    {
+      id: 'partner_kb',
+      code: '04',
+      title: 'THÔNG TIN CĐT - TỔNG THẦU',
+      subtitle: 'Kho Pháp nhân & Form mẫu gốc tái sử dụng',
+      icon: <Database className="w-4 h-4" />,
+      isCurrentProjectStage: false,
+      partnerMeta: {
+        matched: Boolean(matchedPartner),
+        templateCount: matchedPartner?.templates.length ?? 0,
+        totalProfiles: partnerKbCount,
+      },
+    },
+  ];
 
   return (
-    <div className="space-y-5" data-testid="client-contract-hub-tab">
-      {/* Header Banner */}
-      <div className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-5 shadow-md">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
+    <div className="space-y-4" data-testid="client-contract-hub-tab">
+      {/* Header gọn gàng: Tách biệt hoàn toàn Quản lý Hồ sơ & Định dạng khỏi Dòng tiền KT-02 */}
+      <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-5 py-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[10px] font-extrabold uppercase tracking-wider">
-                <ShieldAlert className="w-3 h-3" /> Bảo mật: Chỉ Giám đốc &amp; Kế toán
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[10px] font-extrabold uppercase tracking-wider">
+                <ShieldAlert className="w-3 h-3" /> Chỉ Giám đốc &amp; Kế toán
               </span>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-300/40 text-emerald-200 text-[10px] font-bold">
-                <RefreshCw className="w-3 h-3" /> Đồng bộ 2 chiều real-time
+              <span className="text-[11px] text-slate-300 font-semibold">
+                {project.code} · {project.client}
               </span>
             </div>
-            <h2 className="text-xl font-extrabold tracking-tight flex items-center gap-2">
+            <h2 className="text-lg font-extrabold tracking-tight flex items-center gap-2">
               <FileSignature className="w-5 h-5 text-indigo-300" />
-              Trung tâm Quản trị Hợp đồng Chủ đầu tư (Hợp đồng CĐT)
+              Bảng Quản Lý Hợp Đồng &amp; Hồ Sơ Thanh Quyết Toán CĐT
             </h2>
-            <p className="text-xs text-slate-300 max-w-2xl">
-              Mọi thay đổi về Giá trị Hợp đồng gốc, Phụ lục tăng/giảm, Đợt thu tiền CĐT, Thuế VAT đầu ra &amp; Thuế TNDN tại đây sẽ tự động cập nhật sang <strong>Thanh HUD THỰC THU CĐT</strong>, <strong>Bảng KT-02 &amp; xuất Excel</strong>, <strong>Lợi nhuận ròng &amp; Quỹ thưởng</strong>, và <strong>Dữ liệu chuẩn đối chiếu AI GĐ 2–3</strong>.
+            <p className="text-[11px] text-slate-300">
+              Không gian độc lập xử lý pháp lý, phụ lục BOQ, mẫu biểu gốc giữ nguyên định dạng &amp; AI kiểm tra lỗi. (Theo dõi dòng tiền thực thu giữ nguyên tại Tổng quan / KT-02.)
             </p>
           </div>
           <div className="text-right">
-            <div className="text-[11px] text-slate-300">Trạng thái Hợp đồng</div>
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+              Trạng thái Hợp đồng
+            </div>
             <div
               className={`mt-1 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-extrabold ${
                 cm.status === 'SIGNED'
@@ -212,222 +242,168 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               {cm.status === 'SIGNED'
-                ? `Đã ký (${formatDateVN(cm.signedDate)})`
-                : 'Đang hoàn thiện / Dự thảo'}
-            </div>
-          </div>
-        </div>
-
-        {/* 4 Live Sync KPI Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
-            <div className="text-[11px] text-slate-300 flex items-center gap-1">
-              <Building2 className="w-3.5 h-3.5 text-indigo-300" /> Giá trị Quyết toán / HĐ hiện hành
-            </div>
-            <div className="text-lg font-extrabold font-mono-tabular mt-1">
-              {formatVND(schedule.effectiveContractValue)}
-            </div>
-            <div className="text-[10px] text-slate-300 mt-0.5">
-              HĐ gốc: {formatVND(schedule.originalContractValue)} · PL:{' '}
-              {schedule.totalAddendaAmount >= 0 ? '+' : ''}
-              {formatVND(schedule.totalAddendaAmount)}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
-            <div className="text-[11px] text-slate-300 flex items-center gap-1">
-              <Wallet className="w-3.5 h-3.5 text-emerald-300" /> Thực thu CĐT (HUD &amp; KT-02)
-            </div>
-            <div className="text-lg font-extrabold font-mono-tabular text-emerald-300 mt-1">
-              {formatVND(schedule.totalReceivedFromClient)}
-            </div>
-            <div className="text-[10px] text-slate-300 mt-0.5">
-              Đạt {collectedPercent}% · Khấu trừ PL: {formatVND(schedule.totalSettlementDeductions)}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
-            <div className="text-[11px] text-slate-300 flex items-center gap-1">
-              <Percent className="w-3.5 h-3.5 text-amber-300" /> Thuế VAT đầu ra &amp; Thuế TNDN
-            </div>
-            <div className="text-lg font-extrabold font-mono-tabular text-amber-200 mt-1">
-              VAT {project.clientVatRatePercent ?? 8}% · TNDN {project.corporateTaxRate ?? 17}%
-            </div>
-            <div className="text-[10px] text-slate-300 mt-0.5">
-              Doanh thu thuần: {formatVND(financials.netRevenue)}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3">
-            <div className="text-[11px] text-slate-300 flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5 text-sky-300" /> Lợi nhuận ròng sau thuế
-            </div>
-            <div className="text-lg font-extrabold font-mono-tabular text-sky-200 mt-1">
-              {formatVND(financials.netProfitAfterTax)}
-            </div>
-            <div className="text-[10px] text-slate-300 mt-0.5">
-              Tỷ suất LN: {financials.netProfitMargin.toFixed(1)}% · Đồng bộ Quỹ thưởng
+                ? `Đã ký ${cm.contractNumber ? `(${cm.contractNumber})` : formatDateVN(cm.signedDate)}`
+                : 'Đang chuẩn bị / Soạn thảo'}
             </div>
           </div>
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`rounded-xl border px-4 py-2.5 text-xs font-semibold ${
-            feedback.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-rose-200 bg-rose-50 text-rose-900'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
+      {/* 4 Ô QUẢN LÝ CHÍNH: 01. Chuẩn bị | 02. Thực hiện | 03. Kết thúc | 04. THÔNG TIN CĐT - TỔNG THẦU */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+        {tileConfigs.map((tile) => {
+          const isSelected = selectedTile === tile.id;
+          const isGlowing = tile.isCurrentProjectStage;
 
-      {/* Khối 1: Dữ liệu gốc Hợp đồng CĐT & Cấu hình Thuế (Đồng bộ 2 chiều & Chuẩn đối chiếu AI) */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900">
-              1. Hồ sơ Hợp đồng gốc, Pháp nhân CĐT &amp; Thuế (Dữ liệu chuẩn cho AI &amp; Tài chính)
-            </h3>
-            <p className="text-xs text-slate-500">
-              Thông tin này làm gốc đối chiếu 100% cho AI kiểm tra biểu mẫu GĐ 2 &amp; GĐ 3 và đồng bộ công thức Quỹ thưởng.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSaveMasterContract()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm cursor-pointer"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Đang đồng bộ...' : 'Lưu & Đồng bộ 2 chiều'}
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              Giá trị Hợp đồng gốc (đã gồm VAT)
-            </label>
-            <CurrencyInput
-              value={contractValueDraft}
-              onChangeValue={setContractValueDraft}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              Thuế suất VAT đầu ra (%)
-            </label>
-            <select
-              value={vatDraft}
-              onChange={(e) => setVatDraft(Number(e.target.value))}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+          return (
+            <button
+              key={tile.id}
+              type="button"
+              onClick={() => setSelectedTile(tile.id)}
+              data-testid={`contract-hub-tile-${tile.id}`}
+              className={`text-left rounded-2xl border p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer ${
+                isSelected
+                  ? 'ring-2 ring-indigo-600 border-indigo-400 bg-indigo-50/90 shadow-lg'
+                  : isGlowing
+                  ? 'ring-2 ring-indigo-400/80 border-indigo-300 bg-indigo-50/50 shadow-md hover:shadow-lg'
+                  : 'border-slate-200 bg-white hover:border-indigo-300 hover:shadow-sm'
+              }`}
             >
-              <option value={8}>8% (Nghị quyết giảm VAT)</option>
-              <option value={10}>10% (Tiêu chuẩn)</option>
-              <option value={0}>0% (Không chịu thuế / Xuất khẩu)</option>
-            </select>
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">
-              Thuế suất Thuế TNDN (%)
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={40}
-              step={0.5}
-              value={corpTaxDraft}
-              onChange={(e) => setCorpTaxDraft(Number(e.target.value) || 0)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular font-bold"
-            />
-          </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                      isSelected || isGlowing
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    {tile.icon}
+                    <span>{tile.code}</span>
+                  </span>
+                  {isGlowing && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-extrabold uppercase tracking-wider">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
+                      ĐANG TRIỂN KHAI
+                    </span>
+                  )}
+                  {tile.id === 'partner_kb' && tile.partnerMeta?.matched && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
+                      Đã có mẫu CĐT
+                    </span>
+                  )}
+                </div>
 
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Số Hợp đồng CĐT</label>
-            <input
-              type="text"
-              value={contractNumber}
-              onChange={(e) => setContractNumber(e.target.value)}
-              placeholder={`HĐTC-${project.code}`}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Ngày ký Hợp đồng</label>
-            <input
-              type="date"
-              value={signedDate}
-              onChange={(e) => setSignedDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Mã số thuế Chủ đầu tư</label>
-            <input
-              type="text"
-              value={clientTaxCode}
-              onChange={(e) => setClientTaxCode(e.target.value)}
-              placeholder="010xxxxxxx"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular"
-            />
-          </div>
+                <div className="text-sm font-extrabold text-slate-900 leading-snug">
+                  {tile.code}. {tile.title}
+                </div>
+                <div className="text-[11px] text-slate-500 leading-snug">{tile.subtitle}</div>
+              </div>
 
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Địa chỉ Chủ đầu tư</label>
-            <input
-              type="text"
-              value={clientAddress}
-              onChange={(e) => setClientAddress(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Số tài khoản CĐT</label>
-            <input
-              type="text"
-              value={clientBankAccount}
-              onChange={(e) => setClientBankAccount(e.target.value)}
-              placeholder="Số tài khoản ngân hàng CĐT..."
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Ngân hàng CĐT</label>
-            <input
-              type="text"
-              value={clientBankName}
-              onChange={(e) => setClientBankName(e.target.value)}
-              placeholder="VD: Vietcombank - CN TP.HCM"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-            />
-          </div>
-        </div>
+              {/* Thanh 1 (Tiến độ % công việc) + Thanh 2 (Dải màu Gradient cảnh báo sống động) */}
+              {tile.gradient ? (
+                <div className="space-y-2 pt-2 border-t border-slate-200/70">
+                  {/* Thanh 1: Tiến độ hoàn thành công việc (%) */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-bold text-slate-600 truncate pr-2">
+                        {tile.workDetail}
+                      </span>
+                      <span className="font-extrabold text-indigo-700 font-mono-tabular shrink-0">
+                        {tile.workPercent ?? 0}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-200/90 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-indigo-600 transition-all duration-500"
+                        style={{ width: `${Math.max(4, tile.workPercent ?? 0)}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Thanh 2: Dải màu Gradient cảnh báo thời hạn */}
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold text-slate-600 truncate">
+                      {tile.gradient.label}
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-200/90 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-500"
+                        style={{
+                          width: `${Math.max(12, tile.gradient.percent)}%`,
+                          background: tile.gradient.cssGradient,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5 pt-2 border-t border-slate-200/70 text-[11px]">
+                  <div className="flex items-center justify-between text-slate-700 font-bold">
+                    <span className="inline-flex items-center gap-1">
+                      <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                      {tile.partnerMeta?.matched
+                        ? `${tile.partnerMeta.templateCount} form mẫu gốc khớp CĐT`
+                        : 'Chưa lưu bộ hồ sơ CĐT này'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Kho chung: <strong>{tile.partnerMeta?.totalProfiles ?? 0}</strong> đối tác đã lưu · Bấm để cập nhật trọn bộ hồ sơ cũ
+                  </div>
+                </div>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Khối 2: Bảng Quản lý Phụ lục (+/-), Tiến độ Các Đợt Thu Tiền CĐT & Xác nhận Đã thu (Đồng bộ 2 chiều) */}
-      <div className="space-y-2">
-        <div className="px-1">
-          <h3 className="text-sm font-extrabold text-slate-900">
-            2. Phụ lục Hợp đồng (+/-), Các đợt thu tiền CĐT &amp; Xác nhận Đã thu
-          </h3>
-          <p className="text-xs text-slate-500">
-            Mọi điều chỉnh tại bảng dưới đây được lưu trực tiếp lên Supabase và tự động cập nhật sang KT-02, HUD, Quyết toán &amp; Quỹ thưởng.
-          </p>
-        </div>
-        <ClientPaymentTrackingPanel
-          project={project}
-          currentUser={currentUser}
-          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-          onConfirmClientPaymentStage={onConfirmClientPaymentStage}
-          onRevokeClientPaymentStage={onRevokeClientPaymentStage}
-          onConfirmWarrantyRecovery={onConfirmWarrantyRecovery}
-          collapsible={false}
-          defaultCollapsed={false}
-        />
+      {/* KHÔNG GIAN LÀM VIỆC CỦA Ô ĐANG CHỌN */}
+      <div className="pt-1">
+        {selectedTile === 'stage1' && (
+          <ContractStage1PrepPanel
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            onSaveContractManagement={onSaveContractManagement}
+            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onUpdateProjectInfo={onUpdateProjectInfo}
+            onNotifyFormAssigned={onNotifyFormAssigned}
+            onJumpToStageTile={(nextTile) => setSelectedTile(nextTile)}
+          />
+        )}
+
+        {selectedTile === 'stage2' && (
+          <StageDocumentFormsPanel
+            phase="STAGE_2"
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            onSaveContractManagement={onSaveContractManagement}
+            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onNotifyFormAssigned={onNotifyFormAssigned}
+          />
+        )}
+
+        {selectedTile === 'stage3' && (
+          <StageDocumentFormsPanel
+            phase="STAGE_3"
+            project={project}
+            currentUser={currentUser}
+            users={users}
+            onSaveContractManagement={onSaveContractManagement}
+            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onNotifyFormAssigned={onNotifyFormAssigned}
+          />
+        )}
+
+        {selectedTile === 'partner_kb' && (
+          <PartnerKnowledgeBasePanel
+            project={project}
+            currentUser={currentUser}
+            onSaveContractManagement={onSaveContractManagement}
+            onKnowledgeUpdated={() => setKbRefreshTick((v) => v + 1)}
+          />
+        )}
       </div>
     </div>
   );

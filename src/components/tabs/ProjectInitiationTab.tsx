@@ -33,14 +33,10 @@ import {
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { isExternalPartner } from '../../utils/permissions';
 import { CurrencyInput } from '../CurrencyInput';
-import {
-  Stage1ContractAiAndTemplatesPanel,
-  Stage1PreliminaryScheduleAndLaunchPanel,
-} from '../Stage1ContractAndLaunchPanels';
+import { Stage1PreliminaryScheduleAndLaunchPanel } from '../Stage1ContractAndLaunchPanels';
 
 export type InitiationSubTabId =
   | 'init_schedule'
-  | 'init_contract'
   | 'init_permit'
   | 'init_deposit'
   | 'init_siteprep';
@@ -342,16 +338,6 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
           currentUser={currentUser}
           onSavePreliminarySchedule={onSavePreliminarySchedule}
           onIssueLaunchOrder={onIssueLaunchOrder}
-        />
-      )}
-
-      {/* SUB-TAB 1: HỢP ĐỒNG CĐT (2 KHỐI GỌN GÀNG: TIẾN ĐỘ 4 BƯỚC + UPLOAD BẢN KÝ AI TRÍCH XUẤT) */}
-      {activeSubTab === 'init_contract' && onSaveContractManagement && (
-        <Stage1ContractAiAndTemplatesPanel
-          project={project}
-          currentUser={currentUser}
-          onSaveContractManagement={onSaveContractManagement}
-          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
         />
       )}
 

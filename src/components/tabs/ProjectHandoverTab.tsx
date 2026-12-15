@@ -27,7 +27,6 @@ import {
   WarrantyIncident,
 } from '../../types/nikkoh';
 import { UpdateClientPaymentTermsPayload } from '../../utils/clientPayments';
-import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import {
   calculateBonusDistribution,
@@ -1368,19 +1367,6 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
             </div>
           )}
 
-          {onSaveContractManagement && (
-            <div className="pt-3 border-t border-slate-200">
-              <StageDocumentFormsPanel
-                phase="STAGE_3"
-                project={project}
-                currentUser={currentUser}
-                users={users}
-                onSaveContractManagement={onSaveContractManagement}
-                onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-                onNotifyFormAssigned={onNotifyFormAssigned}
-              />
-            </div>
-          )}
         </div>
       )}
 

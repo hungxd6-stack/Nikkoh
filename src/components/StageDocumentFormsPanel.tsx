@@ -60,6 +60,7 @@ import {
   arrayBufferToBase64,
   cacheOriginalFileBuffer,
   detectOfficeFormat,
+  downloadWordRtfFallbackFile,
   exportFormatPreservingOfficeFile,
   MAX_INLINE_BASE64_BYTES,
   normalizeReplacementList,
@@ -81,6 +82,8 @@ import { CurrencyInput } from './CurrencyInput';
 
 interface StageDocumentFormsPanelProps {
   phase: 'STAGE_2' | 'STAGE_3';
+  stageKeyFilter?: 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT';
+  hidePhaseBanner?: boolean;
   project: Project;
   currentUser: UserAccount;
   users: UserAccount[];
@@ -125,6 +128,8 @@ function extractQuickSuggestionValue(suggestion: string): string | null {
 
 export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = ({
   phase,
+  stageKeyFilter,
+  hidePhaseBanner = false,
   project,
   currentUser,
   users,
@@ -141,18 +146,22 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
   const isSettlement100Only = cm.paymentScenario === 'SETTLEMENT_100_ONLY';
 
-  const stage2Warnings = useMemo(
-    () => (phase === 'STAGE_2' ? computeStage2PaymentWarnings(project, todayStr, true) : []),
-    [phase, project, todayStr]
-  );
+  const stage2Warnings = useMemo(() => {
+    if (phase !== 'STAGE_2') return [];
+    const list = computeStage2PaymentWarnings(project, todayStr, true);
+    return stageKeyFilter ? list.filter((w) => w.stageKey === stageKeyFilter) : list;
+  }, [phase, project, todayStr, stageKeyFilter]);
   const stage3Warning = useMemo(
     () => (phase === 'STAGE_3' ? computeStage3SettlementGradient(project, todayStr) : null),
     [phase, project, todayStr]
   );
 
   const forms = useMemo(
-    () => cm.stageForms.filter((f) => f.phase === phase),
-    [cm.stageForms, phase]
+    () =>
+      cm.stageForms.filter(
+        (f) => f.phase === phase && (!stageKeyFilter || f.stageKey === stageKeyFilter)
+      ),
+    [cm.stageForms, phase, stageKeyFilter]
   );
 
   // Mẫu lưu ngầm theo Tên Chủ đầu tư (tự gợi ý khi có sẵn)
@@ -187,8 +196,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const [showAddRowForm, setShowAddRowForm] = useState(false);
   const [newRowTitle, setNewRowTitle] = useState('');
   const [newRowStageKey, setNewRowStageKey] = useState<'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT'>(
-    phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1'
+    stageKeyFilter ?? (phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1')
   );
+
+  // Chế độ Kế toán toàn quyền chỉnh sửa tự do toàn văn biểu mẫu
+  const [fullTextEditMode, setFullTextEditMode] = useState(false);
+  const [fullTextDraft, setFullTextDraft] = useState('');
 
   const [busyAi, setBusyAi] = useState(false);
   const [busySettlementUpload, setBusySettlementUpload] = useState(false);
@@ -204,15 +217,19 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setSelectedFormId(null);
     setEditingIssueId(null);
     setEditingIssueValue('');
+    setFullTextEditMode(false);
+    setFullTextDraft('');
     setShowAddRowForm(false);
-    setNewRowStageKey(phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1');
-  }, [project.id, phase]);
+    setNewRowStageKey(stageKeyFilter ?? (phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1'));
+  }, [project.id, phase, stageKeyFilter]);
 
   // Đồng bộ form meta & gợi ý mẫu khớp nhất khi chọn đầu mục mới ở cột trái
   useEffect(() => {
     if (!activeForm) {
       setEditingIssueId(null);
       setEditingIssueValue('');
+      setFullTextEditMode(false);
+      setFullTextDraft('');
       return;
     }
     setDraftTitle(activeForm.title);
@@ -220,6 +237,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setDraftPercent(activeForm.percent ?? 0);
     setEditingIssueId(null);
     setEditingIssueValue('');
+    setFullTextEditMode(false);
+    setFullTextDraft(activeForm.content || '');
 
     const bestTpl = findBestMatchingClientTemplate(activeForm.title, silentClientTemplates);
     setSelectedTemplateId(bestTpl?.id ?? silentClientTemplates[0]?.id ?? '');
@@ -1001,7 +1020,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   return (
     <div className="space-y-4">
       {/* 1. CẢNH BÁO CHUYỂN MÀU GRADIENT (GIÁM ĐỐC, KẾ TOÁN, GĐDA, PM) */}
-      {canSeeGradientWarnings && phase === 'STAGE_2' && stage2Warnings.length > 0 && (
+      {!hidePhaseBanner && canSeeGradientWarnings && phase === 'STAGE_2' && stage2Warnings.length > 0 && (
         <div className="space-y-2.5">
           {stage2Warnings.map((w) => (
             <div
@@ -1661,6 +1680,42 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         {canEditCurrent && (
                           <button
                             type="button"
+                            onClick={async () => {
+                              if (fullTextEditMode && activeForm) {
+                                const updated = cm.stageForms.map((f) =>
+                                  f.id === activeForm.id
+                                    ? {
+                                        ...f,
+                                        content: fullTextDraft,
+                                        updatedAt: new Date().toISOString(),
+                                        updatedByName: currentUser.name,
+                                      }
+                                    : f
+                                );
+                                await persistForms(updated);
+                                setFullTextEditMode(false);
+                                setFeedback({
+                                  type: 'ok',
+                                  text: 'Đã lưu toàn bộ nội dung chỉnh sửa trực tiếp của biểu mẫu.',
+                                });
+                              } else {
+                                setFullTextDraft(activeForm?.content || '');
+                                setFullTextEditMode(true);
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                              fullTextEditMode
+                                ? 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                                : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {fullTextEditMode ? 'Lưu nội dung đã sửa' : 'Toàn quyền sửa (Edit)'}
+                          </button>
+                        )}
+                        {canEditCurrent && (
+                          <button
+                            type="button"
                             disabled={busyAi}
                             onClick={() => void handleRunAiRecheck()}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
@@ -1686,6 +1741,18 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                           ? `Bấm "⚡ Dùng mẫu đã lưu của ${project.client}" hoặc tải Form mẫu CĐT mới ở trên để AI tự điền dữ liệu từ Hợp đồng và hiển thị tại đây.`
                           : 'Tải Form mẫu CĐT ở trên để AI tự điền dữ liệu từ Hợp đồng / Bảng Quyết toán và đánh dấu trực tiếp các vị trí cần bổ sung.'}
                       </p>
+                    </div>
+                  ) : fullTextEditMode ? (
+                    <div className="rounded-xl border border-indigo-300 bg-white p-3 space-y-2">
+                      <div className="text-[11px] font-semibold text-indigo-700">
+                        Chế độ Toàn quyền chỉnh sửa nội dung biểu mẫu (Kế toán / Người được giao việc):
+                      </div>
+                      <textarea
+                        value={fullTextDraft}
+                        onChange={(e) => setFullTextDraft(e.target.value)}
+                        rows={16}
+                        className="w-full rounded-lg border border-slate-200 p-3 text-xs leading-relaxed font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
                     </div>
                   ) : (
                     <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
@@ -2055,6 +2122,23 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                               activeOfficeFormat ?? 'docx / .xlsx'
                             } — Giữ nguyên Format gốc)`}
                       </button>
+
+                      {isPrintUnlocked && activeForm && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadWordRtfFallbackFile({
+                              title: activeForm.title,
+                              content: activeForm.content,
+                              projectCode: project.code,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold cursor-pointer transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Tải Word (.rtf)
+                        </button>
+                      )}
 
                       <button
                         type="button"
