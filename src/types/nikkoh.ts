@@ -1139,10 +1139,19 @@ export interface ProjectDocumentTemplate {
   uploadedAt: string;
 }
 
+export type InlineHighlightKind = 'missing' | 'mismatch';
+export type InlineHighlightStatus = 'pending' | 'fixed' | 'confirmed_valid';
+
 export interface StageFormCheckIssue {
+  id?: string;
+  kind?: InlineHighlightKind;
   location: string;
   excerpt: string;
   suggestion: string;
+  status?: InlineHighlightStatus;
+  fixedValue?: string;
+  resolvedAt?: string;
+  resolvedByName?: string;
 }
 
 export interface ProjectPaymentStageForm {
@@ -1165,6 +1174,8 @@ export interface ProjectPaymentStageForm {
   spellingErrors?: StageFormCheckIssue[];
   formatErrors?: StageFormCheckIssue[];
   mismatchErrors?: StageFormCheckIssue[];
+  /** Danh sách thống nhất các điểm highlight (thiếu thông tin / sai lệch) phục vụ sửa trực tiếp & bấm Giữ nguyên (Hợp lệ) */
+  inlineIssues?: StageFormCheckIssue[];
   auditSummary?: string;
   savedStandardAt?: string;
   savedStandardByName?: string;
