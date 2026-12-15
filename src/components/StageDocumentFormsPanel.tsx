@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   ClientPaymentTerms,
+  DocumentTextReplacement,
   Project,
   ProjectContractManagement,
   ProjectDocumentTemplate,
@@ -55,6 +56,14 @@ import {
   resolveFormInlineIssues,
   segmentDocumentWithHighlights,
 } from '../utils/inlineFormHighlights';
+import {
+  arrayBufferToBase64,
+  cacheOriginalFileBuffer,
+  detectOfficeFormat,
+  exportFormatPreservingOfficeFile,
+  MAX_INLINE_BASE64_BYTES,
+  normalizeReplacementList,
+} from '../utils/formatPreservingExport';
 import {
   autoFillAndCheckClientFormWithAi,
   crossCheckStageFormWithAi,
@@ -241,6 +250,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     [activeForm?.content, activeInlineIssues]
   );
 
+  const [busyExportOffice, setBusyExportOffice] = useState(false);
+
   const hasDocumentContent = Boolean(activeForm?.content && activeForm.content.trim().length > 0);
   const canEditCurrent = canEditStageForm(currentUser, activeForm);
   const isPrintUnlocked = Boolean(activeForm && hasDocumentContent && pendingCount === 0);
@@ -252,6 +263,27 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       null,
     [silentClientTemplates, selectedTemplateId]
   );
+
+  const linkedTemplateForActiveForm = useMemo(() => {
+    if (!activeForm?.templateId) return null;
+    return (
+      cm.templates.find((t) => t.id === activeForm.templateId) ??
+      silentClientTemplates.find((t) => t.id === activeForm.templateId) ??
+      null
+    );
+  }, [activeForm?.templateId, cm.templates, silentClientTemplates]);
+
+  const activeOfficeFormat = useMemo(() => {
+    if (!activeForm) return null;
+    return (
+      activeForm.originalFileFormat ||
+      linkedTemplateForActiveForm?.originalFileFormat ||
+      detectOfficeFormat(
+        activeForm.sourceFileName || linkedTemplateForActiveForm?.fileName,
+        activeForm.originalFileMimeType || linkedTemplateForActiveForm?.originalFileMimeType
+      )
+    );
+  }, [activeForm, linkedTemplateForActiveForm]);
 
   const persistForms = async (
     nextStageForms: ProjectPaymentStageForm[],
@@ -378,6 +410,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       );
       const nextPending = countPendingInlineIssues(nextIssues);
       const nowIso = new Date().toISOString();
+      const tplFormat =
+        tpl.originalFileFormat || detectOfficeFormat(tpl.fileName, tpl.originalFileMimeType) || undefined;
 
       const nextForms = cm.stageForms.map((f) =>
         f.id === activeForm.id
@@ -387,6 +421,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               templateId: tpl.id,
               sourceFileName: tpl.fileName || tpl.title,
               sourceFileUrl: tpl.fileUrl || f.sourceFileUrl,
+              originalFileBase64: tpl.originalFileBase64 ?? f.originalFileBase64,
+              originalFileMimeType: tpl.originalFileMimeType ?? f.originalFileMimeType,
+              originalFileFormat: tplFormat ?? f.originalFileFormat,
+              textReplacements: report.replacements ?? [],
               content: filledContent,
               amount: draftAmount,
               percent: draftPercent,
@@ -409,7 +447,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã dùng mẫu đã lưu của ${project.client} & AI điền đủ 100% (0 điểm chờ xử lý). Đã mở khóa Lưu bản chuẩn & Xuất PDF.`
+            ? `Đã dùng mẫu đã lưu của ${project.client} & AI điền đủ 100% (0 lỗi). Đã mở khóa tải File chuẩn giữ nguyên định dạng & Xuất PDF.`
             : `Đã dùng mẫu đã lưu của ${project.client}. AI tô sáng ${nextPending} vị trí cần xử lý trực tiếp trên biểu mẫu bên dưới.`,
       });
     } finally {
@@ -417,23 +455,39 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     }
   };
 
-  /** Lựa chọn 2: Tải Form Mẫu CĐT mới từ máy -> Lưu ngầm theo Tên CĐT + AI tự điền & highlight */
+  /** Lựa chọn 2: Tải Form Mẫu CĐT mới từ máy -> Lưu tệp nhị phân gốc (.docx/.xlsx) + Lưu ngầm theo Tên CĐT + AI tự điền & highlight */
   const handleUploadClientFormTemplate = async (file?: File | null) => {
     if (!file || !activeForm) return;
     setBusyAi(true);
     setFeedback(null);
     try {
+      const officeFormat = detectOfficeFormat(file.name, file.type);
+      const rawBuffer = officeFormat ? await file.arrayBuffer() : null;
+      const originalFileBase64 =
+        rawBuffer && rawBuffer.byteLength <= MAX_INLINE_BASE64_BYTES
+          ? arrayBufferToBase64(rawBuffer)
+          : undefined;
+
       const uploadRes = await uploadFileToNikkohStorage(file, 'contract-templates', project.id);
       const rawTemplateText = await extractTemplateTextFromFile(file);
 
+      const newTplId = `tpl-client-${Date.now()}`;
+      if (rawBuffer) {
+        cacheOriginalFileBuffer(activeForm.id, rawBuffer);
+        cacheOriginalFileBuffer(newTplId, rawBuffer);
+      }
+
       const silentTpl: ProjectDocumentTemplate = {
-        id: `tpl-client-${Date.now()}`,
+        id: newTplId,
         owner: 'CLIENT',
         clientName: project.client,
         phase,
         title: draftTitle.trim() || activeForm.title || file.name.replace(/\.[^.]+$/, ''),
         fileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
         fileUrl: uploadRes.ok ? uploadRes.publicUrl : undefined,
+        originalFileBase64,
+        originalFileMimeType: file.type || undefined,
+        originalFileFormat: officeFormat ?? undefined,
         content: rawTemplateText,
         placeholders: extractTemplatePlaceholders(rawTemplateText),
         uploadedByName: currentUser.name,
@@ -487,6 +541,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               templateId: silentTpl.id,
               sourceFileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
               sourceFileUrl: uploadRes.ok ? uploadRes.publicUrl : f.sourceFileUrl,
+              originalFileBase64,
+              originalFileMimeType: file.type || undefined,
+              originalFileFormat: officeFormat ?? undefined,
+              textReplacements: report.replacements ?? [],
               content: filledContent,
               amount: draftAmount,
               percent: draftPercent,
@@ -510,8 +568,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           nextPending === 0
-            ? `AI đã tự điền Form "${file.name}" đạt chuẩn 0 lỗi và lưu ngầm mẫu cho ${project.client}. Đã mở khóa Lưu bản chuẩn & Xuất PDF.`
-            : `AI đã tự điền Form "${file.name}" và đánh dấu ${nextPending} vị trí cần kiểm tra trực tiếp trên khung biểu mẫu.`,
+            ? `AI đã tự điền Form "${file.name}" đạt chuẩn 0 lỗi và lưu giữ tệp gốc${
+                officeFormat ? ` (.${officeFormat})` : ''
+              }. Đã mở khóa tải File chuẩn giữ nguyên định dạng & Xuất PDF.`
+            : `AI đã tự điền Form "${file.name}"${
+                officeFormat ? ` (đã lưu giữ tệp .${officeFormat} gốc)` : ''
+              } và đánh dấu ${nextPending} vị trí cần kiểm tra trực tiếp trên khung biểu mẫu.`,
       });
     } finally {
       setBusyAi(false);
@@ -594,11 +656,19 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setEditingIssueValue(initial);
   };
 
-  /** Lưu sửa trực tiếp 1 highlight -> cập nhật thẳng vào nội dung, chuyển xanh "✓ Đã khớp", giảm bộ đếm */
+  /** Lưu sửa trực tiếp 1 highlight -> cập nhật thẳng vào nội dung + ghi nhận cặp (oldText -> newText) để ghi đè file gốc */
   const handleCommitInlineFix = async (issueId: string, overrideValue?: string) => {
     if (!activeForm || !canEditCurrent) return;
     const val = (overrideValue ?? editingIssueValue).trim();
     if (!val) return;
+
+    const targetIssue = activeInlineIssues.find((it) => it.id === issueId);
+    const oldTextBeforeEdit = targetIssue
+      ? (targetIssue.status === 'fixed' && targetIssue.fixedValue
+          ? targetIssue.fixedValue
+          : targetIssue.excerpt
+        ).trim()
+      : '';
 
     const applied = applyInlineIssueFix({
       content: activeForm.content || '',
@@ -607,6 +677,13 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       newValue: val,
       actorName: currentUser.name,
     });
+
+    const nextReplacements: DocumentTextReplacement[] = normalizeReplacementList([
+      ...(activeForm.textReplacements ?? []),
+      ...(oldTextBeforeEdit && oldTextBeforeEdit !== val
+        ? [{ oldText: oldTextBeforeEdit, newText: val, source: 'user' as const }]
+        : []),
+    ]);
 
     const nowIso = new Date().toISOString();
     const nextForms = cm.stageForms.map((f) =>
@@ -618,6 +695,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             percent: draftPercent,
             content: applied.content,
             inlineIssues: applied.issues,
+            textReplacements: nextReplacements,
             auditPassed: applied.allResolved,
             auditErrorCount: applied.remainingCount,
             ...(f.assignedToUserId === currentUser.id ? { resubmittedAt: nowIso } : {}),
@@ -634,7 +712,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       if (applied.allResolved) {
         setFeedback({
           type: 'ok',
-          text: 'Tất cả vị trí đã được xử lý (0 lỗi · Đủ thông tin). Đã mở khóa Lưu bản chuẩn & Xuất PDF!',
+          text: 'Tất cả vị trí đã được xử lý (0 lỗi · Đủ thông tin). Đã mở khóa tải File chuẩn giữ nguyên Format gốc & Xuất PDF!',
         });
       }
     }
@@ -722,6 +800,33 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       project,
       verifiedAt: activeForm.savedStandardAt || activeForm.lastAuditAt || new Date().toISOString(),
     });
+  };
+
+  /** Xuất trực tiếp file Word (.docx) hoặc Excel (.xlsx) đã ghi đè in-place — giữ nguyên 100% định dạng gốc */
+  const handleDownloadPreservedOfficeFile = async () => {
+    if (!activeForm || !isPrintUnlocked || !activeOfficeFormat) return;
+    setBusyExportOffice(true);
+    setFeedback(null);
+    try {
+      const res = await exportFormatPreservingOfficeFile({
+        form: activeForm,
+        template: linkedTemplateForActiveForm,
+        projectCode: project.code,
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể xuất file giữ nguyên định dạng gốc.',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Đã xuất "${res.fileName}" — ghi đè trực tiếp vào file gốc, giữ nguyên 100% logo, bảng biểu, font chữ và căn lề!`,
+      });
+    } finally {
+      setBusyExportOffice(false);
+    }
   };
 
   const handleDownloadFormErrorReport = () => {
@@ -1341,6 +1446,14 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             </span>
                           </>
                         )}
+                        {activeOfficeFormat && (
+                          <>
+                            <span>·</span>
+                            <span className="text-indigo-700 font-semibold">
+                              Giữ nguyên format gốc (.{activeOfficeFormat})
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                     <button
@@ -1874,31 +1987,31 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                   )}
 
                   {/* D. THANH HÀNH ĐỘNG CHỐT: TỰ MỞ KHÓA KHI CÒN 0 ĐIỂM CHỜ XỬ LÝ */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="space-y-2.5 pt-2 border-t border-slate-100">
                     <div className="text-xs text-slate-600">
                       {isPrintUnlocked ? (
                         <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-800">
                           <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                          Biểu mẫu đạt chuẩn 0 lỗi — Sẵn sàng lưu &amp; in ấn
+                          Biểu mẫu đạt chuẩn 0 lỗi — Sẵn sàng tải bản gốc giữ nguyên định dạng &amp; lưu hồ sơ
                         </span>
                       ) : hasDocumentContent ? (
                         <span className="inline-flex items-center gap-1.5 text-slate-600">
                           <Lock className="w-3.5 h-3.5 text-slate-400" />
-                          Xử lý hoặc xác nhận hợp lệ {pendingCount} vị trí highlight để mở khóa Lưu &amp; Xuất PDF
+                          Xử lý hoặc xác nhận hợp lệ {pendingCount} vị trí highlight để mở khóa tải File chuẩn &amp; Xuất PDF
                         </span>
                       ) : (
                         <span className="text-slate-400">
-                          Tải mẫu hoặc chọn mẫu đã lưu ở trên để bắt đầu
+                          Tải mẫu Word (.docx) / Excel (.xlsx) hoặc chọn mẫu đã lưu ở trên để bắt đầu
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
                       <button
                         type="button"
                         disabled={!isPrintUnlocked || !canEditCurrent}
                         onClick={() => void handleSaveStandardOnly()}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
                           isPrintUnlocked && canEditCurrent
                             ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
                             : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
@@ -1912,14 +2025,45 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         ✓ Lưu bản chuẩn
                       </button>
 
+                      {/* Nút chính nổi bật: Tải File Chuẩn Đã Sửa (.docx / .xlsx — Giữ nguyên Format gốc) */}
+                      <button
+                        type="button"
+                        disabled={!isPrintUnlocked || !activeOfficeFormat || busyExportOffice}
+                        data-testid={`download-office-standard-btn-${activeForm.id}`}
+                        onClick={() => void handleDownloadPreservedOfficeFile()}
+                        title={
+                          activeOfficeFormat
+                            ? `Ghi đè trực tiếp các điểm đã sửa vào tệp .${activeOfficeFormat} gốc, giữ nguyên 100% logo, bảng biểu, font chữ và căn lề`
+                            : 'Hãy tải lên Form mẫu định dạng Word (.docx) hoặc Excel (.xlsx) để xuất giữ nguyên định dạng gốc'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+                          isPrintUnlocked && activeOfficeFormat && !busyExportOffice
+                            ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer'
+                            : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                        }`}
+                      >
+                        {busyExportOffice ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isPrintUnlocked && activeOfficeFormat ? (
+                          <Download className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        {busyExportOffice
+                          ? 'Đang đóng gói file chuẩn...'
+                          : `📥 Tải File Chuẩn Đã Sửa (.${
+                              activeOfficeFormat ?? 'docx / .xlsx'
+                            } — Giữ nguyên Format gốc)`}
+                      </button>
+
                       <button
                         type="button"
                         disabled={!isPrintUnlocked}
                         data-testid={`save-print-btn-${activeForm.id}`}
                         onClick={handleExportPdfStandard}
-                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
                           isPrintUnlocked
-                            ? 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
+                            ? 'border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 cursor-pointer'
                             : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
                         }`}
                       >
@@ -1928,7 +2072,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         ) : (
                           <Lock className="w-3.5 h-3.5" />
                         )}
-                        🖨️ Xuất PDF (Bản chuẩn để in)
+                        🖨️ Xuất PDF xem nhanh
                       </button>
                     </div>
                   </div>
