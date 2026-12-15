@@ -3,8 +3,13 @@ import {
   AlertTriangle,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Edit3,
   FileSpreadsheet,
   FileText,
+  Info,
   Loader2,
   Lock,
   Plus,
@@ -16,6 +21,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -23,6 +29,7 @@ import {
   ClientPaymentTerms,
   Project,
   ProjectContractManagement,
+  ProjectDocumentTemplate,
   ProjectPaymentStageForm,
   UserAccount,
 } from '../types/nikkoh';
@@ -33,12 +40,18 @@ import {
   canViewContractAndPaymentWarnings,
   computeStage2PaymentWarnings,
   computeStage3SettlementGradient,
+  downloadQaErrorReportFile,
+  exportStandardDocumentToPdfPrint,
+  extractTemplatePlaceholders,
   getEffectiveContractManagement,
-  renderTemplateWithProjectData,
+  getSilentClientTemplates,
+  saveSilentClientTemplate,
 } from '../utils/contractWorkflow';
 import {
+  autoFillAndCheckClientFormWithAi,
   crossCheckStageFormWithAi,
   extractSettlementSheetWithAi,
+  extractTemplateTextFromFile,
 } from '../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
@@ -84,8 +97,11 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const canAssign = canAssignStageFormTask(currentUser);
   const canUploadSettlement = canUploadSettlementSheet(currentUser);
 
+  const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
+  const isSettlement100Only = cm.paymentScenario === 'SETTLEMENT_100_ONLY';
+
   const stage2Warnings = useMemo(
-    () => (phase === 'STAGE_2' ? computeStage2PaymentWarnings(project, todayStr) : []),
+    () => (phase === 'STAGE_2' ? computeStage2PaymentWarnings(project, todayStr, true) : []),
     [phase, project, todayStr]
   );
   const stage3Warning = useMemo(
@@ -98,6 +114,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     [cm.stageForms, phase]
   );
 
+  // Gợi ý ngầm các form mẫu CĐT đã tải lên trước đó cho cùng Chủ đầu tư (không hiển thị khối Kho Form Mẫu lộ thiên)
+  const silentClientTemplates = useMemo(
+    () =>
+      getSilentClientTemplates(project.client, cm.templates).filter(
+        (t) => t.phase === phase || t.phase === 'BOTH'
+      ),
+    [project.client, cm.templates, phase]
+  );
+
   const [selectedFormId, setSelectedFormId] = useState<string | null>(
     () => forms[0]?.id ?? null
   );
@@ -108,17 +133,25 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const [draftAmount, setDraftAmount] = useState<number>(activeForm?.amount ?? 0);
   const [draftPercent, setDraftPercent] = useState<number>(activeForm?.percent ?? 0);
   const [editingFormId, setEditingFormId] = useState<string | null>(activeForm?.id ?? null);
+  const [showDirectEditor, setShowDirectEditor] = useState(false);
 
-  // Đồng bộ form đang chọn sang editor
+  // Thêm đầu mục giấy tờ mới
+  const [showAddRowForm, setShowAddRowForm] = useState(false);
+  const [newRowTitle, setNewRowTitle] = useState('');
+  const [newRowStageKey, setNewRowStageKey] = useState<'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT'>(
+    phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1'
+  );
+
   if (activeForm && editingFormId !== activeForm.id) {
     setEditingFormId(activeForm.id);
     setDraftTitle(activeForm.title);
     setDraftContent(activeForm.content);
     setDraftAmount(activeForm.amount ?? 0);
     setDraftPercent(activeForm.percent ?? 0);
+    setShowDirectEditor(false);
   }
 
-  const [busyAudit, setBusyAudit] = useState(false);
+  const [busyAi, setBusyAi] = useState(false);
   const [busySave, setBusySave] = useState(false);
   const [busySettlementUpload, setBusySettlementUpload] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -142,41 +175,31 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     return await onSaveContractManagement(project.id, nextCm);
   };
 
-  const handleAddForm = async () => {
-    const schedule = calculateClientPaymentSchedule(project);
-    const pay2 = schedule.stages.find((s) => s.stage === 'PAYMENT_2');
-    const sett = schedule.stages.find((s) => s.stage === 'SETTLEMENT');
-    const tpl =
-      cm.templates.find((t) => t.phase === phase || t.phase === 'BOTH') ?? cm.templates[0];
-    const defaultAmount =
-      phase === 'STAGE_3' ? (sett?.expectedAmount ?? 0) : (pay2?.expectedAmount ?? 0);
-    const defaultPercent =
-      phase === 'STAGE_3'
-        ? (sett?.percent ?? schedule.validation.settlementPercent)
-        : (pay2?.percent ?? schedule.validation.payment2Percent);
+  const handleAddChecklistItem = async () => {
+    const trimmed = newRowTitle.trim();
+    if (!trimmed) return;
+    const stageKey = phase === 'STAGE_3' ? 'SETTLEMENT' : newRowStageKey;
+    const stageObj = schedule.stages.find((s) => s.stage === stageKey);
+    const pct = stageObj?.percent ?? 0;
+    const amt = stageObj?.expectedAmount ?? 0;
     const stageLabel =
-      phase === 'STAGE_3'
-        ? `Đợt 3 — Quyết toán (${defaultPercent}%)`
-        : `Đợt thanh toán (${defaultPercent}%)`;
+      stageKey === 'ADVANCE_1'
+        ? `Đợt 1 — Tạm ứng (${pct}%)`
+        : stageKey === 'PAYMENT_2'
+        ? `Đợt 2 — Thanh toán tiến độ (${pct}%)`
+        : `Đợt 3 — Quyết toán (${pct}%)`;
 
     const newForm: ProjectPaymentStageForm = {
       id: `form-${phase.toLowerCase()}-${Date.now()}`,
       phase,
-      stageKey: phase === 'STAGE_3' ? 'SETTLEMENT' : 'PAYMENT_2',
+      stageKey,
       stageLabel,
-      templateId: tpl?.id,
-      title:
-        phase === 'STAGE_3'
-          ? 'Biểu mẫu Quyết toán bổ sung'
-          : 'Biểu mẫu Đề nghị Thanh toán bổ sung',
-      content: renderTemplateWithProjectData(tpl?.content || '', project, {
-        stageLabel,
-        percent: defaultPercent,
-        amount: defaultAmount,
-      }),
-      amount: defaultAmount,
-      percent: defaultPercent,
+      title: trimmed,
+      content: '',
+      amount: amt,
+      percent: pct,
       checked: false,
+      expectedDate: stageObj?.expectedDate,
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
@@ -185,10 +208,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       setSelectedFormId(newForm.id);
       setEditingFormId(newForm.id);
       setDraftTitle(newForm.title);
-      setDraftContent(newForm.content);
-      setDraftAmount(newForm.amount ?? 0);
-      setDraftPercent(newForm.percent ?? 0);
-      setFeedback({ type: 'ok', text: 'Đã thêm biểu mẫu mới vào Checklist.' });
+      setDraftContent('');
+      setDraftAmount(amt);
+      setDraftPercent(pct);
+      setNewRowTitle('');
+      setShowAddRowForm(false);
+      setFeedback({
+        type: 'ok',
+        text: `Đã thêm đầu mục "${trimmed}" vào Checklist. Bấm [Tải form mẫu của CĐT lên] để AI tự điền dữ liệu & kiểm tra lỗi.`,
+      });
     }
   };
 
@@ -199,68 +227,219 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     await persistForms(next);
   };
 
-  const handleApplyTemplate = (templateId: string) => {
-    if (!activeForm) return;
-    const tpl = cm.templates.find((t) => t.id === templateId);
-    if (!tpl) return;
-    const rendered = renderTemplateWithProjectData(tpl.content, project, {
-      stageLabel: activeForm.stageLabel,
-      percent: draftPercent,
-      amount: draftAmount,
-    });
-    setDraftContent(rendered);
-    setFeedback({
-      type: 'ok',
-      text: `Đã áp dụng mẫu "${tpl.title}" và tự động điền dữ liệu Hợp đồng.`,
-    });
-  };
-
-  const handleSaveDraftEdits = async (invalidateAudit = true) => {
-    if (!activeForm) return;
-    setBusySave(true);
+  /** Kế toán tải Form mẫu của CĐT lên -> Lưu ngầm theo Tên CĐT + AI tự điền dữ liệu HĐ/Quyết toán + kiểm tra lỗi */
+  const handleUploadClientFormTemplate = async (file?: File | null) => {
+    if (!file || !activeForm) return;
+    setBusyAi(true);
+    setFeedback(null);
     try {
-      const next = cm.stageForms.map((f) =>
+      const uploadRes = await uploadFileToNikkohStorage(file, 'contract-templates', project.id);
+      const rawTemplateText = await extractTemplateTextFromFile(file);
+
+      // Lưu ngầm form mẫu theo Tên Chủ đầu tư để tự động gợi ý tái sử dụng cho dự án sau
+      const silentTpl: ProjectDocumentTemplate = {
+        id: `tpl-client-${Date.now()}`,
+        owner: 'CLIENT',
+        clientName: project.client,
+        phase,
+        title: activeForm.title || file.name.replace(/\.[^.]+$/, ''),
+        fileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
+        fileUrl: uploadRes.ok ? uploadRes.publicUrl : undefined,
+        content: rawTemplateText,
+        placeholders: extractTemplatePlaceholders(rawTemplateText),
+        uploadedByName: currentUser.name,
+        uploadedAt: new Date().toISOString(),
+      };
+      saveSilentClientTemplate(project.client, silentTpl);
+
+      const aiRes = await autoFillAndCheckClientFormWithAi(project, {
+        file,
+        title: draftTitle.trim() || activeForm.title,
+        stageLabel: activeForm.stageLabel,
+        amount: draftAmount,
+        percent: draftPercent,
+      });
+      if (!aiRes.ok || !aiRes.data) {
+        setFeedback({
+          type: 'err',
+          text: aiRes.error || 'AI chưa thể tự điền và kiểm tra Form mẫu của CĐT.',
+        });
+        return;
+      }
+
+      const report = aiRes.data;
+      const nowIso = new Date().toISOString();
+      const nextTemplates = [
+        silentTpl,
+        ...cm.templates.filter(
+          (t) =>
+            !(
+              t.owner === 'CLIENT' &&
+              t.phase === phase &&
+              t.title.trim().toLowerCase() === silentTpl.title.trim().toLowerCase()
+            )
+        ),
+      ];
+
+      const nextForms = cm.stageForms.map((f) =>
         f.id === activeForm.id
           ? {
               ...f,
               title: draftTitle.trim() || f.title,
-              content: draftContent,
+              templateId: silentTpl.id,
+              sourceFileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
+              sourceFileUrl: uploadRes.ok ? uploadRes.publicUrl : f.sourceFileUrl,
+              content: report.filledContent || f.content,
               amount: draftAmount,
               percent: draftPercent,
-              ...(invalidateAudit
-                ? {
-                    auditPassed: false,
-                    auditErrorCount: undefined,
-                  }
-                : {}),
-              ...(f.assignedToUserId === currentUser.id
-                ? { resubmittedAt: new Date().toISOString() }
-                : {}),
-              updatedAt: new Date().toISOString(),
+              lastAuditAt: nowIso,
+              auditPassed: report.passed,
+              auditErrorCount: report.totalErrors,
+              spellingErrors: report.spellingErrors,
+              formatErrors: report.formatErrors,
+              mismatchErrors: report.mismatchErrors,
+              auditSummary: report.summary,
+              updatedAt: nowIso,
               updatedByName: currentUser.name,
             }
           : f
       );
-      const res = await persistForms(next);
-      if (res.ok) {
-        setFeedback({
-          type: 'ok',
-          text:
-            activeForm.assignedToUserId === currentUser.id
-              ? 'Đã lưu chỉnh sửa & gửi lại cho Kế toán kiểm tra.'
-              : 'Đã lưu nội dung biểu mẫu. Hãy chạy [🔍 AI Kiểm tra khớp Hợp đồng] trước khi in ấn.',
-        });
-      } else {
-        setFeedback({ type: 'err', text: res.error || 'Không thể lưu biểu mẫu.' });
-      }
+
+      await persistForms(nextForms, { templates: nextTemplates });
+      setDraftContent(report.filledContent || '');
+      setFeedback({
+        type: report.passed ? 'ok' : 'err',
+        text: report.passed
+          ? `✅ AI đã tự điền dữ liệu từ Hợp đồng vào Form mẫu "${file.name}" — ĐẠT CHUẨN 100% (0 lỗi)! Đã mở khóa Lưu bản chuẩn & Xuất PDF.`
+          : `⚠️ AI đã tự điền Form mẫu "${file.name}" và phát hiện ${report.totalErrors} lỗi cần hiệu chỉnh. Vui lòng xuất file kiểm tra lỗi, sửa trên file gốc và upload lại.`,
+      });
     } finally {
-      setBusySave(false);
+      setBusyAi(false);
     }
   };
 
-  const handleRunAiCrossCheck = async () => {
+  /** Dùng lại 1-click form mẫu CĐT đã lưu ngầm từ lần trước / dự án trước cùng CĐT */
+  const handleApplySilentClientTemplate = async (tpl: ProjectDocumentTemplate) => {
     if (!activeForm) return;
-    setBusyAudit(true);
+    setBusyAi(true);
+    setFeedback(null);
+    try {
+      const aiRes = await autoFillAndCheckClientFormWithAi(project, {
+        templateText: tpl.content,
+        title: draftTitle.trim() || activeForm.title,
+        stageLabel: activeForm.stageLabel,
+        amount: draftAmount,
+        percent: draftPercent,
+      });
+      if (!aiRes.ok || !aiRes.data) {
+        setFeedback({
+          type: 'err',
+          text: aiRes.error || 'AI chưa thể tự điền mẫu đã lưu của Chủ đầu tư.',
+        });
+        return;
+      }
+      const report = aiRes.data;
+      const nowIso = new Date().toISOString();
+      const nextForms = cm.stageForms.map((f) =>
+        f.id === activeForm.id
+          ? {
+              ...f,
+              title: draftTitle.trim() || f.title,
+              templateId: tpl.id,
+              sourceFileName: tpl.fileName || tpl.title,
+              sourceFileUrl: tpl.fileUrl || f.sourceFileUrl,
+              content: report.filledContent || f.content,
+              amount: draftAmount,
+              percent: draftPercent,
+              lastAuditAt: nowIso,
+              auditPassed: report.passed,
+              auditErrorCount: report.totalErrors,
+              spellingErrors: report.spellingErrors,
+              formatErrors: report.formatErrors,
+              mismatchErrors: report.mismatchErrors,
+              auditSummary: report.summary,
+              updatedAt: nowIso,
+              updatedByName: currentUser.name,
+            }
+          : f
+      );
+      await persistForms(nextForms);
+      setDraftContent(report.filledContent || '');
+      setFeedback({
+        type: report.passed ? 'ok' : 'err',
+        text: report.passed
+          ? `✅ Đã áp dụng mẫu CĐT "${tpl.title}" & AI tự điền đạt 0 lỗi!`
+          : `⚠️ Đã áp dụng mẫu CĐT "${tpl.title}" — còn ${report.totalErrors} lỗi cần sửa.`,
+      });
+    } finally {
+      setBusyAi(false);
+    }
+  };
+
+  /** Upload lại file đã sửa (Word/Excel/PDF/Ảnh) để AI kiểm tra lại khép kín */
+  const handleReuploadCorrectedFile = async (file?: File | null) => {
+    if (!file || !activeForm) return;
+    setBusyAi(true);
+    setFeedback(null);
+    try {
+      const uploadRes = await uploadFileToNikkohStorage(file, 'contract-templates', project.id);
+      const aiRes = await crossCheckStageFormWithAi(project, {
+        title: draftTitle.trim() || activeForm.title,
+        stageLabel: activeForm.stageLabel,
+        content: draftContent,
+        amount: draftAmount,
+        percent: draftPercent,
+        file,
+      });
+      if (!aiRes.ok || !aiRes.data) {
+        setFeedback({
+          type: 'err',
+          text: aiRes.error || 'AI không thể kiểm tra lại file đã sửa.',
+        });
+        return;
+      }
+      const report = aiRes.data;
+      const nowIso = new Date().toISOString();
+      const nextContent = report.extractedText?.trim() || draftContent;
+      const nextForms = cm.stageForms.map((f) =>
+        f.id === activeForm.id
+          ? {
+              ...f,
+              title: draftTitle.trim() || f.title,
+              sourceFileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
+              sourceFileUrl: uploadRes.ok ? uploadRes.publicUrl : f.sourceFileUrl,
+              content: nextContent,
+              amount: draftAmount,
+              percent: draftPercent,
+              lastAuditAt: nowIso,
+              auditPassed: report.passed,
+              auditErrorCount: report.totalErrors,
+              spellingErrors: report.spellingErrors,
+              formatErrors: report.formatErrors,
+              mismatchErrors: report.mismatchErrors,
+              auditSummary: report.summary,
+              updatedAt: nowIso,
+              updatedByName: currentUser.name,
+            }
+          : f
+      );
+      await persistForms(nextForms);
+      setDraftContent(nextContent);
+      setFeedback({
+        type: report.passed ? 'ok' : 'err',
+        text: report.passed
+          ? `✅ File đã sửa "${file.name}" ĐẠT CHUẨN 100% (0 lỗi)! Đã mở khóa Lưu bản chuẩn & Xuất PDF.`
+          : `⚠️ Vẫn còn ${report.totalErrors} lỗi trong "${file.name}" — vui lòng tiếp tục hiệu chỉnh và upload lại.`,
+      });
+    } finally {
+      setBusyAi(false);
+    }
+  };
+
+  /** Chạy AI kiểm tra lại nội dung sau khi Kế toán chỉnh sửa trực tiếp */
+  const handleRunAiCrossCheckText = async () => {
+    if (!activeForm) return;
+    setBusyAi(true);
     setFeedback(null);
     try {
       const aiRes = await crossCheckStageFormWithAi(project, {
@@ -305,19 +484,51 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         text: report.summary,
       });
     } finally {
-      setBusyAudit(false);
+      setBusyAi(false);
     }
   };
 
-  const handleSaveStandardAndPrint = async () => {
+  const handleSaveDirectEdits = async () => {
     if (!activeForm) return;
-    if (!activeForm.auditPassed || (activeForm.auditErrorCount ?? 1) > 0) {
-      setFeedback({
-        type: 'err',
-        text: 'Nút [Lưu bản chuẩn & In ấn] bị KHÓA cho đến khi AI Kiểm tra đạt 0 lỗi.',
-      });
-      return;
+    setBusySave(true);
+    try {
+      const next = cm.stageForms.map((f) =>
+        f.id === activeForm.id
+          ? {
+              ...f,
+              title: draftTitle.trim() || f.title,
+              content: draftContent,
+              amount: draftAmount,
+              percent: draftPercent,
+              auditPassed: false,
+              auditErrorCount: undefined,
+              ...(f.assignedToUserId === currentUser.id
+                ? { resubmittedAt: new Date().toISOString() }
+                : {}),
+              updatedAt: new Date().toISOString(),
+              updatedByName: currentUser.name,
+            }
+          : f
+      );
+      const res = await persistForms(next);
+      if (res.ok) {
+        setFeedback({
+          type: 'ok',
+          text:
+            activeForm.assignedToUserId === currentUser.id
+              ? 'Đã lưu chỉnh sửa & nộp lại cho Kế toán kiểm tra.'
+              : 'Đã lưu chỉnh sửa trực tiếp. Hãy bấm [AI kiểm tra lại] để đạt 0 lỗi và mở khóa Lưu bản chuẩn & Xuất PDF.',
+        });
+      } else {
+        setFeedback({ type: 'err', text: res.error || 'Không thể lưu biểu mẫu.' });
+      }
+    } finally {
+      setBusySave(false);
     }
+  };
+
+  const handleSaveStandardOnly = async () => {
+    if (!activeForm || !isPrintUnlocked) return;
     const nowIso = new Date().toISOString();
     const next = cm.stageForms.map((f) =>
       f.id === activeForm.id
@@ -330,45 +541,55 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           }
         : f
     );
-    await persistForms(next);
-
-    // Tạo trang in A4 sạch đẹp qua iframe ẩn (không dùng window.open bị chặn trong iframe)
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    document.body.appendChild(iframe);
-    const doc = iframe.contentWindow?.document;
-    if (doc) {
-      const escapedContent = draftContent
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br/>');
-      doc.open();
-      doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${draftTitle}</title>
-        <style>
-          body { font-family: 'Times New Roman', serif; font-size: 13pt; line-height: 1.6; color: #111; padding: 24mm 20mm; }
-          .meta { font-size: 10pt; color: #555; border-bottom: 1px solid #ccc; padding-bottom: 8px; margin-bottom: 18px; }
-          .content { white-space: normal; }
-          .sig { margin-top: 42px; display: flex; justify-content: space-between; font-weight: bold; }
-          .sig div { width: 45%; text-align: center; }
-        </style></head><body>
-        <div class="meta">Dự án: <strong>${project.code} — ${project.name}</strong> · Chủ đầu tư: ${project.client} · Đã kiểm định 0 lỗi lúc ${formatDateVN(nowIso)}</div>
-        <div class="content">${escapedContent}</div>
-        <div class="sig"><div>ĐẠI DIỆN CHỦ ĐẦU TƯ<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small></div><div>ĐẠI DIỆN CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small></div></div>
-      </body></html>`);
-      doc.close();
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-      window.setTimeout(() => document.body.removeChild(iframe), 1500);
+    const res = await persistForms(next);
+    if (res.ok) {
+      setFeedback({
+        type: 'ok',
+        text: `✅ Đã lưu Bản Chuẩn (0 lỗi) cho "${activeForm.title}" lên dự án & tự động tick hoàn thành Checklist!`,
+      });
     }
-    setFeedback({
-      type: 'ok',
-      text: 'Đã lưu Bản Chuẩn (0 lỗi) và mở hộp thoại In ấn A4.',
+  };
+
+  const handleExportPdfStandard = () => {
+    if (!activeForm || !isPrintUnlocked) return;
+    const printableText =
+      draftContent.trim() ||
+      `${activeForm.title}\nĐợt: ${activeForm.stageLabel}\nGiá trị: ${formatVND(
+        draftAmount
+      )}\nFile gốc đã kiểm định 0 lỗi: ${activeForm.sourceFileName || ''}`;
+    exportStandardDocumentToPdfPrint({
+      title: draftTitle || activeForm.title,
+      subtitle: activeForm.stageLabel,
+      content: printableText,
+      project,
+      verifiedAt: activeForm.savedStandardAt || activeForm.lastAuditAt || new Date().toISOString(),
+    });
+  };
+
+  const handleDownloadFormErrorReport = () => {
+    if (!activeForm) return;
+    downloadQaErrorReportFile({
+      title: activeForm.title,
+      fileName: activeForm.sourceFileName || `${activeForm.title}.docx`,
+      projectCode: project.code,
+      projectName: project.name,
+      clientName: project.client,
+      scannedAt: activeForm.lastAuditAt || new Date().toISOString(),
+      summary: activeForm.auditSummary || 'Danh sách lỗi AI phát hiện cần chỉnh sửa trên file gốc.',
+      groups: [
+        {
+          label: '1. Lỗi Chính tả & Chỗ trống chưa điền',
+          items: activeForm.spellingErrors ?? [],
+        },
+        {
+          label: '2. Lỗi Format & Thể thức chứng từ',
+          items: activeForm.formatErrors ?? [],
+        },
+        {
+          label: '3. Sai lệch so với Hợp đồng gốc / Bảng Quyết toán',
+          items: activeForm.mismatchErrors ?? [],
+        },
+      ],
     });
   };
 
@@ -377,11 +598,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setBusySettlementUpload(true);
     setFeedback(null);
     try {
-      const uploadRes = await uploadFileToNikkohStorage(
-        file,
-        'settlement-sheets',
-        project.id
-      );
+      const uploadRes = await uploadFileToNikkohStorage(file, 'settlement-sheets', project.id);
       if (!uploadRes.ok || !uploadRes.publicUrl) {
         setFeedback({
           type: 'err',
@@ -432,14 +649,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         actualSettlementValue: computedFinal,
       };
 
-      // Đồng bộ 2 chiều ngay sang Hợp đồng CĐT / KT-02 / Quỹ thưởng
       if (onUpdateClientPaymentTerms) {
-        await onUpdateClientPaymentTerms(project.id, {
-          terms: nextTerms,
-        });
+        await onUpdateClientPaymentTerms(project.id, { terms: nextTerms });
       }
 
-      // Tự động điền lại toàn bộ các biểu mẫu Quyết toán GĐ 3 với số liệu mới trích xuất
       const updatedProjectSnapshot: Project = {
         ...project,
         clientPaymentTerms: nextTerms,
@@ -453,19 +666,9 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       const updatedForms = cm.stageForms.map((f) => {
         if (f.phase !== 'STAGE_3') return f;
-        const tpl = cm.templates.find((t) => t.id === f.templateId);
-        const sourceText = tpl?.content || f.content;
-        const autoFilled = renderTemplateWithProjectData(sourceText, updatedProjectSnapshot, {
-          stageLabel: f.stageLabel,
-          percent: f.percent,
-          amount: payableForSettlement,
-        });
         return {
           ...f,
           amount: payableForSettlement,
-          content: autoFilled,
-          auditPassed: false,
-          auditErrorCount: undefined,
           updatedAt: new Date().toISOString(),
           updatedByName: currentUser.name,
         };
@@ -478,15 +681,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         settlementSheetSummary: extracted.summary,
       });
 
-      const refreshedActive = updatedForms.find((f) => f.id === activeForm?.id);
-      if (refreshedActive) {
-        setDraftContent(refreshedActive.content);
-        setDraftAmount(refreshedActive.amount ?? payableForSettlement);
+      if (activeForm && activeForm.phase === 'STAGE_3') {
+        setDraftAmount(payableForSettlement);
       }
 
       setFeedback({
         type: 'ok',
-        text: `AI đã đọc Bảng giá trị Quyết toán (${formatVND(computedFinal)}), tự động điền toàn bộ biểu mẫu GĐ 3 và đồng bộ sang Tab Hợp đồng CĐT & Quỹ thưởng!`,
+        text: `✅ AI đã đọc Bảng giá trị Quyết toán (${formatVND(
+          computedFinal
+        )}) và đồng bộ 2 chiều sang HĐ & Thu CĐT · KT-02 · Quỹ thưởng! Khi Kế toán tải Form mẫu CĐT lên, AI sẽ tự điền đúng số liệu Quyết toán mới này.`,
       });
     } finally {
       setBusySettlementUpload(false);
@@ -521,27 +724,36 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       setAssignNote('');
       setFeedback({
         type: 'ok',
-        text: `Đã giao xử lý "${updatedForm.title}" cho ${assignee.name} (${getRoleShortLabel(assignee.role)}) và bắn thông báo tới tài khoản đích danh.`,
+        text: `Đã giao xử lý "${updatedForm.title}" cho ${assignee.name} (${getRoleShortLabel(
+          assignee.role
+        )}) và bắn thông báo tới tài khoản đích danh.`,
       });
     }
   };
 
   const canEditCurrent = canEditStageForm(currentUser, activeForm);
-  const isFormModifiedSinceAudit =
+  const isFormModifiedSinceAudit = Boolean(
     activeForm &&
-    (draftTitle !== activeForm.title ||
-      draftContent !== activeForm.content ||
-      draftAmount !== (activeForm.amount ?? 0));
+      (draftTitle !== activeForm.title ||
+        draftContent !== activeForm.content ||
+        draftAmount !== (activeForm.amount ?? 0))
+  );
+  const activeErrorCount = activeForm
+    ? activeForm.auditErrorCount ??
+      (activeForm.spellingErrors?.length ?? 0) +
+        (activeForm.formatErrors?.length ?? 0) +
+        (activeForm.mismatchErrors?.length ?? 0)
+    : 0;
   const isPrintUnlocked = Boolean(
     activeForm &&
       activeForm.auditPassed &&
-      (activeForm.auditErrorCount ?? 1) === 0 &&
+      activeErrorCount === 0 &&
       !isFormModifiedSinceAudit
   );
 
   return (
     <div className="space-y-4">
-      {/* 1. CẢNH BÁO CHUYỂN MÀU GRADIENT (CHỈ HIỂN THỊ CHO GIÁM ĐỐC, KẾ TOÁN, GĐDA, PM) */}
+      {/* 1. CẢNH BÁO CHUYỂN MÀU GRADIENT RỰC RỠ (CHỈ HIỂN THỊ CHO GIÁM ĐỐC, KẾ TOÁN, GĐDA, PM) */}
       {canSeeGradientWarnings && phase === 'STAGE_2' && stage2Warnings.length > 0 && (
         <div className="space-y-2.5">
           {stage2Warnings.map((w) => (
@@ -550,22 +762,25 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                   <span className="text-xs font-extrabold text-slate-900">{w.warning.label}</span>
-                  <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${w.warning.badgeClass}`}>
-                    Dự kiến: {formatDateVN(w.expectedDate)} · {formatVND(w.amount)}
+                  <span
+                    className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${w.warning.badgeClass}`}
+                  >
+                    {w.expectedDate ? `Dự kiến: ${formatDateVN(w.expectedDate)} · ` : ''}
+                    {formatVND(w.amount)}
                   </span>
                 </div>
                 <span className="text-[11px] font-semibold text-slate-500">
-                  Cảnh báo trước 5 ngày (Giám đốc · Kế toán · GĐDA · PM)
+                  Cảnh báo trước 5 ngày (Xanh → Vàng → Đỏ)
                 </span>
               </div>
-              <div className="h-3 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200/80">
+              <div className="h-3.5 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200/90 shadow-inner">
                 <div
                   className="h-full rounded-full transition-all duration-500"
                   style={{
-                    width: `${Math.max(10, w.warning.percent)}%`,
+                    width: `${Math.max(12, w.warning.percent)}%`,
                     background: w.warning.cssGradient,
                   }}
                 />
@@ -579,10 +794,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       {canSeeGradientWarnings && phase === 'STAGE_3' && stage3Warning && (
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
               <span className="text-xs font-extrabold text-slate-900">{stage3Warning.label}</span>
-              <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${stage3Warning.badgeClass}`}>
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${stage3Warning.badgeClass}`}
+              >
                 {stage3Warning.subLabel}
               </span>
             </div>
@@ -605,31 +822,47 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               </label>
             )}
           </div>
-          <div className="h-3 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200/80">
+          <div className="h-3.5 w-full rounded-full bg-slate-100 overflow-hidden border border-slate-200/90 shadow-inner">
             <div
               className="h-full rounded-full transition-all duration-500"
               style={{
-                width: `${Math.max(stage3Warning.active ? 10 : 0, stage3Warning.percent)}%`,
+                width: `${Math.max(12, stage3Warning.percent)}%`,
                 background: stage3Warning.cssGradient,
               }}
             />
           </div>
           <div className="text-[11px] text-slate-500">
-            Thanh cảnh báo tự động chạy từ trước ngày kết thúc thi công ({formatDateVN(project.preliminarySchedule?.constructionEnd || project.endDate)}) 5 ngày liên tục cho tới ngày dự kiến hoàn tất Quyết toán.
+            Thanh cảnh báo chạy liên tục (Xanh → Vàng → Đỏ) từ trước ngày kết thúc thi công (
+            {formatDateVN(project.preliminarySchedule?.constructionEnd || project.endDate)}) 5 ngày cho tới ngày dự kiến xong Quyết toán.
           </div>
         </div>
       )}
 
-      {/* 2. GIAI ĐOẠN 3: TẢI BẢNG GIÁ TRỊ QUYẾT TOÁN (EXCEL/PDF) -> AI TỰ ĐIỀN BIỂU MẪU & ĐỒNG BỘ 2 CHIỀU */}
+      {/* KỊCH BẢN 1 (STAGE_2): Hợp đồng thanh toán 100% Quyết toán -> không tạo dòng tạm ứng ở GĐ 2 */}
+      {phase === 'STAGE_2' && isSettlement100Only && (
+        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 flex items-start gap-3 text-xs text-sky-950">
+          <Info className="w-5 h-5 text-sky-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-extrabold">
+              Hợp đồng thanh toán 100% sau khi hoàn thành (Không có đợt tạm ứng / thanh toán giữa kỳ)
+            </div>
+            <p className="text-sky-900/90">
+              AI đã phân tích Hợp đồng đã ký và xác định dự án không có đợt thanh toán trong Giai đoạn 02. Toàn bộ hồ sơ Quyết toán được tập trung quản lý tại <strong>Giai đoạn 03. Kết thúc · Quyết toán HĐ</strong>.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 2. GIAI ĐOẠN 3: TẢI BẢNG GIÁ TRỊ QUYẾT TOÁN (EXCEL/PDF) -> ĐỒNG BỘ 2 CHIỀU */}
       {phase === 'STAGE_3' && (
         <div className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-white to-sky-50/60 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1 min-w-0 flex-1">
             <div className="flex items-center gap-2 text-sm font-extrabold text-indigo-950">
               <FileSpreadsheet className="w-4 h-4 text-indigo-600" />
-              <span>Tải Bảng giá trị Quyết toán (Excel / PDF) → AI tự điền &amp; đồng bộ 2 chiều</span>
+              <span>Tải Bảng giá trị Quyết toán (Excel / PDF) → AI tự đồng bộ số liệu 2 chiều</span>
             </div>
             <p className="text-xs text-slate-600">
-              PM / GĐDA tải lên Bảng giá trị Quyết toán đã chốt với CĐT. AI tự bóc tách giá trị quyết toán &amp; phụ lục, điền tự động vào toàn bộ biểu mẫu GĐ 3 và cập nhật thẳng sang <strong>Tab Hợp đồng CĐT · KT-02 · Quỹ thưởng</strong>.
+              PM / GĐDA / Kế toán tải Bảng giá trị Quyết toán đã chốt với CĐT. AI bóc tách giá trị quyết toán &amp; phụ lục, cập nhật thẳng sang <strong>HĐ &amp; Thu CĐT · KT-02 · Quỹ thưởng</strong> và làm dữ liệu gốc để tự điền vào Form mẫu của CĐT.
             </p>
             {cm.settlementSheetUrl && (
               <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
@@ -665,7 +898,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 type="file"
                 accept=".xlsx,.xls,.csv,.pdf,image/*"
                 disabled={busySettlementUpload}
-                onChange={(e) => void handleUploadSettlementSheet(e.target.files?.[0])}
+                onChange={(e) => {
+                  void handleUploadSettlementSheet(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
                 className="hidden"
               />
             </label>
@@ -692,374 +928,416 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         </div>
       )}
 
-      {/* 3. CHECKLIST (BẢNG TICK) + EDITOR + AI CROSS-CHECK + KHÓA IN ẤN + GIAO VIỆC */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Cột trái: Checklist biểu mẫu */}
-        <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h4 className="text-sm font-extrabold text-slate-900">
-                {phase === 'STAGE_2'
-                  ? 'Checklist Hồ sơ Tạm ứng & Thanh toán (GĐ 2)'
-                  : 'Checklist Hồ sơ Quyết toán & Nghiệm thu (GĐ 3)'}
-              </h4>
-              <p className="text-[11px] text-slate-500">
-                Tự lọc theo điều khoản Hợp đồng đã ký · Tick hoàn thành từng mẫu
-              </p>
-            </div>
-            {canEditCurrent && (
-              <button
-                type="button"
-                onClick={() => void handleAddForm()}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Thêm mẫu
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-2">
-            {forms.map((form) => {
-              const isSelected = activeForm?.id === form.id;
-              const isAssignedToMe = form.assignedToUserId === currentUser.id;
-              return (
-                <div
-                  key={form.id}
-                  onClick={() => setSelectedFormId(form.id)}
-                  className={`rounded-xl border p-3 cursor-pointer transition-all space-y-1.5 ${
-                    isSelected
-                      ? 'border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/15'
-                      : isAssignedToMe
-                      ? 'border-rose-300 bg-rose-50/40 hover:border-rose-400'
-                      : 'border-slate-200 bg-white hover:border-slate-300'
-                  }`}
+      {/* 3. CHECKLIST (BẢNG TICK) + VÒNG LẶP UPLOAD FORM MẪU CĐT -> AI ĐIỀN & KIỂM TRA LỖI KHÉP KÍN */}
+      {!(phase === 'STAGE_2' && isSettlement100Only && forms.length === 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Cột trái: Checklist đầu mục hồ sơ */}
+          <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-extrabold text-slate-900">
+                  {phase === 'STAGE_2'
+                    ? 'Checklist Hồ sơ Tạm ứng & Thanh toán (GĐ 2)'
+                    : 'Checklist Hồ sơ Quyết toán & Nghiệm thu (GĐ 3)'}
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Chỉ liệt kê đúng tên giấy tờ theo Hợp đồng đã ký — không chèn mẫu mặc định.
+                </p>
+              </div>
+              {canEditStageForm(currentUser, null) && (
+                <button
+                  type="button"
+                  onClick={() => setShowAddRowForm((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer shrink-0"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleToggleFormChecked(form);
-                        }}
-                        className="mt-0.5 text-indigo-600 hover:text-indigo-800 cursor-pointer shrink-0"
-                        title="Đánh dấu hoàn thành"
-                      >
-                        {form.checked ? (
-                          <CheckSquare className="w-4 h-4 text-emerald-600" />
-                        ) : (
-                          <Square className="w-4 h-4 text-slate-400" />
-                        )}
-                      </button>
-                      <div className="min-w-0">
-                        <div
-                          className={`text-xs font-bold leading-snug ${
-                            form.checked ? 'text-emerald-900' : 'text-slate-900'
-                          }`}
-                        >
-                          {form.title}
+                  <Plus className="w-3.5 h-3.5" />
+                  Thêm đầu mục giấy tờ
+                </button>
+              )}
+            </div>
+
+            {showAddRowForm && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Tên giấy tờ / Hồ sơ theo yêu cầu CĐT
+                  </label>
+                  <input
+                    type="text"
+                    value={newRowTitle}
+                    onChange={(e) => setNewRowTitle(e.target.value)}
+                    placeholder={
+                      phase === 'STAGE_3'
+                        ? 'VD: Biên bản nghiệm thu bàn giao đưa vào sử dụng...'
+                        : 'VD: Đề nghị tạm ứng Đợt 1 theo mẫu CĐT...'
+                    }
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+                {phase === 'STAGE_2' && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Thuộc đợt thanh toán
+                    </label>
+                    <select
+                      value={newRowStageKey}
+                      onChange={(e) =>
+                        setNewRowStageKey(e.target.value as 'ADVANCE_1' | 'PAYMENT_2')
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                    >
+                      <option value="ADVANCE_1">Đợt 1 — Tạm ứng</option>
+                      <option value="PAYMENT_2">Đợt 2 — Thanh toán tiến độ</option>
+                    </select>
+                  </div>
+                )}
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddRowForm(false);
+                      setNewRowTitle('');
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!newRowTitle.trim()}
+                    onClick={() => void handleAddChecklistItem()}
+                    className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                  >
+                    Lưu đầu mục
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {forms.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-center space-y-2.5">
+                <p className="text-xs font-bold text-slate-700">
+                  Chưa có đầu mục giấy tờ nào ở giai đoạn này
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {cm.status === 'SIGNED'
+                    ? 'Hợp đồng không ghi rõ tên giấy tờ cụ thể — Kế toán chủ động bấm nút bên dưới để thêm từng đầu mục và tải Form mẫu của CĐT lên.'
+                    : 'Hãy tải bản Hợp đồng đã ký tại GĐ 01 (AI sẽ tự bóc tách danh mục hồ sơ nếu có) hoặc bấm thêm đầu mục giấy tờ thủ công.'}
+                </p>
+                {canEditStageForm(currentUser, null) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddRowForm(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />+ Thêm đầu mục giấy tờ
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {forms.map((form) => {
+                  const isSelected = activeForm?.id === form.id;
+                  const isAssignedToMe = form.assignedToUserId === currentUser.id;
+                  const errCnt = form.auditErrorCount ?? 0;
+                  return (
+                    <div
+                      key={form.id}
+                      onClick={() => setSelectedFormId(form.id)}
+                      className={`rounded-xl border p-3 cursor-pointer transition-all space-y-1.5 ${
+                        isSelected
+                          ? 'border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/15'
+                          : isAssignedToMe
+                          ? 'border-rose-300 bg-rose-50/40 hover:border-rose-400'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleFormChecked(form);
+                            }}
+                            className="mt-0.5 text-indigo-600 hover:text-indigo-800 cursor-pointer shrink-0"
+                            title="Tick hoàn thành"
+                          >
+                            {form.checked ? (
+                              <CheckSquare className="w-4 h-4 text-emerald-600" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-400" />
+                            )}
+                          </button>
+                          <div className="min-w-0">
+                            <div
+                              className={`text-xs font-bold leading-snug ${
+                                form.checked ? 'text-emerald-900' : 'text-slate-900'
+                              }`}
+                            >
+                              {form.title}
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <span>{form.stageLabel}</span>
+                              {typeof form.amount === 'number' && form.amount > 0 && (
+                                <span className="font-mono-tabular font-bold text-slate-700">
+                                  · {formatVND(form.amount)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <span>{form.stageLabel}</span>
-                          {typeof form.amount === 'number' && form.amount > 0 && (
-                            <span className="font-mono-tabular font-bold text-slate-700">
-                              · {formatVND(form.amount)}
+
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          {form.auditPassed && errCnt === 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                              <ShieldCheck className="w-3 h-3" /> 0 lỗi
+                            </span>
+                          ) : typeof form.auditErrorCount === 'number' && errCnt > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-extrabold">
+                              ⚠️ {errCnt} lỗi
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
+                              Chờ form CĐT
                             </span>
                           )}
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      {form.auditPassed && (form.auditErrorCount ?? 1) === 0 ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                          <ShieldCheck className="w-3 h-3" /> 0 lỗi
-                        </span>
-                      ) : typeof form.auditErrorCount === 'number' && form.auditErrorCount > 0 ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
-                          {form.auditErrorCount} lỗi
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                          Chưa kiểm AI
-                        </span>
+                      {form.assignedToUserId && (
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] text-amber-900 flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-semibold">
+                            👤 Giao cho: <strong>{form.assignedToUserName}</strong>
+                            {form.assignmentNote ? ` — "${form.assignmentNote}"` : ''}
+                          </span>
+                          {form.resubmittedAt && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                              Đã nộp lại
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {canAssign && (
+                        <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAssignModalFormId(form.id);
+                              setAssignUserId(form.assignedToUserId ?? '');
+                              setAssignNote(form.assignmentNote ?? '');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-bold cursor-pointer"
+                          >
+                            <UserCheck className="w-3 h-3" />
+                            Giao việc xử lý
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const next = cm.stageForms.filter((f) => f.id !== form.id);
+                              await persistForms(next);
+                            }}
+                            className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title="Xóa đầu mục"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       )}
                     </div>
-                  </div>
-
-                  {form.assignedToUserId && (
-                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-2 py-1 text-[10px] text-amber-900 flex flex-wrap items-center justify-between gap-1">
-                      <span className="font-semibold">
-                        👤 Giao cho: <strong>{form.assignedToUserName}</strong>
-                        {form.assignmentNote ? ` — "${form.assignmentNote}"` : ''}
-                      </span>
-                      {form.resubmittedAt && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                          Đã nộp lại
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {canAssign && (
-                    <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setAssignModalFormId(form.id);
-                          setAssignUserId(form.assignedToUserId ?? '');
-                          setAssignNote(form.assignmentNote ?? '');
-                        }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-bold cursor-pointer"
-                      >
-                        <UserCheck className="w-3 h-3" />
-                        👤 Giao việc xử lý
-                      </button>
-                      {forms.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            const next = cm.stageForms.filter((f) => f.id !== form.id);
-                            await persistForms(next);
-                          }}
-                          className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer"
-                          title="Xóa mẫu"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            )}
           </div>
-        </div>
 
-        {/* Cột phải: Soạn thảo biểu mẫu, Kiểm tra AI khớp HĐ & Khóa in ấn */}
-        <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3.5">
-          {!activeForm ? (
-            <div className="text-center py-12 text-xs text-slate-500">
-              Chọn một biểu mẫu ở cột bên trái để soạn thảo và kiểm tra AI.
-            </div>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                <div className="space-y-0.5">
-                  <div className="text-sm font-extrabold text-slate-900">
-                    Soạn thảo &amp; Đối chiếu Hợp đồng gốc
+          {/* Cột phải: Tải Form mẫu CĐT -> AI tự điền & Vòng lặp Kiểm tra Lỗi Khép Kín + Khóa Xuất PDF */}
+          <div className="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
+            {!activeForm ? (
+              <div className="text-center py-12 text-xs text-slate-500">
+                Chọn hoặc thêm một đầu mục hồ sơ bên trái để tải Form mẫu của Chủ đầu tư và chạy kiểm định AI.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div>
+                    <h4 className="text-sm font-extrabold text-slate-900">{activeForm.title}</h4>
+                    <p className="text-[11px] text-slate-500">
+                      {activeForm.stageLabel} · Tải form mẫu của CĐT lên để AI tự điền số liệu từ Hợp đồng
+                      {phase === 'STAGE_3' ? ' & Bảng Quyết toán' : ''} và rà soát 0 lỗi.
+                    </p>
                   </div>
-                  <div className="text-[11px] text-slate-500">
-                    {currentUser.role === 'ACCOUNTANT'
-                      ? 'Kế toán có toàn quyền Edit trực tiếp mọi số liệu & câu chữ trước khi kiểm tra AI.'
-                      : 'Điền dữ liệu từ Kho Form Mẫu → Chạy AI Kiểm tra đạt 0 lỗi để mở khóa In ấn.'}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={activeForm.templateId ?? ''}
-                    disabled={!canEditCurrent}
-                    onChange={(e) => handleApplyTemplate(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium max-w-[210px]"
-                  >
-                    <option value="">Chọn từ Kho Form Mẫu...</option>
-                    {cm.templates.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        [{t.owner === 'CLIENT' ? 'CĐT' : 'Nikkoh'}] {t.title}
-                      </option>
-                    ))}
-                  </select>
-                  {canEditCurrent && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const tpl = cm.templates.find((t) => t.id === activeForm.templateId);
-                        const baseText = tpl?.content || draftContent;
-                        setDraftContent(
-                          renderTemplateWithProjectData(baseText, project, {
-                            stageLabel: activeForm.stageLabel,
-                            percent: draftPercent,
-                            amount: draftAmount,
-                          })
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Điền tự động
-                    </button>
+                  {activeForm.sourceFileName && (
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                      Tệp gần nhất: <strong>{activeForm.sourceFileName}</strong>
+                    </span>
                   )}
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-                <div className="md:col-span-6">
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Tên biểu mẫu
-                  </label>
-                  <input
-                    type="text"
-                    value={draftTitle}
-                    disabled={!canEditCurrent}
-                    onChange={(e) => setDraftTitle(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold disabled:bg-slate-50"
-                  />
+                {/* Thông tin định danh & Giá trị đợt (Kế toán chỉnh sửa trực tiếp) */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                  <div className="md:col-span-6">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Tên đầu mục hồ sơ
+                    </label>
+                    <input
+                      type="text"
+                      value={draftTitle}
+                      disabled={!canEditCurrent}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold disabled:bg-slate-50"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Giá trị đợt (VNĐ)
+                    </label>
+                    <CurrencyInput
+                      value={draftAmount}
+                      onChangeValue={setDraftAmount}
+                      disabled={!canEditCurrent}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold disabled:bg-slate-50"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Tỷ lệ (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={draftPercent}
+                      disabled={!canEditCurrent}
+                      onChange={(e) => setDraftPercent(Number(e.target.value) || 0)}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold disabled:bg-slate-50"
+                    />
+                  </div>
                 </div>
-                <div className="md:col-span-4">
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Giá trị đợt (VNĐ)
-                  </label>
-                  <CurrencyInput
-                    value={draftAmount}
-                    onChangeValue={setDraftAmount}
-                    disabled={!canEditCurrent}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold disabled:bg-slate-50"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Tỷ lệ (%)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={draftPercent}
-                    disabled={!canEditCurrent}
-                    onChange={(e) => setDraftPercent(Number(e.target.value) || 0)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-bold disabled:bg-slate-50"
-                  />
-                </div>
-              </div>
 
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Nội dung biểu mẫu (Chỉnh sửa trực tiếp — Hỗ trợ biến động &#123;&#123;Ten_CDT&#125;&#125;, &#123;&#123;So_HD&#125;&#125;, &#123;&#123;Gia_Tri_Dot&#125;&#125;, &#123;&#123;Bang_Chu&#125;&#125;)
-                </label>
-                <textarea
-                  rows={11}
-                  value={draftContent}
-                  disabled={!canEditCurrent}
-                  onChange={(e) => setDraftContent(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono leading-relaxed disabled:bg-slate-50"
-                />
-              </div>
+                {/* Khối Tải Form mẫu của CĐT lên + Gợi ý ngầm theo Tên CĐT */}
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-indigo-950">
+                      <div className="font-extrabold">
+                        1. Tải Form mẫu của Chủ đầu tư (Word / Excel / PDF / Ảnh)
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        AI tự động điền toàn bộ dữ liệu khớp Hợp đồng{phase === 'STAGE_3' ? ' & Quyết toán' : ''}, lưu ngầm theo tên CĐT <strong>{project.client}</strong> để tái sử dụng cho các dự án sau.
+                      </div>
+                    </div>
 
-              {/* Thanh nút thao tác chính: Lưu nháp / AI Kiểm tra / Lưu bản chuẩn & In ấn (KHÓA tới khi 0 lỗi) */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  {canEditCurrent && (
-                    <button
-                      type="button"
-                      disabled={busySave}
-                      onClick={() => void handleSaveDraftEdits(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      {activeForm.assignedToUserId === currentUser.id
-                        ? 'Lưu & Nộp lại Kế toán'
-                        : 'Lưu chỉnh sửa'}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={busyAudit}
-                    data-testid={`ai-crosscheck-btn-${activeForm.id}`}
-                    onClick={() => void handleRunAiCrossCheck()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
-                  >
-                    {busyAudit ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        AI đang đối chiếu Hợp đồng...
-                      </>
-                    ) : (
-                      <>
-                        <SearchCheck className="w-4 h-4" />
-                        🔍 AI Kiểm tra khớp Hợp đồng
-                      </>
+                    {canEditCurrent && (
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs cursor-pointer shrink-0">
+                        {busyAi ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            AI đang điền &amp; kiểm tra...
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="w-4 h-4" />
+                            Tải form mẫu của CĐT lên
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept=".docx,.xlsx,.xls,.pdf,.txt,image/*"
+                          disabled={busyAi}
+                          onChange={(e) => {
+                            void handleUploadClientFormTemplate(e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
                     )}
-                  </button>
+                  </div>
+
+                  {silentClientTemplates.length > 0 && canEditCurrent && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-indigo-200/70">
+                      <span className="text-[10px] font-extrabold text-indigo-800">
+                        ✨ Gợi ý mẫu CĐT "{project.client}" đã lưu:
+                      </span>
+                      {silentClientTemplates.slice(0, 4).map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          disabled={busyAi}
+                          onClick={() => void handleApplySilentClientTemplate(tpl)}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-indigo-900 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          Dùng lại: {tpl.title}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!isPrintUnlocked}
-                  data-testid={`save-print-btn-${activeForm.id}`}
-                  onClick={() => void handleSaveStandardAndPrint()}
-                  title={
-                    isPrintUnlocked
-                      ? 'Biểu mẫu đã đạt 0 lỗi — Bấm để Lưu bản chuẩn & In ấn'
-                      : 'Khóa: Phải chạy [AI Kiểm tra khớp Hợp đồng] đạt 0 lỗi (không chỉnh sửa thêm sau khi kiểm) mới được In ấn'
-                  }
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
-                    isPrintUnlocked
-                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm cursor-pointer'
-                      : 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                  }`}
-                >
-                  {isPrintUnlocked ? (
-                    <>
-                      <Printer className="w-4 h-4" />
-                      Lưu bản chuẩn &amp; In ấn
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-3.5 h-3.5" />
-                      Lưu bản chuẩn &amp; In ấn (Khóa — Cần 0 lỗi AI)
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {/* Kết quả báo lỗi AI Kiểm tra khớp Hợp đồng */}
-              {activeForm.lastAuditAt && (
+                {/* Vòng lặp Kiểm tra Lỗi Khép Kín & Khóa Xuất PDF */}
                 <div
-                  className={`rounded-xl border p-3.5 space-y-2.5 ${
-                    isPrintUnlocked
-                      ? 'border-emerald-200 bg-emerald-50/70'
-                      : 'border-rose-200 bg-rose-50/60'
+                  className={`rounded-xl border-2 p-4 space-y-3 ${
+                    !activeForm.lastAuditAt
+                      ? 'border-slate-200 bg-slate-50/50'
+                      : isPrintUnlocked
+                      ? 'border-emerald-300 bg-emerald-50/60'
+                      : 'border-rose-300 bg-rose-50/50'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                    <span className={isPrintUnlocked ? 'text-emerald-900' : 'text-rose-900'}>
-                      {isPrintUnlocked ? (
-                        <span className="inline-flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                          ĐẠT CHUẨN 0 LỖI — Đã mở khóa Lưu bản chuẩn &amp; In ấn
-                        </span>
-                      ) : isFormModifiedSinceAudit ? (
-                        'Nội dung vừa thay đổi — Vui lòng bấm [🔍 AI Kiểm tra khớp Hợp đồng] lại để mở khóa in ấn'
-                      ) : (
-                        `PHÁT HIỆN ${activeForm.auditErrorCount ?? 0} LỖI — Đang khóa nút In ấn cho tới khi sửa hết lỗi`
-                      )}
-                    </span>
-                    <span className="text-[10px] font-normal text-slate-500">
-                      Kiểm lúc: {formatDateVN(activeForm.lastAuditAt)}
-                    </span>
+                  {/* Trạng thái kiểm định */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {!activeForm.lastAuditAt ? (
+                      <span className="text-xs font-extrabold text-slate-700">
+                        2. Vòng lặp kiểm tra lỗi AI &amp; Khóa xuất PDF
+                      </span>
+                    ) : isPrintUnlocked ? (
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold shadow-xs">
+                        <ShieldCheck className="w-4 h-4" />
+                        ✅ FILE ĐẠT CHUẨN 100% (0 LỖI)
+                      </div>
+                    ) : isFormModifiedSinceAudit ? (
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-extrabold shadow-xs">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        Nội dung vừa chỉnh sửa — Hãy chạy AI kiểm tra lại đạt 0 lỗi để mở khóa Xuất PDF
+                      </div>
+                    ) : (
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-extrabold shadow-xs">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        ⚠️ Còn {activeErrorCount} lỗi cần sửa — Vui lòng sửa trên file gốc và upload lại để kiểm tra
+                      </div>
+                    )}
+
+                    {activeForm.lastAuditAt && (
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        Kiểm lúc: {formatDateVN(activeForm.lastAuditAt)}
+                      </span>
+                    )}
                   </div>
 
                   {activeForm.auditSummary && (
-                    <p className="text-xs text-slate-700">{activeForm.auditSummary}</p>
+                    <p className="text-xs text-slate-700 bg-white/85 rounded-lg border border-slate-200/80 px-3 py-2">
+                      <strong>Tóm tắt AI:</strong> {activeForm.auditSummary}
+                    </p>
                   )}
 
-                  {!isPrintUnlocked && !isFormModifiedSinceAudit && (
+                  {/* Danh sách lỗi gọn gàng (chỉ khi có lỗi > 0) */}
+                  {activeForm.lastAuditAt && !isPrintUnlocked && !isFormModifiedSinceAudit && (
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
                       {[
                         {
-                          label: '1. Lỗi Chính tả / Biến mẫu',
+                          label: '1. Chính tả / Chỗ trống',
                           items: activeForm.spellingErrors ?? [],
                         },
                         {
-                          label: '2. Lỗi Format / Thể thức',
+                          label: '2. Format / Thể thức',
                           items: activeForm.formatErrors ?? [],
                         },
                         {
-                          label: '3. Lệch Hợp đồng gốc',
+                          label: '3. Sai lệch Hợp đồng',
                           items: activeForm.mismatchErrors ?? [],
                         },
                       ].map((group) => (
@@ -1067,22 +1345,30 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                           key={group.label}
                           className="rounded-lg border border-rose-200/80 bg-white p-2.5 space-y-1.5"
                         >
-                          <div className="font-bold text-rose-800">
-                            {group.label} ({group.items.length})
+                          <div className="font-extrabold text-rose-800 flex items-center justify-between">
+                            <span>{group.label}</span>
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-[10px]">
+                              {group.items.length}
+                            </span>
                           </div>
                           {group.items.length === 0 ? (
-                            <div className="text-emerald-700">✓ Không có lỗi</div>
+                            <div className="text-emerald-700 font-semibold">✓ Sạch lỗi</div>
                           ) : (
                             <ul className="space-y-1.5">
                               {group.items.map((err, idx) => (
                                 <li
                                   key={idx}
-                                  className="border-t border-slate-100 pt-1 text-slate-700"
+                                  className="border-t border-slate-100 pt-1 text-slate-700 space-y-0.5"
                                 >
-                                  <div className="font-semibold text-slate-900">
-                                    {err.location}: {err.excerpt}
-                                  </div>
-                                  <div className="text-indigo-700">→ Gợi ý: {err.suggestion}</div>
+                                  <div className="font-bold text-slate-900">{err.location}</div>
+                                  {err.excerpt && (
+                                    <div className="text-rose-800">{err.excerpt}</div>
+                                  )}
+                                  {err.suggestion && (
+                                    <div className="text-indigo-700 font-semibold">
+                                      → Sửa chuẩn: {err.suggestion}
+                                    </div>
+                                  )}
                                 </li>
                               ))}
                             </ul>
@@ -1091,12 +1377,161 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       ))}
                     </div>
                   )}
+
+                  {/* Hàng nút thao tác khép kín */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeForm.lastAuditAt && !isPrintUnlocked && activeErrorCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleDownloadFormErrorReport}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-extrabold cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          📄 Xuất File Kiểm Tra Lỗi
+                        </button>
+                      )}
+
+                      {canEditCurrent && (
+                        <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs cursor-pointer">
+                          {busyAi ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              AI đang kiểm tra lại...
+                            </>
+                          ) : (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              🔄 Upload lại file đã sửa để AI kiểm tra lại
+                            </>
+                          )}
+                          <input
+                            type="file"
+                            accept=".docx,.xlsx,.xls,.pdf,.txt,image/*"
+                            disabled={busyAi}
+                            onChange={(e) => {
+                              void handleReuploadCorrectedFile(e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!isPrintUnlocked}
+                        data-testid={`save-standard-btn-${activeForm.id}`}
+                        onClick={() => void handleSaveStandardOnly()}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                          isPrintUnlocked
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer'
+                            : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {isPrintUnlocked ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {activeForm.savedStandardAt ? '✓ Đã lưu bản chuẩn' : '✓ Lưu bản chuẩn'}
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            ✓ Lưu bản chuẩn
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!isPrintUnlocked}
+                        data-testid={`save-print-btn-${activeForm.id}`}
+                        onClick={handleExportPdfStandard}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                          isPrintUnlocked
+                            ? 'bg-slate-900 hover:bg-slate-800 text-white shadow-xs cursor-pointer'
+                            : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {isPrintUnlocked ? (
+                          <>
+                            <Printer className="w-3.5 h-3.5" />
+                            🖨️ Xuất PDF (Bản chuẩn để in)
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5" />
+                            🖨️ Xuất PDF (In ấn)
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </>
-          )}
+
+                {/* Mục mở rộng gọn gàng cho Kế toán xem & Edit trực tiếp toàn văn */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/40 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowDirectEditor((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100/70 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
+                      Xem / Chỉnh sửa trực tiếp nội dung (Toàn quyền Edit cho Kế toán)
+                    </span>
+                    {showDirectEditor ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    )}
+                  </button>
+
+                  {showDirectEditor && (
+                    <div className="p-3.5 pt-1 space-y-2.5 border-t border-slate-200 bg-white">
+                      <textarea
+                        rows={10}
+                        value={draftContent}
+                        disabled={!canEditCurrent}
+                        onChange={(e) => setDraftContent(e.target.value)}
+                        placeholder="Nội dung đã được AI tự điền từ Form mẫu của CĐT sẽ hiển thị tại đây. Kế toán có toàn quyền chỉnh sửa trực tiếp..."
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-mono leading-relaxed disabled:bg-slate-50"
+                      />
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {canEditCurrent && (
+                          <button
+                            type="button"
+                            disabled={busySave}
+                            onClick={() => void handleSaveDirectEdits()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            {activeForm.assignedToUserId === currentUser.id
+                              ? 'Lưu & Nộp lại Kế toán'
+                              : 'Lưu chỉnh sửa'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyAi || !draftContent.trim()}
+                          data-testid={`ai-crosscheck-btn-${activeForm.id}`}
+                          onClick={() => void handleRunAiCrossCheckText()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <SearchCheck className="w-3.5 h-3.5" />
+                          🔍 AI Kiểm tra lại nội dung đã sửa
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Modal Giao việc xử lý (Kế toán & Giám đốc) */}
       {assignModalFormId && (

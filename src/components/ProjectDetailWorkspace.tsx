@@ -72,7 +72,13 @@ import {
 import { ClientContractHubTab } from './tabs/ClientContractHubTab';
 import { LaunchOrderBanner } from './LaunchOrderBanner';
 import { StageDocumentFormsPanel } from './StageDocumentFormsPanel';
-import { canAccessClientContractHub } from '../utils/contractWorkflow';
+import {
+  canAccessClientContractHub,
+  canViewContractAndPaymentWarnings,
+  computeStage1ContractGradient,
+  computeStage2PaymentWarnings,
+  computeStage3SettlementGradient,
+} from '../utils/contractWorkflow';
 import {
   formatCountdown,
   formatDateVN,
@@ -896,6 +902,8 @@ interface ProjectDetailWorkspaceProps {
     form: ProjectPaymentStageForm,
     assignee: UserAccount
   ) => void;
+  clientContractToggleNonce?: number;
+  onClientContractActiveChange?: (active: boolean) => void;
   partnerDirectory?: DirectoryPartner[];
   hideBackButton?: boolean;
 }
@@ -1070,6 +1078,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onAcknowledgeLaunchOrder,
   onSaveContractManagement,
   onNotifyFormAssigned,
+  clientContractToggleNonce,
+  onClientContractActiveChange,
   partnerDirectory = [],
   hideBackButton = false,
 }) => {
@@ -1246,6 +1256,27 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       }
     }
   };
+
+  useEffect(() => {
+    if (!clientContractToggleNonce) return;
+    if (!canAccessClientContractHub(currentUser)) return;
+    setActiveStage((prev) => {
+      if (prev === 'client_contract') {
+        setActiveTab('overview');
+        setOverviewSection('schematic');
+        return 'overview';
+      }
+      setStage2ShowClientCashflow(false);
+      setStage2ShowForms(false);
+      setActiveTab('overview');
+      return 'client_contract';
+    });
+  }, [clientContractToggleNonce, currentUser]);
+
+  useEffect(() => {
+    onClientContractActiveChange?.(activeStage === 'client_contract');
+  }, [activeStage, onClientContractActiveChange]);
+
   const activeDeepLink = localActionDeepLink ?? notificationDeepLink ?? null;
   const handleClearAnyDeepLink = () => {
     setLocalActionDeepLink(null);
@@ -1662,10 +1693,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     stage3_close: tabPendingCounts.handover + tabPendingCounts.warranty,
   };
 
-  const canSeeClientContractHub = canAccessClientContractHub(currentUser);
-
   const rightStageDockItems: Array<{
-    id: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close' | 'client_contract';
+    id: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close';
     shortLabel: string;
     stageCode: string;
     icon: typeof LayoutGrid;
@@ -1678,17 +1707,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       icon: LayoutGrid,
       badge: 0,
     },
-    ...(canSeeClientContractHub
-      ? [
-          {
-            id: 'client_contract' as const,
-            shortLabel: 'Hợp đồng CĐT',
-            stageCode: 'HĐ',
-            icon: FileSignature,
-            badge: 0,
-          },
-        ]
-      : []),
     {
       id: 'stage1_init',
       shortLabel: 'Khởi tạo',
@@ -1930,7 +1948,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   ]);
 
   const activeStageHeading = (() => {
-    if (activeStage === 'client_contract') return 'Hợp đồng CĐT';
+    if (activeStage === 'client_contract') return 'HĐ & Thu CĐT';
     if (activeStage === 'stage1_init') return '01. Khởi tạo dự án';
     if (activeStage === 'stage2_exec') return '02. Thực hiện dự án';
     if (activeStage === 'stage3_close') return '03. Kết thúc dự án';
@@ -1938,7 +1956,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   })();
 
   const activeProjectPopupTitle = (() => {
-    if (activeStage === 'client_contract') return 'Hợp đồng Chủ đầu tư (Bảo mật GĐ & Kế toán)';
+    if (activeStage === 'client_contract') return 'HĐ & Thu CĐT (Quản lý Dòng tiền — Bảo mật GĐ & Kế toán)';
     if (activeStage === 'stage1_init') {
       if (stage1SubTab === 'init_schedule') return '01. Khởi tạo · Tiến độ sơ bộ & Lệnh Khởi công';
       if (stage1SubTab === 'init_contract') return '01. Khởi tạo · Hợp đồng CĐT & AI Rà soát';
@@ -2792,7 +2810,155 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-6 space-y-5">
+                <div className="space-y-4">
+                  {/* Dải màu Gradient kiểm soát tiến độ 3 Giai đoạn (CHỈ Giám đốc, Kế toán, GĐDA, PM) */}
+                  {canViewContractAndPaymentWarnings(currentUser) && (() => {
+                    const todayIso = new Date().toISOString().slice(0, 10);
+                    const g1 = computeStage1ContractGradient(project, todayIso);
+                    const g2List = computeStage2PaymentWarnings(project, todayIso, true);
+                    const g3 = computeStage3SettlementGradient(project, todayIso);
+                    const is100Settle =
+                      project.contractManagement?.paymentScenario === 'SETTLEMENT_100_ONLY';
+                    return (
+                      <div className="bg-white border border-slate-200/90 rounded-xl shadow-sm p-5 space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-extrabold text-slate-900">
+                              Kiểm soát Tiến độ Hợp đồng · Tạm ứng · Quyết toán (3 Giai đoạn)
+                            </h3>
+                            <p className="text-[11px] text-slate-500">
+                              Hiển thị riêng cho Giám đốc · Kế toán · GĐDA · PM (Dải màu Xanh → Vàng → Đỏ theo sát hạn chót)
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                          {/* GĐ 1: Chuẩn bị Hợp đồng */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveStage('stage1_init');
+                              setStage1SubTab('init_contract');
+                            }}
+                            className="text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 space-y-2 transition-all cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-extrabold text-slate-900">
+                                01. Khởi tạo · Hợp đồng CĐT
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${g1.badgeClass}`}
+                              >
+                                {g1.percent}%
+                              </span>
+                            </div>
+                            <div className="h-3 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-500"
+                                style={{
+                                  width: `${Math.max(12, g1.percent)}%`,
+                                  background: g1.cssGradient,
+                                }}
+                              />
+                            </div>
+                            <p className="text-[11px] font-semibold text-slate-700 truncate">
+                              {g1.label}
+                            </p>
+                            <p className="text-[10px] text-slate-500 truncate">{g1.subLabel}</p>
+                          </button>
+
+                          {/* GĐ 2: Tạm ứng / Thanh toán giữa kỳ */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveStage('stage2_exec');
+                              setStage2ShowForms(true);
+                              setStage2ShowClientCashflow(false);
+                            }}
+                            className="text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 space-y-2 transition-all cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-extrabold text-slate-900">
+                                02. Thực hiện · Tạm ứng / Đợt TT
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                                  g2List[0]?.warning.badgeClass ||
+                                  'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}
+                              >
+                                {is100Settle
+                                  ? '0 đợt'
+                                  : g2List[0]
+                                  ? `${g2List[0].warning.percent}%`
+                                  : 'Đủ'}
+                              </span>
+                            </div>
+                            <div className="h-3 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-500"
+                                style={{
+                                  width: is100Settle
+                                    ? '100%'
+                                    : `${Math.max(12, g2List[0]?.warning.percent ?? 100)}%`,
+                                  background: is100Settle
+                                    ? 'linear-gradient(90deg, #0ea5e9 0%, #38bdf8 100%)'
+                                    : g2List[0]?.warning.cssGradient ||
+                                      'linear-gradient(90deg, #059669 0%, #10b981 100%)',
+                                }}
+                              />
+                            </div>
+                            <p className="text-[11px] font-semibold text-slate-700 truncate">
+                              {is100Settle
+                                ? 'Thanh toán 100% ở GĐ 3 (Không có đợt GĐ 2)'
+                                : g2List[0]?.warning.label || 'Các đợt tạm ứng/TT đã hoàn tất'}
+                            </p>
+                            <p className="text-[10px] text-slate-500 truncate">
+                              {is100Settle
+                                ? 'Chuyển trực tiếp sang Quyết toán GĐ 3'
+                                : g2List[0]?.warning.subLabel || 'Cảnh báo tự động trước 5 ngày'}
+                            </p>
+                          </button>
+
+                          {/* GĐ 3: Quyết toán HĐ */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveStage('stage3_close');
+                              setStage3SubTab('handover_settlement');
+                            }}
+                            className="text-left rounded-xl border border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-indigo-50/30 p-3.5 space-y-2 transition-all cursor-pointer"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-extrabold text-slate-900">
+                                03. Kết thúc · Quyết toán HĐ
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${g3.badgeClass}`}
+                              >
+                                {g3.percent}%
+                              </span>
+                            </div>
+                            <div className="h-3 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-500"
+                                style={{
+                                  width: `${Math.max(12, g3.percent)}%`,
+                                  background: g3.cssGradient,
+                                }}
+                              />
+                            </div>
+                            <p className="text-[11px] font-semibold text-slate-700 truncate">
+                              {g3.label}
+                            </p>
+                            <p className="text-[10px] text-slate-500 truncate">{g3.subLabel}</p>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <div className="bg-white border border-slate-200/80 rounded-xl shadow-sm p-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-slate-900">
                       Thông số hợp đồng &amp; Dự toán công trình
@@ -3078,6 +3244,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                       {project.directPMNote}
                     </div>
                   )}
+                </div>
                 </div>
               )}
                 </div>
@@ -4492,7 +4659,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   type="button"
                   data-testid={`workspace-stage-${st.id}`}
                   onClick={() => navigateToStage(st.id)}
-                  className={`relative w-[68px] h-[66px] shrink-0 rounded-2xl border-2 px-1 py-1.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-all shadow-lg ${
+                  className={`relative w-[76px] h-[68px] shrink-0 rounded-2xl border-2 px-1 py-1.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-all shadow-lg ${
                     isActive
                       ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.04]'
                       : 'bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-blue-200 text-white active:scale-95'
@@ -4504,7 +4671,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                     </span>
                   )}
                   <Icon className="w-5 h-5 shrink-0 drop-shadow-xs" />
-                  <span className="text-[10px] font-extrabold leading-none text-center truncate w-full px-0.5 drop-shadow-xs">
+                  <span className="text-[10.5px] font-extrabold leading-tight text-center whitespace-nowrap px-0.5 drop-shadow-xs">
                     {st.shortLabel}
                   </span>
                   {st.badge > 0 && (

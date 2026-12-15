@@ -5,7 +5,6 @@ import {
   ClipboardCheck,
   Clock,
   FileCheck2,
-  FileText,
   HardHat,
   Landmark,
   Paperclip,
@@ -16,7 +15,6 @@ import {
   Upload,
 } from 'lucide-react';
 import {
-  InitiationContractStatus,
   InitiationDepositStatus,
   InitiationPermitStatus,
   InitiationSitePrepItem,
@@ -191,16 +189,7 @@ interface ProjectInitiationTabProps {
   onOpenClientCashflowTab?: () => void;
 }
 
-const CONTRACT_STATUS_OPTIONS: Array<{
-  value: InitiationContractStatus;
-  label: string;
-  badgeClass: string;
-}> = [
-  { value: 'NEGOTIATING', label: 'Đang đàm phán', badgeClass: 'bg-slate-100 text-slate-700 border-slate-300' },
-  { value: 'DRAFTING', label: 'Đang soạn thảo HĐ', badgeClass: 'bg-amber-100 text-amber-900 border-amber-300' },
-  { value: 'PENDING_SIGN', label: 'Chờ ký duyệt CĐT', badgeClass: 'bg-blue-100 text-blue-900 border-blue-300' },
-  { value: 'SIGNED', label: 'Đã ký chính thức', badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
-];
+
 
 const PERMIT_STATUS_OPTIONS: Array<{
   value: InitiationPermitStatus;
@@ -356,226 +345,14 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
         />
       )}
 
-      {/* SUB-TAB 1: HỢP ĐỒNG CĐT (AI RÀ SOÁT 4 NHÓM LỖI + TIẾN TRÌNH GRADIENT + KHO FORM MẪU) */}
-      {activeSubTab === 'init_contract' && (
-        <div className="space-y-4">
-          {onSaveContractManagement && (
-            <Stage1ContractAiAndTemplatesPanel
-              project={project}
-              currentUser={currentUser}
-              onSaveContractManagement={onSaveContractManagement}
-              onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-            />
-          )}
-          <div className="hud-card p-5 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3.5">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center">
-                <FileText className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  Hợp đồng với Chủ đầu tư
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {project.client} · Giá trị HĐ: <strong className="font-mono-tabular text-slate-800">{formatVND(project.contractValue)}</strong>
-                </p>
-              </div>
-            </div>
-
-            {canEdit && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void persistDraft(draft, 'Đã lưu tiến độ Hợp đồng CĐT.')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{saving ? 'Đang lưu...' : 'Lưu thông tin HĐ'}</span>
-              </button>
-            )}
-          </div>
-
-          {/* 4-step Contract Status Selector */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {CONTRACT_STATUS_OPTIONS.map((opt, idx) => {
-              const active = draft.clientContract.status === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={!canEdit}
-                  onClick={() =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      clientContract: { ...prev.clientContract, status: opt.value },
-                    }))
-                  }
-                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                    active
-                      ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-200 shadow-xs'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
-                >
-                  <p className="text-[10px] font-mono-tabular font-bold text-slate-400">
-                    BƯỚC 0{idx + 1}
-                  </p>
-                  <p className="text-xs font-extrabold text-slate-900 mt-0.5">{opt.label}</p>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Số Hợp đồng</label>
-              <input
-                type="text"
-                disabled={!canEdit}
-                value={draft.clientContract.contractNumber ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    clientContract: { ...prev.clientContract, contractNumber: e.target.value },
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Đại diện / Đầu mối CĐT</label>
-              <input
-                type="text"
-                disabled={!canEdit}
-                value={draft.clientContract.contactPerson ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    clientContract: { ...prev.clientContract, contactPerson: e.target.value },
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Ngày dự kiến ký</label>
-              <input
-                type="date"
-                disabled={!canEdit}
-                value={draft.clientContract.expectedSignDate ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    clientContract: { ...prev.clientContract, expectedSignDate: e.target.value },
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Ngày ký chính thức</label>
-              <input
-                type="date"
-                disabled={!canEdit}
-                value={draft.clientContract.signedDate ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    clientContract: { ...prev.clientContract, signedDate: e.target.value },
-                  }))
-                }
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tabular"
-              />
-            </div>
-            <div className="sm:col-span-2 lg:col-span-4">
-              <label className="block font-semibold text-slate-700 mb-1">Ghi chú điều khoản / đàm phán</label>
-              <textarea
-                rows={2}
-                disabled={!canEdit}
-                value={draft.clientContract.note ?? ''}
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    clientContract: { ...prev.clientContract, note: e.target.value },
-                  }))
-                }
-                placeholder="Ghi nhận các điểm thương thảo, điều khoản phạt/bảo lãnh hoặc phạm vi công việc..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-              />
-            </div>
-          </div>
-
-          {/* Attachments */}
-          <div className="pt-3 border-t border-slate-100 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <Paperclip className="w-3.5 h-3.5 text-slate-500" />
-                <span>Tệp Hợp đồng &amp; Phụ lục đính kèm ({draft.clientContract.attachments?.length ?? 0})</span>
-              </p>
-              {canEdit && (
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
-                  <Upload className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{uploading ? 'Đang tải...' : 'Đính kèm file HĐ'}</span>
-                  <input
-                    type="file"
-                    accept=".pdf,.doc,.docx,.xls,.xlsx,image/*"
-                    disabled={uploading}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleUploadAttachment(f, 'contract');
-                      e.target.value = '';
-                    }}
-                    className="hidden"
-                  />
-                </label>
-              )}
-            </div>
-            {(draft.clientContract.attachments ?? []).length === 0 ? (
-              <p className="text-xs text-slate-400">Chưa có file Hợp đồng nào được đính kèm.</p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {(draft.clientContract.attachments ?? []).map((att) => (
-                  <div
-                    key={att.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs"
-                  >
-                    <a
-                      href={att.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="font-semibold text-blue-700 hover:underline truncate"
-                    >
-                      {att.name}
-                    </a>
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = {
-                            ...draft,
-                            clientContract: {
-                              ...draft.clientContract,
-                              attachments: (draft.clientContract.attachments ?? []).filter(
-                                (a) => a.id !== att.id
-                              ),
-                            },
-                          };
-                          setDraft(next);
-                          void persistDraft(next, 'Đã gỡ tệp đính kèm.');
-                        }}
-                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
-                        title="Xóa tệp"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-        </div>
+      {/* SUB-TAB 1: HỢP ĐỒNG CĐT (2 KHỐI GỌN GÀNG: TIẾN ĐỘ 4 BƯỚC + UPLOAD BẢN KÝ AI TRÍCH XUẤT) */}
+      {activeSubTab === 'init_contract' && onSaveContractManagement && (
+        <Stage1ContractAiAndTemplatesPanel
+          project={project}
+          currentUser={currentUser}
+          onSaveContractManagement={onSaveContractManagement}
+          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+        />
       )}
 
       {/* SUB-TAB 2: HỒ SƠ ĐK THI CÔNG */}

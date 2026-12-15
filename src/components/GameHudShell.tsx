@@ -15,6 +15,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Coins,
+  FileSignature,
   FolderPlus,
   Info,
   KeyRound,
@@ -632,6 +633,9 @@ interface HudTopRightBarProps {
   pendingApprovalsCount: number;
   isAccountsActive: boolean;
   onOpenAccountsPopup: () => void;
+  showClientContractBtn?: boolean;
+  isClientContractActive?: boolean;
+  onToggleClientContract?: () => void;
   onMarkNotificationRead: (id: string) => void;
   onMarkAllNotificationsRead?: (ids: string[]) => void;
   onCleanDuplicateNotifications?: () => Promise<number> | number | void;
@@ -646,6 +650,9 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
   pendingApprovalsCount,
   isAccountsActive,
   onOpenAccountsPopup,
+  showClientContractBtn,
+  isClientContractActive,
+  onToggleClientContract,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onCleanDuplicateNotifications,
@@ -762,6 +769,26 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
           customLogoUrl={companyLogoUrl}
         />
       </div>
+
+      {/* Independent HĐ & Thu CĐT button (Strictly SUPER_ADMIN & ACCOUNTANT when viewing a project) */}
+      {showClientContractBtn &&
+        (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        onToggleClientContract && (
+          <button
+            type="button"
+            data-testid="hud-top-client-contract-btn"
+            onClick={onToggleClientContract}
+            title="Hợp đồng & Thu tiền Chủ đầu tư (Bảo mật Giám đốc & Kế toán)"
+            className={`relative h-11 px-3.5 rounded-2xl border-2 shadow-lg flex items-center gap-1.5 text-xs font-extrabold text-white cursor-pointer transition-all ${
+              isClientContractActive
+                ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 ring-2 ring-amber-300/60'
+                : 'bg-gradient-to-b from-emerald-500 to-teal-700 border-emerald-200 hover:brightness-105'
+            }`}
+          >
+            <FileSignature className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">HĐ &amp; Thu CĐT</span>
+          </button>
+        )}
 
       {/* Director-only Nhân sự icon button next to Thông báo */}
       {currentUser.role === 'SUPER_ADMIN' && (
