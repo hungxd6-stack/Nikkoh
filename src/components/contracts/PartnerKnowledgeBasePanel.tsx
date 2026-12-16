@@ -1234,7 +1234,7 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
                     <input
                       ref={singleFileInputRef}
                       type="file"
-                      accept=".docx,.xlsx,.xls,.pdf,.txt,.png,.jpg,.jpeg"
+                      accept=".docx,.doc,.rtf,.xlsx,.xls,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
                       onChange={(e) => {
                         const f = e.target.files?.[0] ?? null;
                         setDocSelectedFile(f);

@@ -268,7 +268,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     });
   };
 
-  // 2. Upload Báo giá trúng thầu -> AI đọc nhanh 3-5s (gemini-2.5-flash, timeout 35s), giữ nguyên giá trị cũ trong lúc đọc & lưu ngầm ngay lên Supabase
+  // 2. Upload Báo giá trúng thầu -> Tiền xử lý siêu tốc tại trình duyệt + AI đọc nhanh 2-4s (gemini-2.5-flash-lite), giữ nguyên giá trị cũ trong lúc đọc & lưu ngầm ngay lên Supabase
   const handleUploadWinningQuotation = async (file: File) => {
     setBusyQuotation(true);
     setFeedback(null);
@@ -1222,7 +1222,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 ref={clientDraftAuditInputRef}
                 type="file"
-                accept=".docx,.pdf,.txt,.png,.jpg,.jpeg"
+                accept=".docx,.doc,.rtf,.pdf,.txt,.png,.jpg,.jpeg,.webp"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) void handleAuditClientContractDraft(f);
@@ -1325,7 +1325,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             <input
               ref={quotationInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv,.pdf,.docx,.png,.jpg,.jpeg"
+              accept=".xlsx,.xls,.csv,.pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp"
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) void handleUploadWinningQuotation(f);
@@ -1609,7 +1609,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 ref={draftTemplateInputRef}
                 type="file"
-                accept=".docx,.xlsx,.pdf,.txt"
+                accept=".docx,.doc,.rtf,.xlsx,.xls,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) void handleAutoFillContractFromTemplate({ file: f });
@@ -1844,7 +1844,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             <input
               ref={signedContractInputRef}
               type="file"
-              accept=".pdf,.docx,.png,.jpg,.jpeg"
+              accept=".pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp"
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) void handleUploadSignedContract(f);
