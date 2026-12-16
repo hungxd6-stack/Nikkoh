@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
   DocumentTextReplacement,
+  DocumentTrackChangeEntry,
   OfficeTemplateFormat,
   ProjectDocumentTemplate,
   ProjectPaymentStageForm,
@@ -878,35 +879,64 @@ export function normalizeReplacementList(
 }
 
 export function collectAllFormReplacements(
-  form: Pick<ProjectPaymentStageForm, 'textReplacements' | 'inlineIssues'>
+  form: Pick<ProjectPaymentStageForm, 'textReplacements' | 'inlineIssues'> & {
+    baselineContent?: string;
+    content?: string;
+  }
 ): DocumentTextReplacement[] {
   const combined: DocumentTextReplacement[] = [...(form.textReplacements ?? [])];
   const existingKeys = new Set(
     combined.map((r) => `${r.oldText.trim()}::${r.newText.trim()}`)
   );
 
-  for (const issue of form.inlineIssues ?? []) {
-    if (issue.status !== 'fixed') continue;
-    const oldText = (issue.excerpt || '').trim();
-    const newText = (issue.fixedValue || '').trim();
-    if (!oldText || !newText || oldText === newText) continue;
-    const key = `${oldText}::${newText}`;
+  const pushUnique = (oldText: string, newText: string, source: 'ai' | 'user') => {
+    const o = oldText.trim();
+    const n = newText.trim();
+    if (!o || !n || o === n) return;
+    const key = `${o}::${n}`;
     if (!existingKeys.has(key)) {
       existingKeys.add(key);
-      combined.push({ oldText, newText, source: 'user' });
+      combined.push({ oldText: o, newText: n, source });
+    }
+  };
+
+  for (const issue of form.inlineIssues ?? []) {
+    if (issue.status !== 'fixed') continue;
+    pushUnique(issue.excerpt || '', issue.fixedValue || '', 'user');
+  }
+
+  if (form.baselineContent && form.content && form.baselineContent !== form.content) {
+    const inferredUser = inferReplacementsFromTextDiff(
+      form.baselineContent,
+      form.content,
+      'user'
+    );
+    for (const rep of inferredUser) {
+      pushUnique(rep.oldText, rep.newText, 'user');
     }
   }
 
   return normalizeReplacementList(combined);
 }
 
+/**
+ * Suy luận danh sách thay thế chuỗi (từ dòng "Nhãn: Giá trị", ô bảng "|", và từng dòng/đoạn chỉnh sửa tự do)
+ * để giữ nguyên 100% định dạng file Word (.docx) và Excel (.xlsx) gốc khi xuất bản chuẩn.
+ */
 export function inferReplacementsFromTextDiff(
   originalText: string,
-  filledText: string
+  filledText: string,
+  source: 'ai' | 'user' = 'ai'
 ): DocumentTextReplacement[] {
   if (!originalText.trim() || !filledText.trim()) return [];
-  const origLines = originalText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const fillLines = filledText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const origLines = originalText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const fillLines = filledText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
   const pairs: DocumentTextReplacement[] = [];
   const seen = new Set<string>();
 
@@ -917,12 +947,13 @@ export function inferReplacementsFromTextDiff(
     const k = `${o}::${n}`;
     if (seen.has(k)) return;
     seen.add(k);
-    pairs.push({ oldText: o, newText: n, source: 'ai' });
+    pairs.push({ oldText: o, newText: n, source });
   };
 
+  // 1. Khớp theo dòng "Nhãn: Giá trị"
   for (const orig of origLines) {
     const colonIdx = orig.indexOf(':');
-    if (colonIdx > 1 && colonIdx < 60) {
+    if (colonIdx > 1 && colonIdx < 60 && !orig.includes('|')) {
       const prefix = orig.slice(0, colonIdx + 1);
       const oldTail = orig.slice(colonIdx + 1).trim();
       if (!oldTail) continue;
@@ -942,7 +973,213 @@ export function inferReplacementsFromTextDiff(
     }
   }
 
+  // 2. Căn chỉnh LCS theo dòng để bắt cả chỉnh sửa ô bảng ("|") và đoạn văn/điều khoản tự do
+  const m = origLines.length;
+  const n = fillLines.length;
+  if (m > 0 && n > 0 && m * n <= 120_000) {
+    const stride = n + 1;
+    const dp = new Uint16Array((m + 1) * stride);
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (origLines[i] === fillLines[j]) {
+          dp[i * stride + j] = dp[(i + 1) * stride + j + 1] + 1;
+        } else {
+          const down = dp[(i + 1) * stride + j];
+          const right = dp[i * stride + j + 1];
+          dp[i * stride + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (origLines[i] === fillLines[j]) {
+        i++;
+        j++;
+        continue;
+      }
+      // Thu thập 1 block khác biệt giữa các mốc dòng giống nhau
+      const delBlock: string[] = [];
+      const addBlock: string[] = [];
+      while (i < m && j < n && origLines[i] !== fillLines[j]) {
+        if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+          delBlock.push(origLines[i++]);
+        } else {
+          addBlock.push(fillLines[j++]);
+        }
+      }
+      if (i === m) {
+        while (j < n && origLines[m - 1] !== fillLines[j]) addBlock.push(fillLines[j++]);
+      } else if (j === n) {
+        while (i < m && origLines[i] !== fillLines[n - 1]) delBlock.push(origLines[i++]);
+      }
+
+      const pairLen = Math.min(delBlock.length, addBlock.length);
+      for (let k = 0; k < pairLen; k++) {
+        const oldLine = delBlock[k];
+        const newLine = addBlock[k];
+        if (!oldLine || !newLine || oldLine === newLine) continue;
+
+        if (oldLine.includes('|') && newLine.includes('|')) {
+          const oldCells = oldLine.split('|').map((c) => c.trim());
+          const newCells = newLine.split('|').map((c) => c.trim());
+          const cellCount = Math.min(oldCells.length, newCells.length);
+          for (let cIdx = 0; cIdx < cellCount; cIdx++) {
+            const oc = oldCells[cIdx];
+            const nc = newCells[cIdx];
+            if (oc && nc && oc !== nc && oc.length >= 2) {
+              pushPair(oc, nc);
+            }
+          }
+        } else {
+          pushPair(oldLine, newLine);
+        }
+      }
+    }
+  }
+
   return pairs;
+}
+
+function detectLineLocationLabel(lines: string[], lineIndex: number): string {
+  for (let idx = lineIndex; idx >= 0; idx--) {
+    const ln = (lines[idx] || '').trim();
+    if (!ln) continue;
+    if (/^(Điều\s+\d+|ĐIỀU\s+\d+|CHƯƠNG\s+[IVX0-9]+|MỤC\s+\d+|[IVX]+\.\s+)/i.test(ln)) {
+      return ln.slice(0, 72);
+    }
+  }
+  const current = (lines[lineIndex] || '').trim();
+  if (current.includes('|')) {
+    return `Bảng biểu (dòng ${lineIndex + 1})`;
+  }
+  if (lineIndex <= 5) return `Tiêu đề / Phần mở đầu (dòng ${lineIndex + 1})`;
+  return `Dòng ${lineIndex + 1}`;
+}
+
+/**
+ * Tạo danh sách lịch sử Track-Changes có cấu trúc (Vị trí sửa · Nội dung cũ → Nội dung mới · Người sửa · Thời gian sửa)
+ * bằng cách đối chiếu giữa bản trước và bản sau khi lưu.
+ */
+export function extractTrackChangeAuditEntries(params: {
+  baselineText: string;
+  currentText: string;
+  actorId?: string;
+  actorName: string;
+  editedAt?: string;
+}): DocumentTrackChangeEntry[] {
+  const prevLines = (params.baselineText || '').replace(/\r\n/g, '\n').split('\n');
+  const nextLines = (params.currentText || '').replace(/\r\n/g, '\n').split('\n');
+  if (prevLines.join('\n') === nextLines.join('\n')) return [];
+
+  const editedAt = params.editedAt || new Date().toISOString();
+  const entries: DocumentTrackChangeEntry[] = [];
+  const m = prevLines.length;
+  const n = nextLines.length;
+
+  if (m * n <= 160_000) {
+    const stride = n + 1;
+    const dp = new Uint16Array((m + 1) * stride);
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        if (prevLines[i].trim() === nextLines[j].trim()) {
+          dp[i * stride + j] = dp[(i + 1) * stride + j + 1] + 1;
+        } else {
+          const down = dp[(i + 1) * stride + j];
+          const right = dp[i * stride + j + 1];
+          dp[i * stride + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    let seq = 0;
+    while (i < m && j < n) {
+      if (prevLines[i].trim() === nextLines[j].trim()) {
+        i++;
+        j++;
+        continue;
+      }
+      const startLine = j;
+      const delLines: string[] = [];
+      const addLines: string[] = [];
+      while (i < m && j < n && prevLines[i].trim() !== nextLines[j].trim()) {
+        if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+          if (prevLines[i].trim()) delLines.push(prevLines[i].trim());
+          i++;
+        } else {
+          if (nextLines[j].trim()) addLines.push(nextLines[j].trim());
+          j++;
+        }
+      }
+      if (delLines.length > 0 || addLines.length > 0) {
+        const pairCount = Math.max(delLines.length, addLines.length);
+        if (pairCount <= 4) {
+          for (let k = 0; k < pairCount; k++) {
+            const oldT = delLines[k] || '(Thêm mới)';
+            const newT = addLines[k] || '(Đã xóa)';
+            if (oldT === newT) continue;
+            entries.push({
+              id: `tc-${Date.now()}-${seq++}`,
+              location: detectLineLocationLabel(nextLines, Math.min(startLine + k, nextLines.length - 1)),
+              oldText: oldT.slice(0, 260),
+              newText: newT.slice(0, 260),
+              actorId: params.actorId,
+              actorName: params.actorName,
+              editedAt,
+            });
+          }
+        } else {
+          entries.push({
+            id: `tc-${Date.now()}-${seq++}`,
+            location: detectLineLocationLabel(nextLines, Math.min(startLine, nextLines.length - 1)),
+            oldText: (delLines.join(' | ') || '(Thêm mới)').slice(0, 280),
+            newText: (addLines.join(' | ') || '(Đã xóa)').slice(0, 280),
+            actorId: params.actorId,
+            actorName: params.actorName,
+            editedAt,
+          });
+        }
+      }
+    }
+
+    const tailDel: string[] = [];
+    while (i < m) {
+      if (prevLines[i].trim()) tailDel.push(prevLines[i].trim());
+      i++;
+    }
+    const tailAdd: string[] = [];
+    const tailStart = j;
+    while (j < n) {
+      if (nextLines[j].trim()) tailAdd.push(nextLines[j].trim());
+      j++;
+    }
+    if (tailDel.length > 0 || tailAdd.length > 0) {
+      entries.push({
+        id: `tc-${Date.now()}-${seq++}`,
+        location: detectLineLocationLabel(nextLines, Math.min(tailStart, nextLines.length - 1)),
+        oldText: (tailDel.join(' | ') || '(Thêm mới)').slice(0, 280),
+        newText: (tailAdd.join(' | ') || '(Đã xóa)').slice(0, 280),
+        actorId: params.actorId,
+        actorName: params.actorName,
+        editedAt,
+      });
+    }
+  } else {
+    entries.push({
+      id: `tc-${Date.now()}-0`,
+      location: 'Toàn văn bản',
+      oldText: params.baselineText.slice(0, 200),
+      newText: params.currentText.slice(0, 200),
+      actorId: params.actorId,
+      actorName: params.actorName,
+      editedAt,
+    });
+  }
+
+  return entries.slice(0, 60);
 }
 
 /** Chuyển văn bản Unicode tiếng Việt sang chuỗi RTF chuẩn (mở trực tiếp bằng Word / LibreOffice / Google Docs) */
@@ -997,6 +1234,73 @@ export function downloadWordRtfFallbackFile(params: {
   downloadRealRtfDocumentFile(params);
 }
 
+/** Xuất bảng biểu / văn bản sạch sang Excel (.xlsx) chuẩn khi tệp nguồn không phải .xlsx */
+export function exportCleanSpreadsheetFile(params: {
+  title: string;
+  content: string;
+  projectCode?: string;
+}): { ok: boolean; fileName: string } {
+  const lines = (params.content || '').replace(/\r\n/g, '\n').split('\n');
+  const rows: Array<Array<string | number>> = [
+    [`BẢN CHUẨN: ${params.title}`],
+    [],
+  ];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      rows.push([]);
+      continue;
+    }
+    if (trimmed.includes('|')) {
+      const cells = trimmed
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((c) => c.trim());
+      if (cells.every((c) => /^[-:\s]+$/.test(c))) continue;
+      rows.push(cells);
+    } else {
+      rows.push([trimmed]);
+    }
+  }
+
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  const colWidths: Array<{ wch: number }> = [];
+  for (const row of rows) {
+    row.forEach((val, cIdx) => {
+      const len = Math.min(60, Math.max(12, String(val ?? '').length + 4));
+      if (!colWidths[cIdx] || colWidths[cIdx].wch < len) {
+        colWidths[cIdx] = { wch: len };
+      }
+    });
+  }
+  ws['!cols'] = colWidths;
+  XLSX.utils.book_append_sheet(wb, ws, 'BanChuan');
+
+  const safeBase = (params.title || 'Bieu_Mau').replace(/[\\/:*?"<>|]+/g, '_');
+  const downloadName = `Ban_Chuan_${params.projectCode ? `${params.projectCode}_` : ''}${safeBase}.xlsx`;
+
+  if (typeof document !== 'undefined') {
+    const outArray = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array;
+    const u8 = outArray instanceof Uint8Array ? outArray : new Uint8Array(outArray);
+    const copy = new Uint8Array(u8.byteLength);
+    copy.set(u8);
+    const blob = new Blob([copy.buffer], { type: XLSX_MIME });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1800);
+  }
+
+  return { ok: true, fileName: downloadName };
+}
+
 export async function exportFormatPreservingOfficeFile(params: {
   form: Pick<
     ProjectPaymentStageForm,
@@ -1010,7 +1314,10 @@ export async function exportFormatPreservingOfficeFile(params: {
     | 'originalFileFormat'
     | 'textReplacements'
     | 'inlineIssues'
-  >;
+  > & {
+    baselineContent?: string;
+    content?: string;
+  };
   template?: Pick<
     ProjectDocumentTemplate,
     'id' | 'fileName' | 'fileUrl' | 'originalFileBase64' | 'originalFileMimeType' | 'originalFileFormat'
@@ -1075,3 +1382,4 @@ export async function exportFormatPreservingOfficeFile(params: {
 
   return { ok: true, fileName: downloadName, format };
 }
+

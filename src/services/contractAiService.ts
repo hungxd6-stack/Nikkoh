@@ -35,6 +35,7 @@ import {
   numberToVietnameseCurrencyWords,
 } from '../utils/contractWorkflow';
 import {
+  detectOfficeFormat,
   inferReplacementsFromTextDiff,
   normalizeReplacementList,
 } from '../utils/formatPreservingExport';
@@ -200,10 +201,12 @@ ${clauseInstruction}
 8. nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong hợp đồng.
 9. signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title tiếng Việt, titleEn chức vụ tiếng Anh nếu có, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"]).
 10. summary: tóm tắt tổng quan mức độ đạt chuẩn trước khi in bản cứng của hợp đồng (2-3 câu).
+11. extractedText: Trích xuất toàn văn nội dung Hợp đồng theo đúng bố cục Form chuẩn (giữ nguyên quốc hiệu, tiêu đề, các Điều khoản, bảng biểu phân tách cột bằng dấu "|" và phần đại diện ký tá hai bên). Bắt buộc trích xuất đầy đủ nếu đầu vào là file PDF hoặc Ảnh scan.
 Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
+          extractedText: { type: 'STRING' },
           spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
@@ -263,6 +266,14 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   }
 
   if (task === 'CONTRACT_EXTRACT_TERMS') {
+    const hasBaseline = Boolean(contractBaseline && Object.keys(contractBaseline).length > 0);
+    const baselineBlock = hasBaseline
+      ? `\n\nĐỐI CHIẾU CHÉO VỚI DỮ LIỆU GỐC CỦA DỰ ÁN (Báo giá trúng thầu, Pháp nhân Danh bạ CĐT, Thông báo điều chỉnh mới nhất):\n${JSON.stringify(
+          contractBaseline,
+          null,
+          2
+        )}\nHãy kiểm tra kỹ mọi sai lệch giữa Hợp đồng đã ký và dữ liệu gốc (giá trị, tỷ lệ VAT, bảo hành, MST, địa chỉ, người đại diện/nhân sự ký, số tài khoản, thông báo thay đổi mới nhất, chính tả & công thức % thanh toán) và ghi rõ vào mảng "discrepancies".`
+      : '';
     return {
       prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh) ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân SONG NGỮ (Việt & Anh nếu là Hợp đồng song ngữ) để tự động cập nhật Danh bạ CĐT / Tổng thầu:
 1. Xác định paymentScenario:
@@ -277,10 +288,14 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
 - contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
-- summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.`,
+- extractedText: toàn văn sạch nội dung hợp đồng (giữ cấu trúc Form chuẩn, bảng biểu phân tách cột bằng dấu "|" nếu là PDF/Ảnh).
+- discrepancies: các điểm sai lệch/thiếu sót phát hiện khi đối chiếu với Báo giá trúng thầu & Thông tin CĐT chuẩn (mỗi mục gồm location, excerpt, suggestion, riskLevel).
+- summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.${baselineBlock}`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
+          extractedText: { type: 'STRING' },
+          discrepancies: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           paymentScenario: { type: 'STRING' },
           partnerType: { type: 'STRING' },
           workCategory: { type: 'STRING' },
@@ -642,6 +657,15 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
     };
   }
 
+  const settBaselineBlock =
+    contractBaseline && Object.keys(contractBaseline).length > 0
+      ? `\n\nDỮ LIỆU CHUẨN DỰ ÁN ĐỂ ĐỐI CHIẾU CHÉO (Hợp đồng chính, Báo giá BOQ trúng thầu, Phụ lục, Thông báo điều chỉnh CĐT):\n${JSON.stringify(
+          contractBaseline,
+          null,
+          2
+        )}\nHãy kiểm tra sai lệch công thức (HĐ gốc + Phụ lục = Quyết toán, Đã thanh toán + Giữ lại bảo hành + Còn phải thu = Quyết toán), sai lệch đơn giá/khối lượng so với BOQ, hoặc sai thông tin pháp nhân và ghi rõ vào "discrepancies".`
+      : '';
+
   return {
     prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc Bảng giá trị Quyết toán (Excel/PDF/Word/Ảnh) và trích xuất chính xác các số liệu VNĐ (chỉ tính các hạng mục có cột Thành tiền > 0, bỏ qua các dòng Optional hoặc để trống Thành tiền):
 - actualOriginalContractValue: giá trị quyết toán phần Hợp đồng gốc (VNĐ).
@@ -650,10 +674,14 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
 - retainedWarrantyAmount: giá trị giữ lại bảo hành nếu có (VNĐ, mặc định 0).
 - alreadyPaidByClient: tổng số tiền Chủ đầu tư đã thanh toán trước đó nếu có trong bảng (VNĐ, mặc định 0).
 - remainingPayable: số tiền còn lại CĐT phải thanh toán đợt Quyết toán (VNĐ).
-- summary: tóm tắt ngắn gọn kết quả đọc Bảng quyết toán bằng tiếng Việt.`,
+- extractedText: toàn văn nội dung bảng quyết toán trình bày rõ dạng bảng (dùng "|" phân tách cột) để hiển thị trong trình rà soát.
+- discrepancies: các điểm sai lệch công thức, thiếu sót hoặc lệch so với Hợp đồng gốc / Báo giá trúng thầu (location, excerpt, suggestion, riskLevel).
+- summary: tóm tắt ngắn gọn kết quả đọc Bảng quyết toán bằng tiếng Việt.${settBaselineBlock}`,
     responseSchema: {
       type: 'OBJECT',
       properties: {
+        extractedText: { type: 'STRING' },
+        discrepancies: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
         actualOriginalContractValue: { type: 'NUMBER' },
         addenda: {
           type: 'ARRAY',
@@ -1170,13 +1198,21 @@ export async function auditContractDraftWithAi(params: {
       : ('CLIENT' as const);
   const auditWorkCategory = cleanStr(res.data.workCategory);
 
+  const extractedText =
+    cleanStr(res.data.extractedText) ||
+    (input.documentText ? input.documentText.slice(0, 120000) : undefined);
+
   return {
     ok: true,
     data: {
       scannedAt: new Date().toISOString(),
       fileName,
       fileUrl: params.fileUrl,
-      draftTextPreview: input.documentText ? input.documentText.slice(0, 120000) : undefined,
+      draftTextPreview: extractedText,
+      extractedText,
+      originalFileFormat: params.file
+        ? detectOfficeFormat(params.file.name, params.file.type) ?? undefined
+        : undefined,
       spellingErrors,
       formatErrors,
       mismatchErrors,
@@ -1202,6 +1238,43 @@ export async function auditContractDraftWithAi(params: {
           : undefined,
     },
   };
+}
+
+/**
+ * Chuyển báo cáo kiểm tra Dự thảo Hợp đồng (4 nhóm lỗi) thành danh sách StageFormCheckIssue[] thống nhất
+ * để hiển thị highlight & sửa trực tiếp trên Popup Form chuẩn.
+ */
+export function auditReportToInlineIssues(
+  report: ContractDraftAuditReport
+): StageFormCheckIssue[] {
+  const pushGroup = (
+    items: ContractAuditIssue[],
+    kind: 'missing' | 'mismatch',
+    categoryLabel: string,
+    prefix: string
+  ): StageFormCheckIssue[] =>
+    items.map((it, idx) => ({
+      id: it.id || `draft-${prefix}-${idx}-${Date.now()}`,
+      kind:
+        /(\{\{|\[\.\.\.|chưa điền|thiếu|trống|\.{4,}|_{4,})/i.test(
+          `${it.location} ${it.excerpt} ${it.suggestion}`
+        )
+          ? 'missing'
+          : kind,
+      location: it.location || 'Nội dung hợp đồng',
+      excerpt: it.excerpt || '',
+      suggestion: it.suggestion || '',
+      riskLevel: it.riskLevel,
+      categoryLabel,
+      status: 'pending' as const,
+    }));
+
+  return [
+    ...pushGroup(report.mismatchErrors ?? [], 'mismatch', 'Sai lệch số liệu / Pháp nhân', 'mis'),
+    ...pushGroup(report.unfavorableClauses ?? [], 'mismatch', 'Điều khoản bất lợi / Rủi ro', 'unfav'),
+    ...pushGroup(report.spellingErrors ?? [], 'missing', 'Chính tả & Chỗ trống', 'spell'),
+    ...pushGroup(report.formatErrors ?? [], 'mismatch', 'Format & Ký tá', 'fmt'),
+  ];
 }
 
 export interface ExtractedContractTermsResult {
@@ -1242,17 +1315,29 @@ export interface ExtractedContractTermsResult {
   expectedSettlementDate?: string;
   requiredStage2Forms: Array<{ stageKey: string; title: string }>;
   requiredStage3Forms: Array<{ title: string }>;
+  extractedText?: string;
+  discrepancies?: StageFormCheckIssue[];
   summary: string;
 }
 
 export async function extractSignedContractTermsWithAi(
-  file: File
+  file: File,
+  project?: Project
 ): Promise<{ ok: boolean; data?: ExtractedContractTermsResult; error?: string }> {
   const input = await fileToAiInput(file);
+  const contractBaseline = project
+    ? buildContractBaseline(project, {
+        title: `Hợp đồng đã ký — ${project.name}`,
+        stageLabel: '01. Chuẩn bị & Ký Hợp đồng',
+        amount: project.contractValue,
+        percent: 100,
+      })
+    : undefined;
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'CONTRACT_EXTRACT_TERMS',
     ...input,
     fileName: file.name,
+    contractBaseline,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
@@ -1349,6 +1434,58 @@ export async function extractSignedContractTermsWithAi(
       }
     : undefined;
 
+  const extractedVal = numPos(res.data.contractValue);
+  const aiDiscrepancies: StageFormCheckIssue[] = Array.isArray(res.data.discrepancies)
+    ? normalizeAuditIssues(res.data.discrepancies).map((d, idx) => ({
+        id: d.id || `signed-disc-${idx}-${Date.now()}`,
+        kind: 'mismatch' as const,
+        location: d.location,
+        excerpt: d.excerpt,
+        suggestion: d.suggestion,
+        riskLevel: d.riskLevel,
+        categoryLabel: 'Đối chiếu HĐ đã ký vs Dự án & BOQ',
+        status: 'pending' as const,
+      }))
+    : [];
+
+  // Kiểm tra công thức tỷ lệ thanh toán & đối chiếu giá trị trúng thầu
+  if (
+    advance1Percent !== undefined &&
+    payment2Percent !== undefined &&
+    settlementPercent !== undefined
+  ) {
+    const pctSum = Math.round((advance1Percent + payment2Percent + settlementPercent) * 10) / 10;
+    if (Math.abs(pctSum - 100) > 0.5) {
+      aiDiscrepancies.push({
+        id: `signed-pct-sum-${Date.now()}`,
+        kind: 'mismatch',
+        location: 'Điều khoản Thanh toán (Tổng %)',
+        excerpt: `${advance1Percent}% + ${payment2Percent}% + ${settlementPercent}%`,
+        suggestion: `Tổng tỷ lệ các đợt thanh toán đang bằng ${pctSum}% (khác 100%). Cần kiểm tra lại điều khoản thanh toán trên Hợp đồng.`,
+        riskLevel: 'HIGH',
+        categoryLabel: 'Kiểm tra công thức',
+        status: 'pending',
+      });
+    }
+  }
+  const boqTotal = project?.contractManagement?.winningQuotation?.winningBidValue;
+  if (extractedVal && boqTotal && Math.abs(extractedVal - boqTotal) > 1000) {
+    aiDiscrepancies.push({
+      id: `signed-val-boq-${Date.now()}`,
+      kind: 'mismatch',
+      location: 'Giá trị Hợp đồng vs Báo giá trúng thầu',
+      excerpt: `${extractedVal.toLocaleString('vi-VN')} đ`,
+      suggestion: `Giá trị trên Hợp đồng (${extractedVal.toLocaleString('vi-VN')} đ) đang lệch so với Báo giá trúng thầu (${boqTotal.toLocaleString('vi-VN')} đ). Vui lòng xác nhận hoặc cập nhật lại.`,
+      riskLevel: 'HIGH',
+      categoryLabel: 'Đối chiếu Báo giá BOQ',
+      status: 'pending',
+    });
+  }
+
+  const extractedText =
+    str(res.data.extractedText) ||
+    (input.documentText ? input.documentText.slice(0, 120000) : undefined);
+
   return {
     ok: true,
     data: {
@@ -1375,7 +1512,7 @@ export async function extractSignedContractTermsWithAi(
       nikkohLegal:
         nikkohLegal && Object.values(nikkohLegal).some(Boolean) ? nikkohLegal : undefined,
       signatories: parsedSignatories && parsedSignatories.length > 0 ? parsedSignatories : undefined,
-      contractValue: numPos(res.data.contractValue),
+      contractValue: extractedVal,
       vatPercent: numPos(res.data.vatPercent),
       advance1Percent: isSettlement100 ? 0 : advance1Percent,
       payment2Percent: isSettlement100 ? 0 : payment2Percent,
@@ -1386,6 +1523,8 @@ export async function extractSignedContractTermsWithAi(
       expectedSettlementDate: str(res.data.expectedSettlementDate),
       requiredStage2Forms: paymentScenario === 'EXPLICIT_DOCS' ? rawS2 : [],
       requiredStage3Forms: paymentScenario === 'UNSPECIFIED_DOCS' ? [] : rawS3,
+      extractedText,
+      discrepancies: aiDiscrepancies,
       summary:
         str(res.data.summary) ||
         (paymentScenario === 'SETTLEMENT_100_ONLY'
@@ -1490,6 +1629,8 @@ function buildContractBaseline(
     settlementAddenda: project.clientPaymentTerms?.settlementAddenda ?? [],
     settlementSheetSummary: cm?.settlementSheetSummary || '',
     vatRatePercent: project.clientVatRatePercent ?? 8,
+    warrantyDurationMonths: project.warrantyDurationMonths ?? 12,
+    warrantyRetentionPercent: project.warrantyRetentionPercent ?? 5,
     advance1Percent: schedule.validation.advance1Percent,
     payment2Percent: schedule.validation.payment2Percent,
     settlementPercent: schedule.validation.settlementPercent,
@@ -1502,17 +1643,31 @@ function buildContractBaseline(
   };
 }
 
-function normalizeStageFormIssues(arr: unknown): StageFormCheckIssue[] {
-  return Array.isArray(arr)
-    ? arr
-        .filter((x) => x && typeof x === 'object')
-        .map((x: Record<string, unknown>) => ({
-          location: typeof x.location === 'string' ? x.location.trim() : 'Nội dung',
-          excerpt: typeof x.excerpt === 'string' ? x.excerpt.trim() : '',
-          suggestion: typeof x.suggestion === 'string' ? x.suggestion.trim() : '',
-        }))
-        .filter((x) => x.excerpt || x.suggestion)
-    : [];
+function normalizeStageFormIssues(
+  arr: unknown,
+  defaultCategory?: string
+): StageFormCheckIssue[] {
+  if (!Array.isArray(arr)) return [];
+  const out: StageFormCheckIssue[] = [];
+  for (const raw of arr) {
+    if (!raw || typeof raw !== 'object') continue;
+    const x = raw as Record<string, unknown>;
+    const excerpt = typeof x.excerpt === 'string' ? x.excerpt.trim() : '';
+    const suggestion = typeof x.suggestion === 'string' ? x.suggestion.trim() : '';
+    if (!excerpt && !suggestion) continue;
+    const riskLevel: StageFormCheckIssue['riskLevel'] =
+      x.riskLevel === 'HIGH' || x.riskLevel === 'MEDIUM' || x.riskLevel === 'LOW'
+        ? x.riskLevel
+        : undefined;
+    out.push({
+      location: typeof x.location === 'string' ? x.location.trim() : 'Nội dung',
+      excerpt,
+      suggestion,
+      riskLevel,
+      categoryLabel: defaultCategory,
+    });
+  }
+  return out;
 }
 
 export async function crossCheckStageFormWithAi(
@@ -1668,17 +1823,29 @@ export interface SettlementSheetExtractResult {
   retainedWarrantyAmount: number;
   alreadyPaidByClient: number;
   remainingPayable: number;
+  extractedText?: string;
+  discrepancies?: StageFormCheckIssue[];
   summary: string;
 }
 
 export async function extractSettlementSheetWithAi(
-  file: File
+  file: File,
+  project?: Project
 ): Promise<{ ok: boolean; data?: SettlementSheetExtractResult; error?: string }> {
   const input = await fileToAiInput(file);
+  const contractBaseline = project
+    ? buildContractBaseline(project, {
+        title: `Bảng giá trị Quyết toán — ${project.name}`,
+        stageLabel: '03. Kết thúc & Quyết toán',
+        amount: project.contractValue,
+        percent: 100,
+      })
+    : undefined;
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'SETTLEMENT_EXTRACT',
     ...input,
     fileName: file.name,
+    contractBaseline,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -1702,21 +1869,77 @@ export async function extractSettlementSheetWithAi(
         .filter((x) => x.amount > 0)
     : [];
 
+  const actualOriginalContractValue = Math.max(
+    0,
+    Math.round(Number(res.data.actualOriginalContractValue) || 0)
+  );
+  const finalSettlementValue = Math.max(
+    0,
+    Math.round(Number(res.data.finalSettlementValue) || 0)
+  );
+  const retainedWarrantyAmount = Math.max(
+    0,
+    Math.round(Number(res.data.retainedWarrantyAmount) || 0)
+  );
+  const alreadyPaidByClient = Math.max(
+    0,
+    Math.round(Number(res.data.alreadyPaidByClient) || 0)
+  );
+  const remainingPayable = Math.max(
+    0,
+    Math.round(Number(res.data.remainingPayable) || 0)
+  );
+
+  const discrepancies: StageFormCheckIssue[] = Array.isArray(res.data.discrepancies)
+    ? normalizeAuditIssues(res.data.discrepancies).map((d, idx) => ({
+        id: d.id || `sett-disc-${idx}-${Date.now()}`,
+        kind: 'mismatch' as const,
+        location: d.location,
+        excerpt: d.excerpt,
+        suggestion: d.suggestion,
+        riskLevel: d.riskLevel,
+        categoryLabel: 'Đối chiếu Bảng quyết toán vs HĐ & BOQ',
+        status: 'pending' as const,
+      }))
+    : [];
+
+  // Kiểm tra công thức cộng trừ Bảng quyết toán
+  if (actualOriginalContractValue > 0 && finalSettlementValue > 0) {
+    const netAdd = addenda.reduce(
+      (s, a) => s + (a.adjustmentType === 'DECREASE' ? -a.amount : a.amount),
+      0
+    );
+    const expectedFinal = actualOriginalContractValue + netAdd;
+    if (Math.abs(expectedFinal - finalSettlementValue) > 1000) {
+      discrepancies.push({
+        id: `sett-math-final-${Date.now()}`,
+        kind: 'mismatch',
+        location: 'Công thức Tổng Giá trị Quyết toán',
+        excerpt: `${finalSettlementValue.toLocaleString('vi-VN')} đ`,
+        suggestion: `HĐ gốc (${actualOriginalContractValue.toLocaleString('vi-VN')}) + Phụ lục (${netAdd.toLocaleString('vi-VN')}) = ${expectedFinal.toLocaleString('vi-VN')} đ, đang lệch so với Tổng quyết toán (${finalSettlementValue.toLocaleString('vi-VN')} đ).`,
+        riskLevel: 'HIGH',
+        categoryLabel: 'Sai lệch công thức',
+        status: 'pending',
+      });
+    }
+  }
+
+  const extractedText =
+    typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
+      ? res.data.extractedText.trim()
+      : input.documentText;
+
   return {
     ok: true,
     data: {
-      actualOriginalContractValue: Math.max(
-        0,
-        Math.round(Number(res.data.actualOriginalContractValue) || 0)
-      ),
+      actualOriginalContractValue,
       addenda,
-      finalSettlementValue: Math.max(0, Math.round(Number(res.data.finalSettlementValue) || 0)),
-      retainedWarrantyAmount: Math.max(
-        0,
-        Math.round(Number(res.data.retainedWarrantyAmount) || 0)
-      ),
-      alreadyPaidByClient: Math.max(0, Math.round(Number(res.data.alreadyPaidByClient) || 0)),
-      remainingPayable: Math.max(0, Math.round(Number(res.data.remainingPayable) || 0)),
+      finalSettlementValue,
+      retainedWarrantyAmount,
+      alreadyPaidByClient,
+      remainingPayable,
+      extractedText,
+      discrepancies,
       summary:
         typeof res.data.summary === 'string' && res.data.summary.trim()
           ? res.data.summary.trim()

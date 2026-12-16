@@ -340,3 +340,17 @@ export function findBestMatchingClientTemplate(
   }
   return best;
 }
+
+/**
+ * Trích xuất nhanh giá trị gợi ý sửa hợp lệ (nếu AI trả về dạng "Sửa thành: ...", "Điền: ...", hoặc nằm trong dấu ngoặc kép).
+ */
+export function extractQuickSuggestionValue(suggestion: string): string | null {
+  const s = (suggestion || '').trim();
+  if (!s) return null;
+  const quoted = s.match(/["“]([^"”]{2,140})["”]/);
+  if (quoted?.[1]?.trim()) return quoted[1].trim();
+  const colonMatch = s.match(/(?:sửa thành|điền|thay bằng|đổi thành|nên là|chính xác là)\s*:\s*(.+)$/i);
+  if (colonMatch?.[1]?.trim()) return colonMatch[1].trim().replace(/[.]+$/, '').trim();
+  return null;
+}
+

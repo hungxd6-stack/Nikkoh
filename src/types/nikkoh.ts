@@ -1114,6 +1114,8 @@ export interface ContractDraftAuditReport {
   fileName: string;
   fileUrl?: string;
   draftTextPreview?: string;
+  extractedText?: string;
+  originalFileFormat?: OfficeTemplateFormat;
   spellingErrors: ContractAuditIssue[];
   formatErrors: ContractAuditIssue[];
   mismatchErrors: ContractAuditIssue[];
@@ -1170,12 +1172,24 @@ export interface ProjectDocumentTemplate {
 export type InlineHighlightKind = 'missing' | 'mismatch';
 export type InlineHighlightStatus = 'pending' | 'fixed' | 'confirmed_valid';
 
+export interface DocumentTrackChangeEntry {
+  id: string;
+  location: string;
+  oldText: string;
+  newText: string;
+  actorId?: string;
+  actorName: string;
+  editedAt: string;
+}
+
 export interface StageFormCheckIssue {
   id?: string;
   kind?: InlineHighlightKind;
   location: string;
   excerpt: string;
   suggestion: string;
+  riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
+  categoryLabel?: string;
   status?: InlineHighlightStatus;
   fixedValue?: string;
   resolvedAt?: string;
@@ -1190,6 +1204,10 @@ export interface ProjectPaymentStageForm {
   templateId?: string;
   title: string;
   content: string;
+  /** Nội dung gốc ngay sau khi AI quét/tự điền để đối chiếu Track-Changes */
+  baselineContent?: string;
+  /** Lịch sử các lần Kế toán chỉnh sửa (Track-Changes History) */
+  trackChangesHistory?: DocumentTrackChangeEntry[];
   sourceFileName?: string;
   sourceFileUrl?: string;
   /** Tệp nhị phân gốc (.docx / .xlsx) dạng Base64 phục vụ xuất file giữ nguyên 100% định dạng */
@@ -1281,8 +1299,16 @@ export interface ContractDraftWorkspaceData {
   originalFileMimeType?: string;
   originalFileFormat?: OfficeTemplateFormat;
   content: string;
+  /** Nội dung gốc ngay khi upload/quét để đối chiếu Track-Changes */
+  baselineContent?: string;
+  /** Lịch sử các lần chỉnh sửa dự thảo hợp đồng */
+  trackChangesHistory?: DocumentTrackChangeEntry[];
   textReplacements?: DocumentTextReplacement[];
   inlineIssues?: StageFormCheckIssue[];
+  lastAuditAt?: string;
+  auditSummary?: string;
+  savedStandardAt?: string;
+  savedStandardByName?: string;
   updatedAt?: string;
   updatedByName?: string;
 }

@@ -1308,6 +1308,72 @@ export function exportStandardDocumentToPdfPrint(params: {
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
+
+  const formatStructuredBodyHtml = (rawContent: string): string => {
+    const lines = (rawContent || '').replace(/\r\n/g, '\n').split('\n');
+    const chunks: string[] = [];
+    let tableRows: string[][] = [];
+
+    const flushTable = () => {
+      if (tableRows.length === 0) return;
+      const filtered = tableRows.filter(
+        (cells) => !cells.every((c) => /^[-:\s]+$/.test(c))
+      );
+      if (filtered.length > 0) {
+        const headerCells = filtered[0]
+          .map((c) => `<th>${esc(c)}</th>`)
+          .join('');
+        const bodyRows = filtered
+          .slice(1)
+          .map(
+            (r) =>
+              `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`
+          )
+          .join('');
+        chunks.push(
+          `<table class="std-table"><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table>`
+        );
+      }
+      tableRows = [];
+    };
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.includes('|') && trimmed.split('|').length >= 3) {
+        const cells = trimmed
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+        tableRows.push(cells);
+        continue;
+      }
+      flushTable();
+      if (!trimmed) {
+        chunks.push('<div class="spacer"></div>');
+      } else if (
+        /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|SOCIALIST REPUBLIC OF VIETNAM|Độc lập\s*-\s*Tự do\s*-\s*Hạnh phúc|Independence\s*-\s*Freedom\s*-\s*Happiness)/i.test(
+          trimmed
+        )
+      ) {
+        chunks.push(`<p class="motto">${esc(trimmed)}</p>`);
+      } else if (
+        trimmed === trimmed.toUpperCase() &&
+        trimmed.length >= 6 &&
+        trimmed.length <= 95 &&
+        !/^(SỐ|MST|ĐỊA CHỈ|NGÂN HÀNG)/i.test(trimmed)
+      ) {
+        chunks.push(`<h3 class="doc-title">${esc(trimmed)}</h3>`);
+      } else if (/^(Điều\s+\d+|ĐIỀU\s+\d+|CHƯƠNG\s+[IVX0-9]+|[IVX]+\.\s+)/i.test(trimmed)) {
+        chunks.push(`<p class="section-heading">${esc(trimmed)}</p>`);
+      } else {
+        chunks.push(`<p class="para">${esc(trimmed)}</p>`);
+      }
+    }
+    flushTable();
+    return chunks.join('');
+  };
+
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
@@ -1318,16 +1384,24 @@ export function exportStandardDocumentToPdfPrint(params: {
   document.body.appendChild(iframe);
   const doc = iframe.contentWindow?.document;
   if (doc) {
-    const htmlBody = esc(params.content).replace(/\n/g, '<br/>');
+    const htmlBody = formatStructuredBodyHtml(params.content);
     doc.open();
     doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(params.title)}</title>
       <style>
         @page { size: A4; margin: 18mm 16mm; }
-        body { font-family: 'Times New Roman', serif; font-size: 13pt; line-height: 1.6; color: #111; padding: 6mm; }
-        .meta { font-size: 9.5pt; color: #475569; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 18px; }
+        body { font-family: 'Times New Roman', serif; font-size: 12.5pt; line-height: 1.55; color: #111; padding: 6mm; }
+        .meta { font-size: 9.5pt; color: #475569; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 16px; }
         .badge { display: inline-block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 9pt; }
-        .content { white-space: normal; }
-        .sig { margin-top: 42px; display: flex; justify-content: space-between; font-weight: bold; page-break-inside: avoid; }
+        .motto { text-align: center; font-weight: bold; margin: 2px 0; }
+        .doc-title { text-align: center; font-weight: bold; font-size: 14pt; margin: 12px 0 8px; text-transform: uppercase; }
+        .section-heading { font-weight: bold; margin: 10px 0 4px; }
+        .para { margin: 2px 0; text-align: justify; }
+        .spacer { height: 6px; }
+        .std-table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 11pt; page-break-inside: auto; }
+        .std-table tr { page-break-inside: avoid; }
+        .std-table th, .std-table td { border: 1px solid #334155; padding: 5px 7px; vertical-align: top; }
+        .std-table th { background: #f1f5f9; font-weight: bold; text-align: center; }
+        .sig { margin-top: 38px; display: flex; justify-content: space-between; font-weight: bold; page-break-inside: avoid; }
         .sig div { width: 45%; text-align: center; }
       </style></head><body>
       <div class="meta">
