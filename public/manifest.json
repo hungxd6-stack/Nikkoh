@@ -1,22 +1,38 @@
 {
-  "name": "NIKKOH — Cổng Thông Tin Dự Án Trực Tuyến",
-  "short_name": "NIKKOH",
-  "description": "Theo dõi tiến độ thi công, Daily Report, trình duyệt mẫu & nghiệm thu trực tuyến — Công ty Cổ phần Xây dựng & Thương mại Nikkoh.",
+  "id": "/",
+  "name": "Nikkoh ERP",
+  "short_name": "Nikkoh",
+  "description": "Hệ thống điều hành dự án, duyệt PO/ĐNTT & cảnh báo tiến độ công trường theo thời gian thực — Công ty Cổ phần Xây dựng & Thương mại Nikkoh.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#ffffff",
   "theme_color": "#2C334A",
   "icons": [
     {
-      "src": "/logo-nikkoh.png",
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     },
     {
       "src": "/favicon.svg",
       "sizes": "any",
-      "type": "image/svg+xml"
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
   ]
 }
