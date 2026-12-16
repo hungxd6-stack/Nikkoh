@@ -166,12 +166,17 @@ function buildTaskPromptAndSchema(
   if (task === 'CONTRACT_AUDIT') {
     return {
       prompt: `Bạn là chuyên gia pháp lý & kiểm soát hợp đồng xây dựng bảo vệ quyền lợi nhà thầu Công ty Cổ phần Nikkoh Việt Nam (Bên B).
-Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng được cung cấp và phân loại thành ĐÚNG 4 nhóm lỗi rõ ràng bằng tiếng Việt:
+Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng được cung cấp và phân loại thành ĐÚNG 4 nhóm lỗi rõ ràng bằng tiếng Việt, ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân Bên A (Chủ đầu tư / Tổng thầu) để lưu vào Danh bạ Đối tác:
 1. spellingErrors: lỗi chính tả, đánh máy, sai tên riêng / chức danh / đơn vị tiền tệ.
 2. formatErrors: lỗi format, đánh số điều khoản bị nhảy số/trùng lặp, tham chiếu điều khoản sai, trình bày thiếu nhất quán.
 3. mismatchErrors: thông tin không khớp nhau trong cùng hợp đồng (VD: số tiền bằng số và bằng chữ không khớp, tổng % các đợt thanh toán khác 100%, sai số tài khoản/MST/tên công ty giữa các trang).
 4. unfavorableClauses: ⚠️ các điều khoản BẤT LỢI cho Nikkoh (phạt chậm tiến độ quá cao >8% hoặc không trần, thanh toán kéo dài quá lâu, giữ bảo hành >5% hoặc >12 tháng, đơn phương chấm dứt/tạm dừng bất lợi, rủi ro thuế/phát sinh không rõ ràng). Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".
-5. summary: tóm tắt tổng quan mức độ an toàn của hợp đồng (2-3 câu).
+5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT" (Chủ đầu tư).
+6. workCategory: thể loại hạng mục công việc ngắn gọn (VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời").
+7. partnerLegal: thông tin pháp nhân Bên A (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email).
+8. nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) nếu có trong hợp đồng.
+9. signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"]).
+10. summary: tóm tắt tổng quan mức độ an toàn của hợp đồng (2-3 câu).
 Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
       responseSchema: {
         type: 'OBJECT',
@@ -180,6 +185,47 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           unfavorableClauses: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
+          partnerType: { type: 'STRING' },
+          workCategory: { type: 'STRING' },
+          partnerLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+              phone: { type: 'STRING' },
+              email: { type: 'STRING' },
+            },
+          },
+          nikkohLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+            },
+          },
+          signatories: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                fullName: { type: 'STRING' },
+                title: { type: 'STRING' },
+                phone: { type: 'STRING' },
+                email: { type: 'STRING' },
+                scopes: { type: 'ARRAY', items: { type: 'STRING' } },
+              },
+            },
+          },
           summary: { type: 'STRING' },
         },
       },
@@ -188,13 +234,16 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
 
   if (task === 'CONTRACT_EXTRACT_TERMS') {
     return {
-      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh):
+      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh) ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân Bên A để tự động cập nhật Danh bạ CĐT / Tổng thầu:
 1. Xác định paymentScenario:
    - "SETTLEMENT_100_ONLY": Nếu Hợp đồng quy định thanh toán 100% sau khi hoàn thành/nghiệm thu (KHÔNG có tạm ứng / thanh toán đợt giữa chừng). Khi đó: advance1Percent = 0, payment2Percent = 0, settlementPercent = 100, requiredStage2Forms = [].
    - "EXPLICIT_DOCS": Nếu Hợp đồng ghi RÕ TÊN từng loại giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán cho từng đợt (VD: Đợt 1: Đề nghị tạm ứng; Đợt 2: BB nghiệm thu khối lượng + Đề nghị thanh toán). Khi đó liệt kê CHÍNH XÁC tên từng giấy tờ ghi trong Hợp đồng vào requiredStage2Forms (stageKey: "ADVANCE_1" | "PAYMENT_2") và requiredStage3Forms.
    - "UNSPECIFIED_DOCS": Nếu Hợp đồng có chia đợt tạm ứng / thanh toán / quyết toán NHƯNG không liệt kê chi tiết tên từng biểu mẫu giấy tờ. Khi đó trả về requiredStage2Forms = [] và requiredStage3Forms = [] để Kế toán tự thêm đầu mục giấy tờ.
 2. Trích xuất các trường:
-- contractNumber, signedDate (YYYY-MM-DD), clientName, clientTaxCode, clientAddress, clientRepresentative, clientBankAccount, clientBankName
+- contractNumber, signedDate (YYYY-MM-DD), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory (thể loại hạng mục công việc ngắn gọn, VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời")
+- clientName, clientTaxCode, clientAddress, clientRepresentative, clientRepTitle, clientBankAccount, clientBankName, clientPhone, clientEmail
+- nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) nếu có trong hợp đồng
+- signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"])
 - contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
@@ -203,14 +252,44 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
         type: 'OBJECT',
         properties: {
           paymentScenario: { type: 'STRING' },
+          partnerType: { type: 'STRING' },
+          workCategory: { type: 'STRING' },
           contractNumber: { type: 'STRING' },
           signedDate: { type: 'STRING' },
           clientName: { type: 'STRING' },
           clientTaxCode: { type: 'STRING' },
           clientAddress: { type: 'STRING' },
           clientRepresentative: { type: 'STRING' },
+          clientRepTitle: { type: 'STRING' },
           clientBankAccount: { type: 'STRING' },
           clientBankName: { type: 'STRING' },
+          clientPhone: { type: 'STRING' },
+          clientEmail: { type: 'STRING' },
+          nikkohLegal: {
+            type: 'OBJECT',
+            properties: {
+              companyName: { type: 'STRING' },
+              taxCode: { type: 'STRING' },
+              address: { type: 'STRING' },
+              representative: { type: 'STRING' },
+              title: { type: 'STRING' },
+              bankAccount: { type: 'STRING' },
+              bankName: { type: 'STRING' },
+            },
+          },
+          signatories: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                fullName: { type: 'STRING' },
+                title: { type: 'STRING' },
+                phone: { type: 'STRING' },
+                email: { type: 'STRING' },
+                scopes: { type: 'ARRAY', items: { type: 'STRING' } },
+              },
+            },
+          },
           contractValue: { type: 'NUMBER' },
           vatPercent: { type: 'NUMBER' },
           advance1Percent: { type: 'NUMBER' },
@@ -893,6 +972,54 @@ export async function auditContractDraftWithAi(params: {
     unfavorableClauses.length;
   const passed = totalErrors === 0;
 
+  const cleanStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const parseLegal = (obj: unknown): PartnerLegalInfo | undefined => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const r = obj as Record<string, unknown>;
+    const legal: PartnerLegalInfo = {
+      companyName: cleanStr(r.companyName),
+      taxCode: cleanStr(r.taxCode),
+      address: cleanStr(r.address),
+      representative: cleanStr(r.representative),
+      title: cleanStr(r.title),
+      bankAccount: cleanStr(r.bankAccount),
+      bankName: cleanStr(r.bankName),
+      phone: cleanStr(r.phone),
+      email: cleanStr(r.email),
+    };
+    return Object.values(legal).some(Boolean) ? legal : undefined;
+  };
+  const parseScopes = (raw: unknown): PartnerSignatoryScope[] => {
+    const allowed: PartnerSignatoryScope[] = ['ACCEPTANCE', 'VOLUME', 'HANDOVER', 'CONTRACT'];
+    if (!Array.isArray(raw)) return ['ACCEPTANCE', 'VOLUME', 'HANDOVER'];
+    const filtered = raw
+      .map((x) => String(x || '').trim().toUpperCase())
+      .filter((x): x is PartnerSignatoryScope => allowed.includes(x as PartnerSignatoryScope));
+    return filtered.length > 0 ? filtered : ['ACCEPTANCE', 'VOLUME', 'HANDOVER'];
+  };
+  const parsedAuditSignatories = Array.isArray(res.data.signatories)
+    ? res.data.signatories
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => {
+          const r = x as Record<string, unknown>;
+          return {
+            fullName: cleanStr(r.fullName) || '',
+            title: cleanStr(r.title) || 'Đại diện CĐT',
+            phone: cleanStr(r.phone),
+            email: cleanStr(r.email),
+            scopes: parseScopes(r.scopes),
+          };
+        })
+        .filter((s) => Boolean(s.fullName))
+    : [];
+  const auditPartnerLegal = parseLegal(res.data.partnerLegal);
+  const auditNikkohLegal = parseLegal(res.data.nikkohLegal);
+  const auditPartnerType =
+    cleanStr(res.data.partnerType)?.toUpperCase() === 'GENERAL_CONTRACTOR'
+      ? ('GENERAL_CONTRACTOR' as const)
+      : ('CLIENT' as const);
+  const auditWorkCategory = cleanStr(res.data.workCategory);
+
   return {
     ok: true,
     data: {
@@ -912,20 +1039,44 @@ export async function auditContractDraftWithAi(params: {
           : passed
           ? 'Dự thảo Hợp đồng đạt chuẩn 100% (0 lỗi) — Đã mở khóa Lưu bản chuẩn & Xuất PDF.'
           : `Phát hiện ${totalErrors} lỗi / điểm cần hiệu chỉnh trước khi Lưu bản chuẩn & Xuất PDF.`,
+      extractedPartner:
+        auditPartnerLegal || auditNikkohLegal || parsedAuditSignatories.length > 0
+          ? {
+              partnerName: auditPartnerLegal?.companyName,
+              partnerType: auditPartnerType,
+              workCategory: auditWorkCategory,
+              partnerLegal: auditPartnerLegal,
+              nikkohLegal: auditNikkohLegal,
+              signatories: parsedAuditSignatories,
+            }
+          : undefined,
     },
   };
 }
 
 export interface ExtractedContractTermsResult {
   paymentScenario: ContractPaymentScenario;
+  partnerType?: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  workCategory?: string;
   contractNumber?: string;
   signedDate?: string;
   clientName?: string;
   clientTaxCode?: string;
   clientAddress?: string;
   clientRepresentative?: string;
+  clientRepTitle?: string;
   clientBankAccount?: string;
   clientBankName?: string;
+  clientPhone?: string;
+  clientEmail?: string;
+  nikkohLegal?: PartnerLegalInfo;
+  signatories?: Array<{
+    fullName: string;
+    title: string;
+    phone?: string;
+    email?: string;
+    scopes: PartnerSignatoryScope[];
+  }>;
   contractValue?: number;
   vatPercent?: number;
   advance1Percent?: number;
@@ -1000,18 +1151,69 @@ export async function extractSignedContractTermsWithAi(
     paymentScenario = 'UNSPECIFIED_DOCS';
   }
 
+  const allowedScopes: PartnerSignatoryScope[] = ['ACCEPTANCE', 'VOLUME', 'HANDOVER', 'CONTRACT'];
+  const parsedSignatories = Array.isArray(res.data.signatories)
+    ? res.data.signatories
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => {
+          const r = x as Record<string, unknown>;
+          const scopes = Array.isArray(r.scopes)
+            ? r.scopes
+                .map((s) => String(s || '').trim().toUpperCase())
+                .filter((s): s is PartnerSignatoryScope =>
+                  allowedScopes.includes(s as PartnerSignatoryScope)
+                )
+            : [];
+          return {
+            fullName: str(r.fullName) || '',
+            title: str(r.title) || 'Đại diện CĐT',
+            phone: str(r.phone),
+            email: str(r.email),
+            scopes: scopes.length > 0 ? scopes : (['ACCEPTANCE', 'VOLUME', 'HANDOVER'] as PartnerSignatoryScope[]),
+          };
+        })
+        .filter((s) => Boolean(s.fullName))
+    : undefined;
+
+  const rawNikkoh =
+    res.data.nikkohLegal && typeof res.data.nikkohLegal === 'object'
+      ? (res.data.nikkohLegal as Record<string, unknown>)
+      : null;
+  const nikkohLegal: PartnerLegalInfo | undefined = rawNikkoh
+    ? {
+        companyName: str(rawNikkoh.companyName),
+        taxCode: str(rawNikkoh.taxCode),
+        address: str(rawNikkoh.address),
+        representative: str(rawNikkoh.representative),
+        title: str(rawNikkoh.title),
+        bankAccount: str(rawNikkoh.bankAccount),
+        bankName: str(rawNikkoh.bankName),
+      }
+    : undefined;
+
   return {
     ok: true,
     data: {
       paymentScenario,
+      partnerType:
+        str(res.data.partnerType)?.toUpperCase() === 'GENERAL_CONTRACTOR'
+          ? 'GENERAL_CONTRACTOR'
+          : 'CLIENT',
+      workCategory: str(res.data.workCategory),
       contractNumber: str(res.data.contractNumber),
       signedDate: str(res.data.signedDate),
       clientName: str(res.data.clientName),
       clientTaxCode: str(res.data.clientTaxCode),
       clientAddress: str(res.data.clientAddress),
       clientRepresentative: str(res.data.clientRepresentative),
+      clientRepTitle: str(res.data.clientRepTitle),
       clientBankAccount: str(res.data.clientBankAccount),
       clientBankName: str(res.data.clientBankName),
+      clientPhone: str(res.data.clientPhone),
+      clientEmail: str(res.data.clientEmail),
+      nikkohLegal:
+        nikkohLegal && Object.values(nikkohLegal).some(Boolean) ? nikkohLegal : undefined,
+      signatories: parsedSignatories && parsedSignatories.length > 0 ? parsedSignatories : undefined,
       contractValue: numPos(res.data.contractValue),
       vatPercent: numPos(res.data.vatPercent),
       advance1Percent: isSettlement100 ? 0 : advance1Percent,

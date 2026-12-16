@@ -588,10 +588,7 @@ export function computeAdvanceReconciliation(
     (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
     0
   );
-  const manualSpentAmount =
-    rawExpenseItems.length > 0
-      ? expenseItemsTotal
-      : Math.max(0, Math.round(Number(advance.manualSpentAmount) || 0));
+  const manualSpentAmount = expenseItemsTotal;
 
   const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
   const validAdvanceIds = new Set(
@@ -1640,10 +1637,7 @@ export function submitSiteAdvanceSettlement(
     (sum, item) => sum + item.amount,
     0
   );
-  const manualSpentAmount =
-    normalizedExpenseItems && normalizedExpenseItems.length > 0
-      ? computedItemsSum
-      : Math.max(0, Math.round(Number(payload.manualSpentAmount) || 0));
+  const manualSpentAmount = computedItemsSum;
   const nextAttachments = payload.attachments ?? [];
   const hasAnyRowReceipt = (normalizedExpenseItems ?? []).some((row) => Boolean(row.receiptUrl));
   const nextCandidate: SiteAdvanceRequest = {
@@ -1671,6 +1665,70 @@ export function submitSiteAdvanceSettlement(
     status: 'SETTLEMENT_SUBMITTED',
     settlementSubmittedAt: nowIso,
     settlementSubmittedByName: actor.name,
+    updatedAt: nowIso,
+  };
+
+  return {
+    ok: true,
+    advance: updated,
+    advances: allAdvances.map((a) => (a.id === advanceId ? updated : a)),
+  };
+}
+
+/**
+ * Lưu tự động / lưu nháp Bảng kê chi lẻ hoàn ứng công trường vào Supabase mà không thay đổi trạng thái hồ sơ.
+ * Lưu giữ toàn bộ dòng (kể cả dòng chưa có hóa đơn) và luôn đồng bộ manualSpentAmount = tổng chính xác của expenseItems (0 khi 0 dòng).
+ */
+export function saveSiteAdvanceExpenseDraft(
+  project: Project,
+  actor: UserAccount,
+  advanceId: string,
+  payload: SubmitSiteAdvanceSettlementPayload,
+  nowIso = new Date().toISOString()
+): { ok: boolean; error?: string; advance?: SiteAdvanceRequest; advances?: SiteAdvanceRequest[] } {
+  const allAdvances = syncConstructionAdvancesToSiteAdvances(project);
+  const existing = allAdvances.find((a) => a.id === advanceId);
+  if (!existing) {
+    return { ok: false, error: 'Không tìm thấy khoản tạm ứng công trường.' };
+  }
+
+  const isOwner = existing.createdById === actor.id || existing.holderName === actor.name;
+  const isManager =
+    actor.role === 'SUPER_ADMIN' ||
+    actor.role === 'ACCOUNTANT' ||
+    actor.role === 'PROJECT_DIRECTOR' ||
+    (actor.role === 'PM' && project.leadPmId === actor.id);
+  const isSiteSupOnSynced =
+    actor.role === 'SITE_SUPERVISOR' && Boolean(existing.isAutoSyncedFromExpense);
+  if (!isOwner && !isManager && !isSiteSupOnSynced) {
+    return { ok: false, error: 'Bạn không có quyền lưu bảng kê chi lẻ của khoản tạm ứng này.' };
+  }
+  if (
+    existing.status !== 'DISBURSED_OPEN' &&
+    existing.status !== 'SETTLEMENT_SUBMITTED'
+  ) {
+    return { ok: false, error: 'Khoản tạm ứng chưa giải ngân hoặc đã tất toán.' };
+  }
+
+  const rawItems = Array.isArray(payload.expenseItems) ? payload.expenseItems : [];
+  const normalizedExpenseItems: SiteAdvanceExpenseLineItem[] = rawItems.map((row) => ({
+    id: row.id || `adv-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    date: row.date || nowIso.slice(0, 10),
+    description: row.description ?? '',
+    amount: Math.max(0, Math.round(Number(row.amount) || 0)),
+    receiptUrl: row.receiptUrl,
+    receiptName: row.receiptName,
+    aiExtracted: row.aiExtracted,
+  }));
+
+  const computedItemsSum = normalizedExpenseItems.reduce((sum, item) => sum + item.amount, 0);
+
+  const updated: SiteAdvanceRequest = {
+    ...existing,
+    expenseItems: normalizedExpenseItems,
+    manualSpentAmount: computedItemsSum,
+    settlementNote: payload.note ?? existing.settlementNote ?? '',
+    settlementAttachments: payload.attachments ?? existing.settlementAttachments ?? [],
     updatedAt: nowIso,
   };
 

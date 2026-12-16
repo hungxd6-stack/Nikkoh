@@ -1,5 +1,9 @@
 import {
   PartnerKnowledgeProfile,
+  PartnerKnowledgeTemplate,
+  PartnerLegalInfo,
+  PartnerSignatoryPerson,
+  PartnerSignatoryScope,
   Project,
   ProjectContractManagement,
   ProjectDocumentTemplate,
@@ -8,6 +12,10 @@ import {
   RoleId,
   UserAccount,
 } from '../types/nikkoh';
+import {
+  deletePartnerKnowledgeProfileFromSupabase,
+  upsertPartnerKnowledgeProfileToSupabase,
+} from '../services/partnerKnowledgeStore';
 import { formatDateVN, formatVND } from './formatters';
 import {
   calculateClientPaymentSchedule,
@@ -715,6 +723,55 @@ export const DEFAULT_NIKKOH_LEGAL_INFO = {
   bankName: '',
 };
 
+export const PARTNER_KB_UPDATED_EVENT = 'nikkoh:partner-kb-updated';
+
+function emitPartnerKbUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(PARTNER_KB_UPDATED_EVENT));
+  }
+}
+
+function normalizeTaxCodeKey(taxCode?: string): string {
+  return String(taxCode || '')
+    .replace(/[^0-9A-Za-z]/g, '')
+    .toUpperCase();
+}
+
+function writePartnerKbLocal(list: PartnerKnowledgeProfile[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    const slimmed = list.map((p, idx) =>
+      idx === 0
+        ? p
+        : {
+            ...p,
+            templates: p.templates.map((t) => {
+              const { originalFileBase64: _drop, ...rest } = t;
+              return rest;
+            }),
+          }
+    );
+    try {
+      window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(slimmed));
+    } catch {
+      const ultraSlim = list.map((p) => ({
+        ...p,
+        templates: p.templates.map((t) => {
+          const { originalFileBase64: _drop, ...rest } = t;
+          return rest;
+        }),
+      }));
+      try {
+        window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(ultraSlim));
+      } catch {
+        // Bỏ qua nếu bộ nhớ cục bộ bị khóa
+      }
+    }
+  }
+}
+
 export function loadPartnerKnowledgeBase(): PartnerKnowledgeProfile[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -727,74 +784,105 @@ export function loadPartnerKnowledgeBase(): PartnerKnowledgeProfile[] {
   }
 }
 
+export function hydratePartnerKnowledgeBaseFromRemote(
+  remoteProfiles: PartnerKnowledgeProfile[]
+): PartnerKnowledgeProfile[] {
+  const local = loadPartnerKnowledgeBase();
+  const byId = new Map<string, PartnerKnowledgeProfile>();
+
+  for (const item of local) {
+    byId.set(item.id, item);
+  }
+
+  for (const remote of remoteProfiles) {
+    const existing = byId.get(remote.id);
+    if (!existing) {
+      byId.set(remote.id, remote);
+    } else {
+      // Giữ originalFileBase64 cục bộ nếu cùng template ID
+      const localBase64ByTplId = new Map<string, string>();
+      for (const lt of existing.templates ?? []) {
+        if (lt.originalFileBase64) localBase64ByTplId.set(lt.id, lt.originalFileBase64);
+      }
+      const remoteTs = new Date(remote.updatedAt || 0).getTime();
+      const localTs = new Date(existing.updatedAt || 0).getTime();
+      const winner = remoteTs >= localTs ? remote : existing;
+      const mergedTemplates = (winner.templates ?? []).map((t) => ({
+        ...t,
+        originalFileBase64: t.originalFileBase64 || localBase64ByTplId.get(t.id),
+      }));
+      byId.set(remote.id, {
+        ...winner,
+        templates: mergedTemplates,
+      });
+    }
+  }
+
+  const merged = Array.from(byId.values())
+    .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
+    .slice(0, 80);
+
+  writePartnerKbLocal(merged);
+  emitPartnerKbUpdated();
+  return merged;
+}
+
 export function savePartnerKnowledgeProfile(
-  profile: PartnerKnowledgeProfile
+  profile: PartnerKnowledgeProfile,
+  options?: { syncRemote?: boolean }
 ): PartnerKnowledgeProfile[] {
   const current = loadPartnerKnowledgeBase();
   const normTarget = normalizeClientTemplateKey(profile.partnerName);
+  const normTax = normalizeTaxCodeKey(profile.partnerLegal?.taxCode);
   const next = [
     profile,
-    ...current.filter(
-      (p) => p.id !== profile.id && normalizeClientTemplateKey(p.partnerName) !== normTarget
-    ),
-  ].slice(0, 40);
-
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Nếu vượt quota do nhiều file nhị phân, bỏ base64 ở các hồ sơ cũ nhất (vẫn giữ fileUrl)
-      const slimmed = next.map((p, idx) =>
-        idx === 0
-          ? p
-          : {
-              ...p,
-              templates: p.templates.map((t) => {
-                const { originalFileBase64: _drop, ...rest } = t;
-                return rest;
-              }),
-            }
-      );
-      try {
-        window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(slimmed));
-      } catch {
-        // Fallback giữ nguyên mảng không có base64 trong localStorage
-        const ultraSlim = next.map((p) => ({
-          ...p,
-          templates: p.templates.map((t) => {
-            const { originalFileBase64: _drop, ...rest } = t;
-            return rest;
-          }),
-        }));
-        try {
-          window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(ultraSlim));
-        } catch {
-          // Bỏ qua nếu bộ nhớ cục bộ bị khóa
-        }
+    ...current.filter((p) => {
+      if (p.id === profile.id) return false;
+      if (normTarget && normalizeClientTemplateKey(p.partnerName) === normTarget) return false;
+      if (normTax.length >= 8 && normalizeTaxCodeKey(p.partnerLegal?.taxCode) === normTax) {
+        return false;
       }
-    }
+      return true;
+    }),
+  ].slice(0, 80);
+
+  writePartnerKbLocal(next);
+  emitPartnerKbUpdated();
+
+  if (options?.syncRemote !== false) {
+    void upsertPartnerKnowledgeProfileToSupabase(profile);
   }
   return next;
 }
 
-export function deletePartnerKnowledgeProfile(profileId: string): PartnerKnowledgeProfile[] {
+export function deletePartnerKnowledgeProfile(
+  profileId: string,
+  options?: { syncRemote?: boolean }
+): PartnerKnowledgeProfile[] {
   const next = loadPartnerKnowledgeBase().filter((p) => p.id !== profileId);
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(PARTNER_KNOWLEDGE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Bỏ qua
-    }
+  writePartnerKbLocal(next);
+  emitPartnerKbUpdated();
+
+  if (options?.syncRemote !== false) {
+    void deletePartnerKnowledgeProfileFromSupabase(profileId);
   }
   return next;
 }
 
 export function findPartnerKnowledgeProfileByName(
-  partnerName: string
+  partnerName: string,
+  taxCode?: string
 ): PartnerKnowledgeProfile | null {
+  const all = loadPartnerKnowledgeBase();
+  const normTax = normalizeTaxCodeKey(taxCode);
+  if (normTax.length >= 8) {
+    const byTax = all.find(
+      (p) => normalizeTaxCodeKey(p.partnerLegal?.taxCode) === normTax
+    );
+    if (byTax) return byTax;
+  }
   const target = normalizeClientTemplateKey(partnerName);
   if (!target) return null;
-  const all = loadPartnerKnowledgeBase();
   const exact = all.find((p) => normalizeClientTemplateKey(p.partnerName) === target);
   if (exact) return exact;
   return (
@@ -803,6 +891,165 @@ export function findPartnerKnowledgeProfileByName(
       return k.length >= 4 && (target.includes(k) || k.includes(target));
     }) ?? null
   );
+}
+
+function pickBest(incoming?: string, existing?: string): string {
+  const inc = (incoming || '').trim();
+  if (inc) return inc;
+  return (existing || '').trim();
+}
+
+/**
+ * Tự động tạo mới hoặc cập nhật thông minh hồ sơ CĐT / Tổng thầu mỗi khi AI đọc Hợp đồng mẫu,
+ * Dự thảo Hợp đồng hoặc Hợp đồng đã ký trong bất kỳ dự án nào.
+ * - Khớp tự động theo MST (>= 8 ký tự) hoặc Tên đối tác chuẩn hóa (tránh tạo trùng).
+ * - Gộp đầy đủ pháp nhân, nhân sự có quyền ký và lưu mẫu Hợp đồng theo Thể loại hạng mục công việc.
+ * - Đồng bộ ngay lên Supabase (`danh_ba_doi_tac`).
+ */
+export function upsertPartnerProfileFromContractExtraction(params: {
+  fallbackPartnerName?: string;
+  partnerName?: string;
+  partnerType?: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  partnerLegal?: Partial<PartnerLegalInfo>;
+  nikkohLegal?: Partial<PartnerLegalInfo>;
+  signatories?: Array<{
+    fullName: string;
+    title?: string;
+    phone?: string;
+    email?: string;
+    scopes?: PartnerSignatoryScope[];
+    note?: string;
+  }>;
+  templateToAttach?: PartnerKnowledgeTemplate;
+  actorName?: string;
+}): PartnerKnowledgeProfile | null {
+  const resolvedName =
+    (params.partnerName || '').trim() ||
+    (params.partnerLegal?.companyName || '').trim() ||
+    (params.fallbackPartnerName || '').trim();
+  const resolvedTax = (params.partnerLegal?.taxCode || '').trim();
+  if (!resolvedName && normalizeTaxCodeKey(resolvedTax).length < 8) {
+    return null;
+  }
+
+  const existing = findPartnerKnowledgeProfileByName(resolvedName, resolvedTax);
+  const now = new Date().toISOString();
+
+  const mergedPartnerLegal: PartnerLegalInfo = {
+    companyName: pickBest(
+      params.partnerLegal?.companyName || params.partnerName,
+      existing?.partnerLegal?.companyName || resolvedName
+    ),
+    taxCode: pickBest(params.partnerLegal?.taxCode, existing?.partnerLegal?.taxCode),
+    address: pickBest(params.partnerLegal?.address, existing?.partnerLegal?.address),
+    representative: pickBest(
+      params.partnerLegal?.representative,
+      existing?.partnerLegal?.representative
+    ),
+    title: pickBest(params.partnerLegal?.title, existing?.partnerLegal?.title),
+    bankAccount: pickBest(params.partnerLegal?.bankAccount, existing?.partnerLegal?.bankAccount),
+    bankName: pickBest(params.partnerLegal?.bankName, existing?.partnerLegal?.bankName),
+    phone: pickBest(params.partnerLegal?.phone, existing?.partnerLegal?.phone),
+    email: pickBest(params.partnerLegal?.email, existing?.partnerLegal?.email),
+  };
+
+  const mergedNikkohLegal: PartnerLegalInfo = {
+    companyName: pickBest(
+      params.nikkohLegal?.companyName,
+      existing?.nikkohLegal?.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName
+    ),
+    taxCode: pickBest(params.nikkohLegal?.taxCode, existing?.nikkohLegal?.taxCode),
+    address: pickBest(params.nikkohLegal?.address, existing?.nikkohLegal?.address),
+    representative: pickBest(
+      params.nikkohLegal?.representative,
+      existing?.nikkohLegal?.representative
+    ),
+    title: pickBest(
+      params.nikkohLegal?.title,
+      existing?.nikkohLegal?.title || DEFAULT_NIKKOH_LEGAL_INFO.title
+    ),
+    bankAccount: pickBest(params.nikkohLegal?.bankAccount, existing?.nikkohLegal?.bankAccount),
+    bankName: pickBest(params.nikkohLegal?.bankName, existing?.nikkohLegal?.bankName),
+    phone: pickBest(params.nikkohLegal?.phone, existing?.nikkohLegal?.phone),
+    email: pickBest(params.nikkohLegal?.email, existing?.nikkohLegal?.email),
+  };
+
+  // Gộp nhân sự quản lý / người ký phía đối tác (không tạo trùng tên)
+  const mergedSignatories: PartnerSignatoryPerson[] = [...(existing?.signatories ?? [])];
+  for (const inc of params.signatories ?? []) {
+    const cleanName = (inc.fullName || '').trim();
+    if (!cleanName) continue;
+    const normInc = normalizeClientTemplateKey(cleanName);
+    const idx = mergedSignatories.findIndex(
+      (s) => normalizeClientTemplateKey(s.fullName) === normInc
+    );
+    const validScopes: PartnerSignatoryScope[] =
+      Array.isArray(inc.scopes) && inc.scopes.length > 0
+        ? inc.scopes
+        : ['ACCEPTANCE', 'VOLUME', 'HANDOVER'];
+    if (idx >= 0) {
+      const cur = mergedSignatories[idx];
+      mergedSignatories[idx] = {
+        ...cur,
+        title: pickBest(inc.title, cur.title),
+        phone: pickBest(inc.phone, cur.phone),
+        email: pickBest(inc.email, cur.email),
+        scopes: Array.from(new Set([...(cur.scopes ?? []), ...validScopes])),
+        note: pickBest(inc.note, cur.note),
+      };
+    } else {
+      mergedSignatories.push({
+        id: `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        fullName: cleanName,
+        title: (inc.title || '').trim() || 'Đại diện CĐT',
+        phone: (inc.phone || '').trim() || undefined,
+        email: (inc.email || '').trim() || undefined,
+        scopes: validScopes,
+        note: (inc.note || '').trim() || undefined,
+      });
+    }
+  }
+
+  // Gộp mẫu Hợp đồng / Form mẫu (hỗ trợ nhiều thể loại hạng mục công việc khác nhau cho cùng 1 đối tác)
+  let mergedTemplates: PartnerKnowledgeTemplate[] = [...(existing?.templates ?? [])];
+  if (params.templateToAttach) {
+    const tpl = params.templateToAttach;
+    const normTitle = normalizeClientTemplateKey(tpl.title);
+    const normCat = normalizeClientTemplateKey(tpl.workCategory || '');
+    const normFile = (tpl.fileName || '').trim().toLowerCase();
+    mergedTemplates = [
+      tpl,
+      ...mergedTemplates.filter((t) => {
+        if (normFile && (t.fileName || '').trim().toLowerCase() === normFile) return false;
+        if (
+          normTitle &&
+          normalizeClientTemplateKey(t.title) === normTitle &&
+          normalizeClientTemplateKey(t.workCategory || '') === normCat
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    ];
+  }
+
+  const profile: PartnerKnowledgeProfile = {
+    id: existing?.id || `partner-kb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    partnerName: existing?.partnerName || resolvedName,
+    partnerType: params.partnerType || existing?.partnerType || 'CLIENT',
+    partnerLegal: mergedPartnerLegal,
+    nikkohLegal: mergedNikkohLegal,
+    signatories: mergedSignatories,
+    changeNotices: existing?.changeNotices ?? [],
+    latestChangeNoticeSummary: existing?.latestChangeNoticeSummary,
+    templates: mergedTemplates,
+    learnedSummary: existing?.learnedSummary,
+    updatedAt: now,
+    updatedByName: params.actorName || existing?.updatedByName || 'AI Tự động trích xuất',
+  };
+
+  savePartnerKnowledgeProfile(profile, { syncRemote: true });
+  return profile;
 }
 
 export interface ContractStageOverviewMetrics {

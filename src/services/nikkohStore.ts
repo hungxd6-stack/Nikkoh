@@ -66,6 +66,12 @@ import {
 } from '../data/seedData';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import {
+  PARTNER_KB_SUPABASE_GROUP,
+  fromPartnerKnowledgeRow,
+  type PartnerKbSupabaseRow,
+} from './partnerKnowledgeStore';
+import { hydratePartnerKnowledgeBaseFromRemote } from '../utils/contractWorkflow';
+import {
   authenticateUser,
   AuthResult,
   getAlternateSuperAdminEmails,
@@ -2013,14 +2019,27 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
     const acceptanceRecords = nghiemThuRows.map(fromNghiemThuRow);
     const materialRequisitions = yeuCauRows.map(fromYeuCauXuatKhoRow);
 
-    // Tải bảng danh_ba_doi_tac (tương thích ngược: không làm lỗi hydrate nếu DB cũ chưa tạo bảng)
+    // Tải bảng danh_ba_doi_tac (tương thích ngược: tách riêng dòng CLIENT_CONTRACT_KB sang Kho Đối tác CĐT/Tổng thầu, giữ nguyên 100% Nhà thầu phụ/NCC)
     let remotePartners: DirectoryPartner[] = [];
     let hasRemotePartnerTable = false;
     try {
       const dbRes = await supabase.from(SUPABASE_TABLES.danhBaDoiTac).select('*');
       if (!dbRes.error && Array.isArray(dbRes.data)) {
         hasRemotePartnerTable = true;
-        remotePartners = (dbRes.data as DanhBaDoiTacRow[]).map(fromDanhBaDoiTacRow);
+        const allRows = dbRes.data as DanhBaDoiTacRow[];
+        const kbRows = allRows.filter((r) => r.nhom_doi_tac === PARTNER_KB_SUPABASE_GROUP);
+        const subcontractorRows = allRows.filter(
+          (r) => r.nhom_doi_tac !== PARTNER_KB_SUPABASE_GROUP
+        );
+        remotePartners = subcontractorRows.map(fromDanhBaDoiTacRow);
+        if (kbRows.length > 0) {
+          const parsedKb = kbRows
+            .map((r) => fromPartnerKnowledgeRow(r as unknown as PartnerKbSupabaseRow))
+            .filter((x): x is NonNullable<typeof x> => Boolean(x));
+          if (parsedKb.length > 0) {
+            hydratePartnerKnowledgeBaseFromRemote(parsedKb);
+          }
+        }
       }
     } catch {
       // Fallback sang localStorage

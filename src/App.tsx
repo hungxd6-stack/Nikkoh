@@ -268,6 +268,7 @@ import {
   resubmitFieldPoProposal,
   reviewFieldPoProposalByPm,
   reviewSiteAdvanceByPm,
+  saveSiteAdvanceExpenseDraft,
   submitSiteAdvanceSettlement,
   syncConstructionAdvancesToSiteAdvances,
 } from './utils/siteSupervisorWorkflow';
@@ -6685,6 +6686,34 @@ export default function App() {
     return { ok: true };
   };
 
+  const handleSaveSiteAdvanceDraft = async (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const res = saveSiteAdvanceExpenseDraft(project, currentUser, advanceId, payload);
+    if (!res.ok || !res.advance || !res.advances) {
+      return { ok: false, error: res.error };
+    }
+
+    const updatedProj: Project = {
+      ...project,
+      siteAdvances: res.advances,
+    };
+    const dbRes = await updateDuAnDirect(updatedProj);
+    if (!dbRes.ok) return { ok: false, error: dbRes.error };
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
+    }));
+    return { ok: true };
+  };
+
   const handleReconcileSiteAdvance = async (
     projectId: string,
     advanceId: string,
@@ -10291,6 +10320,7 @@ export default function App() {
             onCreateSiteAdvance={handleCreateSiteAdvance}
             onReviewSiteAdvance={handleReviewSiteAdvance}
             onDisburseSiteAdvance={handleDisburseSiteAdvance}
+            onSaveSiteAdvanceDraft={handleSaveSiteAdvanceDraft}
             onSubmitSiteAdvanceSettlement={handleSubmitSiteAdvanceSettlement}
             onReconcileSiteAdvance={handleReconcileSiteAdvance}
             onCreateThreeFlowExpense={handleCreateThreeFlowExpense}

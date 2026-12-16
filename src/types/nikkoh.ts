@@ -1123,6 +1123,21 @@ export interface ContractDraftAuditReport {
   standardSavedAt?: string;
   standardSavedByName?: string;
   summary: string;
+  extractedPartner?: {
+    partnerName?: string;
+    partnerType?: 'CLIENT' | 'GENERAL_CONTRACTOR';
+    workCategory?: string;
+    partnerLegal?: PartnerLegalInfo;
+    nikkohLegal?: PartnerLegalInfo;
+    signatories?: Array<{
+      fullName: string;
+      title: string;
+      phone?: string;
+      email?: string;
+      scopes?: PartnerSignatoryScope[];
+      note?: string;
+    }>;
+  };
 }
 
 export type OfficeTemplateFormat = 'docx' | 'xlsx';
@@ -1320,6 +1335,8 @@ export interface PartnerLegalInfo {
 
 export interface PartnerKnowledgeTemplate extends ProjectDocumentTemplate {
   category?: PartnerKnowledgeTemplateCategory;
+  /** Thể loại hạng mục công việc (VD: Thi công Fit-out tổng thể, Cải tạo / Thay sàn, Thi công M&E, Cung cấp nội thất rời...) */
+  workCategory?: string;
 }
 
 export interface PartnerKnowledgeProfile {
