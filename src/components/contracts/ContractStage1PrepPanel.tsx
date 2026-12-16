@@ -44,9 +44,11 @@ import {
   exportStandardDocumentToPdfPrint,
   findPartnerKnowledgeProfileByName,
   getEffectiveContractManagement,
+  PARTNER_KB_UPDATED_EVENT,
   renderTemplateWithProjectData,
   saveSilentClientTemplate,
   extractTemplatePlaceholders,
+  upsertPartnerProfileFromContractExtraction,
 } from '../../utils/contractWorkflow';
 import {
   calculateClientPaymentSchedule,
@@ -70,6 +72,7 @@ import {
   normalizeReplacementList,
 } from '../../utils/formatPreservingExport';
 import {
+  analyzePartnerSingleDocumentWithAi,
   auditContractDraftWithAi,
   autoFillAndCheckClientFormWithAi,
   extractSignedContractTermsWithAi,
@@ -102,7 +105,7 @@ interface ContractStage1PrepPanelProps {
     form: ProjectPaymentStageForm,
     assignee: UserAccount
   ) => void;
-  onJumpToStageTile?: (tile: 'stage2' | 'stage3' | 'partner_kb') => void;
+  onJumpToStageTile?: (tile: 'stage2' | 'stage3') => void;
 }
 
 export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = ({
@@ -119,9 +122,18 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const todayStr = new Date().toISOString().slice(0, 10);
   const g1 = useMemo(() => computeStage1ContractGradient(project, todayStr), [project, todayStr]);
   const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
+  const [partnerKbTick, setPartnerKbTick] = useState(0);
+
+  useEffect(() => {
+    const onKbUpdated = () => setPartnerKbTick((t) => t + 1);
+    window.addEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
+    return () => window.removeEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
+  }, []);
+
   const matchedPartnerProfile = useMemo(
-    () => findPartnerKnowledgeProfileByName(project.client),
-    [project.client]
+    () => findPartnerKnowledgeProfileByName(project.client, cm.clientTaxCode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project.client, cm.clientTaxCode, partnerKbTick]
   );
   const partnerContractTemplates = useMemo(
     () =>
@@ -506,13 +518,19 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         updatedByName: currentUser.name,
       };
 
-      // Lưu ngầm mẫu Hợp đồng vào Kho đối tác nếu là file mới upload
+      // Lưu mẫu Hợp đồng vào Kho Danh bạ CĐT & tự động trích xuất pháp nhân lên Supabase
       if (params.file) {
         const rawText = await extractTemplateTextFromFile(params.file);
-        saveSilentClientTemplate(project.client, {
-          id: `tpl-contract-${Date.now()}`,
-          owner: 'CLIENT',
-          phase: 'BOTH',
+        const tplId = `tpl-contract-${Date.now()}`;
+        const inferredWorkCat = scopeOfWork.trim()
+          ? scopeOfWork.trim().slice(0, 80)
+          : 'Thi công Fit-out tổng thể';
+        const baseTemplate = {
+          id: tplId,
+          owner: 'CLIENT' as const,
+          phase: 'BOTH' as const,
+          category: 'CONTRACT' as const,
+          workCategory: inferredWorkCat,
           title: `Hợp đồng mẫu — ${params.file.name.replace(/\.[^.]+$/, '')}`,
           clientName: project.client,
           fileName: params.file.name,
@@ -524,7 +542,35 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           placeholders: extractTemplatePlaceholders(rawText),
           uploadedByName: currentUser.name,
           uploadedAt: new Date().toISOString(),
-        });
+        };
+        saveSilentClientTemplate(project.client, baseTemplate);
+
+        // Chạy ngầm AI bóc tách pháp nhân CĐT từ Hợp đồng mẫu để tự động cập nhật Danh bạ CĐT trên Supabase
+        void analyzePartnerSingleDocumentWithAi({
+          file: params.file,
+          category: 'CONTRACT',
+          docTitle: baseTemplate.title,
+          partnerName: project.client,
+          partnerType: matchedPartnerProfile?.partnerType ?? 'CLIENT',
+        })
+          .then((docAi) => {
+            upsertPartnerProfileFromContractExtraction({
+              fallbackPartnerName: project.client,
+              partnerName: docAi.ok ? docAi.data?.partnerLegal?.companyName : project.client,
+              partnerLegal: docAi.ok ? docAi.data?.partnerLegal : undefined,
+              nikkohLegal: docAi.ok ? docAi.data?.nikkohLegal : undefined,
+              signatories: docAi.ok ? docAi.data?.signatories : undefined,
+              templateToAttach: baseTemplate,
+              actorName: currentUser.name,
+            });
+          })
+          .catch(() => {
+            upsertPartnerProfileFromContractExtraction({
+              fallbackPartnerName: project.client,
+              templateToAttach: baseTemplate,
+              actorName: currentUser.name,
+            });
+          });
       }
 
       setDraftManualText(nextWorkspace.content);
@@ -742,9 +788,63 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         setFeedback({ type: 'err', text: res.error || 'AI chưa rà soát được dự thảo Hợp đồng.' });
         return;
       }
+
+      // Tự động trích xuất & lưu/cập nhật hồ sơ CĐT / Tổng thầu vào Danh bạ trên Supabase
+      const extP = res.data.extractedPartner;
+      let autoSyncedPartnerNote = '';
+      if (extP) {
+        const rawText = res.data.draftTextPreview || (await extractTemplateTextFromFile(file));
+        const format = detectOfficeFormat(file.name, file.type);
+        const upserted = upsertPartnerProfileFromContractExtraction({
+          fallbackPartnerName: project.client,
+          partnerName: extP.partnerName,
+          partnerType: extP.partnerType,
+          partnerLegal: extP.partnerLegal,
+          nikkohLegal: extP.nikkohLegal,
+          signatories: extP.signatories,
+          templateToAttach: {
+            id: `tpl-draft-${Date.now()}`,
+            owner: 'CLIENT',
+            phase: 'BOTH',
+            category: 'CONTRACT',
+            workCategory: extP.workCategory || scopeOfWork.trim() || 'Thi công Fit-out tổng thể',
+            title: `Hợp đồng mẫu — ${file.name.replace(/\.[^.]+$/, '')}`,
+            clientName: extP.partnerName || project.client,
+            fileName: file.name,
+            fileUrl,
+            originalFileFormat: format ?? undefined,
+            content: rawText,
+            placeholders: extractTemplatePlaceholders(rawText),
+            uploadedByName: currentUser.name,
+            uploadedAt: new Date().toISOString(),
+          },
+          actorName: currentUser.name,
+        });
+        if (upserted) {
+          autoSyncedPartnerNote = ` · Đã tự động cập nhật hồ sơ "${upserted.partnerName}" vào Danh bạ CĐT.`;
+          if (extP.partnerLegal?.taxCode && !clientTaxCode) setClientTaxCode(extP.partnerLegal.taxCode);
+          if (extP.partnerLegal?.address && !clientAddress) setClientAddress(extP.partnerLegal.address);
+          if (extP.partnerLegal?.representative && !clientRepresentative) {
+            setClientRepresentative(extP.partnerLegal.representative);
+          }
+          if (extP.partnerLegal?.bankAccount && !clientBankAccount) {
+            setClientBankAccount(extP.partnerLegal.bankAccount);
+          }
+          if (extP.partnerLegal?.bankName && !clientBankName) {
+            setClientBankName(extP.partnerLegal.bankName);
+          }
+        }
+      }
+
       await persistCm(
         {
           draftAuditReport: res.data,
+          clientTaxCode: extP?.partnerLegal?.taxCode || clientTaxCode || undefined,
+          clientAddress: extP?.partnerLegal?.address || clientAddress || undefined,
+          clientRepresentative:
+            extP?.partnerLegal?.representative || clientRepresentative || undefined,
+          clientBankAccount: extP?.partnerLegal?.bankAccount || clientBankAccount || undefined,
+          clientBankName: extP?.partnerLegal?.bankName || clientBankName || undefined,
           prepSteps: {
             ...prepSteps,
             negotiated: true,
@@ -753,8 +853,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           },
         },
         res.data.passed
-          ? 'AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!'
-          : `AI Rà soát dự thảo CĐT: Phát hiện ${res.data.totalErrors ?? 0} điểm rủi ro / cần điều chỉnh.`
+          ? `AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!${autoSyncedPartnerNote}`
+          : `AI Rà soát dự thảo CĐT: Phát hiện ${res.data.totalErrors ?? 0} điểm rủi ro / cần điều chỉnh.${autoSyncedPartnerNote}`
       );
     } finally {
       setBusyAuditDraft(false);
@@ -984,6 +1084,48 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       if (d.clientBankAccount) setClientBankAccount(d.clientBankAccount);
       if (d.clientBankName) setClientBankName(d.clientBankName);
 
+      // Tự động lưu / gộp thông tin pháp nhân CĐT & Tổng thầu + Mẫu HĐ theo thể loại công việc lên Supabase
+      const rawSignedText = await extractTemplateTextFromFile(file);
+      const signedFormat = detectOfficeFormat(file.name, file.type);
+      const upsertedPartner = upsertPartnerProfileFromContractExtraction({
+        fallbackPartnerName: project.client,
+        partnerName: d.clientName,
+        partnerType: d.partnerType,
+        partnerLegal: {
+          companyName: d.clientName || project.client,
+          taxCode: d.clientTaxCode,
+          address: d.clientAddress,
+          representative: d.clientRepresentative,
+          title: d.clientRepTitle,
+          bankAccount: d.clientBankAccount,
+          bankName: d.clientBankName,
+          phone: d.clientPhone,
+          email: d.clientEmail,
+        },
+        nikkohLegal: d.nikkohLegal,
+        signatories: d.signatories,
+        templateToAttach: {
+          id: `tpl-signed-${Date.now()}`,
+          owner: 'CLIENT',
+          phase: 'BOTH',
+          category: 'CONTRACT',
+          workCategory: d.workCategory || scopeOfWork.trim() || 'Thi công Fit-out tổng thể',
+          title: `Hợp đồng đã ký${d.contractNumber ? ` (${d.contractNumber})` : ''} — ${file.name.replace(/\.[^.]+$/, '')}`,
+          clientName: d.clientName || project.client,
+          fileName: file.name,
+          fileUrl: signedFileUrl,
+          originalFileFormat: signedFormat ?? undefined,
+          content: rawSignedText,
+          placeholders: extractTemplatePlaceholders(rawSignedText),
+          uploadedByName: currentUser.name,
+          uploadedAt: now,
+        },
+        actorName: currentUser.name,
+      });
+      const partnerSyncSuffix = upsertedPartner
+        ? ` Đã tự động cập nhật hồ sơ "${upsertedPartner.partnerName}" vào Danh bạ CĐT.`
+        : '';
+
       await persistCm(
         {
           status: 'SIGNED',
@@ -1009,8 +1151,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           },
         },
         d.paymentScenario === 'SETTLEMENT_100_ONLY'
-          ? 'AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & tự động chuyển đề xuất hồ sơ sang Ô 03 Kết thúc!'
-          : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedForms.length} biểu mẫu cho tất cả các đợt (gồm Đợt 1 Tạm ứng ngay tại Ô 01)!`
+          ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển đề xuất hồ sơ sang Ô 03 Kết thúc!${partnerSyncSuffix}`
+          : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedForms.length} biểu mẫu cho các đợt!${partnerSyncSuffix}`
       );
     } finally {
       setBusySignedUpload(false);
@@ -1657,23 +1799,31 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             </div>
           )}
 
-          {/* Gợi ý Hợp đồng mẫu từ Ô 04 */}
+          {/* Đề xuất Hợp đồng mẫu từ Danh bạ CĐT phân loại theo Thể loại hạng mục công việc */}
           {partnerContractTemplates.length > 0 && (
-            <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-2.5 flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-extrabold text-indigo-800">
-                Mẫu HĐ từ Ô 04 ({matchedPartnerProfile?.partnerName}):
-              </span>
-              {partnerContractTemplates.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  disabled={busyDraftTemplate}
-                  onClick={() => void handleAutoFillContractFromTemplate({ savedTemplate: tpl })}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-300 hover:bg-indigo-600 hover:text-white text-[11px] font-bold text-indigo-800 transition-colors"
-                >
-                  <Sparkles className="w-3 h-3" /> Dùng mẫu "{tpl.title}"
-                </button>
-              ))}
+            <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-3 space-y-2">
+              <div className="text-[11px] font-extrabold text-indigo-900">
+                Mẫu Hợp đồng đã lưu của {matchedPartnerProfile?.partnerName} ({partnerContractTemplates.length} mẫu theo thể loại công việc):
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {partnerContractTemplates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    disabled={busyDraftTemplate}
+                    onClick={() => void handleAutoFillContractFromTemplate({ savedTemplate: tpl })}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-indigo-300 hover:bg-indigo-600 hover:text-white text-[11px] font-bold text-indigo-900 transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>{tpl.title}</span>
+                    {tpl.workCategory && (
+                      <span className="text-[10px] opacity-80 font-semibold border-l border-current/25 pl-1.5">
+                        {tpl.workCategory}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

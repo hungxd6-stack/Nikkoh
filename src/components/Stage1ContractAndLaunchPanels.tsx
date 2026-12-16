@@ -37,6 +37,7 @@ import {
   exportStandardDocumentToPdfPrint,
   getEffectiveContractManagement,
   isLaunchOrderActive,
+  upsertPartnerProfileFromContractExtraction,
 } from '../utils/contractWorkflow';
 import {
   auditContractDraftWithAi,
@@ -212,58 +213,72 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
         </div>
       )}
 
-      {/* Khối 1: Lệnh Khởi Công 12h (CHỈ GIÁM ĐỐC) */}
-      <div className="rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/70 to-white p-4 shadow-sm space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Rocket className="w-5 h-5 text-orange-600" />
-              <h4 className="text-sm font-extrabold text-slate-900">
-                Lệnh Khởi Công — Đồng ý thực hiện dự án (Ghim thông báo 12 giờ)
-              </h4>
-            </div>
-            <p className="text-xs text-slate-700 max-w-2xl">
-              Khi Giám đốc bấm <strong>🚀 Đồng ý thực hiện dự án</strong>, hệ thống lập tức mở khóa cho PM &amp; nhân sự triển khai công trình, lập PR/PO, trình duyệt vật tư mà không cần chờ xong Hợp đồng / Tạm ứng đợt 1 (cảnh báo hoàn thiện Hợp đồng vẫn chạy song song), đồng thời ghim Banner đếm ngược <strong>12 giờ</strong> tới toàn bộ nhân sự liên quan.
-            </p>
-          </div>
-          {launchActive && project.launchOrder && (
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-800 text-xs font-extrabold">
-              <CheckCircle2 className="w-4 h-4" />
-              Đang có hiệu lực (Giám đốc {project.launchOrder.issuedByName})
-            </span>
-          )}
-        </div>
+      {/* Khối 1: Lệnh Khởi Công 12h — CHỈ hiển thị cho Giám đốc trên dự án mới khởi tạo, chưa có lệnh khởi công, chưa thi công/chưa hoàn thành */}
+      {(() => {
+        const isCompletedOrSettled =
+          project.stage === 'COMPLETED' ||
+          Boolean(project.completedDate) ||
+          Boolean(project.settlementCompletedDate) ||
+          Boolean(project.handoverAccepted) ||
+          Boolean(project.bonusSettlement);
+        const hasExistingExecutionData =
+          Boolean(project.launchOrder?.issuedAt) ||
+          (project.purchaseOrders?.length ?? 0) > 0 ||
+          (project.dailyReports?.length ?? 0) > 0 ||
+          (project.expenses?.length ?? 0) > 0 ||
+          (project.scheduleTasks ?? []).some((t) => (Number(t.actualProgress) || 0) > 0);
+        const shouldShowLaunchOrderCard =
+          currentUser.role === 'SUPER_ADMIN' &&
+          canLaunch &&
+          !isCompletedOrSettled &&
+          !hasExistingExecutionData;
 
-        {canLaunch ? (
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
-            <input
-              type="text"
-              value={launchNote}
-              onChange={(e) => setLaunchNote(e.target.value)}
-              placeholder="Ghi chú chỉ đạo khởi công của Giám đốc (không bắt buộc)..."
-              className="flex-1 min-w-[240px] px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs"
-            />
-            <button
-              type="button"
-              disabled={busyLaunch}
-              data-testid="director-issue-launch-order-btn"
-              onClick={() => void handleTriggerLaunchOrder()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-md cursor-pointer shrink-0"
-            >
-              <Rocket className="w-4 h-4" />
-              {busyLaunch
-                ? 'Đang phát lệnh...'
-                : launchActive
-                ? '🚀 Phát lại Lệnh Khởi Công (12h)'
-                : '🚀 Đồng ý thực hiện dự án'}
-            </button>
+        if (!shouldShowLaunchOrderCard) return null;
+
+        return (
+          <div className="rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 via-orange-50/70 to-white p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Rocket className="w-5 h-5 text-orange-600" />
+                  <h4 className="text-sm font-extrabold text-slate-900">
+                    Lệnh Khởi Công — Đồng ý thực hiện dự án (Ghim thông báo 12 giờ)
+                  </h4>
+                </div>
+                <p className="text-xs text-slate-700 max-w-2xl">
+                  Khi Giám đốc bấm <strong>🚀 Đồng ý thực hiện dự án</strong>, hệ thống lập tức mở khóa cho PM &amp; nhân sự triển khai công trình, lập PR/PO, trình duyệt vật tư mà không cần chờ xong Hợp đồng / Tạm ứng đợt 1 (cảnh báo hoàn thiện Hợp đồng vẫn chạy song song), đồng thời ghim Banner đếm ngược <strong>12 giờ</strong> tới toàn bộ nhân sự liên quan.
+                </p>
+              </div>
+              {launchActive && project.launchOrder && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-800 text-xs font-extrabold">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Đang có hiệu lực (Giám đốc {project.launchOrder.issuedByName})
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <input
+                type="text"
+                value={launchNote}
+                onChange={(e) => setLaunchNote(e.target.value)}
+                placeholder="Ghi chú chỉ đạo khởi công của Giám đốc (không bắt buộc)..."
+                className="flex-1 min-w-[240px] px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs"
+              />
+              <button
+                type="button"
+                disabled={busyLaunch}
+                data-testid="director-issue-launch-order-btn"
+                onClick={() => void handleTriggerLaunchOrder()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-600 to-rose-600 hover:from-orange-700 hover:to-rose-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-md cursor-pointer shrink-0"
+              >
+                <Rocket className="w-4 h-4" />
+                {busyLaunch ? 'Đang phát lệnh...' : '🚀 Đồng ý thực hiện dự án'}
+              </button>
+            </div>
           </div>
-        ) : (
-          <div className="text-[11px] font-semibold text-amber-900 bg-white/70 border border-amber-200 rounded-lg px-3 py-1.5 inline-block">
-            Nút phát Lệnh Khởi Công chỉ hiển thị cho tài khoản Giám đốc (SUPER_ADMIN).
-          </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Khối 2: Tiến độ sơ bộ (Tải Excel/PDF/Ảnh -> AI bóc tách HOẶC nhập tay) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-4">
@@ -757,6 +772,28 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
 
       const aiRes = await extractSignedContractTermsWithAi(file);
       const ext = aiRes.ok ? aiRes.data : undefined;
+
+      if (ext) {
+        upsertPartnerProfileFromContractExtraction({
+          fallbackPartnerName: project.client,
+          partnerName: ext.clientName,
+          partnerType: ext.partnerType,
+          partnerLegal: {
+            companyName: ext.clientName || project.client,
+            taxCode: ext.clientTaxCode,
+            address: ext.clientAddress,
+            representative: ext.clientRepresentative,
+            title: ext.clientRepTitle,
+            bankAccount: ext.clientBankAccount,
+            bankName: ext.clientBankName,
+            phone: ext.clientPhone,
+            email: ext.clientEmail,
+          },
+          nikkohLegal: ext.nikkohLegal,
+          signatories: ext.signatories,
+          actorName: currentUser.name,
+        });
+      }
 
       // Đồng bộ điều khoản thanh toán trích xuất sang clientPaymentTerms
       let nextTermsForSchedule: ClientPaymentTerms | undefined;

@@ -351,6 +351,11 @@ interface ProjectExpensesTabProps {
     advanceId: string,
     payload: DisburseSiteAdvancePayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveSiteAdvanceDraft?: (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSubmitSiteAdvanceSettlement?: (
     projectId: string,
     advanceId: string,
@@ -471,6 +476,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onCreateSiteAdvance,
   onReviewSiteAdvance,
   onDisburseSiteAdvance,
+  onSaveSiteAdvanceDraft,
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
   onCreateFieldPoProposal,
@@ -1670,6 +1676,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           onCreateSiteAdvance={onCreateSiteAdvance}
           onReviewSiteAdvance={onReviewSiteAdvance}
           onDisburseSiteAdvance={onDisburseSiteAdvance}
+          onSaveSiteAdvanceDraft={onSaveSiteAdvanceDraft}
           onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
           onReconcileSiteAdvance={onReconcileSiteAdvance}
           onCreateFieldPoProposal={onCreateFieldPoProposal}
@@ -4382,6 +4389,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         onCreateSiteAdvance={onCreateSiteAdvance}
         onReviewSiteAdvance={onReviewSiteAdvance}
         onDisburseSiteAdvance={onDisburseSiteAdvance}
+        onSaveSiteAdvanceDraft={onSaveSiteAdvanceDraft}
         onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
         onReconcileSiteAdvance={onReconcileSiteAdvance}
         onCreateFieldPoProposal={onCreateFieldPoProposal}

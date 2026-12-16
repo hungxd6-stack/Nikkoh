@@ -734,6 +734,11 @@ interface ProjectDetailWorkspaceProps {
     advanceId: string,
     payload: DisburseSiteAdvancePayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveSiteAdvanceDraft?: (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSubmitSiteAdvanceSettlement?: (
     projectId: string,
     advanceId: string,
@@ -1041,6 +1046,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCreateSiteAdvance,
   onReviewSiteAdvance,
   onDisburseSiteAdvance,
+  onSaveSiteAdvanceDraft,
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
   onCreateThreeFlowExpense,
@@ -4065,6 +4071,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onCreateSiteAdvance={onCreateSiteAdvance}
           onReviewSiteAdvance={onReviewSiteAdvance}
           onDisburseSiteAdvance={onDisburseSiteAdvance}
+          onSaveSiteAdvanceDraft={onSaveSiteAdvanceDraft}
           onSubmitSiteAdvanceSettlement={onSubmitSiteAdvanceSettlement}
           onReconcileSiteAdvance={onReconcileSiteAdvance}
           onCreateFieldPoProposal={onCreateFieldPoProposal}

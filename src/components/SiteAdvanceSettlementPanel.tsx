@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   Loader2,
   Plus,
   Receipt,
+  Save,
   Sparkles,
   Trash2,
   Upload,
@@ -61,6 +62,11 @@ interface SiteAdvanceSettlementPanelProps {
     advanceId: string,
     payload: DisburseSiteAdvancePayload
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onSaveSiteAdvanceDraft?: (
+    projectId: string,
+    advanceId: string,
+    payload: SubmitSiteAdvanceSettlementPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onSubmitSiteAdvanceSettlement?: (
     projectId: string,
     advanceId: string,
@@ -101,6 +107,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
   onCreateSiteAdvance,
   onReviewSiteAdvance,
   onDisburseSiteAdvance,
+  onSaveSiteAdvanceDraft,
   onSubmitSiteAdvanceSettlement,
   onReconcileSiteAdvance,
   onJumpToPurchaseOrdersTab,
@@ -188,16 +195,19 @@ export const SiteAdvanceSettlementPanel: React.FC<
   const [uploadingUncId, setUploadingUncId] = useState<string | null>(null);
 
   // Supervisor settlement drafts per advance
+  type SettlementDraftState = {
+    manualSpentAmount: number;
+    expenseItems: SiteAdvanceExpenseLineItem[];
+    note: string;
+    attachments: SiteAdvanceAttachment[];
+  };
   const [settlementDraftMap, setSettlementDraftMap] = useState<
-    Record<
-      string,
-      {
-        manualSpentAmount: number;
-        expenseItems: SiteAdvanceExpenseLineItem[];
-        note: string;
-        attachments: SiteAdvanceAttachment[];
-      }
-    >
+    Record<string, SettlementDraftState>
+  >({});
+  const latestDraftRef = useRef<Record<string, SettlementDraftState>>({});
+  const autoSaveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const [draftSaveStatusMap, setDraftSaveStatusMap] = useState<
+    Record<string, 'saving' | 'saved' | 'error'>
   >({});
   const [uploadingReceiptId, setUploadingReceiptId] = useState<string | null>(
     null
@@ -209,6 +219,13 @@ export const SiteAdvanceSettlementPanel: React.FC<
     text: string;
   } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      Object.values(autoSaveTimersRef.current).forEach((t) => clearTimeout(t));
+      autoSaveTimersRef.current = {};
+    };
+  }, []);
+
   const getDisburseDraft = (adv: SiteAdvanceRequest) =>
     disburseDraftMap[adv.id] ?? {
       disbursedAmount: adv.requestedAmount,
@@ -216,39 +233,113 @@ export const SiteAdvanceSettlementPanel: React.FC<
       voucherNumber: '',
     };
 
-  const getSettlementDraft = (adv: SiteAdvanceRequest) =>
-    settlementDraftMap[adv.id] ?? {
-      manualSpentAmount: adv.manualSpentAmount ?? 0,
-      expenseItems: Array.isArray(adv.expenseItems) ? adv.expenseItems : [],
+  const buildBaseSettlementDraft = (adv: SiteAdvanceRequest): SettlementDraftState => {
+    const items = Array.isArray(adv.expenseItems) ? adv.expenseItems : [];
+    const sum = items.reduce(
+      (acc, item) => acc + Math.max(0, Math.round(Number(item.amount) || 0)),
+      0
+    );
+    return {
+      manualSpentAmount: sum,
+      expenseItems: items,
       note: adv.settlementNote ?? '',
       attachments: adv.settlementAttachments ?? [],
     };
+  };
+
+  const getSettlementDraft = (adv: SiteAdvanceRequest): SettlementDraftState =>
+    settlementDraftMap[adv.id] ?? buildBaseSettlementDraft(adv);
+
+  const persistSettlementDraft = async (
+    adv: SiteAdvanceRequest,
+    explicitDraft?: SettlementDraftState,
+    showSuccessToast = false
+  ) => {
+    if (!onSaveSiteAdvanceDraft) return;
+    if (autoSaveTimersRef.current[adv.id]) {
+      clearTimeout(autoSaveTimersRef.current[adv.id]);
+      delete autoSaveTimersRef.current[adv.id];
+    }
+    const targetDraft =
+      explicitDraft ?? latestDraftRef.current[adv.id] ?? getSettlementDraft(adv);
+    const exactSum = targetDraft.expenseItems.reduce(
+      (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
+      0
+    );
+    setDraftSaveStatusMap((prev) => ({ ...prev, [adv.id]: 'saving' }));
+    try {
+      const res = await onSaveSiteAdvanceDraft(project.id, adv.id, {
+        manualSpentAmount: exactSum,
+        expenseItems: targetDraft.expenseItems,
+        attachments: targetDraft.attachments,
+        note: targetDraft.note,
+      });
+      if (!res.ok) {
+        setDraftSaveStatusMap((prev) => ({ ...prev, [adv.id]: 'error' }));
+        if (showSuccessToast) {
+          setFeedback({
+            type: 'err',
+            text: res.error || 'Không thể lưu bảng kê chi lẻ vào hệ thống.',
+          });
+        }
+      } else {
+        setDraftSaveStatusMap((prev) => ({ ...prev, [adv.id]: 'saved' }));
+        if (showSuccessToast) {
+          setFeedback({
+            type: 'ok',
+            text: `Đã lưu bảng kê chi lẻ (${targetDraft.expenseItems.length} dòng · ${formatVND(exactSum)}) vào hệ thống Supabase.`,
+          });
+        }
+      }
+    } catch {
+      setDraftSaveStatusMap((prev) => ({ ...prev, [adv.id]: 'error' }));
+    }
+  };
+
+  const scheduleAutoSaveDraft = (adv: SiteAdvanceRequest, draft: SettlementDraftState) => {
+    if (!onSaveSiteAdvanceDraft) return;
+    if (autoSaveTimersRef.current[adv.id]) {
+      clearTimeout(autoSaveTimersRef.current[adv.id]);
+    }
+    autoSaveTimersRef.current[adv.id] = setTimeout(() => {
+      delete autoSaveTimersRef.current[adv.id];
+      void persistSettlementDraft(adv, latestDraftRef.current[adv.id] ?? draft, false);
+    }, 600);
+  };
 
   const updateSettlementExpenseItems = (
     adv: SiteAdvanceRequest,
-    updater: (items: SiteAdvanceExpenseLineItem[]) => SiteAdvanceExpenseLineItem[]
+    updater: (items: SiteAdvanceExpenseLineItem[]) => SiteAdvanceExpenseLineItem[],
+    saveMode: 'debounced' | 'immediate' = 'debounced'
   ) => {
+    let computedNextDraft: SettlementDraftState | null = null;
     setSettlementDraftMap((prev) => {
-      const cur = prev[adv.id] ?? {
-        manualSpentAmount: adv.manualSpentAmount ?? 0,
-        expenseItems: Array.isArray(adv.expenseItems) ? adv.expenseItems : [],
-        note: adv.settlementNote ?? '',
-        attachments: adv.settlementAttachments ?? [],
-      };
+      const cur = prev[adv.id] ?? buildBaseSettlementDraft(adv);
       const nextItems = updater(cur.expenseItems);
       const nextSum = nextItems.reduce(
         (sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)),
         0
       );
+      const nextDraft: SettlementDraftState = {
+        ...cur,
+        expenseItems: nextItems,
+        manualSpentAmount: nextSum,
+      };
+      latestDraftRef.current[adv.id] = nextDraft;
+      computedNextDraft = nextDraft;
       return {
         ...prev,
-        [adv.id]: {
-          ...cur,
-          expenseItems: nextItems,
-          manualSpentAmount: nextItems.length > 0 ? nextSum : cur.manualSpentAmount,
-        },
+        [adv.id]: nextDraft,
       };
     });
+
+    if (computedNextDraft) {
+      if (saveMode === 'immediate') {
+        void persistSettlementDraft(adv, computedNextDraft, false);
+      } else {
+        scheduleAutoSaveDraft(adv, computedNextDraft);
+      }
+    }
   };
 
   const handleUploadExpenseRowReceipt = async (
@@ -273,47 +364,53 @@ export const SiteAdvanceSettlementPanel: React.FC<
         return;
       }
 
-      // Gắn file hóa đơn ngay lập tức
-      updateSettlementExpenseItems(adv, (items) =>
-        items.map((it) =>
-          it.id === rowId
-            ? {
-                ...it,
-                receiptUrl: uploadRes.publicUrl!,
-                receiptName: uploadRes.fileName || file.name,
-              }
-            : it
-        )
+      // Gắn file hóa đơn ngay lập tức và lưu vào hệ thống
+      updateSettlementExpenseItems(
+        adv,
+        (items) =>
+          items.map((it) =>
+            it.id === rowId
+              ? {
+                  ...it,
+                  receiptUrl: uploadRes.publicUrl!,
+                  receiptName: uploadRes.fileName || file.name,
+                }
+              : it
+          ),
+        'immediate'
       );
 
       // AI đọc nhanh Ngày / Nội dung / Số tiền từ ảnh hóa đơn (nếu hỗ trợ)
       const aiRes = await extractReceiptWithAi(file);
       if (aiRes.ok && aiRes.data) {
         const extracted = aiRes.data;
-        updateSettlementExpenseItems(adv, (items) =>
-          items.map((it) =>
-            it.id === rowId
-              ? {
-                  ...it,
-                  date: extracted.date || it.date || new Date().toISOString().slice(0, 10),
-                  description:
-                    it.description && it.description.trim()
-                      ? it.description
-                      : extracted.description || it.description,
-                  amount:
-                    it.amount > 0
-                      ? it.amount
-                      : extracted.amount > 0
-                      ? extracted.amount
-                      : it.amount,
-                  aiExtracted: true,
-                }
-              : it
-          )
+        updateSettlementExpenseItems(
+          adv,
+          (items) =>
+            items.map((it) =>
+              it.id === rowId
+                ? {
+                    ...it,
+                    date: extracted.date || it.date || new Date().toISOString().slice(0, 10),
+                    description:
+                      it.description && it.description.trim()
+                        ? it.description
+                        : extracted.description || it.description,
+                    amount:
+                      it.amount > 0
+                        ? it.amount
+                        : extracted.amount > 0
+                        ? extracted.amount
+                        : it.amount,
+                    aiExtracted: true,
+                  }
+                : it
+            ),
+          'immediate'
         );
         setFeedback({
           type: 'ok',
-          text: `Đã tải hóa đơn "${file.name}" và AI tự động điền thông tin chi lẻ.`,
+          text: `Đã tải hóa đơn "${file.name}", AI tự động điền và lưu vào hệ thống.`,
         });
       }
     } finally {
@@ -435,22 +532,25 @@ export const SiteAdvanceSettlementPanel: React.FC<
       return;
     }
     const prev = getSettlementDraft(adv);
+    const nextDraft: SettlementDraftState = {
+      ...prev,
+      attachments: [
+        ...prev.attachments,
+        {
+          id: `adv-settle-att-${Date.now()}`,
+          name: res.fileName || file.name,
+          url: res.publicUrl!,
+          uploadedAt: new Date().toISOString(),
+          uploadedByName: currentUser.name,
+        },
+      ],
+    };
+    latestDraftRef.current[adv.id] = nextDraft;
     setSettlementDraftMap((m) => ({
       ...m,
-      [adv.id]: {
-        ...prev,
-        attachments: [
-          ...prev.attachments,
-          {
-            id: `adv-settle-att-${Date.now()}`,
-            name: res.fileName || file.name,
-            url: res.publicUrl!,
-            uploadedAt: new Date().toISOString(),
-            uploadedByName: currentUser.name,
-          },
-        ],
-      },
+      [adv.id]: nextDraft,
     }));
+    void persistSettlementDraft(adv, nextDraft, false);
   };
 
   const renderStatusBadge = (status: SiteAdvanceRequest['status']) => {
@@ -783,10 +883,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
               ? {
                   ...adv,
                   expenseItems: settleDraft.expenseItems,
-                  manualSpentAmount:
-                    settleDraft.expenseItems.length > 0
-                      ? draftItemsSum
-                      : settleDraft.manualSpentAmount,
+                  manualSpentAmount: draftItemsSum,
                   settlementAttachments: settleDraft.attachments,
                   settlementNote: settleDraft.note,
                 }
@@ -1420,28 +1517,51 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       return (
                         <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-900">
                               <Receipt className="w-3.5 h-3.5 text-indigo-700" />
                               <span>
                                 Bảng kê chi tiết các khoản chi lẻ ngoài công trường ({rows.length} dòng)
                               </span>
+                              {canEditSettlement && draftSaveStatusMap[adv.id] === 'saving' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-700">
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  Đang lưu...
+                                </span>
+                              )}
+                              {canEditSettlement && draftSaveStatusMap[adv.id] === 'saved' && (
+                                <span
+                                  data-testid={`petty-cash-saved-badge-${adv.id}`}
+                                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700"
+                                >
+                                  ✓ Đã lưu vào hệ thống
+                                </span>
+                              )}
+                              {canEditSettlement && draftSaveStatusMap[adv.id] === 'error' && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-rose-700">
+                                  Lỗi lưu tự động — nhấn Lưu bảng kê
+                                </span>
+                              )}
                             </div>
                             {canEditSettlement && (
                               <button
                                 type="button"
                                 data-testid={`add-petty-cash-row-${adv.id}`}
                                 onClick={() =>
-                                  updateSettlementExpenseItems(adv, (items) => [
-                                    ...items,
-                                    {
-                                      id: `adv-item-${Date.now()}-${Math.random()
-                                        .toString(36)
-                                        .slice(2, 6)}`,
-                                      date: new Date().toISOString().slice(0, 10),
-                                      description: '',
-                                      amount: 0,
-                                    },
-                                  ])
+                                  updateSettlementExpenseItems(
+                                    adv,
+                                    (items) => [
+                                      ...items,
+                                      {
+                                        id: `adv-item-${Date.now()}-${Math.random()
+                                          .toString(36)
+                                          .slice(2, 6)}`,
+                                        date: new Date().toISOString().slice(0, 10),
+                                        description: '',
+                                        amount: 0,
+                                      },
+                                    ],
+                                    'immediate'
+                                  )
                                 }
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
                               >
@@ -1454,13 +1574,11 @@ export const SiteAdvanceSettlementPanel: React.FC<
                           {rows.length === 0 ? (
                             <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
                               <span>
-                                Chưa có dòng chi lẻ nào. Nhấn <strong>+ Thêm dòng chi lẻ</strong> để kê khai từng khoản (xin phép BQL, mua vật tư phụ lẻ, vận chuyển...) kèm ảnh hóa đơn.
+                                Chưa có dòng chi lẻ nào. Nhấn <strong>+ Thêm dòng chi lẻ</strong> để kê khai từng khoản (xin phép BQL, mua vật tư phụ lẻ, vận chuyển...) — hệ thống tự động lưu vào cơ sở dữ liệu.
                               </span>
-                              {!canEditSettlement && (adv.manualSpentAmount ?? 0) > 0 && (
-                                <span className="font-mono-tabular font-bold text-slate-800">
-                                  Tổng chi lẻ cũ: {formatVND(adv.manualSpentAmount ?? 0)}
-                                </span>
-                              )}
+                              <span className="font-mono-tabular font-bold text-slate-700">
+                                Tổng bảng kê chi lẻ: {formatVND(0)}
+                              </span>
                             </div>
                           ) : (
                             <div className="overflow-x-auto">
@@ -1498,6 +1616,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                                   )
                                                 )
                                               }
+                                              onBlur={() => void persistSettlementDraft(adv)}
                                               className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-mono-tabular"
                                             />
                                           ) : (
@@ -1521,6 +1640,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                                     )
                                                   )
                                                 }
+                                                onBlur={() => void persistSettlementDraft(adv)}
                                                 placeholder="VD: Chi tiền xin phép BQL, mua vật tư phụ lẻ..."
                                                 className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-[11px]"
                                               />
@@ -1547,6 +1667,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                                   )
                                                 )
                                               }
+                                              onBlur={() => void persistSettlementDraft(adv)}
                                               aria-label="Số tiền chi lẻ"
                                               className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-right font-mono-tabular font-bold"
                                             />
@@ -1607,8 +1728,10 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                             <button
                                               type="button"
                                               onClick={() =>
-                                                updateSettlementExpenseItems(adv, (items) =>
-                                                  items.filter((it) => it.id !== row.id)
+                                                updateSettlementExpenseItems(
+                                                  adv,
+                                                  (items) => items.filter((it) => it.id !== row.id),
+                                                  'immediate'
                                                 )
                                               }
                                               title="Xóa dòng chi lẻ"
@@ -1643,7 +1766,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                       );
                     })()}
 
-                    {/* Settlement Attachments (General multi-receipt) & Submit button */}
+                    {/* Settlement Attachments (General multi-receipt) & Save / Submit buttons */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex flex-wrap items-center gap-2">
                         {canEditSettlement && (
@@ -1684,67 +1807,102 @@ export const SiteAdvanceSettlementPanel: React.FC<
                         ))}
                       </div>
 
-                      {canEditSettlement && onSubmitSiteAdvanceSettlement && (
+                      {canEditSettlement && (onSubmitSiteAdvanceSettlement || onSaveSiteAdvanceDraft) && (
                         <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="text"
                             value={settleDraft.note}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextDraft: SettlementDraftState = {
+                                ...settleDraft,
+                                note: e.target.value,
+                              };
+                              latestDraftRef.current[adv.id] = nextDraft;
                               setSettlementDraftMap((m) => ({
                                 ...m,
-                                [adv.id]: { ...settleDraft, note: e.target.value },
-                              }))
-                            }
+                                [adv.id]: nextDraft,
+                              }));
+                              scheduleAutoSaveDraft(adv, nextDraft);
+                            }}
+                            onBlur={() => void persistSettlementDraft(adv)}
                             placeholder="Ghi chú hoàn ứng..."
                             className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                           />
-                          <button
-                            type="button"
-                            disabled={
-                              isBusy ||
-                              uploadingReceiptId === adv.id ||
-                              Boolean(scanningRowKey?.startsWith(`${adv.id}:`))
-                            }
-                            onClick={async () => {
-                              if (isBusy || settlingAdvanceRef.current) return;
-                              settlingAdvanceRef.current = true;
-                              setBusyAdvanceId(adv.id);
-                              try {
-                                const res = await onSubmitSiteAdvanceSettlement(
-                                  project.id,
-                                  adv.id,
-                                  {
-                                    manualSpentAmount:
-                                      settleDraft.expenseItems.length > 0
-                                        ? draftItemsSum
-                                        : settleDraft.manualSpentAmount,
-                                    expenseItems: settleDraft.expenseItems,
-                                    attachments: settleDraft.attachments,
-                                    note: settleDraft.note,
-                                  }
-                                );
-                                if (!res.ok) {
-                                  setFeedback({
-                                    type: 'err',
-                                    text:
-                                      res.error ||
-                                      'Không thể gửi hồ sơ hoàn ứng.',
-                                  });
-                                } else {
-                                  setFeedback({
-                                    type: 'ok',
-                                    text: 'Đã gửi hồ sơ hoàn ứng để Kế toán và Giám đốc đối soát.',
-                                  });
-                                }
-                              } finally {
-                                settlingAdvanceRef.current = false;
-                                setBusyAdvanceId(null);
+                          {onSaveSiteAdvanceDraft && (
+                            <button
+                              type="button"
+                              data-testid={`save-petty-cash-draft-${adv.id}`}
+                              disabled={
+                                isBusy ||
+                                draftSaveStatusMap[adv.id] === 'saving' ||
+                                uploadingReceiptId === adv.id ||
+                                Boolean(scanningRowKey?.startsWith(`${adv.id}:`))
                               }
-                            }}
-                            className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            {isBusy ? 'Đang gửi...' : 'Gửi hồ sơ hoàn ứng'}
-                          </button>
+                              onClick={() => void persistSettlementDraft(adv, settleDraft, true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-900 font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              {draftSaveStatusMap[adv.id] === 'saving' ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Save className="w-3.5 h-3.5" />
+                              )}
+                              💾 Lưu bảng kê
+                            </button>
+                          )}
+                          {onSubmitSiteAdvanceSettlement && (
+                            <button
+                              type="button"
+                              disabled={
+                                isBusy ||
+                                uploadingReceiptId === adv.id ||
+                                Boolean(scanningRowKey?.startsWith(`${adv.id}:`))
+                              }
+                              onClick={async () => {
+                                if (isBusy || settlingAdvanceRef.current) return;
+                                settlingAdvanceRef.current = true;
+                                setBusyAdvanceId(adv.id);
+                                if (autoSaveTimersRef.current[adv.id]) {
+                                  clearTimeout(autoSaveTimersRef.current[adv.id]);
+                                  delete autoSaveTimersRef.current[adv.id];
+                                }
+                                try {
+                                  const res = await onSubmitSiteAdvanceSettlement(
+                                    project.id,
+                                    adv.id,
+                                    {
+                                      manualSpentAmount: draftItemsSum,
+                                      expenseItems: settleDraft.expenseItems,
+                                      attachments: settleDraft.attachments,
+                                      note: settleDraft.note,
+                                    }
+                                  );
+                                  if (!res.ok) {
+                                    setFeedback({
+                                      type: 'err',
+                                      text:
+                                        res.error ||
+                                        'Không thể gửi hồ sơ hoàn ứng.',
+                                    });
+                                  } else {
+                                    setDraftSaveStatusMap((prev) => ({
+                                      ...prev,
+                                      [adv.id]: 'saved',
+                                    }));
+                                    setFeedback({
+                                      type: 'ok',
+                                      text: 'Đã lưu bảng kê và gửi hồ sơ hoàn ứng để Kế toán và Giám đốc đối soát.',
+                                    });
+                                  }
+                                } finally {
+                                  settlingAdvanceRef.current = false;
+                                  setBusyAdvanceId(null);
+                                }
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              {isBusy ? 'Đang gửi...' : 'Gửi hồ sơ hoàn ứng'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

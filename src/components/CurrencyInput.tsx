@@ -4,6 +4,7 @@ import { formatDotVndNumber, parseDotVndInput } from '../utils/subcontractors';
 export interface CurrencyInputProps {
   value: number | undefined | null;
   onChangeValue: (nextValue: number) => void;
+  onBlur?: () => void;
   id?: string;
   name?: string;
   disabled?: boolean;
@@ -20,6 +21,7 @@ export interface CurrencyInputProps {
 export const CurrencyInput: React.FC<CurrencyInputProps> = ({
   value,
   onChangeValue,
+  onBlur,
   id,
   name,
   disabled = false,
@@ -118,6 +120,7 @@ export const CurrencyInput: React.FC<CurrencyInputProps> = ({
       placeholder={placeholder}
       value={displayValue}
       onChange={handleChange}
+      onBlur={onBlur}
       data-testid={dataTestId}
       aria-label={ariaLabel}
       className={className}

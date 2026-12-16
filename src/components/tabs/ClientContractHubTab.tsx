@@ -3,13 +3,13 @@ import {
   Building2,
   CheckCircle2,
   ClipboardCheck,
-  Database,
   FileCheck2,
   FileSignature,
   Lock,
   ShieldAlert,
 } from 'lucide-react';
 import {
+  PartnerKnowledgeProfile,
   Project,
   ProjectContractManagement,
   ProjectInfoBudgetUpdate,
@@ -26,15 +26,15 @@ import {
   computeContractStageOverviewMetrics,
   findPartnerKnowledgeProfileByName,
   getEffectiveContractManagement,
-  loadPartnerKnowledgeBase,
+  PARTNER_KB_UPDATED_EVENT,
 } from '../../utils/contractWorkflow';
 import { ConfirmWarrantyRecoveryPayload } from '../../utils/warranty';
 import { formatDateVN } from '../../utils/formatters';
 import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
 import { ContractStage1PrepPanel } from '../contracts/ContractStage1PrepPanel';
-import { PartnerKnowledgeBasePanel } from '../contracts/PartnerKnowledgeBasePanel';
+import { PartnerProfileModal } from '../contracts/PartnerProfileModal';
 
-export type ContractHubTileId = 'stage1' | 'stage2' | 'stage3' | 'partner_kb';
+export type ContractHubTileId = 'stage1' | 'stage2' | 'stage3';
 
 interface ClientContractHubTabProps {
   project: Project;
@@ -107,15 +107,18 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
   );
 
   const [kbRefreshTick, setKbRefreshTick] = useState(0);
-  const partnerKbCount = useMemo(
-    () => loadPartnerKnowledgeBase().length,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kbRefreshTick, project.id]
-  );
+  const [partnerModalOpen, setPartnerModalOpen] = useState(false);
+
+  useEffect(() => {
+    const onKbUpdated = () => setKbRefreshTick((v) => v + 1);
+    window.addEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
+    return () => window.removeEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
+  }, []);
+
   const matchedPartner = useMemo(
-    () => findPartnerKnowledgeProfileByName(project.client),
+    () => findPartnerKnowledgeProfileByName(project.client, cm.clientTaxCode),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kbRefreshTick, project.client]
+    [kbRefreshTick, project.client, cm.clientTaxCode]
   );
 
   // Mặc định mở đúng Ô giai đoạn hiện tại của dự án
@@ -125,6 +128,25 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
     setSelectedTile(metrics.activeStageId);
   }, [project.id, metrics.activeStageId]);
 
+  const handlePartnerModalSaved = async (savedProfile: PartnerKnowledgeProfile) => {
+    setKbRefreshTick((v) => v + 1);
+    // Tự động đồng bộ pháp nhân CĐT vừa cập nhật vào dự án hiện tại
+    const legal = savedProfile.partnerLegal;
+    if (legal) {
+      await onSaveContractManagement(project.id, {
+        ...cm,
+        clientTaxCode: legal.taxCode || cm.clientTaxCode,
+        clientAddress: legal.address || cm.clientAddress,
+        clientRepresentative: legal.representative || cm.clientRepresentative,
+        clientBankAccount: legal.bankAccount || cm.clientBankAccount,
+        clientBankName: legal.bankName || cm.clientBankName,
+        partnerLegalSnapshot: legal,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      });
+    }
+  };
+
   const tileConfigs: Array<{
     id: ContractHubTileId;
     code: string;
@@ -132,17 +154,12 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
     subtitle: string;
     icon: React.ReactNode;
     isCurrentProjectStage: boolean;
-    workPercent?: number;
-    workDetail?: string;
-    gradient?: {
+    workPercent: number;
+    workDetail: string;
+    gradient: {
       percent: number;
       cssGradient: string;
       label: string;
-    };
-    partnerMeta?: {
-      matched: boolean;
-      templateCount: number;
-      totalProfiles: number;
     };
   }> = [
     {
@@ -192,64 +209,69 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
         label: metrics.stage3.gradient.label,
       },
     },
-    {
-      id: 'partner_kb',
-      code: '04',
-      title: 'THÔNG TIN CĐT - TỔNG THẦU',
-      subtitle: 'Kho Pháp nhân & Form mẫu gốc tái sử dụng',
-      icon: <Database className="w-4 h-4" />,
-      isCurrentProjectStage: false,
-      partnerMeta: {
-        matched: Boolean(matchedPartner),
-        templateCount: matchedPartner?.templates.length ?? 0,
-        totalProfiles: partnerKbCount,
-      },
-    },
   ];
 
   return (
     <div className="space-y-4" data-testid="client-contract-hub-tab">
-      {/* Header nổi bật Tên Dự Án & Trạng thái Hợp đồng */}
+      {/* Header nổi bật Tên Dự Án, Nút Hồ sơ CĐT mở nhanh Modal & Trạng thái Hợp đồng */}
       <div className="rounded-2xl border border-slate-200 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white px-5 py-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-lg bg-indigo-500/30 border border-indigo-400/40 text-indigo-100 font-mono-tabular text-xs font-extrabold">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-mono-tabular font-extrabold text-indigo-200">
                 {project.code}
               </span>
-              <span className="text-xs text-slate-300 font-semibold truncate">
+              <span className="text-slate-500">·</span>
+              <span className="text-slate-300 font-semibold truncate">
                 {project.client}
               </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/35 text-amber-200 text-[10px] font-extrabold uppercase tracking-wider">
-                <ShieldAlert className="w-3 h-3" /> Giám đốc &amp; Kế toán
+              <span className="text-slate-500">·</span>
+              <span className="inline-flex items-center gap-1 text-amber-300 text-[11px] font-bold">
+                <ShieldAlert className="w-3.5 h-3.5" /> Giám đốc &amp; Kế toán
               </span>
             </div>
             <h1 className="text-2xl font-extrabold tracking-tight text-white leading-tight">
               {project.name}
             </h1>
           </div>
-          <div className="text-right shrink-0">
-            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-              Trạng thái Hợp đồng
-            </div>
-            <div
-              className={`mt-1 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-extrabold ${
-                cm.status === 'SIGNED'
-                  ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
-                  : 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
-              }`}
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPartnerModalOpen(true)}
+              data-testid="quick-open-partner-profile-btn"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-extrabold transition-colors cursor-pointer max-w-[260px]"
+              title="Mở hồ sơ pháp nhân, người ký và mẫu Hợp đồng của CĐT này"
             >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {cm.status === 'SIGNED'
-                ? `Đã ký ${cm.contractNumber ? `(${cm.contractNumber})` : formatDateVN(cm.signedDate)}`
-                : 'Đang chuẩn bị / Soạn thảo'}
+              <Building2 className="w-4 h-4 text-indigo-300 shrink-0" />
+              <span className="truncate">
+                🏢 Hồ sơ CĐT: {matchedPartner?.partnerName || project.client}
+              </span>
+            </button>
+
+            <div className="text-right">
+              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                Trạng thái Hợp đồng
+              </div>
+              <div
+                className={`mt-1 inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-extrabold ${
+                  cm.status === 'SIGNED'
+                    ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
+                    : 'bg-amber-500/20 border border-amber-400/40 text-amber-200'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {cm.status === 'SIGNED'
+                  ? `Đã ký ${cm.contractNumber ? `(${cm.contractNumber})` : formatDateVN(cm.signedDate)}`
+                  : 'Đang chuẩn bị / Soạn thảo'}
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 4 Ô QUẢN LÝ CHÍNH: 01. Chuẩn bị | 02. Thực hiện | 03. Kết thúc | 04. THÔNG TIN CĐT - TỔNG THẦU */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+      {/* 3 Ô QUẢN LÝ CHÍNH CÂN ĐỐI: 01. Chuẩn bị | 02. Thực hiện | 03. Kết thúc */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {tileConfigs.map((tile) => {
           const isSelected = selectedTile === tile.id;
           const isGlowing = tile.isCurrentProjectStage;
@@ -281,14 +303,9 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
                     <span>{tile.code}</span>
                   </span>
                   {isGlowing && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-extrabold uppercase tracking-wider">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
-                      ĐANG TRIỂN KHAI
-                    </span>
-                  )}
-                  {tile.id === 'partner_kb' && tile.partnerMeta?.matched && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
-                      Đã có mẫu CĐT
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-indigo-700">
+                      <span className="w-2 h-2 rounded-full bg-indigo-600 animate-pulse" />
+                      Đang triển khai
                     </span>
                   )}
                 </div>
@@ -300,57 +317,39 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
               </div>
 
               {/* Thanh 1 (Tiến độ % công việc) + Thanh 2 (Dải màu Gradient cảnh báo sống động) */}
-              {tile.gradient ? (
-                <div className="space-y-2 pt-2 border-t border-slate-200/70">
-                  {/* Thanh 1: Tiến độ hoàn thành công việc (%) */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="font-bold text-slate-600 truncate pr-2">
-                        {tile.workDetail}
-                      </span>
-                      <span className="font-extrabold text-indigo-700 font-mono-tabular shrink-0">
-                        {tile.workPercent ?? 0}%
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-200/90 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-indigo-600 transition-all duration-500"
-                        style={{ width: `${Math.max(4, tile.workPercent ?? 0)}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Thanh 2: Dải màu Gradient cảnh báo thời hạn */}
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold text-slate-600 truncate">
-                      {tile.gradient.label}
-                    </div>
-                    <div className="h-2 w-full rounded-full bg-slate-200/90 overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-500"
-                        style={{
-                          width: `${Math.max(12, tile.gradient.percent)}%`,
-                          background: tile.gradient.cssGradient,
-                        }}
-                      />
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-1.5 pt-2 border-t border-slate-200/70 text-[11px]">
-                  <div className="flex items-center justify-between text-slate-700 font-bold">
-                    <span className="inline-flex items-center gap-1">
-                      <Building2 className="w-3.5 h-3.5 text-indigo-600" />
-                      {tile.partnerMeta?.matched
-                        ? `${tile.partnerMeta.templateCount} form mẫu gốc khớp CĐT`
-                        : 'Chưa lưu bộ hồ sơ CĐT này'}
+              <div className="space-y-2 pt-2 border-t border-slate-200/70">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold text-slate-600 truncate pr-2">
+                      {tile.workDetail}
+                    </span>
+                    <span className="font-extrabold text-indigo-700 font-mono-tabular shrink-0">
+                      {tile.workPercent}%
                     </span>
                   </div>
-                  <div className="text-[10px] text-slate-500">
-                    Kho chung: <strong>{tile.partnerMeta?.totalProfiles ?? 0}</strong> đối tác đã lưu · Bấm để cập nhật trọn bộ hồ sơ cũ
+                  <div className="h-1.5 w-full rounded-full bg-slate-200/90 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-indigo-600 transition-all duration-500"
+                      style={{ width: `${Math.max(4, tile.workPercent)}%` }}
+                    />
                   </div>
                 </div>
-              )}
+
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold text-slate-600 truncate">
+                    {tile.gradient.label}
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-200/90 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{
+                        width: `${Math.max(12, tile.gradient.percent)}%`,
+                        background: tile.gradient.cssGradient,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
             </button>
           );
         })}
@@ -394,16 +393,18 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
             onNotifyFormAssigned={onNotifyFormAssigned}
           />
         )}
-
-        {selectedTile === 'partner_kb' && (
-          <PartnerKnowledgeBasePanel
-            project={project}
-            currentUser={currentUser}
-            onSaveContractManagement={onSaveContractManagement}
-            onKnowledgeUpdated={() => setKbRefreshTick((v) => v + 1)}
-          />
-        )}
       </div>
+
+      {/* Modal Hồ sơ CĐT mở ngay tại chỗ không cần rời khỏi dự án */}
+      <PartnerProfileModal
+        isOpen={partnerModalOpen}
+        initialProfile={matchedPartner}
+        defaultPartnerName={project.client}
+        currentUser={currentUser}
+        onClose={() => setPartnerModalOpen(false)}
+        onSaved={(saved) => void handlePartnerModalSaved(saved)}
+        onDeleted={() => setKbRefreshTick((v) => v + 1)}
+      />
     </div>
   );
 };

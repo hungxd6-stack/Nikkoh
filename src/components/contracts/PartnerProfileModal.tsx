@@ -1,0 +1,1263 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BellRing,
+  Building2,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  FileText,
+  Landmark,
+  Loader2,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  PartnerChangeNotice,
+  PartnerKnowledgeProfile,
+  PartnerKnowledgeTemplate,
+  PartnerKnowledgeTemplateCategory,
+  PartnerLegalInfo,
+  PartnerSignatoryPerson,
+  PartnerSignatoryScope,
+  UserAccount,
+} from '../../types/nikkoh';
+import {
+  DEFAULT_NIKKOH_LEGAL_INFO,
+  deletePartnerKnowledgeProfile,
+  extractTemplatePlaceholders,
+  savePartnerKnowledgeProfile,
+  saveSilentClientTemplate,
+} from '../../utils/contractWorkflow';
+import {
+  arrayBufferToBase64,
+  cacheOriginalFileBuffer,
+  detectOfficeFormat,
+  MAX_INLINE_BASE64_BYTES,
+} from '../../utils/formatPreservingExport';
+import {
+  analyzePartnerSingleDocumentWithAi,
+  extractTemplateTextFromFile,
+} from '../../services/contractAiService';
+import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { formatDateVN } from '../../utils/formatters';
+
+interface PartnerProfileModalProps {
+  isOpen: boolean;
+  initialProfile: PartnerKnowledgeProfile | null;
+  defaultPartnerName?: string;
+  currentUser: UserAccount;
+  onClose: () => void;
+  onSaved?: (savedProfile: PartnerKnowledgeProfile) => void;
+  onDeleted?: (deletedId: string) => void;
+}
+
+const WORK_CATEGORY_PRESETS = [
+  'Thi công Fit-out tổng thể',
+  'Cải tạo / Thay sàn',
+  'Thi công M&E',
+  'Cung cấp nội thất rời',
+  'Biển hiệu & Ngoại thất',
+];
+
+const CATEGORY_OPTIONS: Array<{
+  value: PartnerKnowledgeTemplateCategory;
+  label: string;
+  phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
+}> = [
+  { value: 'CONTRACT', label: 'Hợp đồng mẫu', phase: 'BOTH' },
+  { value: 'CHANGE_NOTICE', label: '📢 Thông báo thay đổi thông tin từ CĐT', phase: 'BOTH' },
+  { value: 'QUOTATION', label: 'Báo giá / BOQ mẫu', phase: 'BOTH' },
+  { value: 'ADVANCE_REQUEST', label: 'Đề nghị Tạm ứng', phase: 'STAGE_2' },
+  { value: 'ACCEPTANCE_70', label: 'Biên bản Nghiệm thu 70%', phase: 'STAGE_2' },
+  { value: 'VOLUME_ACCEPTANCE', label: 'Biên bản Nghiệm thu khối lượng', phase: 'STAGE_2' },
+  { value: 'PAYMENT_REQUEST', label: 'Đề nghị Thanh toán', phase: 'STAGE_2' },
+  { value: 'HANDOVER', label: 'Biên bản Bàn giao', phase: 'STAGE_3' },
+  { value: 'SETTLEMENT', label: 'Hồ sơ Quyết toán', phase: 'STAGE_3' },
+  { value: 'OTHER', label: 'Biểu mẫu khác', phase: 'BOTH' },
+];
+
+const CATEGORY_LABEL_MAP: Record<PartnerKnowledgeTemplateCategory, string> =
+  CATEGORY_OPTIONS.reduce(
+    (acc, item) => {
+      acc[item.value] = item.label;
+      return acc;
+    },
+    {} as Record<PartnerKnowledgeTemplateCategory, string>
+  );
+
+const SIGNATORY_SCOPE_OPTIONS: Array<{ value: PartnerSignatoryScope; label: string }> = [
+  { value: 'ACCEPTANCE', label: 'Ký BB nghiệm thu' },
+  { value: 'VOLUME', label: 'Xác nhận khối lượng' },
+  { value: 'HANDOVER', label: 'Ký bàn giao' },
+  { value: 'CONTRACT', label: 'Ký Hợp đồng' },
+];
+
+const SIGNATORY_SCOPE_LABEL_MAP: Record<PartnerSignatoryScope, string> = {
+  ACCEPTANCE: 'Ký BB nghiệm thu',
+  VOLUME: 'Xác nhận khối lượng',
+  HANDOVER: 'Ký bàn giao',
+  CONTRACT: 'Ký Hợp đồng',
+};
+
+export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
+  isOpen,
+  initialProfile,
+  defaultPartnerName = '',
+  currentUser,
+  onClose,
+  onSaved,
+  onDeleted,
+}) => {
+  const isEditingExisting = Boolean(initialProfile?.id);
+  const [profileId, setProfileId] = useState<string>(
+    initialProfile?.id || `partner-kb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  );
+  const [partnerName, setPartnerName] = useState<string>(
+    initialProfile?.partnerName || defaultPartnerName
+  );
+  const [partnerType, setPartnerType] = useState<'CLIENT' | 'GENERAL_CONTRACTOR'>(
+    initialProfile?.partnerType || 'CLIENT'
+  );
+  const [partnerLegal, setPartnerLegal] = useState<PartnerLegalInfo>(
+    initialProfile?.partnerLegal || { companyName: defaultPartnerName }
+  );
+  const [nikkohLegal, setNikkohLegal] = useState<PartnerLegalInfo>(
+    initialProfile?.nikkohLegal || { ...DEFAULT_NIKKOH_LEGAL_INFO }
+  );
+  const [showNikkohLegal, setShowNikkohLegal] = useState(false);
+
+  const [signatories, setSignatories] = useState<PartnerSignatoryPerson[]>(
+    initialProfile?.signatories ?? []
+  );
+  const [changeNotices, setChangeNotices] = useState<PartnerChangeNotice[]>(
+    initialProfile?.changeNotices ?? []
+  );
+  const [templates, setTemplates] = useState<PartnerKnowledgeTemplate[]>(
+    initialProfile?.templates ?? []
+  );
+
+  // Add / edit signatory inline state
+  const [showSignatoryForm, setShowSignatoryForm] = useState(false);
+  const [editingSigId, setEditingSigId] = useState<string | null>(null);
+  const [sigName, setSigName] = useState('');
+  const [sigTitle, setSigTitle] = useState('');
+  const [sigPhone, setSigPhone] = useState('');
+  const [sigEmail, setSigEmail] = useState('');
+  const [sigScopes, setSigScopes] = useState<PartnerSignatoryScope[]>([
+    'ACCEPTANCE',
+    'VOLUME',
+    'HANDOVER',
+  ]);
+  const [sigNote, setSigNote] = useState('');
+
+  // Add individual template / document form state
+  const [showAddDocForm, setShowAddDocForm] = useState(false);
+  const [docCategory, setDocCategory] = useState<PartnerKnowledgeTemplateCategory>('CONTRACT');
+  const [docWorkCategory, setDocWorkCategory] = useState('Thi công Fit-out tổng thể');
+  const [docTitle, setDocTitle] = useState('');
+  const [busyUploadingDoc, setBusyUploadingDoc] = useState(false);
+  const docFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Delete partner confirmation & feedback
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setProfileId(
+      initialProfile?.id || `partner-kb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    );
+    setPartnerName(initialProfile?.partnerName || defaultPartnerName);
+    setPartnerType(initialProfile?.partnerType || 'CLIENT');
+    setPartnerLegal(initialProfile?.partnerLegal || { companyName: defaultPartnerName });
+    setNikkohLegal(initialProfile?.nikkohLegal || { ...DEFAULT_NIKKOH_LEGAL_INFO });
+    setSignatories(initialProfile?.signatories ?? []);
+    setChangeNotices(initialProfile?.changeNotices ?? []);
+    setTemplates(initialProfile?.templates ?? []);
+    setShowSignatoryForm(false);
+    setEditingSigId(null);
+    setShowAddDocForm(false);
+    setConfirmDeleteOpen(false);
+    setFeedback(null);
+  }, [isOpen, initialProfile, defaultPartnerName]);
+
+  const templatesGroupedByWorkCategory = useMemo(() => {
+    const groups = new Map<string, PartnerKnowledgeTemplate[]>();
+    for (const tpl of templates) {
+      const key = (tpl.workCategory || '').trim() || 'Hồ sơ & Biểu mẫu chung';
+      const arr = groups.get(key) ?? [];
+      arr.push(tpl);
+      groups.set(key, arr);
+    }
+    return Array.from(groups.entries());
+  }, [templates]);
+
+  if (!isOpen) return null;
+
+  const resetSignatoryForm = () => {
+    setEditingSigId(null);
+    setSigName('');
+    setSigTitle('');
+    setSigPhone('');
+    setSigEmail('');
+    setSigScopes(['ACCEPTANCE', 'VOLUME', 'HANDOVER']);
+    setSigNote('');
+    setShowSignatoryForm(false);
+  };
+
+  const handleEditSignatory = (sig: PartnerSignatoryPerson) => {
+    setEditingSigId(sig.id);
+    setSigName(sig.fullName);
+    setSigTitle(sig.title);
+    setSigPhone(sig.phone || '');
+    setSigEmail(sig.email || '');
+    setSigScopes(sig.scopes.length > 0 ? sig.scopes : ['ACCEPTANCE']);
+    setSigNote(sig.note || '');
+    setShowSignatoryForm(true);
+  };
+
+  const handleSaveSignatory = () => {
+    if (!sigName.trim()) {
+      setFeedback({ type: 'err', text: 'Vui lòng nhập Họ tên nhân sự quản lý / người ký.' });
+      return;
+    }
+    const nextItem: PartnerSignatoryPerson = {
+      id: editingSigId || `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fullName: sigName.trim(),
+      title: sigTitle.trim() || 'Quản lý dự án CĐT',
+      phone: sigPhone.trim() || undefined,
+      email: sigEmail.trim() || undefined,
+      scopes: sigScopes.length > 0 ? sigScopes : ['ACCEPTANCE'],
+      note: sigNote.trim() || undefined,
+    };
+    setSignatories((prev) =>
+      editingSigId
+        ? prev.map((s) => (s.id === editingSigId ? nextItem : s))
+        : [...prev, nextItem]
+    );
+    resetSignatoryForm();
+    setFeedback(null);
+  };
+
+  const toggleSigScope = (scope: PartnerSignatoryScope) => {
+    setSigScopes((prev) =>
+      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]
+    );
+  };
+
+  const handleUploadSingleDoc = async (file?: File | null) => {
+    if (!file) return;
+    const effectiveName = partnerName.trim() || partnerLegal.companyName?.trim() || defaultPartnerName;
+    if (!effectiveName) {
+      setFeedback({
+        type: 'err',
+        text: 'Vui lòng nhập Tên Chủ đầu tư / Tổng thầu ở Mục 1 trước khi tải lên tài liệu.',
+      });
+      return;
+    }
+
+    setBusyUploadingDoc(true);
+    setFeedback(null);
+    try {
+      const catMeta =
+        CATEGORY_OPTIONS.find((c) => c.value === docCategory) ?? CATEGORY_OPTIONS[0];
+      const finalTitle =
+        docTitle.trim() ||
+        `${catMeta.label.replace(/^📢\s*/, '')} — ${file.name.replace(/\.[^.]+$/, '')}`;
+      const finalWorkCategory = docWorkCategory.trim() || 'Hồ sơ & Biểu mẫu chung';
+
+      let fileUrl: string | undefined;
+      let originalFileBase64: string | undefined;
+      const format = detectOfficeFormat(file.name, file.type);
+      const tplId = `partner-tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      if (format) {
+        const buf = await file.arrayBuffer();
+        cacheOriginalFileBuffer(tplId, buf);
+        if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
+          originalFileBase64 = arrayBufferToBase64(buf);
+        }
+      }
+      try {
+        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
+        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
+      } catch {
+        // Tiếp tục chạy AI
+      }
+
+      const rawText = await extractTemplateTextFromFile(file);
+      const aiRes = await analyzePartnerSingleDocumentWithAi({
+        file,
+        category: docCategory,
+        docTitle: finalTitle,
+        partnerName: effectiveName,
+        partnerType,
+      });
+
+      const now = new Date().toISOString();
+      let nextLegal = { ...partnerLegal };
+      let nextNikkoh = { ...nikkohLegal };
+      let nextSignatories = [...signatories];
+      let nextNotices = [...changeNotices];
+
+      if (aiRes.ok && aiRes.data) {
+        const extL = aiRes.data.partnerLegal;
+        if (extL) {
+          const preferNew = docCategory === 'CHANGE_NOTICE';
+          const mergeField = (incoming?: string, existing?: string) => {
+            const inc = (incoming || '').trim();
+            const cur = (existing || '').trim();
+            return preferNew ? inc || cur : cur || inc;
+          };
+          nextLegal = {
+            companyName: mergeField(extL.companyName, nextLegal.companyName),
+            taxCode: mergeField(extL.taxCode, nextLegal.taxCode),
+            address: mergeField(extL.address, nextLegal.address),
+            representative: mergeField(extL.representative, nextLegal.representative),
+            title: mergeField(extL.title, nextLegal.title),
+            bankAccount: mergeField(extL.bankAccount, nextLegal.bankAccount),
+            bankName: mergeField(extL.bankName, nextLegal.bankName),
+            phone: mergeField(extL.phone, nextLegal.phone),
+            email: mergeField(extL.email, nextLegal.email),
+          };
+        }
+
+        const extN = aiRes.data.nikkohLegal;
+        if (extN) {
+          nextNikkoh = {
+            companyName: nextNikkoh.companyName || extN.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName,
+            taxCode: nextNikkoh.taxCode || extN.taxCode,
+            address: nextNikkoh.address || extN.address,
+            representative: nextNikkoh.representative || extN.representative,
+            title: nextNikkoh.title || extN.title || DEFAULT_NIKKOH_LEGAL_INFO.title,
+            bankAccount: nextNikkoh.bankAccount || extN.bankAccount,
+            bankName: nextNikkoh.bankName || extN.bankName,
+          };
+        }
+
+        if (aiRes.data.signatories && aiRes.data.signatories.length > 0) {
+          for (const inc of aiRes.data.signatories) {
+            if (!inc.fullName?.trim()) continue;
+            const exists = nextSignatories.some(
+              (s) => s.fullName.trim().toLowerCase() === inc.fullName.trim().toLowerCase()
+            );
+            if (!exists) {
+              nextSignatories.push({
+                ...inc,
+                id: inc.id || `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              });
+            }
+          }
+        }
+
+        if (docCategory === 'CHANGE_NOTICE') {
+          nextNotices = [
+            {
+              id: `notice-${Date.now()}`,
+              title: finalTitle,
+              effectiveDate: aiRes.data.effectiveDate || now.slice(0, 10),
+              fileName: file.name,
+              fileUrl,
+              summary: aiRes.data.summary || `Thông báo thay đổi từ ${effectiveName}`,
+              rawText: rawText.slice(0, 12000),
+              updatedAt: now,
+              updatedByName: currentUser.name,
+            },
+            ...nextNotices,
+          ];
+        }
+      }
+
+      const newTpl: PartnerKnowledgeTemplate = {
+        id: tplId,
+        owner: 'CLIENT',
+        phase: catMeta.phase,
+        category: docCategory,
+        workCategory: finalWorkCategory,
+        title: finalTitle,
+        clientName: effectiveName,
+        fileName: file.name,
+        fileUrl,
+        originalFileBase64,
+        originalFileMimeType: file.type || undefined,
+        originalFileFormat: format ?? undefined,
+        content: rawText,
+        placeholders: extractTemplatePlaceholders(rawText),
+        uploadedByName: currentUser.name,
+        uploadedAt: now,
+      };
+
+      saveSilentClientTemplate(effectiveName, newTpl);
+
+      const nextTemplates = [newTpl, ...templates];
+      setPartnerLegal(nextLegal);
+      setNikkohLegal(nextNikkoh);
+      setSignatories(nextSignatories);
+      setChangeNotices(nextNotices);
+      setTemplates(nextTemplates);
+      setDocTitle('');
+      setShowAddDocForm(false);
+
+      // Lưu ngay để không bị mất file vừa tải lên
+      const savedProfile: PartnerKnowledgeProfile = {
+        id: profileId,
+        partnerName: effectiveName,
+        partnerType,
+        partnerLegal: { ...nextLegal, companyName: nextLegal.companyName || effectiveName },
+        nikkohLegal: nextNikkoh,
+        signatories: nextSignatories,
+        changeNotices: nextNotices,
+        latestChangeNoticeSummary: nextNotices[0]?.summary,
+        templates: nextTemplates,
+        learnedSummary: initialProfile?.learnedSummary,
+        updatedAt: now,
+        updatedByName: currentUser.name,
+      };
+      savePartnerKnowledgeProfile(savedProfile, { syncRemote: true });
+      onSaved?.(savedProfile);
+
+      setFeedback({
+        type: 'ok',
+        text:
+          docCategory === 'CHANGE_NOTICE'
+            ? `AI đã đọc Thông báo thay đổi "${file.name}", tự động cập nhật pháp nhân & đồng bộ lên Supabase.`
+            : `Đã tải lên "${finalTitle}" (${finalWorkCategory}), AI đọc xong & đồng bộ lên Supabase.`,
+      });
+    } finally {
+      setBusyUploadingDoc(false);
+      if (docFileInputRef.current) docFileInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveProfile = () => {
+    const cleanName = partnerName.trim() || partnerLegal.companyName?.trim() || '';
+    if (!cleanName) {
+      setFeedback({ type: 'err', text: 'Vui lòng nhập Tên Chủ đầu tư / Tổng thầu.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const savedProfile: PartnerKnowledgeProfile = {
+      id: profileId,
+      partnerName: cleanName,
+      partnerType,
+      partnerLegal: {
+        ...partnerLegal,
+        companyName: partnerLegal.companyName?.trim() || cleanName,
+      },
+      nikkohLegal,
+      signatories,
+      changeNotices,
+      latestChangeNoticeSummary: changeNotices[0]?.summary,
+      templates,
+      learnedSummary: initialProfile?.learnedSummary,
+      updatedAt: now,
+      updatedByName: currentUser.name,
+    };
+    savePartnerKnowledgeProfile(savedProfile, { syncRemote: true });
+    onSaved?.(savedProfile);
+    onClose();
+  };
+
+  const handleConfirmDeletePartner = () => {
+    deletePartnerKnowledgeProfile(profileId, { syncRemote: true });
+    onDeleted?.(profileId);
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5"
+      onClick={onClose}
+      data-testid="partner-profile-modal-backdrop"
+    >
+      <div
+        className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        data-testid="partner-profile-modal"
+      >
+        {/* Modal Header */}
+        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-lg font-extrabold text-slate-900 truncate">
+                {isEditingExisting
+                  ? partnerName || 'Hồ sơ Chủ đầu tư / Tổng thầu'
+                  : 'Thêm Chủ đầu tư / Tổng thầu mới'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                Đồng bộ tự động lên Supabase · AI dùng làm chuẩn điền Hợp đồng &amp; Hồ sơ Thanh quyết toán
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="p-2 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
+          {feedback && (
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+                feedback.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50 text-rose-900'
+              }`}
+            >
+              <span>{feedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setFeedback(null)}
+                className="p-0.5 rounded hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* MỤC 1: THÔNG TIN PHÁP NHÂN CHỦ ĐẦU TƯ / TỔNG THẦU */}
+          <section className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Landmark className="w-4 h-4 text-indigo-600" />
+                1. Thông tin Pháp nhân Đối tác
+              </h3>
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPartnerType('CLIENT')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    partnerType === 'CLIENT'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Chủ đầu tư
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPartnerType('GENERAL_CONTRACTOR')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    partnerType === 'GENERAL_CONTRACTOR'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tổng thầu
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Tên đầy đủ Chủ đầu tư / Tổng thầu *
+                </label>
+                <input
+                  type="text"
+                  value={partnerName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPartnerName(val);
+                    setPartnerLegal((prev) => ({ ...prev, companyName: val }));
+                  }}
+                  placeholder="VD: CÔNG TY TNHH MTV STARKITCHEN VIỆT NAM"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Mã số thuế (MST)
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.taxCode || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, taxCode: e.target.value }))
+                  }
+                  placeholder="VD: 0312345678"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Người đại diện pháp luật
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.representative || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, representative: e.target.value }))
+                  }
+                  placeholder="VD: Ông Nguyễn Văn A"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Chức vụ người đại diện
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.title || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, title: e.target.value }))
+                  }
+                  placeholder="VD: Tổng Giám đốc / Giám đốc"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Số tài khoản ngân hàng
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.bankAccount || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, bankAccount: e.target.value }))
+                  }
+                  placeholder="Số tài khoản doanh nghiệp"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-mono-tabular text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Tên Ngân hàng &amp; Chi nhánh
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.bankName || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, bankName: e.target.value }))
+                  }
+                  placeholder="VD: Vietcombank — CN TP.HCM"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Số điện thoại
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.phone || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, phone: e.target.value }))
+                  }
+                  placeholder="Số điện thoại công ty / liên hệ"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Email liên hệ / nhận hóa đơn
+                </label>
+                <input
+                  type="email"
+                  value={partnerLegal.email || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, email: e.target.value }))
+                  }
+                  placeholder="VD: accounting@company.vn"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Địa chỉ trụ sở đăng ký
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.address || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, address: e.target.value }))
+                  }
+                  placeholder="Địa chỉ xuất hóa đơn / ghi trên Hợp đồng"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </div>
+
+            {/* Pháp nhân Nikkoh chuẩn áp dụng với đối tác này (thu gọn mặc định cho gọn) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowNikkohLegal((v) => !v)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100/70 transition-colors cursor-pointer"
+              >
+                <span>Thông tin pháp nhân Nikkoh chuẩn áp dụng với đối tác này</span>
+                {showNikkohLegal ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </button>
+              {showNikkohLegal && (
+                <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-slate-200/70">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Tên công ty Nikkoh
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.companyName || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, companyName: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      MST Nikkoh
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.taxCode || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, taxCode: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Người đại diện Nikkoh &amp; Chức vụ
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.representative || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, representative: e.target.value }))
+                      }
+                      placeholder="Họ tên Giám đốc"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Số tài khoản Nikkoh
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.bankAccount || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, bankAccount: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Ngân hàng Nikkoh
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.bankName || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, bankName: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Địa chỉ Nikkoh
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.address || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, address: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* MỤC 2: NHÂN SỰ QUẢN LÝ / NGƯỜI KÝ PHÍA ĐỐI TÁC */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Users className="w-4 h-4 text-indigo-600" />
+                2. Nhân sự Quản lý / Người có thẩm quyền ký ({signatories.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  resetSignatoryForm();
+                  setShowSignatoryForm(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm người ký
+              </button>
+            </div>
+
+            {showSignatoryForm && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Họ và tên *
+                    </label>
+                    <input
+                      type="text"
+                      value={sigName}
+                      onChange={(e) => setSigName(e.target.value)}
+                      placeholder="VD: Trần Minh Quân"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Chức vụ
+                    </label>
+                    <input
+                      type="text"
+                      value={sigTitle}
+                      onChange={(e) => setSigTitle(e.target.value)}
+                      placeholder="VD: Quản lý dự án (PM) / Giám sát CĐT"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Số điện thoại
+                    </label>
+                    <input
+                      type="text"
+                      value={sigPhone}
+                      onChange={(e) => setSigPhone(e.target.value)}
+                      placeholder="SĐT liên hệ"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Email
+                    </label>
+                    <input
+                      type="email"
+                      value={sigEmail}
+                      onChange={(e) => setSigEmail(e.target.value)}
+                      placeholder="Email công việc"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-slate-600">
+                    Phạm vi được quyền ký (AI tự động điền vào Biên bản):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {SIGNATORY_SCOPE_OPTIONS.map((opt) => {
+                      const active = sigScopes.includes(opt.value);
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => toggleSigScope(opt.value)}
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-400'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={resetSignatoryForm}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-600 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveSignatory}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    {editingSigId ? 'Cập nhật nhân sự' : 'Lưu nhân sự'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {signatories.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-3 text-xs text-slate-500">
+                Chưa có nhân sự ký phía đối tác. Nhấn <strong>+ Thêm người ký</strong> để AI tự động điền đúng tên &amp; chức vụ trên Biên bản nghiệm thu, Khối lượng và Bàn giao.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden">
+                {signatories.map((sig) => (
+                  <div
+                    key={sig.id}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50/70"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="font-extrabold text-slate-900">{sig.fullName}</span>
+                        <span className="text-slate-500">· {sig.title}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-5">
+                        {sig.phone && <span>SĐT: {sig.phone}</span>}
+                        {sig.email && <span>{sig.email}</span>}
+                        <span className="text-indigo-700 font-semibold">
+                          {sig.scopes.map((sc) => SIGNATORY_SCOPE_LABEL_MAP[sc]).join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleEditSignatory(sig)}
+                        className="px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Sửa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSignatories((prev) => prev.filter((s) => s.id !== sig.id))
+                        }
+                        title="Xóa nhân sự"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* MỤC 3: HỢP ĐỒNG MẪU & FORM TÀI LIỆU THEO THỂ LOẠI HẠNG MỤC CÔNG VIỆC */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-600" />
+                3. Hợp đồng mẫu &amp; Form tài liệu theo Thể loại công việc ({templates.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddDocForm((v) => !v)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Thêm tài liệu / Form mẫu
+              </button>
+            </div>
+
+            {showAddDocForm && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Phân loại tài liệu
+                    </label>
+                    <select
+                      value={docCategory}
+                      onChange={(e) =>
+                        setDocCategory(e.target.value as PartnerKnowledgeTemplateCategory)
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900"
+                    >
+                      {CATEGORY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Thể loại hạng mục công việc
+                    </label>
+                    <input
+                      type="text"
+                      value={docWorkCategory}
+                      onChange={(e) => setDocWorkCategory(e.target.value)}
+                      placeholder="VD: Thi công Fit-out tổng thể, Cải tạo / Thay sàn..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-semibold text-slate-500 mr-1">Gợi ý nhanh:</span>
+                    {WORK_CATEGORY_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setDocWorkCategory(preset)}
+                        className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer ${
+                          docWorkCategory === preset
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Tên giấy tờ / Mẫu tài liệu (để trống sẽ tự lấy theo tên file)
+                    </label>
+                    <input
+                      type="text"
+                      value={docTitle}
+                      onChange={(e) => setDocTitle(e.target.value)}
+                      placeholder="VD: Hợp đồng Fit-out cửa hàng chuẩn 2026 / Form ĐNTT Đợt 2..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <input
+                    ref={docFileInputRef}
+                    type="file"
+                    accept=".docx,.doc,.rtf,.xlsx,.xls,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                    onChange={(e) => void handleUploadSingleDoc(e.target.files?.[0])}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAddDocForm(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-600 cursor-pointer"
+                  >
+                    Đóng biểu mẫu
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyUploadingDoc}
+                    onClick={() => docFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    {busyUploadingDoc ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Đang tải &amp; AI phân tích...
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-3.5 h-3.5" />
+                        Chọn tệp tải lên &amp; AI đọc tự động
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Thông báo thay đổi thông tin từ CĐT */}
+            {changeNotices.length > 0 && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3 space-y-2">
+                <div className="text-[11px] font-extrabold text-rose-900 flex items-center gap-1.5">
+                  <BellRing className="w-3.5 h-3.5 text-rose-600" />
+                  Thông báo thay đổi thông tin từ CĐT ({changeNotices.length})
+                </div>
+                <div className="space-y-1.5">
+                  {changeNotices.map((notice) => (
+                    <div
+                      key={notice.id}
+                      className="rounded-lg bg-white border border-rose-200/80 px-3 py-2 flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="font-bold text-slate-900">
+                          {notice.title}{' '}
+                          {notice.effectiveDate && (
+                            <span className="text-[11px] font-normal text-slate-500">
+                              · Hiệu lực {formatDateVN(notice.effectiveDate)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-700 leading-relaxed">
+                          {notice.summary}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChangeNotices((prev) => prev.filter((n) => n.id !== notice.id))
+                        }
+                        title="Xóa thông báo"
+                        className="p-1 rounded text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Danh sách tài liệu phân nhóm theo Thể loại hạng mục công việc */}
+            {templates.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-4 text-xs text-slate-500">
+                Chưa có Hợp đồng mẫu hoặc Form thanh quyết toán nào cho đối tác này. Bạn có thể bấm <strong>+ Thêm tài liệu / Form mẫu</strong> ở trên hoặc hệ thống sẽ tự động lưu khi bạn tải Hợp đồng ở dự án.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {templatesGroupedByWorkCategory.map(([workCat, groupItems]) => (
+                  <div
+                    key={workCat}
+                    className="rounded-xl border border-slate-200 bg-white overflow-hidden"
+                  >
+                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200/80 flex items-center justify-between text-[11px] font-extrabold text-slate-700">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                        Thể loại: {workCat}
+                      </span>
+                      <span className="text-slate-500 font-semibold">{groupItems.length} tệp</span>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {groupItems.map((tpl) => {
+                        const catLabel =
+                          CATEGORY_LABEL_MAP[tpl.category || 'OTHER'] || 'Biểu mẫu';
+                        return (
+                          <div
+                            key={tpl.id}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/70"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="text-xs font-bold text-slate-900 truncate">
+                                {tpl.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                                <span className="font-semibold text-indigo-700">{catLabel}</span>
+                                {tpl.fileName && <span className="truncate">{tpl.fileName}</span>}
+                                {tpl.uploadedAt && (
+                                  <span>· {formatDateVN(tpl.uploadedAt.slice(0, 10))}</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {tpl.fileUrl && (
+                                <a
+                                  href={tpl.fileUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-blue-700"
+                                >
+                                  <ExternalLink className="w-3 h-3" /> Mở tệp
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTemplates((prev) => prev.filter((x) => x.id !== tpl.id))
+                                }
+                                title="Xóa tài liệu này"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Sticky Footer */}
+        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/90 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div>
+            {isEditingExisting && (
+              confirmDeleteOpen ? (
+                <div className="inline-flex items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-1.5">
+                  <span className="text-xs font-bold text-rose-900">
+                    Xác nhận xóa đối tác này?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleConfirmDeletePartner}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Xóa hẳn
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteOpen(false)}
+                    className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-xs font-bold cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 🗑️ Xóa đối tác
+                </button>
+              )
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveProfile}
+              data-testid="save-partner-profile-modal-btn"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold shadow-xs cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" /> 💾 Lưu thông tin
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
