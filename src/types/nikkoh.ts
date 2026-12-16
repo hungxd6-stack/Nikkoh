@@ -1141,6 +1141,23 @@ export interface ContractDraftAuditReport {
       note?: string;
     }>;
   };
+  contractTerms?: {
+    paymentScenario: ContractPaymentScenario;
+    contractNumber?: string;
+    signedDate?: string;
+    contractValue?: number;
+    vatPercent?: number;
+    advance1Percent?: number;
+    payment2Percent?: number;
+    settlementPercent?: number;
+    warrantyRetentionPercent?: number;
+    expectedAdvance1Date?: string;
+    expectedPayment2Date?: string;
+    expectedSettlementDate?: string;
+    requiredStage2Forms: Array<{ stageKey: string; title: string }>;
+    requiredStage3Forms: Array<{ title: string }>;
+    summary?: string;
+  };
 }
 
 export type OfficeTemplateFormat = 'docx' | 'xlsx';

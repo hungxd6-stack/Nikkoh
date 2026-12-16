@@ -341,6 +341,169 @@ export function findBestMatchingClientTemplate(
   return best;
 }
 
+const TEMPLATE_STOP_WORDS = new Set([
+  'mau',
+  'bieu',
+  'giay',
+  'ban',
+  'ho',
+  'so',
+  'dot',
+  'hop',
+  'dong',
+  'gia',
+  'tri',
+  'tong',
+  'cong',
+  'trinh',
+  'cua',
+  'theo',
+  'cho',
+  'cac',
+  'voi',
+  'and',
+  'for',
+  'the',
+]);
+
+function normalizeDocTypeSlug(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9%]+/g, ' ')
+    .trim();
+}
+
+function inferDocIntentBucket(normText: string): string {
+  if (/hoa\s*don|gtgt|vat|invoice/.test(normText)) return 'INVOICE';
+  if (/thanh\s*ly|liquidation/.test(normText)) return 'LIQUIDATION';
+  if (/quyet\s*toan|settlement/.test(normText)) return 'SETTLEMENT';
+  if (/phu\s*luc|addendum|phat\s*sinh/.test(normText)) return 'ADDENDUM';
+  if (/ban\s*giao|handover/.test(normText)) return 'HANDOVER';
+  if (/nghiem\s*thu|acceptance|khoi\s*luong/.test(normText)) return 'ACCEPTANCE';
+  if (/tam\s*ung|advance/.test(normText)) return 'ADVANCE';
+  if (/cong\s*van|de\s*nghi\s*thanh\s*toan|dntt|payment\s*request/.test(normText)) {
+    return 'PAYMENT_REQ';
+  }
+  if (/bao\s*lanh|guarantee/.test(normText)) return 'GUARANTEE';
+  return 'OTHER';
+}
+
+/**
+ * Khớp CHẶT mẫu trong Kho CĐT cho từng đầu mục giấy tờ: chỉ trả về mẫu khi thực sự trùng loại giấy tờ
+ * (không bao giờ gán nhầm Hợp đồng mẫu sang Đề nghị thanh toán hay Hóa đơn).
+ */
+export function findStrictMatchingClientTemplate(
+  formTitle: string,
+  templates: ProjectDocumentTemplate[],
+  phase?: 'STAGE_2' | 'STAGE_3'
+): ProjectDocumentTemplate | null {
+  if (!formTitle || templates.length === 0) return null;
+  const targetNorm = normalizeDocTypeSlug(formTitle);
+  const targetBucket = inferDocIntentBucket(targetNorm);
+  const targetTokens = new Set(
+    targetNorm
+      .split(' ')
+      .filter((w) => w.length > 1 && !TEMPLATE_STOP_WORDS.has(w))
+  );
+
+  let best: ProjectDocumentTemplate | null = null;
+  let bestScore = 0;
+
+  for (const tpl of templates) {
+    if (phase && tpl.phase !== phase && tpl.phase !== 'BOTH') continue;
+    // Bỏ qua file Hợp đồng chính khi đang tìm mẫu giấy tờ thanh quyết toán (trừ phụ lục)
+    const tplNorm = normalizeDocTypeSlug(`${tpl.title} ${tpl.fileName || ''}`);
+    if (
+      targetBucket !== 'ADDENDUM' &&
+      (/^(hop dong|contract)\b/.test(tplNorm) || /\bhop dong mau\b/.test(tplNorm)) &&
+      !/phu luc|de nghi|nghiem thu|quyet toan|thanh ly/.test(tplNorm)
+    ) {
+      continue;
+    }
+
+    const tplBucket = inferDocIntentBucket(tplNorm);
+    if (targetBucket !== 'OTHER' && tplBucket !== 'OTHER' && targetBucket !== tplBucket) {
+      continue;
+    }
+
+    const tplTokens = tplNorm
+      .split(' ')
+      .filter((w) => w.length > 1 && !TEMPLATE_STOP_WORDS.has(w));
+    let overlap = 0;
+    for (const w of tplTokens) {
+      if (targetTokens.has(w)) overlap += 1;
+    }
+    const bucketBonus = targetBucket !== 'OTHER' && targetBucket === tplBucket ? 2 : 0;
+    const score = overlap + bucketBonus;
+    if (score >= 2 && score > bestScore) {
+      bestScore = score;
+      best = tpl;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Xây dựng cặp thay thế có ĐẦY ĐỦ NGỮ CẢNH (ví dụ "Công ty TNHH SJC Việt Nam" -> "Công ty TNHH SCJ Việt Nam")
+ * để tuyệt đối không thay nhầm từ ngắn hoặc cụm chung chung (như "Đại diện", "SJC") sang khung chữ ký Bên B.
+ */
+export function buildContextualReplacementPair(
+  documentText: string,
+  oldExcerpt: string,
+  newValue: string
+): { oldText: string; newText: string } | null {
+  const oldTrim = (oldExcerpt || '').trim();
+  const newTrim = (newValue || '').trim();
+  if (!oldTrim || !newTrim || oldTrim === newTrim) return null;
+
+  // Nếu bản thân cụm excerpt đã đủ dài và giàu ngữ cảnh (>= 18 ký tự và có >= 3 từ) -> dùng trực tiếp
+  const wordCount = oldTrim.split(/\s+/).filter(Boolean).length;
+  if (oldTrim.length >= 18 && wordCount >= 3) {
+    return { oldText: oldTrim, newText: newTrim };
+  }
+
+  const normalizedDoc = (documentText || '').replace(/\r\n/g, '\n');
+  if (!normalizedDoc) {
+    return oldTrim.length >= 6 ? { oldText: oldTrim, newText: newTrim } : null;
+  }
+
+  // Tìm dòng hoặc ô bảng chứa excerpt để mở rộng ngữ cảnh xung quanh
+  const lines = normalizedDoc.split('\n');
+  for (const rawLine of lines) {
+    const segments = rawLine.includes('|') ? rawLine.split('|') : [rawLine];
+    for (const seg of segments) {
+      const idx = seg.indexOf(oldTrim);
+      const effectiveIdx =
+        idx !== -1 ? idx : seg.toLowerCase().indexOf(oldTrim.toLowerCase());
+      if (effectiveIdx === -1) continue;
+
+      const actualOldSlice = seg.slice(effectiveIdx, effectiveIdx + oldTrim.length);
+      // Mở rộng tối đa ~32 ký tự trái & ~32 ký tự phải theo ranh giới từ
+      let left = Math.max(0, effectiveIdx - 32);
+      while (left > 0 && !/\s/.test(seg[left - 1])) left--;
+      let right = Math.min(seg.length, effectiveIdx + oldTrim.length + 32);
+      while (right < seg.length && !/\s/.test(seg[right])) right++;
+
+      const contextOld = seg.slice(left, right).trim();
+      const relStart = contextOld.indexOf(actualOldSlice);
+      if (relStart !== -1) {
+        const contextNew =
+          contextOld.slice(0, relStart) +
+          newTrim +
+          contextOld.slice(relStart + actualOldSlice.length);
+        if (contextOld !== contextNew && contextOld.length >= oldTrim.length) {
+          return { oldText: contextOld, newText: contextNew };
+        }
+      }
+    }
+  }
+
+  return oldTrim.length >= 6 ? { oldText: oldTrim, newText: newTrim } : null;
+}
+
 /**
  * Trích xuất nhanh giá trị gợi ý sửa hợp lệ (nếu AI trả về dạng "Sửa thành: ...", "Điền: ...", hoặc nằm trong dấu ngoặc kép).
  */
@@ -353,4 +516,5 @@ export function extractQuickSuggestionValue(suggestion: string): string | null {
   if (colonMatch?.[1]?.trim()) return colonMatch[1].trim().replace(/[.]+$/, '').trim();
   return null;
 }
+
 

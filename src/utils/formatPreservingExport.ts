@@ -408,10 +408,70 @@ interface TextNodeToken {
   text: string;
 }
 
+const GENERIC_UNSAFE_REPLACE_RE =
+  /^(đại\s*diện|bên\s*a|bên\s*b|chức\s*vụ|giám\s*đốc|họ\s*(?:và\s*)?tên|tên\s*công\s*ty|địa\s*chỉ|điện\s*thoại|mã\s*số\s*thuế|mst|số\s*tài\s*khoản|stk|ngân\s*hàng|ngày\s*ký|cộng\s*hòa|độc\s*lập|hợp\s*đồng|điều\s*\d+|khoản\s*\d+|stt|ghi\s*chú|đơn\s*vị|số\s*lượng|đơn\s*giá|thành\s*tiền|tổng\s*cộng|vat)$/i;
+
+function isSafeWordBoundaryMatch(text: string, startIdx: number, len: number): boolean {
+  const before = startIdx > 0 ? text[startIdx - 1] : '';
+  const after = startIdx + len < text.length ? text[startIdx + len] : '';
+  const isWordChar = (ch: string) => /[\p{L}\p{N}_]/u.test(ch);
+  const firstChar = text[startIdx] || '';
+  const lastChar = text[startIdx + len - 1] || '';
+  if (isWordChar(firstChar) && before && isWordChar(before)) return false;
+  if (isWordChar(lastChar) && after && isWordChar(after)) return false;
+  return true;
+}
+
+function isReplacementSafeForXml(oldText: string): boolean {
+  const clean = (oldText || '').trim();
+  if (clean.length < 3) return false;
+  if (GENERIC_UNSAFE_REPLACE_RE.test(clean)) return false;
+  return true;
+}
+
 /**
- * Thay thế chuỗi thông minh trong từng đoạn `<w:p>` của WordprocessingML.
- * Xử lý được cả trường hợp Word tự chia nhỏ một cụm chữ thành nhiều thẻ `<w:r><w:t>` rời nhau
- * trong khi giữ nguyên 100% `<w:pPr>`, `<w:rPr>`, `<w:tbl>`, `<w:drawing>`, font, cỡ chữ, màu sắc, căn lề.
+ * Gộp liền các thẻ `<w:r>` chỉ chứa văn bản thuần có cùng `<w:rPr>` nằm kề nhau trong `<w:p>`
+ * để tránh tuyệt đối lỗi tách dấu tiếng Việt (`Cầ u Gỗ`) trong XML Word khi xuất file.
+ */
+function coalesceAdjacentWordTextRuns(paragraphXml: string): string {
+  const simpleRunRe =
+    /<w:r(?:\s+[^>]*)?>\s*(<w:rPr>[\s\S]*?<\/w:rPr>)?\s*<w:t\b[^>]*>([\s\S]*?)<\/w:t>\s*<\/w:r>/g;
+  // Chỉ gộp khi 2 run kề nhau không có phần tử đặc biệt xen giữa
+  let prev = paragraphXml;
+  let guard = 0;
+  while (guard < 12) {
+    guard++;
+    const next = prev.replace(
+      /(<w:r(?:\s+[^>]*)?>\s*(<w:rPr>[\s\S]*?<\/w:rPr>)?\s*<w:t\b[^>]*>([\s\S]*?)<\/w:t>\s*<\/w:r>)(\s*<w:r(?:\s+[^>]*)?>\s*(<w:rPr>[\s\S]*?<\/w:rPr>)?\s*<w:t\b[^>]*>([\s\S]*?)<\/w:t>\s*<\/w:r>)/g,
+      (
+        full,
+        _r1: string,
+        rpr1: string | undefined,
+        t1: string,
+        _r2: string,
+        rpr2: string | undefined,
+        t2: string
+      ) => {
+        const normRpr1 = (rpr1 || '').replace(/\s+/g, ' ').trim();
+        const normRpr2 = (rpr2 || '').replace(/\s+/g, ' ').trim();
+        if (normRpr1 !== normRpr2) return full;
+        const decoded = `${decodeXmlEntities(t1)}${decodeXmlEntities(t2)}`;
+        const needsSpace =
+          decoded.length > 0 && (/^\s|\s$/.test(decoded) || decoded.includes('  '));
+        const tTag = needsSpace ? '<w:t xml:space="preserve">' : '<w:t>';
+        return `<w:r>${rpr1 || ''}${tTag}${encodeXmlText(decoded)}</w:t></w:r>`;
+      }
+    );
+    if (next === prev) break;
+    prev = next;
+  }
+  void simpleRunRe;
+  return prev;
+}
+
+/**
+ * Thay thế chuỗi theo ngữ cảnh đầy đủ trong từng đoạn `<w:p>` của WordprocessingML.
+ * Giữ nguyên 100% `<w:pPr>`, `<w:rPr>`, `<w:tbl>`, `<w:drawing>`, font, cỡ chữ, màu sắc, căn lề.
  */
 function replaceInWordParagraphXml(
   paragraphXml: string,
@@ -437,20 +497,35 @@ function replaceInWordParagraphXml(
   for (const rep of replacements) {
     const oldText = (rep.oldText || '').trim();
     const newText = rep.newText ?? '';
-    if (!oldText || oldText === newText) continue;
+    if (!oldText || oldText === newText || !isReplacementSafeForXml(oldText)) continue;
 
     let safety = 0;
+    let searchFrom = 0;
     while (safety < 40) {
       safety += 1;
       const joined = tokens.map((t) => t.text).join('');
-      let matchStart = joined.indexOf(oldText);
-      const matchLen = oldText.length;
+      if (searchFrom >= joined.length) break;
 
-      if (matchStart === -1) {
-        matchStart = joined.toLowerCase().indexOf(oldText.toLowerCase());
+      let matchStart = joined.indexOf(oldText, searchFrom);
+      while (matchStart !== -1 && oldText.length < 8 && !isSafeWordBoundaryMatch(joined, matchStart, oldText.length)) {
+        matchStart = joined.indexOf(oldText, matchStart + 1);
+      }
+
+      if (matchStart === -1 && oldText.length >= 10) {
+        const lowerJoined = joined.toLowerCase();
+        const lowerOld = oldText.toLowerCase();
+        matchStart = lowerJoined.indexOf(lowerOld, searchFrom);
+        while (
+          matchStart !== -1 &&
+          oldText.length < 14 &&
+          !isSafeWordBoundaryMatch(joined, matchStart, oldText.length)
+        ) {
+          matchStart = lowerJoined.indexOf(lowerOld, matchStart + 1);
+        }
       }
       if (matchStart === -1) break;
 
+      const matchLen = oldText.length;
       const matchEnd = matchStart + matchLen;
       let charCursor = 0;
       let startTokenIdx = -1;
@@ -489,9 +564,7 @@ function replaceInWordParagraphXml(
       }
 
       changed = true;
-      if (newText.toLowerCase().includes(oldText.toLowerCase())) {
-        break;
-      }
+      searchFrom = matchStart + Math.max(1, newText.length);
     }
   }
 
@@ -511,7 +584,7 @@ function replaceInWordParagraphXml(
     lastIndex = tok.fullEnd;
   }
   out += paragraphXml.slice(lastIndex);
-  return out;
+  return coalesceAdjacentWordTextRuns(out);
 }
 
 function applyReplacementsToWordXml(
@@ -525,33 +598,35 @@ function applyReplacementsToWordXml(
 }
 
 /**
- * Ghi đè trực tiếp các cặp chuỗi `(oldText -> newText)` vào bên trong `word/document.xml`,
- * `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc bằng Pure TypeScript ZIP + Web Compression Streams.
- * Mọi tệp media/logo (`word/media/*`), bảng biểu, font chữ, kiểu đánh số và căn lề được sao chép nguyên bản 100%.
+ * Ghi đè trực tiếp các cặp chuỗi `(oldText -> newText)` ĐÃ ĐƯỢC KẾ TOÁN XÁC NHẬN vào bên trong
+ * `word/document.xml`, `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc.
+ * Nếu Kế toán không sửa đổi gì (danh sách chỉnh sửa rỗng), trả về NGUYÊN BẢN NHỊ PHÂN GỐC 100% từng byte!
  */
 export async function applyReplacementsToDocxBuffer(
   originalBuffer: ArrayBuffer,
   replacements: DocumentTextReplacement[]
 ): Promise<Uint8Array> {
+  const confirmedOnly = replacements.filter((r) => r.source !== 'ai');
+  const cleanReplacements = normalizeReplacementList(confirmedOnly);
+  if (cleanReplacements.length === 0) {
+    return new Uint8Array(originalBuffer);
+  }
+
   const entries = readPureZipEntries(originalBuffer);
-  const cleanReplacements = normalizeReplacementList(replacements);
+  for (const entry of entries) {
+    if (entry.isDir) continue;
+    const isTargetXml =
+      entry.name === 'word/document.xml' ||
+      /^word\/header\d*\.xml$/i.test(entry.name) ||
+      /^word\/footer\d*\.xml$/i.test(entry.name) ||
+      entry.name === 'word/footnotes.xml' ||
+      entry.name === 'word/endnotes.xml';
+    if (!isTargetXml) continue;
 
-  if (cleanReplacements.length > 0) {
-    for (const entry of entries) {
-      if (entry.isDir) continue;
-      const isTargetXml =
-        entry.name === 'word/document.xml' ||
-        /^word\/header\d*\.xml$/i.test(entry.name) ||
-        /^word\/footer\d*\.xml$/i.test(entry.name) ||
-        entry.name === 'word/footnotes.xml' ||
-        entry.name === 'word/endnotes.xml';
-      if (!isTargetXml) continue;
-
-      const xml = await readZipEntryAsUtf8(entry);
-      const updatedXml = applyReplacementsToWordXml(xml, cleanReplacements);
-      if (updatedXml !== xml) {
-        await updateZipEntryWithUtf8(entry, updatedXml);
-      }
+    const xml = await readZipEntryAsUtf8(entry);
+    const updatedXml = applyReplacementsToWordXml(xml, cleanReplacements);
+    if (updatedXml !== xml) {
+      await updateZipEntryWithUtf8(entry, updatedXml);
     }
   }
 
@@ -830,26 +905,28 @@ export async function applyReplacementsToXlsxBuffer(
   originalBuffer: ArrayBuffer,
   replacements: DocumentTextReplacement[]
 ): Promise<Uint8Array> {
-  const cleanReplacements = normalizeReplacementList(replacements);
+  const confirmedOnly = replacements.filter((r) => r.source !== 'ai');
+  const cleanReplacements = normalizeReplacementList(confirmedOnly);
+  if (cleanReplacements.length === 0) {
+    return new Uint8Array(originalBuffer);
+  }
   try {
     const entries = readPureZipEntries(originalBuffer);
-    if (cleanReplacements.length > 0) {
-      for (const entry of entries) {
-        if (entry.isDir) continue;
-        if (entry.name === 'xl/sharedStrings.xml') {
-          const ssXml = await readZipEntryAsUtf8(entry);
-          const updatedSsXml = ssXml.replace(/<si\b[^>]*>[\s\S]*?<\/si>/g, (siBlock) =>
-            replaceInSpreadsheetTextBlockXml(siBlock, cleanReplacements)
-          );
-          if (updatedSsXml !== ssXml) {
-            await updateZipEntryWithUtf8(entry, updatedSsXml);
-          }
-        } else if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(entry.name)) {
-          const sheetXml = await readZipEntryAsUtf8(entry);
-          const updatedSheetXml = replaceCellsInWorksheetXml(sheetXml, cleanReplacements);
-          if (updatedSheetXml !== sheetXml) {
-            await updateZipEntryWithUtf8(entry, updatedSheetXml);
-          }
+    for (const entry of entries) {
+      if (entry.isDir) continue;
+      if (entry.name === 'xl/sharedStrings.xml') {
+        const ssXml = await readZipEntryAsUtf8(entry);
+        const updatedSsXml = ssXml.replace(/<si\b[^>]*>[\s\S]*?<\/si>/g, (siBlock) =>
+          replaceInSpreadsheetTextBlockXml(siBlock, cleanReplacements)
+        );
+        if (updatedSsXml !== ssXml) {
+          await updateZipEntryWithUtf8(entry, updatedSsXml);
+        }
+      } else if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(entry.name)) {
+        const sheetXml = await readZipEntryAsUtf8(entry);
+        const updatedSheetXml = replaceCellsInWorksheetXml(sheetXml, cleanReplacements);
+        if (updatedSheetXml !== sheetXml) {
+          await updateZipEntryWithUtf8(entry, updatedSheetXml);
         }
       }
     }
@@ -870,7 +947,7 @@ export function normalizeReplacementList(
   for (const item of list) {
     const oldText = (item.oldText || '').trim();
     const newText = (item.newText ?? '').trim();
-    if (!oldText || oldText === newText) continue;
+    if (!oldText || oldText === newText || !isReplacementSafeForXml(oldText)) continue;
     const prev = out[out.length - 1];
     if (prev && prev.oldText === oldText && prev.newText === newText) continue;
     out.push({ oldText, newText, source: item.source });
@@ -884,7 +961,10 @@ export function collectAllFormReplacements(
     content?: string;
   }
 ): DocumentTextReplacement[] {
-  const combined: DocumentTextReplacement[] = [...(form.textReplacements ?? [])];
+  // CHỈ giữ lại các chỉnh sửa ĐÃ ĐƯỢC KẾ TOÁN XÁC NHẬN (source !== 'ai'); bỏ qua hoàn toàn gợi ý chưa duyệt hoặc mục "Giữ nguyên (Hợp lệ)"
+  const combined: DocumentTextReplacement[] = (form.textReplacements ?? []).filter(
+    (r) => r.source !== 'ai' && isReplacementSafeForXml(r.oldText)
+  );
   const existingKeys = new Set(
     combined.map((r) => `${r.oldText.trim()}::${r.newText.trim()}`)
   );
@@ -892,7 +972,7 @@ export function collectAllFormReplacements(
   const pushUnique = (oldText: string, newText: string, source: 'ai' | 'user') => {
     const o = oldText.trim();
     const n = newText.trim();
-    if (!o || !n || o === n) return;
+    if (!o || !n || o === n || !isReplacementSafeForXml(o)) return;
     const key = `${o}::${n}`;
     if (!existingKeys.has(key)) {
       existingKeys.add(key);
@@ -902,7 +982,16 @@ export function collectAllFormReplacements(
 
   for (const issue of form.inlineIssues ?? []) {
     if (issue.status !== 'fixed') continue;
-    pushUnique(issue.excerpt || '', issue.fixedValue || '', 'user');
+    const oldEx = (issue.excerpt || '').trim();
+    const newEx = (issue.fixedValue || '').trim();
+    if (!oldEx || !newEx || oldEx === newEx) continue;
+    // Nếu đã có cặp ngữ cảnh đầy đủ trong textReplacements bao hàm chỉnh sửa này thì ưu tiên cặp ngữ cảnh đầy đủ
+    const alreadyCoveredByContext = combined.some(
+      (c) => c.oldText.length > oldEx.length && c.oldText.includes(oldEx) && c.newText.includes(newEx)
+    );
+    if (!alreadyCoveredByContext) {
+      pushUnique(oldEx, newEx, 'user');
+    }
   }
 
   if (form.baselineContent && form.content && form.baselineContent !== form.content) {
@@ -920,15 +1009,16 @@ export function collectAllFormReplacements(
 }
 
 /**
- * Suy luận danh sách thay thế chuỗi (từ dòng "Nhãn: Giá trị", ô bảng "|", và từng dòng/đoạn chỉnh sửa tự do)
+ * Suy luận danh sách thay thế chuỗi theo NGỮ CẢNH ĐẦY ĐỦ (dòng "Nhãn: Giá trị", ô bảng "|", và từng dòng chỉnh sửa tự do)
  * để giữ nguyên 100% định dạng file Word (.docx) và Excel (.xlsx) gốc khi xuất bản chuẩn.
  */
 export function inferReplacementsFromTextDiff(
   originalText: string,
   filledText: string,
-  source: 'ai' | 'user' = 'ai'
+  source: 'ai' | 'user' = 'user'
 ): DocumentTextReplacement[] {
   if (!originalText.trim() || !filledText.trim()) return [];
+  if (originalText === filledText) return [];
   const origLines = originalText
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -943,14 +1033,14 @@ export function inferReplacementsFromTextDiff(
   const pushPair = (oldText: string, newText: string) => {
     const o = oldText.trim();
     const n = newText.trim();
-    if (!o || !n || o === n || o.length < 2) return;
+    if (!o || !n || o === n || !isReplacementSafeForXml(o)) return;
     const k = `${o}::${n}`;
     if (seen.has(k)) return;
     seen.add(k);
     pairs.push({ oldText: o, newText: n, source });
   };
 
-  // 1. Khớp theo dòng "Nhãn: Giá trị"
+  // 1. Khớp theo dòng "Nhãn: Giá trị" -> ưu tiên cả cụm ngữ cảnh "Nhãn: Giá trị" nếu giá trị ngắn/dễ trùng
   for (const orig of origLines) {
     const colonIdx = orig.indexOf(':');
     if (colonIdx > 1 && colonIdx < 60 && !orig.includes('|')) {
@@ -963,7 +1053,11 @@ export function inferReplacementsFromTextDiff(
       if (matchedLine) {
         const newTail = matchedLine.slice(colonIdx + 1).trim();
         if (newTail && newTail !== oldTail) {
-          if (/^[._…\-\s]+$/.test(oldTail)) {
+          if (
+            oldTail.length < 14 ||
+            /^[._…\-\s\d]+$/.test(oldTail) ||
+            GENERIC_UNSAFE_REPLACE_RE.test(oldTail)
+          ) {
             pushPair(orig, matchedLine);
           } else {
             pushPair(oldTail, newTail);
@@ -999,7 +1093,6 @@ export function inferReplacementsFromTextDiff(
         j++;
         continue;
       }
-      // Thu thập 1 block khác biệt giữa các mốc dòng giống nhau
       const delBlock: string[] = [];
       const addBlock: string[] = [];
       while (i < m && j < n && origLines[i] !== fillLines[j]) {
@@ -1028,7 +1121,7 @@ export function inferReplacementsFromTextDiff(
           for (let cIdx = 0; cIdx < cellCount; cIdx++) {
             const oc = oldCells[cIdx];
             const nc = newCells[cIdx];
-            if (oc && nc && oc !== nc && oc.length >= 2) {
+            if (oc && nc && oc !== nc && oc.length >= 3 && !GENERIC_UNSAFE_REPLACE_RE.test(oc)) {
               pushPair(oc, nc);
             }
           }

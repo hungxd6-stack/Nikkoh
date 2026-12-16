@@ -34,11 +34,7 @@ import {
   findPartnerKnowledgeProfileByName,
   numberToVietnameseCurrencyWords,
 } from '../utils/contractWorkflow';
-import {
-  detectOfficeFormat,
-  inferReplacementsFromTextDiff,
-  normalizeReplacementList,
-} from '../utils/formatPreservingExport';
+import { detectOfficeFormat } from '../utils/formatPreservingExport';
 
 export {
   deleteGeminiUploadedFile,
@@ -177,7 +173,7 @@ function buildTaskPromptAndSchema(
       contractBaseline && contractBaseline.preparedBy === 'NIKKOH' ? 'NIKKOH' : 'CLIENT';
     const hasBaseline = Boolean(contractBaseline && Object.keys(contractBaseline).length > 1);
     const baselineBlock = hasBaseline
-      ? `\nDữ liệu dự án & Báo giá trúng thầu đối chiếu (ưu tiên kiểm tra khớp 100%):\n${JSON.stringify(
+      ? `\nDữ liệu dự án & Báo giá trúng thầu tham chiếu:\n${JSON.stringify(
           contractBaseline,
           null,
           2
@@ -190,18 +186,26 @@ function buildTaskPromptAndSchema(
     return {
       prompt: `Bạn là chuyên gia pháp lý & kiểm soát chất lượng tài liệu trước khi in bản cứng của Công ty Cổ phần Nikkoh Việt Nam (Bên B).
 Nguồn dự thảo: ${preparedBy === 'NIKKOH' ? 'DO NIKKOH CHUẨN BỊ (Kiểm tra chất lượng trước khi in & gửi CĐT)' : 'DO CHỦ ĐẦU TƯ / TỔNG THẦU CHUẨN BỊ (Kiểm tra chất lượng & rà soát rủi ro điều khoản bất lợi)'}.${baselineBlock}
-Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng theo ĐỦ 4 TIÊU CHÍ KIỂM TRA TRƯỚC KHI IN BẢN CỨNG và phân loại rõ ràng bằng tiếng Việt, ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân Bên A để lưu vào Danh bạ Đối tác:
-1. spellingErrors: (Tiêu chí 1 — Chính tả & Câu chữ) lỗi chính tả tiếng Việt/tiếng Anh, câu chữ lủng củng, đánh máy sai, sai tên riêng / chức danh / đơn vị tiền tệ, còn sót placeholder trống như "...", "[...]", "{{...}}".
-2. formatErrors: (Tiêu chí 2 — Format, Trình bày & Ký tá) lỗi format, đánh số điều khoản bị nhảy số/trùng lặp, tham chiếu điều khoản sai, trình bày thiếu nhất quán, thiếu quốc hiệu / ngày ký / đầy đủ khu vực đại diện ký tên & đóng dấu 2 bên.
-3. mismatchErrors: (Tiêu chí 3 — Công thức & Số liệu khớp Báo giá trúng thầu / Pháp nhân) thông tin không khớp nhau trong cùng hợp đồng hoặc lệch so với dữ liệu dự án / Báo giá trúng thầu (VD: số tiền bằng số và bằng chữ không khớp, cộng tổng / VAT sai công thức, tổng % các đợt thanh toán khác 100%, sai số tài khoản/MST/tên công ty giữa các trang hoặc lệch giá trúng thầu).
+QUY TẮC BẢO TOÀN NGUYÊN VĂN & CHỐNG BÁO LỖI GIẢ (BẮT BUỘC):
+- TUYỆT ĐỐI KHÔNG tự ý bắt lỗi hoặc ép thay thế tên công ty (VD: "CÔNG TY TNHH SCJ VIỆT NAM"), số hợp đồng riêng trong file (VD: "01/20263011/HĐTC/SCJ-NK"), số điện thoại, hay tiêu đề hợp đồng của file đang kiểm tra bằng tên/mã dự án tham chiếu trong JSON nếu file đang kiểm tra dùng pháp nhân hợp lệ của riêng hợp đồng đó!
+- CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sót ô trống ("...", "___", "{{...}}"), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
+- Mỗi lỗi trong các mảng PHẢI có trường "excerpt" là CỤM TỪ NGUYÊN VĂN GIÀU NGỮ CẢNH trích chính xác từ văn bản (VD: "Công ty TNHH SJC Việt Nam", KHÔNG dùng từ đơn lẻ như "SJC" hoặc "Đại diện" và KHÔNG rút gọn bằng dấu "...").
+- Nếu đầu vào là ảnh/PDF scan và cần trả về "extractedText": PHẢI trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng Quốc hiệu ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên — CẤM viết lại hoặc thêm bớt đoạn văn!
+
+Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót chỗ trống thực sự ("...", "[...]", "{{...}}").
+2. formatErrors: đánh số điều khoản nhảy số/trùng lặp, tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
+3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, tổng % các đợt thanh toán khác 100%, mâu thuẫn STK/MST/tên công ty giữa các trang trong chính hợp đồng, hoặc lệch giá trị/đơn giá BOQ.
 ${clauseInstruction}
-5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT" (Chủ đầu tư).
-6. workCategory: thể loại hạng mục công việc ngắn gọn (VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời").
-7. partnerLegal: thông tin pháp nhân Bên A SONG NGỮ (companyName tiếng Việt, companyNameEn tiếng Anh nếu có trong HĐ song ngữ, taxCode, address tiếng Việt, addressEn tiếng Anh nếu có, representative, title chức vụ tiếng Việt, titleEn chức vụ tiếng Anh nếu có, bankAccount, bankName, phone, email).
-8. nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong hợp đồng.
-9. signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title tiếng Việt, titleEn chức vụ tiếng Anh nếu có, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"]).
-10. summary: tóm tắt tổng quan mức độ đạt chuẩn trước khi in bản cứng của hợp đồng (2-3 câu).
-11. extractedText: Trích xuất toàn văn nội dung Hợp đồng theo đúng bố cục Form chuẩn (giữ nguyên quốc hiệu, tiêu đề, các Điều khoản, bảng biểu phân tách cột bằng dấu "|" và phần đại diện ký tá hai bên). Bắt buộc trích xuất đầy đủ nếu đầu vào là file PDF hoặc Ảnh scan.
+5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT".
+6. workCategory: thể loại hạng mục công việc ngắn gọn.
+7. partnerLegal, nikkohLegal, signatories: thông tin pháp nhân SONG NGỮ & nhân sự ký phía Bên A.
+8. Trích xuất Điều khoản thanh toán & Danh mục giấy tờ theo ĐÚNG Điều khoản Thanh toán (VD: Điều 3.2):
+   - paymentScenario: "SETTLEMENT_100_ONLY" (nếu chỉ thanh toán 1 lần 100% sau hoàn thành), "EXPLICIT_DOCS" (nếu hợp đồng có chia đợt hoặc nhắc tới giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán), hoặc "UNSPECIFIED_DOCS".
+   - contractNumber, signedDate (YYYY-MM-DD), contractValue (VNĐ), vatPercent, advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent, expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate.
+   - requiredStage2Forms: Liệt kê ĐẦY ĐỦ VÀ TÁCH RIÊNG TỪNG GIẤY TỜ ở Đợt 1 (stageKey: "ADVANCE_1") và Đợt giữa kỳ (stageKey: "PAYMENT_2"). VD nếu Đợt 2 ghi "Công văn đề nghị thanh toán, Biên bản nghiệm thu thực tế đạt 70% Tổng Giá Trị Hợp Đồng, Hóa đơn GTGT đến 70% Tổng Giá Trị Hợp Đồng" -> BẮT BUỘC tách thành 3 phần tử riêng trong mảng, giữ nguyên tên gọi & % trên hợp đồng!
+   - requiredStage3Forms: Liệt kê ĐẦY ĐỦ VÀ TÁCH RIÊNG TỪNG GIẤY TỜ ở Đợt cuối / Quyết toán (VD: "Công văn đề nghị thanh toán (Đợt 3)", "Hồ sơ nghiệm thu khối lượng công trình", "Bản quyết toán công trình", "Biên bản thanh lý hợp đồng", "Hóa đơn GTGT 100% Giá Trị Quyết Toán", "Phụ lục hợp đồng phát sinh" nếu có nhắc tới phát sinh).
+9. summary: tóm tắt ngắn gọn kết quả rà soát (2-3 câu).
 Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
       responseSchema: {
         type: 'OBJECT',
@@ -213,6 +217,37 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
           unfavorableClauses: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           partnerType: { type: 'STRING' },
           workCategory: { type: 'STRING' },
+          paymentScenario: { type: 'STRING' },
+          contractNumber: { type: 'STRING' },
+          signedDate: { type: 'STRING' },
+          contractValue: { type: 'NUMBER' },
+          vatPercent: { type: 'NUMBER' },
+          advance1Percent: { type: 'NUMBER' },
+          payment2Percent: { type: 'NUMBER' },
+          settlementPercent: { type: 'NUMBER' },
+          warrantyRetentionPercent: { type: 'NUMBER' },
+          expectedAdvance1Date: { type: 'STRING' },
+          expectedPayment2Date: { type: 'STRING' },
+          expectedSettlementDate: { type: 'STRING' },
+          requiredStage2Forms: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                stageKey: { type: 'STRING' },
+                title: { type: 'STRING' },
+              },
+            },
+          },
+          requiredStage3Forms: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                title: { type: 'STRING' },
+              },
+            },
+          },
           partnerLegal: {
             type: 'OBJECT',
             properties: {
@@ -268,28 +303,27 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   if (task === 'CONTRACT_EXTRACT_TERMS') {
     const hasBaseline = Boolean(contractBaseline && Object.keys(contractBaseline).length > 0);
     const baselineBlock = hasBaseline
-      ? `\n\nĐỐI CHIẾU CHÉO VỚI DỮ LIỆU GỐC CỦA DỰ ÁN (Báo giá trúng thầu, Pháp nhân Danh bạ CĐT, Thông báo điều chỉnh mới nhất):\n${JSON.stringify(
+      ? `\n\nDỮ LIỆU THAM CHIẾU DỰ ÁN (Báo giá trúng thầu, Pháp nhân Danh bạ CĐT, Thông báo điều chỉnh mới nhất):\n${JSON.stringify(
           contractBaseline,
           null,
           2
-        )}\nHãy kiểm tra kỹ mọi sai lệch giữa Hợp đồng đã ký và dữ liệu gốc (giá trị, tỷ lệ VAT, bảo hành, MST, địa chỉ, người đại diện/nhân sự ký, số tài khoản, thông báo thay đổi mới nhất, chính tả & công thức % thanh toán) và ghi rõ vào mảng "discrepancies".`
+        )}\nCHỈ báo vào "discrepancies" các lỗi thật sự bên trong văn bản (gõ nhầm tên riêng, số tiền bằng chữ vs số, công thức % sai, lệch đơn giá BOQ hoặc sai so với Thông báo thay đổi mới nhất từ CĐT). TUYỆT ĐỐI KHÔNG bắt lỗi ép đổi tên công ty, số HĐ, SĐT hợp lệ của hợp đồng này sang mã/tên khác. Mỗi "excerpt" phải là cụm ngữ cảnh đầy đủ trích nguyên văn từ hợp đồng.`
       : '';
     return {
-      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh) ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân SONG NGỮ (Việt & Anh nếu là Hợp đồng song ngữ) để tự động cập nhật Danh bạ CĐT / Tổng thầu:
+      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ, ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân SONG NGỮ để tự động cập nhật Danh bạ CĐT / Tổng thầu:
 1. Xác định paymentScenario:
    - "SETTLEMENT_100_ONLY": Nếu Hợp đồng quy định thanh toán 100% sau khi hoàn thành/nghiệm thu (KHÔNG có tạm ứng / thanh toán đợt giữa chừng). Khi đó: advance1Percent = 0, payment2Percent = 0, settlementPercent = 100, requiredStage2Forms = [].
-   - "EXPLICIT_DOCS": Nếu Hợp đồng ghi RÕ TÊN từng loại giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán cho từng đợt (VD: Đợt 1: Đề nghị tạm ứng; Đợt 2: BB nghiệm thu khối lượng + Đề nghị thanh toán). Khi đó liệt kê CHÍNH XÁC tên từng giấy tờ ghi trong Hợp đồng vào requiredStage2Forms (stageKey: "ADVANCE_1" | "PAYMENT_2") và requiredStage3Forms.
-   - "UNSPECIFIED_DOCS": Nếu Hợp đồng có chia đợt tạm ứng / thanh toán / quyết toán NHƯNG không liệt kê chi tiết tên từng biểu mẫu giấy tờ. Khi đó trả về requiredStage2Forms = [] và requiredStage3Forms = [] để Kế toán tự thêm đầu mục giấy tờ.
+   - "EXPLICIT_DOCS": Nếu Hợp đồng có chia đợt hoặc nêu TÊN từng loại giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán cho từng đợt (VD: Điều 3.2). BẮT BUỘC liệt kê ĐẦY ĐỦ VÀ TÁCH RỜI TỪNG TÊN GIẤY TỜ cụ thể vào requiredStage2Forms (stageKey: "ADVANCE_1" cho Đợt 1, "PAYMENT_2" cho các đợt giữa kỳ) và requiredStage3Forms (cho Đợt cuối / Quyết toán). Nếu một đợt liệt kê nhiều giấy tờ trong cùng 1 câu (VD: "Công văn đề nghị thanh toán, Biên bản nghiệm thu thực tế đạt 70% Tổng Giá Trị Hợp Đồng, Hóa đơn GTGT đến 70% Tổng Giá Trị Hợp Đồng"), TUYỆT ĐỐI TÁCH THÀNH TỪNG MỤC RIÊNG BIỆT (kèm số Đợt hoặc % nếu có), KHÔNG gộp chung và KHÔNG bỏ sót Phụ lục hợp đồng phát sinh / Thanh lý hợp đồng / Hồ sơ nghiệm thu / Bản quyết toán!
+   - "UNSPECIFIED_DOCS": Chỉ dùng khi Hợp đồng chia đợt nhưng hoàn toàn không đề cập bất kỳ tên giấy tờ hồ sơ thanh toán nào.
 2. Trích xuất các trường:
-- contractNumber, signedDate (YYYY-MM-DD), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory (thể loại hạng mục công việc ngắn gọn, VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời")
-- clientName (Tiếng Việt), clientNameEn (Tiếng Anh nếu có), clientTaxCode, clientAddress (Tiếng Việt), clientAddressEn (Tiếng Anh nếu có), clientRepresentative, clientRepTitle (Chức vụ Tiếng Việt), clientRepTitleEn (Chức vụ Tiếng Anh nếu có), clientBankAccount, clientBankName, clientPhone, clientEmail
-- nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong hợp đồng
-- signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title tiếng Việt, titleEn tiếng Anh nếu có, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"])
+- contractNumber, signedDate (YYYY-MM-DD), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory
+- clientName, clientNameEn, clientTaxCode, clientAddress, clientAddressEn, clientRepresentative, clientRepTitle, clientRepTitleEn, clientBankAccount, clientBankName, clientPhone, clientEmail
+- nikkohLegal, signatories
 - contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
-- extractedText: toàn văn sạch nội dung hợp đồng (giữ cấu trúc Form chuẩn, bảng biểu phân tách cột bằng dấu "|" nếu là PDF/Ảnh).
-- discrepancies: các điểm sai lệch/thiếu sót phát hiện khi đối chiếu với Báo giá trúng thầu & Thông tin CĐT chuẩn (mỗi mục gồm location, excerpt, suggestion, riskLevel).
+- extractedText (chỉ cần trích xuất đầy đủ khi đầu vào là PDF/Ảnh scan): PHẢI trích xuất NGUYÊN VĂN 100% từ Quốc hiệu, TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ Điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên. CẤM viết lại hoặc thêm đoạn văn.
+- discrepancies: các điểm sai sót/mâu thuẫn thật sự phát hiện trong hợp đồng (location, excerpt nguyên văn giàu ngữ cảnh, suggestion, riskLevel).
 - summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.${baselineBlock}`,
       responseSchema: {
         type: 'OBJECT',
@@ -379,36 +413,27 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   if (task === 'FORM_AUTO_FILL_AND_CHECK') {
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
-      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư / Tổng thầu (có thể là biểu mẫu Tiếng Việt hoặc Song ngữ Anh - Việt).
-Hãy thực hiện ĐỒNG THỜI 3 việc căn cứ tuyệt đối vào Dữ liệu gốc Hợp đồng, Pháp nhân Song ngữ (Việt & Anh), Bảng BOQ trúng thầu, Nhân sự có quyền ký và Thông báo thay đổi mới nhất từ CĐT dưới đây:
+      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam đang RÀ SOÁT & SOI LỖI một tài liệu / biểu mẫu / hợp đồng mà người dùng vừa tải lên.
+Dữ liệu tham chiếu của dự án (Hợp đồng chính, Pháp nhân Song ngữ, Bảng BOQ trúng thầu, Nhân sự được quyền ký, Thông báo thay đổi mới nhất từ CĐT):
 ${baselineJson}
 
-QUY TẮC BẮT BUỘC:
-- Nếu có "latestClientChangeNotices", ưu tiên TUYỆT ĐỐI thông tin mới nhất trong thông báo thay đổi từ CĐT (địa chỉ, MST, STK, người đại diện, người ký, quy định biểu mẫu) làm chuẩn mới nhất.
-- QUY TẮC ĐIỀN BIỂU MẪU SONG NGỮ ANH – VIỆT (BẮT BUỘC):
-  * Ở các phần/cột Tiếng Việt: điền CHÍNH XÁC Tên Tiếng Việt ("clientName", "nikkohLegal.companyName"), Địa chỉ Tiếng Việt ("clientAddress", "nikkohLegal.address"), Chức vụ Tiếng Việt ("clientRepTitle", "nikkohLegal.title", "authorizedSignatories[].title").
-  * Ở các phần/cột Tiếng Anh (English section / column): điền CHÍNH XÁC Tên Tiếng Anh ("clientNameEn", "nikkohLegal.companyNameEn"), Địa chỉ Tiếng Anh ("clientAddressEn", "nikkohLegal.addressEn"), Chức vụ Tiếng Anh ("clientRepTitleEn", "nikkohLegal.titleEn", "authorizedSignatories[].titleEn").
-- Khi điền Biên bản nghiệm thu / Xác nhận khối lượng / Bàn giao, tự động điền đúng Họ tên & Chức vụ (Việt / Anh tương ứng) của người có thẩm quyền ký từ "authorizedSignatories".
-- Khi điền Hợp đồng / Phụ lục / Nghiệm thu / Quyết toán, giữ chuẩn đơn giá & khối lượng từ "boqBaseline" và tổng giá trị từ "settlementAddenda" / "effectiveSettlementValueVND".
-
-3 nhiệm vụ trả về JSON:
-1. "filledContent": Nội dung form đã điền đầy đủ, chính xác 100% cả phần Tiếng Việt và Tiếng Anh nếu là form song ngữ (Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Người ký nghiệm thu/đại diện, Giá trị HĐ, Phụ lục phát sinh, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ).
-2. "replacements": Danh sách cặp { oldText, newText } trong đó "oldText" là ĐÚNG NGUYÊN VĂN chuỗi gốc trong file mẫu để hệ thống ghi đè trực tiếp vào XML của file Word/Excel gốc giữ nguyên 100% định dạng.
-3. Kiểm tra lỗi trên bản đã điền (spellingErrors, formatErrors, mismatchErrors). ĐẶC BIỆT: nếu có bảng khối lượng / nghiệm thu / thanh toán / quyết toán mà đơn giá hoặc khối lượng lệch so với "boqBaseline", hoặc dùng thông tin cũ trái với "latestClientChangeNotices", hoặc điền nhầm tiếng Việt vào ô tiếng Anh (và ngược lại), bắt buộc báo rõ trong mismatchErrors! Nếu sạch 0 lỗi: passed = true, totalErrors = 0.`,
+NGUYÊN TẮC TỐI THƯỢNG (BẮT BUỘC TUÂN THỦ 100%):
+1. CẤM TUYỆT ĐỐI TỰ Ý GHI ĐÈ HAY VIẾT LẠI VĂN BẢN GỐC:
+   - Tuyệt đối KHÔNG tự ý viết lại nội dung văn bản gốc, KHÔNG rút gọn các dòng "Căn cứ..." hay điều khoản bằng dấu "...", KHÔNG chèn thêm đoạn văn mới, và KHÔNG tự ý thay đổi tên công ty, số hợp đồng, số điện thoại hay tiêu đề hợp lệ có sẵn trong file bằng dữ liệu JSON tham chiếu nếu đó không phải lỗi thực sự!
+   - Bạn CHỈ đóng vai trò KIỂM TRA & BÁO LỖI để hiển thị highlight cho Kế toán quyết định bấm "Áp dụng gợi ý sửa" hoặc "✓ Giữ nguyên (Hợp lệ)".
+2. SOI LỖI THẬT SỰ & ĐỐI CHIẾU CHÉO:
+   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, hoặc còn sót ô trống/placeholder thực sự ("...", "___", "{{...}}", "[...]").
+   - formatErrors: Lỗi đánh số điều khoản, nhảy số, thiếu thông tin ký tá / ngày tháng thực sự.
+   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau (VD: "1.000.000VNĐ (hai mươi triệu đồng)" hoặc "chín trăm bốn mươi triệu" vs "nghìn"), cộng trừ sai tổng bảng/phụ lục (VD: cộng sai 511.880.000), sai đơn giá/khối lượng so với BOQ trúng thầu, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký ngoài "authorizedSignatories".
+   - MỖI lỗi phải có:
+     * "excerpt": CHÍNH XÁC NGUYÊN VĂN cụm từ bị lỗi GIÀU NGỮ CẢNH trong file gốc (VD: "Công ty TNHH SJC Việt Nam", KHÔNG dùng từ đơn lẻ như "SJC" hay "Đại diện").
+     * "suggestion": Gợi ý sửa ngắn gọn, rõ ràng (VD: Sửa thành: "Công ty TNHH SCJ Việt Nam").
+3. extractedText (chỉ dùng khi đầu vào là Ảnh/PDF scan): Trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng đầu tiên đến dòng cuối cùng, tuyệt đối KHÔNG cắt cụt thành "...".
+Nếu tài liệu sạch không có lỗi thật sự nào: passed = true, totalErrors = 0.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
-          filledContent: { type: 'STRING' },
-          replacements: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                oldText: { type: 'STRING' },
-                newText: { type: 'STRING' },
-              },
-            },
-          },
+          extractedText: { type: 'STRING' },
           spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
@@ -424,18 +449,22 @@ QUY TẮC BẮT BUỘC:
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
       prompt: `Bạn là hệ thống kiểm tra chứng từ thanh quyết toán Nikkoh Việt Nam.
-Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây (bao gồm cả biểu mẫu Tiếng Việt lẫn Song ngữ Anh – Việt) với Dữ liệu gốc Hợp đồng đã ký, Pháp nhân Song ngữ (Việt & Anh), Bảng Báo giá trúng thầu (BOQ), Phụ lục phát sinh (KT-02), Nhân sự được quyền ký phía CĐT và Thông báo thay đổi mới nhất từ CĐT:
+Hãy đối chiếu nội dung tệp / biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký, Pháp nhân Song ngữ (Việt & Anh), Bảng Báo giá trúng thầu (BOQ), Phụ lục phát sinh (KT-02), Nhân sự được quyền ký phía CĐT và Thông báo thay đổi mới nhất từ CĐT:
 ${baselineJson}
 
+QUY TẮC BẮT BUỘC:
+- TUYỆT ĐỐI KHÔNG rút gọn dấu "...", không viết lại hay chèn thêm đoạn văn khi trích xuất "extractedText" (nếu đầu vào là PDF/Ảnh scan). Phải trích xuất NGUYÊN VĂN 100% từng dòng từ đầu đến cuối.
+- TUYỆT ĐỐI KHÔNG bắt lỗi giả đòi đổi tên công ty, số hợp đồng, số điện thoại hợp lệ của chính văn bản đang kiểm tra nếu không mâu thuẫn hoặc sai chính tả thực sự.
+- Mỗi "excerpt" PHẢI là cụm ngữ cảnh nguyên văn đầy đủ từ tài liệu (VD: "Công ty TNHH SJC Việt Nam"), không cắt ngắn bằng "..." và không dùng từ đơn lẻ chung chung (như "Đại diện").
+
 Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG và gom vào 3 nhóm lỗi:
-1. spellingErrors (Chính tả & Câu chữ): lỗi chính tả tiếng Việt/tiếng Anh, câu chữ lủng củng, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
-2. formatErrors (Format, Trình bày & Thông tin ký tá): lỗi trình bày, nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
-3. mismatchErrors (Công thức & Số liệu khớp HĐ / Báo giá):
-   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư (Tiếng Việt & Tiếng Anh), tên Nikkoh (Tiếng Việt & Tiếng Anh), MST, STK, địa chỉ (Việt & Anh), người đại diện / chức vụ (Việt & Anh) / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices" (Thông báo thay đổi mới nhất từ CĐT luôn là chuẩn cao nhất).
-   - Sai lệch ĐƠN GIÁ, KHỐI LƯỢNG hoặc phép nhân/cộng công thức (KL × Đơn giá = Thành tiền, Tổng trước thuế + VAT = Tổng cộng) từng hạng mục trên Biên bản nghiệm thu khối lượng / Đề nghị thanh toán / Biên bản quyết toán so với "boqBaseline" (Báo giá trúng thầu & Phụ lục HĐ).
-   - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán, hoặc thiếu/lệch Phụ lục phát sinh so với "settlementAddenda" & "effectiveSettlementValueVND".
-Đồng thời trích xuất toàn văn sạch vào trường "extractedText" (nếu đầu vào là file PDF/Ảnh).
-Nếu KHÔNG có bất kỳ lỗi nào trên cả 4 tiêu chí, trả về passed: true và totalErrors: 0. Nếu có >= 1 lỗi, trả về passed: false và totalErrors = tổng số lỗi.`,
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, câu chữ lủng củng, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
+2. formatErrors: lỗi trình bày, nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
+3. mismatchErrors:
+   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices".
+   - Sai lệch ĐƠN GIÁ, KHỐI LƯỢNG hoặc phép nhân/cộng công thức (KL × Đơn giá = Thành tiền, Tổng trước thuế + VAT = Tổng cộng, Tổng phụ lục) so với "boqBaseline" / "settlementAddenda".
+   - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), tỷ lệ % đợt thanh toán.
+Nếu KHÔNG có bất kỳ lỗi nào trên cả 4 tiêu chí, trả về passed: true và totalErrors: 0.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -1094,6 +1123,177 @@ function normalizeAuditIssues(raw: unknown): ContractAuditIssue[] {
     .filter((it) => Boolean(it.excerpt || it.suggestion));
 }
 
+const DOC_PHRASE_HINT_RE =
+  /(công văn|đề nghị|biên bản|hồ sơ|bản quyết toán|bảng quyết toán|quyết toán|hóa đơn|hoá đơn|phụ lục|bảo lãnh|chứng thư|giấy|bảng|phiếu|tờ trình|thanh lý)/i;
+
+export function splitCompoundContractDocTitles(rawTitle: string): string[] {
+  const cleaned = (rawTitle || '')
+    .replace(/^[-•*+\d.)\s]+/, '')
+    .replace(/\.+$/, '')
+    .trim();
+  if (!cleaned) return [];
+
+  const parts = cleaned
+    .split(/\s*[,;\n+]+\s*|\s+và\s+/i)
+    .map((p) => p.replace(/^[-•*+\d.)\s]+/, '').replace(/\.+$/, '').trim())
+    .filter((p) => p.length >= 4);
+
+  if (parts.length >= 2 && parts.filter((p) => DOC_PHRASE_HINT_RE.test(p)).length >= 2) {
+    return parts;
+  }
+  return [cleaned];
+}
+
+function normDocKey(s: string): string {
+  return (s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9%]+/g, ' ')
+    .trim();
+}
+
+function mergePaymentDocsWithTextFallback(
+  rawText: string,
+  aiStage2: Array<{ stageKey: string; title: string }>,
+  aiStage3: Array<{ title: string }>
+): {
+  stage2: Array<{ stageKey: string; title: string }>;
+  stage3: Array<{ title: string }>;
+} {
+  const stage2: Array<{ stageKey: string; title: string }> = [];
+  const seenS2 = new Set<string>();
+  for (const item of aiStage2) {
+    const sk = item.stageKey === 'PAYMENT_2' ? 'PAYMENT_2' : 'ADVANCE_1';
+    const key = `${sk}::${normDocKey(item.title)}`;
+    if (!item.title.trim() || seenS2.has(key)) continue;
+    seenS2.add(key);
+    stage2.push({ stageKey: sk, title: item.title.trim() });
+  }
+
+  const stage3: Array<{ title: string }> = [];
+  const seenS3 = new Set<string>();
+  for (const item of aiStage3) {
+    const key = normDocKey(item.title);
+    if (!item.title.trim() || seenS3.has(key)) continue;
+    seenS3.add(key);
+    stage3.push({ title: item.title.trim() });
+  }
+
+  if (!rawText || rawText.trim().length < 40) {
+    return { stage2, stage3 };
+  }
+
+  // Rà bổ sung từng đoạn nói về Đợt 1 / Đợt 2 / Đợt 3 (Quyết toán) trong văn bản gốc nếu AI bỏ sót
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  let activeStage: 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT' | null = null;
+  const candidateMatchers: Array<{ re: RegExp; checkNorm: RegExp }> = [
+    {
+      re: /(Công văn đề nghị thanh toán[^,.;\n)]*|Giấy đề nghị thanh toán[^,.;\n)]*|Đề nghị thanh toán[^,.;\n)]*)/gi,
+      checkNorm: /(cong van|de nghi).*thanh toan/,
+    },
+    {
+      re: /(Giấy đề nghị tạm ứng[^,.;\n)]*|Đề nghị tạm ứng[^,.;\n)]*)/gi,
+      checkNorm: /tam ung/,
+    },
+    {
+      re: /(Biên bản nghiệm thu[^,.;\n)]+)/gi,
+      checkNorm: /bien ban nghiem thu/,
+    },
+    {
+      re: /(Hồ sơ nghiệm thu[^,.;\n)]+)/gi,
+      checkNorm: /ho so nghiem thu/,
+    },
+    {
+      re: /(Bản quyết toán[^,.;\n)]+|Bảng quyết toán[^,.;\n)]+)/gi,
+      checkNorm: /quyet toan/,
+    },
+    {
+      re: /(Biên bản thanh lý[^,.;\n)]+)/gi,
+      checkNorm: /thanh ly/,
+    },
+    {
+      re: /(Hóa đơn\s*(?:GTGT|VAT)[^,.;\n)]*)/gi,
+      checkNorm: /hoa don/,
+    },
+    {
+      re: /(Phụ lục hợp đồng[^,.;\n)]*)/gi,
+      checkNorm: /phu luc/,
+    },
+  ];
+
+  const hasIntentInBucket = (bucket: 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT', checkNorm: RegExp) => {
+    if (bucket === 'SETTLEMENT') {
+      return stage3.some((d) => checkNorm.test(normDocKey(d.title)));
+    }
+    return stage2.some((d) => d.stageKey === bucket && checkNorm.test(normDocKey(d.title)));
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const norm = normDocKey(line);
+
+    if (/^(dieu\s*4|dieu\s*5|dieu\s*6|dieu\s*7|dieu\s*8|dieu\s*9)/.test(norm)) {
+      activeStage = null;
+      continue;
+    }
+
+    if (/dot\s*1|tam\s*ung/.test(norm) && !/dot\s*2|dot\s*3|quyet\s*toan/.test(norm)) {
+      activeStage = 'ADVANCE_1';
+    } else if (/dot\s*2|70%|giua\s*ky|tien\s*do/.test(norm) && !/dot\s*3/.test(norm)) {
+      activeStage = 'PAYMENT_2';
+    } else if (/dot\s*3|dot\s*cuoi|quyet\s*toan|thanh\s*ly|100%/.test(norm)) {
+      activeStage = 'SETTLEMENT';
+    }
+
+    if (!activeStage) continue;
+    if (!DOC_PHRASE_HINT_RE.test(line)) continue;
+
+    for (const m of candidateMatchers) {
+      m.re.lastIndex = 0;
+      const found = m.re.exec(line);
+      if (!found?.[1]) continue;
+      let label = found[1].trim().replace(/[.:;]+$/, '').trim();
+      if (label.length < 6 || label.length > 110) continue;
+      if (
+        /^(công văn đề nghị thanh toán|đề nghị thanh toán)$/i.test(label) &&
+        activeStage === 'ADVANCE_1'
+      ) {
+        label = `${label} (Đợt 1)`;
+      } else if (
+        /^(công văn đề nghị thanh toán|đề nghị thanh toán)$/i.test(label) &&
+        activeStage === 'PAYMENT_2'
+      ) {
+        label = `${label} (Đợt 2)`;
+      } else if (
+        /^(công văn đề nghị thanh toán|đề nghị thanh toán)$/i.test(label) &&
+        activeStage === 'SETTLEMENT'
+      ) {
+        label = `${label} (Đợt 3)`;
+      }
+
+      if (hasIntentInBucket(activeStage, m.checkNorm)) continue;
+
+      if (activeStage === 'SETTLEMENT') {
+        const k = normDocKey(label);
+        if (!seenS3.has(k)) {
+          seenS3.add(k);
+          stage3.push({ title: label });
+        }
+      } else {
+        const k = `${activeStage}::${normDocKey(label)}`;
+        if (!seenS2.has(k)) {
+          seenS2.add(k);
+          stage2.push({ stageKey: activeStage, title: label });
+        }
+      }
+    }
+  }
+
+  return { stage2, stage3 };
+}
+
 export async function auditContractDraftWithAi(params: {
   file?: File;
   draftText?: string;
@@ -1198,9 +1398,58 @@ export async function auditContractDraftWithAi(params: {
       : ('CLIENT' as const);
   const auditWorkCategory = cleanStr(res.data.workCategory);
 
-  const extractedText =
-    cleanStr(res.data.extractedText) ||
-    (input.documentText ? input.documentText.slice(0, 120000) : undefined);
+  const extractedText = input.documentText
+    ? input.documentText
+    : cleanStr(res.data.extractedText);
+
+  const numPosOpt = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+  const numNonNegOpt = (v: unknown) => {
+    if (v === null || v === undefined || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  const auditAdvPct = numNonNegOpt(res.data.advance1Percent);
+  const auditPay2Pct = numNonNegOpt(res.data.payment2Percent);
+  const auditSettPct = numNonNegOpt(res.data.settlementPercent);
+  const auditWarrantyPct = numNonNegOpt(res.data.warrantyRetentionPercent);
+  const auditRawS2 = Array.isArray(res.data.requiredStage2Forms)
+    ? res.data.requiredStage2Forms
+        .filter((x) => x && typeof x === 'object')
+        .flatMap((x: Record<string, unknown>) => {
+          const sk = cleanStr(x.stageKey) === 'PAYMENT_2' ? 'PAYMENT_2' : 'ADVANCE_1';
+          return splitCompoundContractDocTitles(cleanStr(x.title) || '').map((title) => ({
+            stageKey: sk,
+            title,
+          }));
+        })
+    : [];
+  const auditRawS3 = Array.isArray(res.data.requiredStage3Forms)
+    ? res.data.requiredStage3Forms
+        .filter((x) => x && typeof x === 'object')
+        .flatMap((x: Record<string, unknown>) =>
+          splitCompoundContractDocTitles(cleanStr(x.title) || '').map((title) => ({ title }))
+        )
+    : [];
+  const mergedAuditDocs = mergePaymentDocsWithTextFallback(
+    extractedText || '',
+    auditRawS2,
+    auditRawS3
+  );
+  const auditRawScenario = cleanStr(res.data.paymentScenario)?.toUpperCase();
+  const auditIs100Only =
+    auditRawScenario === 'SETTLEMENT_100_ONLY' ||
+    (auditAdvPct === 0 &&
+      auditPay2Pct === 0 &&
+      (auditSettPct === undefined || auditSettPct >= 95) &&
+      mergedAuditDocs.stage2.length === 0);
+  const auditScenario: ContractPaymentScenario = auditIs100Only
+    ? 'SETTLEMENT_100_ONLY'
+    : mergedAuditDocs.stage2.length > 0 || mergedAuditDocs.stage3.length > 0
+    ? 'EXPLICIT_DOCS'
+    : 'UNSPECIFIED_DOCS';
 
   return {
     ok: true,
@@ -1234,6 +1483,31 @@ export async function auditContractDraftWithAi(params: {
               partnerLegal: auditPartnerLegal,
               nikkohLegal: auditNikkohLegal,
               signatories: parsedAuditSignatories,
+            }
+          : undefined,
+      contractTerms:
+        mergedAuditDocs.stage2.length > 0 ||
+        mergedAuditDocs.stage3.length > 0 ||
+        auditAdvPct !== undefined ||
+        auditPay2Pct !== undefined ||
+        auditSettPct !== undefined ||
+        cleanStr(res.data.contractNumber)
+          ? {
+              paymentScenario: auditScenario,
+              contractNumber: cleanStr(res.data.contractNumber),
+              signedDate: cleanStr(res.data.signedDate),
+              contractValue: numPosOpt(res.data.contractValue),
+              vatPercent: numPosOpt(res.data.vatPercent),
+              advance1Percent: auditIs100Only ? 0 : auditAdvPct,
+              payment2Percent: auditIs100Only ? 0 : auditPay2Pct,
+              settlementPercent: auditIs100Only ? (auditSettPct ?? 100) : auditSettPct,
+              warrantyRetentionPercent: auditWarrantyPct,
+              expectedAdvance1Date: auditIs100Only ? undefined : cleanStr(res.data.expectedAdvance1Date),
+              expectedPayment2Date: auditIs100Only ? undefined : cleanStr(res.data.expectedPayment2Date),
+              expectedSettlementDate: cleanStr(res.data.expectedSettlementDate),
+              requiredStage2Forms: auditScenario === 'SETTLEMENT_100_ONLY' ? [] : mergedAuditDocs.stage2,
+              requiredStage3Forms: mergedAuditDocs.stage3,
+              summary: cleanStr(res.data.summary),
             }
           : undefined,
     },
@@ -1359,32 +1633,47 @@ export async function extractSignedContractTermsWithAi(
   const rawS2 = Array.isArray(res.data.requiredStage2Forms)
     ? res.data.requiredStage2Forms
         .filter((x) => x && typeof x === 'object')
-        .map((x: Record<string, unknown>) => ({
-          stageKey: str(x.stageKey) === 'PAYMENT_2' ? 'PAYMENT_2' : 'ADVANCE_1',
-          title: str(x.title) || '',
-        }))
-        .filter((x) => Boolean(x.title))
+        .flatMap((x: Record<string, unknown>) => {
+          const sk = str(x.stageKey) === 'PAYMENT_2' ? 'PAYMENT_2' : 'ADVANCE_1';
+          return splitCompoundContractDocTitles(str(x.title) || '').map((title) => ({
+            stageKey: sk,
+            title,
+          }));
+        })
     : [];
   const rawS3 = Array.isArray(res.data.requiredStage3Forms)
     ? res.data.requiredStage3Forms
         .filter((x) => x && typeof x === 'object')
-        .map((x: Record<string, unknown>) => ({
-          title: str(x.title) || '',
-        }))
-        .filter((x) => Boolean(x.title))
+        .flatMap((x: Record<string, unknown>) =>
+          splitCompoundContractDocTitles(str(x.title) || '').map((title) => ({ title }))
+        )
     : [];
+
+  const verbatimSignedText = input.documentText
+    ? input.documentText
+    : str(res.data.extractedText);
+  const mergedPaymentDocs = mergePaymentDocsWithTextFallback(
+    verbatimSignedText || '',
+    rawS2,
+    rawS3
+  );
 
   const rawScenario = str(res.data.paymentScenario)?.toUpperCase();
   const isSettlement100 =
     rawScenario === 'SETTLEMENT_100_ONLY' ||
     (advance1Percent === 0 &&
       payment2Percent === 0 &&
-      (settlementPercent === undefined || settlementPercent >= 95));
+      (settlementPercent === undefined || settlementPercent >= 95) &&
+      mergedPaymentDocs.stage2.length === 0);
 
   let paymentScenario: ContractPaymentScenario;
   if (isSettlement100) {
     paymentScenario = 'SETTLEMENT_100_ONLY';
-  } else if (rawScenario === 'EXPLICIT_DOCS' || rawS2.length > 0 || rawS3.length > 0) {
+  } else if (
+    rawScenario === 'EXPLICIT_DOCS' ||
+    mergedPaymentDocs.stage2.length > 0 ||
+    mergedPaymentDocs.stage3.length > 0
+  ) {
     paymentScenario = 'EXPLICIT_DOCS';
   } else {
     paymentScenario = 'UNSPECIFIED_DOCS';
@@ -1482,9 +1771,7 @@ export async function extractSignedContractTermsWithAi(
     });
   }
 
-  const extractedText =
-    str(res.data.extractedText) ||
-    (input.documentText ? input.documentText.slice(0, 120000) : undefined);
+  const extractedText = verbatimSignedText;
 
   return {
     ok: true,
@@ -1521,8 +1808,9 @@ export async function extractSignedContractTermsWithAi(
       expectedAdvance1Date: isSettlement100 ? undefined : str(res.data.expectedAdvance1Date),
       expectedPayment2Date: isSettlement100 ? undefined : str(res.data.expectedPayment2Date),
       expectedSettlementDate: str(res.data.expectedSettlementDate),
-      requiredStage2Forms: paymentScenario === 'EXPLICIT_DOCS' ? rawS2 : [],
-      requiredStage3Forms: paymentScenario === 'UNSPECIFIED_DOCS' ? [] : rawS3,
+      requiredStage2Forms: paymentScenario === 'EXPLICIT_DOCS' ? mergedPaymentDocs.stage2 : [],
+      requiredStage3Forms:
+        paymentScenario === 'UNSPECIFIED_DOCS' ? [] : mergedPaymentDocs.stage3,
       extractedText,
       discrepancies: aiDiscrepancies,
       summary:
@@ -1707,10 +1995,13 @@ export async function crossCheckStageFormWithAi(
   const mismatchErrors = normalizeStageFormIssues(res.data.mismatchErrors);
   const totalErrors = spellingErrors.length + formatErrors.length + mismatchErrors.length;
   const passed = totalErrors === 0;
-  const extractedText =
-    typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
-      ? res.data.extractedText.trim()
-      : inputPayload.documentText;
+  const extractedText = form.file && inputPayload.documentText
+    ? inputPayload.documentText
+    : typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
+    ? res.data.extractedText.trim()
+    : form.file
+    ? inputPayload.documentText
+    : form.content;
 
   return {
     ok: true,
@@ -1726,7 +2017,7 @@ export async function crossCheckStageFormWithAi(
           ? res.data.summary.trim()
           : passed
           ? 'File đạt chuẩn 100% (0 lỗi), khớp Hợp đồng gốc — Đã mở khóa Lưu bản chuẩn & Xuất PDF.'
-          : `Phát hiện ${totalErrors} lỗi cần sửa trên file gốc rồi upload lại để AI kiểm tra.`,
+          : `Phát hiện ${totalErrors} lỗi cần rà soát trước khi xuất file chuẩn.`,
     },
   };
 }
@@ -1752,7 +2043,7 @@ export async function autoFillAndCheckClientFormWithAi(
   } else if (params.templateText?.trim()) {
     inputPayload = { documentText: params.templateText.trim() };
   } else {
-    return { ok: false, error: 'Vui lòng chọn file Form mẫu của Chủ đầu tư để AI tự điền.' };
+    return { ok: false, error: 'Vui lòng chọn file Form mẫu của Chủ đầu tư để AI rà soát.' };
   }
 
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
@@ -1768,34 +2059,20 @@ export async function autoFillAndCheckClientFormWithAi(
   const mismatchErrors = normalizeStageFormIssues(res.data.mismatchErrors);
   const totalErrors = spellingErrors.length + formatErrors.length + mismatchErrors.length;
   const passed = totalErrors === 0;
-  const filledContent =
-    typeof res.data.filledContent === 'string' && res.data.filledContent.trim()
-      ? res.data.filledContent.trim()
-      : inputPayload.documentText || '';
 
-  const aiReplacements: DocumentTextReplacement[] = Array.isArray(res.data.replacements)
-    ? res.data.replacements
-        .filter((x) => x && typeof x === 'object')
-        .map((x: Record<string, unknown>) => ({
-          oldText: typeof x.oldText === 'string' ? x.oldText.trim() : '',
-          newText: typeof x.newText === 'string' ? x.newText.trim() : '',
-          source: 'ai' as const,
-        }))
-        .filter((x) => Boolean(x.oldText && x.newText && x.oldText !== x.newText))
-    : [];
-
-  const diffFallback = inputPayload.documentText
-    ? inferReplacementsFromTextDiff(inputPayload.documentText, filledContent)
-    : [];
-
-  const replacements = normalizeReplacementList([...aiReplacements, ...diffFallback]);
+  // BẢO TOÀN NGUYÊN VĂN 100%: Ưu tiên văn bản trích xuất trực tiếp từ file gốc; KHÔNG BAO GIỜ dùng bản AI tự viết lại hay pre-replace chưa có xác nhận của Kế toán!
+  const verbatimOriginalText =
+    inputPayload.documentText ||
+    (typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
+      ? res.data.extractedText.trim()
+      : '');
 
   return {
     ok: true,
     data: {
-      filledContent,
-      extractedText: filledContent,
-      replacements,
+      filledContent: verbatimOriginalText,
+      extractedText: verbatimOriginalText,
+      replacements: [],
       spellingErrors,
       formatErrors,
       mismatchErrors,
@@ -1805,8 +2082,8 @@ export async function autoFillAndCheckClientFormWithAi(
         typeof res.data.summary === 'string' && res.data.summary.trim()
           ? res.data.summary.trim()
           : passed
-          ? 'AI đã tự động điền đầy đủ Form mẫu CĐT — Đạt chuẩn 100% (0 lỗi)!'
-          : `AI đã tự động điền Form mẫu CĐT và phát hiện ${totalErrors} điểm cần rà soát lại.`,
+          ? 'AI đã rà soát nguyên bản biểu mẫu — Đạt chuẩn 100% (0 lỗi)!'
+          : `AI đã rà soát nguyên bản biểu mẫu và phát hiện ${totalErrors} vị trí cần Kế toán kiểm tra / xác nhận.`,
     },
   };
 }
@@ -1924,10 +2201,11 @@ export async function extractSettlementSheetWithAi(
     }
   }
 
-  const extractedText =
-    typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
-      ? res.data.extractedText.trim()
-      : input.documentText;
+  const extractedText = input.documentText
+    ? input.documentText
+    : typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
+    ? res.data.extractedText.trim()
+    : undefined;
 
   return {
     ok: true,

@@ -1,4 +1,5 @@
 import {
+  ContractPaymentScenario,
   PartnerKnowledgeProfile,
   PartnerKnowledgeTemplate,
   PartnerLegalInfo,
@@ -21,6 +22,7 @@ import {
   calculateClientPaymentSchedule,
   normalizeClientPaymentTerms,
 } from './clientPayments';
+import { findStrictMatchingClientTemplate } from './inlineFormHighlights';
 
 // ============================================================================
 // 1. PHÂN QUYỀN NGHIÊM NGẶT (RBAC) CHO HỢP ĐỒNG CĐT, CẢNH BÁO & GIAO VIỆC
@@ -1595,3 +1597,268 @@ export function buildDefaultStageFormsFromProject(
     },
   ];
 }
+
+function normalizeChecklistTitleSlug(title: string): string {
+  return (title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9%]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Tự động đề xuất & gộp danh sách Hồ sơ Thanh quyết toán cho cả 3 giai đoạn
+ * (Đợt 1 Tạm ứng -> Ô 01 Bước 4; Đợt 2 -> Ô 02; Đợt 3 Quyết toán -> Ô 03)
+ * căn cứ vào Điều khoản Thanh toán (Điều 3.2) trích xuất từ Hợp đồng mẫu / Dự thảo / Hợp đồng đã ký,
+ * đồng thời đối chiếu thông minh với Kho biểu mẫu CĐT để gắn mẫu sẵn hoặc chờ upload mới.
+ */
+export function buildProposedStageFormsFromContractTerms(params: {
+  project: Project;
+  existingForms: ProjectPaymentStageForm[];
+  clientTemplates?: ProjectDocumentTemplate[];
+  terms: {
+    paymentScenario: ContractPaymentScenario;
+    contractValue?: number;
+    advance1Percent?: number;
+    payment2Percent?: number;
+    settlementPercent?: number;
+    expectedAdvance1Date?: string;
+    expectedPayment2Date?: string;
+    expectedSettlementDate?: string;
+    requiredStage2Forms: Array<{ stageKey: string; title: string }>;
+    requiredStage3Forms: Array<{ title: string }>;
+  };
+  actorName?: string;
+}): {
+  mergedForms: ProjectPaymentStageForm[];
+  proposedCount: number;
+  matchedWarehouseCount: number;
+} {
+  const { project, existingForms, terms, actorName } = params;
+  const now = new Date().toISOString();
+  const baseTerms = normalizeClientPaymentTerms(project);
+  const isSettle100Only = terms.paymentScenario === 'SETTLEMENT_100_ONLY';
+
+  const advPct = isSettle100Only ? 0 : (terms.advance1Percent ?? baseTerms.advance1Percent);
+  const pay2Pct = isSettle100Only ? 0 : (terms.payment2Percent ?? baseTerms.payment2Percent);
+  const settPct =
+    terms.settlementPercent ?? Math.max(0, 100 - advPct - pay2Pct);
+  const baseValue =
+    terms.contractValue ||
+    project.contractManagement?.winningQuotation?.totalAfterVat ||
+    project.contractManagement?.winningQuotation?.winningBidValue ||
+    project.contractValue ||
+    0;
+
+  const warehouseTemplates = getSilentClientTemplates(
+    project.client,
+    params.clientTemplates ?? project.contractManagement?.templates ?? []
+  );
+
+  let matchedWarehouseCount = 0;
+
+  const buildProposedItem = (
+    phase: 'STAGE_2' | 'STAGE_3',
+    stageKey: string,
+    stageLabel: string,
+    title: string,
+    percent: number,
+    expectedDate?: string
+  ): ProjectPaymentStageForm => {
+    const amount = Math.round((baseValue * percent) / 100);
+    const matchedTpl = findStrictMatchingClientTemplate(title, warehouseTemplates, phase);
+    if (matchedTpl) matchedWarehouseCount += 1;
+
+    return {
+      id: `form-auto-${stageKey.toLowerCase()}-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 6)}`,
+      phase,
+      stageKey,
+      stageLabel,
+      templateId: matchedTpl?.id,
+      sourceFileName: matchedTpl ? matchedTpl.fileName || matchedTpl.title : undefined,
+      sourceFileUrl: matchedTpl?.fileUrl,
+      originalFileBase64: matchedTpl?.originalFileBase64,
+      originalFileMimeType: matchedTpl?.originalFileMimeType,
+      originalFileFormat: matchedTpl?.originalFileFormat,
+      title: title.trim(),
+      content: '',
+      amount,
+      percent,
+      checked: false,
+      expectedDate,
+      updatedAt: now,
+      updatedByName: actorName,
+    };
+  };
+
+  const proposedForms: ProjectPaymentStageForm[] = [];
+
+  if (isSettle100Only) {
+    if (terms.requiredStage3Forms.length > 0) {
+      terms.requiredStage3Forms.forEach((f) => {
+        proposedForms.push(
+          buildProposedItem(
+            'STAGE_3',
+            'SETTLEMENT',
+            `Quyết toán (${settPct}%)`,
+            f.title,
+            settPct,
+            terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+          )
+        );
+      });
+    } else {
+      proposedForms.push(
+        buildProposedItem(
+          'STAGE_3',
+          'SETTLEMENT',
+          'Quyết toán (100%)',
+          'Biên bản Nghiệm thu Bàn giao & Quyết toán Hợp đồng',
+          100,
+          terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+        ),
+        buildProposedItem(
+          'STAGE_3',
+          'SETTLEMENT',
+          'Quyết toán (100%)',
+          'Công văn Đề nghị Thanh toán 100% Quyết toán',
+          100,
+          terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+        )
+      );
+    }
+  } else {
+    if (terms.requiredStage2Forms.length > 0) {
+      terms.requiredStage2Forms.forEach((f) => {
+        const isPay2 = f.stageKey === 'PAYMENT_2';
+        const pct = isPay2 ? pay2Pct : advPct;
+        proposedForms.push(
+          buildProposedItem(
+            'STAGE_2',
+            isPay2 ? 'PAYMENT_2' : 'ADVANCE_1',
+            isPay2 ? `Đợt 2 — Thanh toán (${pct}%)` : `Đợt 1 — Tạm ứng (${pct}%)`,
+            f.title,
+            pct,
+            isPay2
+              ? terms.expectedPayment2Date || baseTerms.expectedPayment2Date
+              : terms.expectedAdvance1Date || baseTerms.expectedAdvance1Date
+          )
+        );
+      });
+    } else {
+      if (advPct > 0) {
+        proposedForms.push(
+          buildProposedItem(
+            'STAGE_2',
+            'ADVANCE_1',
+            `Đợt 1 — Tạm ứng (${advPct}%)`,
+            `Công văn đề nghị thanh toán (Đợt 1 — ${advPct}%)`,
+            advPct,
+            terms.expectedAdvance1Date || baseTerms.expectedAdvance1Date
+          )
+        );
+      }
+      if (pay2Pct > 0) {
+        proposedForms.push(
+          buildProposedItem(
+            'STAGE_2',
+            'PAYMENT_2',
+            `Đợt 2 — Thanh toán (${pay2Pct}%)`,
+            `Biên bản nghiệm thu khối lượng (Đợt 2 — ${pay2Pct}%)`,
+            pay2Pct,
+            terms.expectedPayment2Date || baseTerms.expectedPayment2Date
+          ),
+          buildProposedItem(
+            'STAGE_2',
+            'PAYMENT_2',
+            `Đợt 2 — Thanh toán (${pay2Pct}%)`,
+            `Công văn đề nghị thanh toán (Đợt 2 — ${pay2Pct}%)`,
+            pay2Pct,
+            terms.expectedPayment2Date || baseTerms.expectedPayment2Date
+          )
+        );
+      }
+    }
+
+    if (terms.requiredStage3Forms.length > 0) {
+      terms.requiredStage3Forms.forEach((f) => {
+        proposedForms.push(
+          buildProposedItem(
+            'STAGE_3',
+            'SETTLEMENT',
+            `Đợt 3 — Quyết toán (${settPct}%)`,
+            f.title,
+            settPct,
+            terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+          )
+        );
+      });
+    } else {
+      proposedForms.push(
+        buildProposedItem(
+          'STAGE_3',
+          'SETTLEMENT',
+          `Đợt 3 — Quyết toán (${settPct}%)`,
+          'Hồ sơ nghiệm thu khối lượng công trình',
+          settPct,
+          terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+        ),
+        buildProposedItem(
+          'STAGE_3',
+          'SETTLEMENT',
+          `Đợt 3 — Quyết toán (${settPct}%)`,
+          'Bản quyết toán công trình & Biên bản thanh lý hợp đồng',
+          settPct,
+          terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+        ),
+        buildProposedItem(
+          'STAGE_3',
+          'SETTLEMENT',
+          `Đợt 3 — Quyết toán (${settPct}%)`,
+          'Công văn đề nghị thanh toán (Đợt 3)',
+          settPct,
+          terms.expectedSettlementDate || baseTerms.expectedSettlementDate
+        )
+      );
+    }
+  }
+
+  // Gộp thông minh: giữ nguyên 100% dữ liệu hiện có của Kế toán, đồng thời bổ sung các đầu mục mới đề xuất
+  const mergedForms: ProjectPaymentStageForm[] = [...existingForms];
+  let addedCount = 0;
+
+  for (const pf of proposedForms) {
+    const pfSlug = normalizeChecklistTitleSlug(pf.title);
+    const existingIdx = mergedForms.findIndex(
+      (ef) =>
+        ef.phase === pf.phase &&
+        ef.stageKey === pf.stageKey &&
+        normalizeChecklistTitleSlug(ef.title) === pfSlug
+    );
+    if (existingIdx === -1) {
+      mergedForms.push(pf);
+      addedCount += 1;
+    } else if (!mergedForms[existingIdx].templateId && pf.templateId) {
+      mergedForms[existingIdx] = {
+        ...mergedForms[existingIdx],
+        templateId: pf.templateId,
+        sourceFileName: mergedForms[existingIdx].sourceFileName || pf.sourceFileName,
+        sourceFileUrl: mergedForms[existingIdx].sourceFileUrl || pf.sourceFileUrl,
+        originalFileBase64: mergedForms[existingIdx].originalFileBase64 || pf.originalFileBase64,
+        originalFileMimeType:
+          mergedForms[existingIdx].originalFileMimeType || pf.originalFileMimeType,
+        originalFileFormat: mergedForms[existingIdx].originalFileFormat || pf.originalFileFormat,
+      };
+    }
+  }
+
+  return {
+    mergedForms,
+    proposedCount: addedCount > 0 ? addedCount : proposedForms.length,
+    matchedWarehouseCount,
+  };
+}
+
