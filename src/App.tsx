@@ -9058,7 +9058,7 @@ export default function App() {
     if (!dbRes.ok) {
       return {
         ok: false,
-        error: dbRes.error || 'Không thể lưu dữ liệu Khởi tạo dự án lên Supabase.',
+        error: dbRes.error || 'Không thể lưu dữ liệu Chuẩn bị dự án lên Supabase.',
       };
     }
     updateState((prev) => ({

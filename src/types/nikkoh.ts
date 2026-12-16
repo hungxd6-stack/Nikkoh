@@ -1271,6 +1271,7 @@ export interface WinningQuotationData {
   scopeOfWork?: string;
   boqItems: WinningBidBoqItem[];
   summary?: string;
+  source?: 'PROJECT_INIT' | 'CONTRACT_REVISION';
 }
 
 export interface ContractDraftWorkspaceData {
