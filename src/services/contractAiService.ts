@@ -14,12 +14,16 @@ import {
   WinningQuotationData,
 } from '../types/nikkoh';
 import {
-  arrayBufferToSpreadsheetText,
+  extractDocumentTextFast,
+  extractDocxTextWithJsZip,
+  extractLegacyDocRawText,
+  extractPdfTextFromArrayBuffer,
+  extractRtfRawText,
   GEMINI_VISION_MODELS,
-  imageSourceToBase64,
   MISSING_GEMINI_KEY_MESSAGE,
   parseGeminiJsonText,
   resolveGeminiApiKey,
+  SCANNED_PDF_TIMEOUT_MS,
 } from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import {
@@ -30,6 +34,14 @@ import {
   inferReplacementsFromTextDiff,
   normalizeReplacementList,
 } from '../utils/formatPreservingExport';
+
+export {
+  extractDocumentTextFast,
+  extractDocxTextWithJsZip,
+  extractLegacyDocRawText,
+  extractPdfTextFromArrayBuffer,
+  extractRtfRawText,
+} from '../utils/aiDocumentParser';
 
 export {
   applyReplacementsToDocxBuffer,
@@ -49,173 +61,25 @@ type AiDocumentTask =
   | 'PARTNER_PACK_LEARN'
   | 'PARTNER_SINGLE_DOC_ANALYZE';
 
-async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Trình duyệt không hỗ trợ DecompressionStream.');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(compressed.byteLength);
-  copy.set(compressed);
-  void writer.write(copy).then(() => writer.close());
-  const buf = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(buf);
-}
-
-function decodeXmlEntities(input: string): string {
-  return input
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
-function wordXmlToPlainText(xml: string): string {
-  const prepared = xml
-    .replace(/<w:tab\b[^>]*\/>/g, '\t')
-    .replace(/<w:br\b[^>]*\/>/g, '\n')
-    .replace(/<w:cr\b[^>]*\/>/g, '\n')
-    .replace(/<\/w:tc>/g, ' | ')
-    .replace(/<\/w:tr>/g, '\n')
-    .replace(/<\/w:p>/g, '\n');
-  const stripped = prepared.replace(/<[^>]+>/g, '');
-  return decodeXmlEntities(stripped)
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
 /**
- * Đọc trực tiếp nội dung văn bản sạch từ file .docx (giải nén ZIP lấy word/document.xml, header, footer)
- * không phụ thuộc thư viện ngoài (mammoth/jszip).
+ * Đọc trực tiếp nội dung văn bản sạch từ file .docx bằng JSZip
+ * (word/header*.xml, word/document.xml, word/footer*.xml bảo toàn cấu trúc bảng biểu <w:tbl>).
  */
 export async function extractDocxRawText(arrayBuffer: ArrayBuffer): Promise<string> {
-  const bytes = new Uint8Array(arrayBuffer);
-  const view = new DataView(arrayBuffer);
-
-  // Tìm End of Central Directory (EOCD signature 0x06054b50)
-  const minEocdOffset = Math.max(0, bytes.length - 65557);
-  let eocdOffset = -1;
-  for (let i = bytes.length - 22; i >= minEocdOffset; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset === -1) {
-    throw new Error('Không tìm thấy cấu trúc ZIP hợp lệ trong tệp .docx.');
-  }
-
-  const totalEntries = view.getUint16(eocdOffset + 10, true);
-  const centralDirOffset = view.getUint32(eocdOffset + 16, true);
-  const decoder = new TextDecoder('utf-8');
-
-  const extractedParts: Array<{ name: string; text: string }> = [];
-  let cursor = centralDirOffset;
-
-  for (let i = 0; i < totalEntries && cursor + 46 <= bytes.length; i++) {
-    if (view.getUint32(cursor, true) !== 0x02014b50) break;
-    const compressionMethod = view.getUint16(cursor + 10, true);
-    const compressedSize = view.getUint32(cursor + 20, true);
-    const nameLen = view.getUint16(cursor + 28, true);
-    const extraLen = view.getUint16(cursor + 30, true);
-    const commentLen = view.getUint16(cursor + 32, true);
-    const localHeaderOffset = view.getUint32(cursor + 42, true);
-
-    const fileName = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
-    cursor += 46 + nameLen + extraLen + commentLen;
-
-    const isTargetXml =
-      fileName === 'word/document.xml' ||
-      /^word\/header\d*\.xml$/i.test(fileName) ||
-      /^word\/footer\d*\.xml$/i.test(fileName);
-    if (!isTargetXml) continue;
-
-    if (localHeaderOffset + 30 > bytes.length) continue;
-    if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) continue;
-
-    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const compressedSlice = bytes.subarray(dataStart, dataStart + compressedSize);
-
-    let xmlBytes: Uint8Array;
-    if (compressionMethod === 0) {
-      xmlBytes = compressedSlice;
-    } else if (compressionMethod === 8) {
-      xmlBytes = await inflateRawBytes(compressedSlice);
-    } else {
-      continue;
-    }
-
-    const xmlText = decoder.decode(xmlBytes);
-    const plain = wordXmlToPlainText(xmlText);
-    if (plain) {
-      extractedParts.push({ name: fileName, text: plain });
-    }
-  }
-
-  // Ưu tiên thứ tự: header -> document -> footer
-  extractedParts.sort((a, b) => {
-    const rank = (n: string) =>
-      n.includes('header') ? 0 : n === 'word/document.xml' ? 1 : 2;
-    return rank(a.name) - rank(b.name);
-  });
-
-  return extractedParts.map((p) => p.text).join('\n\n').trim();
+  return extractDocxTextWithJsZip(arrayBuffer);
 }
 
 async function fileToAiInput(file: File): Promise<{
   filePayload?: { mimeType: string; data: string };
   documentText?: string;
+  isScannedPdf?: boolean;
 }> {
-  const lower = file.name.toLowerCase();
-  if (lower.endsWith('.docx')) {
-    const buf = await file.arrayBuffer();
-    try {
-      const text = await extractDocxRawText(buf);
-      if (text) {
-        return { documentText: text };
-      }
-    } catch {
-      // Fallback sang đọc text thuần nếu file không chuẩn ZIP DOCX
-    }
-    const fallbackText = await file.text();
-    return { documentText: fallbackText.trim() };
-  }
-  if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
-    const buf = await file.arrayBuffer();
-    const text = arrayBufferToSpreadsheetText(buf);
-    return { documentText: text };
-  }
-  if (lower.endsWith('.txt') || lower.endsWith('.md') || file.type.startsWith('text/')) {
-    const text = await file.text();
-    return { documentText: text };
-  }
-  if (file.type === 'application/pdf' || lower.endsWith('.pdf')) {
-    const buf = await file.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-    }
-    return {
-      filePayload: {
-        mimeType: 'application/pdf',
-        data: btoa(binary),
-      },
-    };
-  }
-  if (file.type.startsWith('image/')) {
-    const payload = await imageSourceToBase64(file);
-    return { filePayload: payload ?? undefined };
-  }
-  const fallbackText = await file.text();
-  return { documentText: fallbackText };
+  const fast = await extractDocumentTextFast(file);
+  return {
+    filePayload: fast.filePayload,
+    documentText: fast.documentText,
+    isScannedPdf: fast.isScannedPdf,
+  };
 }
 
 type GeminiRestPart =
@@ -455,17 +319,18 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
 
   if (task === 'QUOTATION_EXTRACT') {
     return {
-      prompt: `Trích xuất nhanh & chính xác JSON từ toàn bộ các trang Báo giá trúng thầu (Trang Tổng hợp + các trang bảng chi tiết BOQ):
+      prompt: `Trích xuất nhanh & chính xác 100% JSON từ toàn bộ các trang Báo giá trúng thầu (Trang Tổng hợp + các trang bảng chi tiết BOQ):
 - projectName: tên dự án/công trình.
 - clientName: tên Chủ đầu tư/Khách hàng.
-- subtotal: tổng trước VAT (số nguyên VNĐ).
+- subtotal: tổng giá trị TRƯỚC VAT (số nguyên VNĐ).
 - vatRate: thuế suất VAT (8, 10 hoặc 0).
-- totalAfterVat: tổng sau VAT cuối cùng (số nguyên VNĐ).
+- vatAmount: tiền thuế VAT (số nguyên VNĐ, không có để 0).
+- totalAfterVat: TỔNG CỘNG SAU VAT cuối cùng (số nguyên VNĐ).
 - paymentTerms: điều khoản thanh toán ngắn gọn.
 - warrantyMonths: số tháng bảo hành (số nguyên, không có để 0).
 - constructionDays: số ngày thi công (số nguyên, không có để 0).
-- scopeOfWork: tóm tắt phạm vi công việc (1 câu).
-- boqItems: MỌI dòng hạng mục chi tiết có unitPrice > 0 hoặc amount > 0 ở tất cả các trang (bỏ dòng tiêu đề nhóm & dòng Tổng cộng). Mỗi dòng gồm: stt, itemName, specAndBrand (quy cách/hãng nếu có), unit, quantity (số), unitPrice (VNĐ), amount (VNĐ).`,
+- scopeOfWork: tóm tắt phạm vi công việc chính (1 câu).
+- boqItems: CHỈ trích xuất các dòng hạng mục chi tiết thực tế có cột Thành tiền (Amount) > 0 ở tất cả các trang. BẮT BUỘC BỎ QUA mọi dòng ghi "Optional" / "Tùy chọn", dòng có cột Thành tiền để trống hoặc = 0, dòng tiêu đề nhóm và dòng Tổng cộng. Mỗi dòng gồm: stt, itemName, specAndBrand (quy cách/hãng nếu có), unit, quantity (số), unitPrice (VNĐ), amount (VNĐ > 0).`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -473,6 +338,7 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
           clientName: { type: 'STRING' },
           subtotal: { type: 'NUMBER' },
           vatRate: { type: 'NUMBER' },
+          vatAmount: { type: 'NUMBER' },
           totalAfterVat: { type: 'NUMBER' },
           paymentTerms: { type: 'STRING' },
           warrantyMonths: { type: 'NUMBER' },
@@ -618,9 +484,9 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
   }
 
   return {
-    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc Bảng giá trị Quyết toán (Excel/PDF/Ảnh) và trích xuất chính xác các số liệu VNĐ:
+    prompt: `Bạn là QS & Kế toán trưởng Nikkoh Việt Nam. Hãy đọc Bảng giá trị Quyết toán (Excel/PDF/Word/Ảnh) và trích xuất chính xác các số liệu VNĐ (chỉ tính các hạng mục có cột Thành tiền > 0, bỏ qua các dòng Optional hoặc để trống Thành tiền):
 - actualOriginalContractValue: giá trị quyết toán phần Hợp đồng gốc (VNĐ).
-- addenda: danh sách các Phụ lục tăng/giảm (addendumNumber, description, adjustmentType: "INCREASE" | "DECREASE", amount số dương VNĐ).
+- addenda: danh sách các Phụ lục tăng/giảm có giá trị > 0 (addendumNumber, description, adjustmentType: "INCREASE" | "DECREASE", amount số dương VNĐ).
 - finalSettlementValue: tổng giá trị Quyết toán cuối cùng (VNĐ).
 - retainedWarrantyAmount: giá trị giữ lại bảo hành nếu có (VNĐ, mặc định 0).
 - alreadyPaidByClient: tổng số tiền Chủ đầu tư đã thanh toán trước đó nếu có trong bảng (VNĐ, mặc định 0).
@@ -672,6 +538,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
   fileName?: string;
   contractBaseline?: Record<string, unknown>;
   fastMode?: boolean;
+  isScannedPdf?: boolean;
   timeoutMs?: number;
 }): Promise<{ ok: boolean; data?: T; error?: string }> {
   const apiKey = resolveGeminiApiKey();
@@ -740,7 +607,11 @@ async function callAnalyzeDocumentApi<T>(payload: {
   const modelList = Array.from(
     new Set<string>(payload.fastMode ? FAST_BOQ_AI_MODELS : CONTRACT_AI_MODELS)
   );
-  const totalBudgetMs = payload.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+  const isBinaryPdf =
+    Boolean(payload.isScannedPdf) ||
+    (hasBinaryFile && payload.filePayload?.mimeType.trim().toLowerCase() === 'application/pdf');
+  const totalBudgetMs =
+    payload.timeoutMs ?? (isBinaryPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS);
   const totalBudgetSec = Math.round(totalBudgetMs / 1000);
   const startedAtMs = Date.now();
   let lastError = 'Không thể kết nối Google Gemini API lúc này. Vui lòng thử lại sau.';
@@ -1523,38 +1394,56 @@ export async function extractWinningQuotationWithAi(
     ...input,
     fileName: file.name,
     fastMode: true,
-    timeoutMs: 65000,
+    timeoutMs: input.isScannedPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const OPTIONAL_ROW_REGEX = /\boptional\b|tùy\s*chọn|tuỳ\s*chọn|option\s*\d*/i;
   const rawBoq = Array.isArray(res.data.boqItems) ? res.data.boqItems : [];
-  const boqItems: WinningBidBoqItem[] = rawBoq
-    .filter((x) => x && typeof x === 'object')
-    .map((x: Record<string, unknown>, idx: number) => {
+  const validRawRows = rawBoq.filter(
+    (x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')
+  );
+  const anyRowHasExplicitAmount = validRawRows.some(
+    (x) => Math.round(parseFlexibleVndNumber(x.amount ?? x.totalPrice)) > 0
+  );
+
+  const boqItems: WinningBidBoqItem[] = validRawRows
+    .map((x, idx) => {
       const qty = Math.max(0, parseFlexibleVndNumber(x.quantity));
       const unitPrice = Math.max(0, Math.round(parseFlexibleVndNumber(x.unitPrice)));
       const rawAmount = Math.max(
         0,
         Math.round(parseFlexibleVndNumber(x.amount ?? x.totalPrice))
       );
-      const totalPrice = rawAmount > 0 ? rawAmount : Math.round(qty * unitPrice);
+      const stt = str(x.stt) || String(idx + 1);
       const name = str(x.itemName) || str(x.description) || '';
       const spec = str(x.specAndBrand);
+      const isOptional = OPTIONAL_ROW_REGEX.test(`${stt} ${name} ${spec || ''}`);
+      // Chỉ lấy các dòng thực tế có cột Thành tiền (Amount) > 0; bỏ qua dòng Optional hoặc trống Thành tiền
+      const totalPrice = anyRowHasExplicitAmount
+        ? rawAmount
+        : rawAmount > 0
+        ? rawAmount
+        : Math.round(qty * unitPrice);
+
       return {
-        id: `boq-${Date.now()}-${idx}`,
-        stt: str(x.stt) || String(idx + 1),
-        description: name || `Hạng mục #${idx + 1}`,
-        specAndBrand: spec,
-        unit: str(x.unit) || 'Gói',
-        quantity: qty > 0 ? qty : 1,
-        unitPrice,
-        totalPrice,
-        note: str(x.note),
+        isOptional,
+        item: {
+          id: `boq-${Date.now()}-${idx}`,
+          stt,
+          description: name || `Hạng mục #${idx + 1}`,
+          specAndBrand: spec,
+          unit: str(x.unit) || 'Gói',
+          quantity: qty > 0 ? qty : 1,
+          unitPrice,
+          totalPrice,
+          note: str(x.note),
+        } as WinningBidBoqItem,
       };
     })
-    // Chỉ giữ các dòng hạng mục thực tế có đơn giá > 0 hoặc thành tiền > 0
-    .filter((item) => item.unitPrice > 0 || item.totalPrice > 0);
+    .filter(({ isOptional, item }) => !isOptional && item.totalPrice > 0)
+    .map(({ item }) => item);
 
   const sumBoq = boqItems.reduce((s, it) => s + it.totalPrice, 0);
   const rawSubtotal = Math.max(0, Math.round(parseFlexibleVndNumber(res.data.subtotal)));

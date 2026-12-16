@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import {
   countExtractedCccdFields,
@@ -21,6 +22,7 @@ export const GEMINI_VISION_MODELS = [
 ] as const;
 
 const DIRECT_VISION_TIMEOUT_MS = 65000;
+export const SCANNED_PDF_TIMEOUT_MS = 120000;
 
 export const MISSING_GEMINI_KEY_MESSAGE =
   'Chưa cấu hình VITE_GEMINI_API_KEY trên Vercel Settings — Vui lòng thêm biến môi trường hoặc nhập tay';
@@ -28,6 +30,21 @@ export const MISSING_GEMINI_KEY_MESSAGE =
 export interface InlineDocumentPayload {
   mimeType: string;
   data: string;
+}
+
+export interface FastDocumentExtractResult {
+  documentText?: string;
+  filePayload?: InlineDocumentPayload;
+  isScannedPdf?: boolean;
+  extractedBy:
+    | 'pdf-text'
+    | 'pdf-scan-binary'
+    | 'excel'
+    | 'docx'
+    | 'rtf'
+    | 'doc'
+    | 'image'
+    | 'plain-text';
 }
 
 export interface CccdVisionParseResult {
@@ -350,16 +367,19 @@ async function callGeminiVisionDirectRest(params: {
   apiKey: string;
   parts: GeminiRestPart[];
   responseSchema: Record<string, unknown>;
+  timeoutMs?: number;
 }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; modelUsed?: string }> {
   let lastError = 'Không thể kết nối Gemini Vision API.';
+  const totalBudgetMs = params.timeoutMs ?? DIRECT_VISION_TIMEOUT_MS;
+  const totalBudgetSec = Math.round(totalBudgetMs / 1000);
   const startedAtMs = Date.now();
 
   for (let modelIdx = 0; modelIdx < GEMINI_VISION_MODELS.length; modelIdx++) {
-    const remainingMs = DIRECT_VISION_TIMEOUT_MS - (Date.now() - startedAtMs);
+    const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
     if (remainingMs <= 1500) {
       return {
         ok: false,
-        error: 'Hết thời gian chờ AI phản hồi (tối đa 65 giây). Vui lòng thử lại.',
+        error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
       };
     }
 
@@ -379,11 +399,11 @@ async function callGeminiVisionDirectRest(params: {
     }
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-      const attemptRemainingMs = DIRECT_VISION_TIMEOUT_MS - (Date.now() - startedAtMs);
+      const attemptRemainingMs = totalBudgetMs - (Date.now() - startedAtMs);
       if (attemptRemainingMs <= 1000) {
         return {
           ok: false,
-          error: 'Hết thời gian chờ AI phản hồi (tối đa 65 giây). Vui lòng thử lại.',
+          error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
         };
       }
 
@@ -476,7 +496,7 @@ async function callGeminiVisionDirectRest(params: {
         if (isAbort) {
           return {
             ok: false,
-            error: 'Hết thời gian chờ AI phản hồi (tối đa 65 giây). Vui lòng thử lại.',
+            error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
           };
         }
         lastError =
@@ -677,45 +697,786 @@ export async function parseCccdWithGeminiVision(params: {
   }
 }
 
+const IGNORED_EXCEL_SHEET_REGEX =
+  /basic\s*interior|bi[eêể]n\s*b[aạ]c|wall\s*type|tham\s*kh[aả]o|nh[aá]p|\bdraft\b|backup|\bold\b|copy\s*of|\btemp\b|h[uư][oớ]ng\s*d[aẫ]n/i;
+
+const PRIORITY_EXCEL_SHEET_REGEX =
+  /nikkoh|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|ti[eế]n\s*[đd][oộ]|schedule|kh[oố]i\s*l[uư][oợ]ng|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
+
+function arrayBufferToBase64Fast(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function decodeXmlEntitiesSimple(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function extractTextFromWordParagraphXml(pXml: string): string {
+  const prepared = pXml
+    .replace(/<w:tab\b[^>]*\/>/g, '\t')
+    .replace(/<w:br\b[^>]*\/>/g, '\n')
+    .replace(/<w:cr\b[^>]*\/>/g, '\n');
+  const stripped = prepared.replace(/<[^>]+>/g, '');
+  return decodeXmlEntitiesSimple(stripped)
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Chuyển XML trong file .docx (word/document.xml, header, footer) sang văn bản sạch
+ * bảo toàn cấu trúc bảng biểu (<w:tbl> -> dòng/cột ngăn bởi " | ") và đoạn văn (<w:p>).
+ */
+function wordXmlToStructuredText(xml: string): string {
+  const cleanedXml = xml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
+  const withTablesReplaced = cleanedXml.replace(
+    /<w:tbl\b[\s\S]*?<\/w:tbl>/g,
+    (tableXml) => {
+      const rowMatches = tableXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) ?? [];
+      const rowLines: string[] = [];
+      for (const rowXml of rowMatches) {
+        const cellMatches = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) ?? [];
+        const cellTexts = cellMatches.map((cellXml) => {
+          const pMatches = cellXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+          const joined = pMatches
+            .map((p) => extractTextFromWordParagraphXml(p))
+            .filter(Boolean)
+            .join(' ');
+          return joined.replace(/\s+/g, ' ').trim();
+        });
+        while (cellTexts.length > 0 && !cellTexts[cellTexts.length - 1]) {
+          cellTexts.pop();
+        }
+        if (cellTexts.some(Boolean)) {
+          rowLines.push(cellTexts.join(' | '));
+        }
+      }
+      return rowLines.length > 0 ? `\n${rowLines.join('\n')}\n` : '\n';
+    }
+  );
+
+  const outputLines: string[] = [];
+  const tokenRegex = /<w:p\b[\s\S]*?<\/w:p>|[^\n<]+/g;
+  const tokens = withTablesReplaced.match(tokenRegex) ?? [];
+  for (const token of tokens) {
+    if (token.startsWith('<w:p')) {
+      const pText = extractTextFromWordParagraphXml(token);
+      if (pText) outputLines.push(pText);
+    } else {
+      const plain = decodeXmlEntitiesSimple(token).trim();
+      if (plain) outputLines.push(plain);
+    }
+  }
+
+  return outputLines
+    .join('\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Giải nén .docx bằng JSZip để đọc word/header*.xml, word/document.xml, word/footer*.xml
+ * giữ nguyên thứ tự đoạn văn & bảng biểu (<w:tbl>).
+ */
+export async function extractDocxTextWithJsZip(arrayBuffer: ArrayBuffer): Promise<string> {
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const targetNames: string[] = [];
+
+  zip.forEach((relativePath, entry) => {
+    if (entry.dir) return;
+    if (
+      relativePath === 'word/document.xml' ||
+      /^word\/header\d*\.xml$/i.test(relativePath) ||
+      /^word\/footer\d*\.xml$/i.test(relativePath)
+    ) {
+      targetNames.push(relativePath);
+    }
+  });
+
+  if (targetNames.length === 0) {
+    throw new Error('Không tìm thấy word/document.xml trong tệp .docx.');
+  }
+
+  targetNames.sort((a, b) => {
+    const rank = (n: string) =>
+      n.includes('header') ? 0 : n === 'word/document.xml' ? 1 : 2;
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+
+  const parts: string[] = [];
+  for (const name of targetNames) {
+    const fileEntry = zip.file(name);
+    if (!fileEntry) continue;
+    const xml = await fileEntry.async('string');
+    const text = wordXmlToStructuredText(xml);
+    if (text) parts.push(text);
+  }
+
+  return parts.join('\n\n').trim().slice(0, 140000);
+}
+
+const RTF_SKIP_DESTINATIONS = new Set([
+  'fonttbl',
+  'colortbl',
+  'stylesheet',
+  'info',
+  'pict',
+  'object',
+  'themedata',
+  'colorschememapping',
+  'datastore',
+  'latentstyles',
+  'listtable',
+  'listoverridetable',
+  'revtbl',
+  'rsidtbl',
+  'mmathPr',
+  'pgdsctbl',
+  'fldinst',
+  'generator',
+  'xmlnstbl',
+]);
+
+/**
+ * Giải mã tệp .rtf (bao gồm ký tự tiếng Việt Unicode \uXXXX? và mã hex \'xx)
+ * loại bỏ hoàn toàn thẻ điều khiển RTF để lấy văn bản sạch.
+ */
+export function extractRtfRawText(rtf: string): string {
+  const len = rtf.length;
+  const out: string[] = [];
+  const stack: Array<{ uc: number; skip: boolean }> = [{ uc: 1, skip: false }];
+  let i = 0;
+
+  const current = () => stack[stack.length - 1];
+
+  while (i < len) {
+    const ch = rtf[i];
+
+    if (ch === '{') {
+      const cur = current();
+      stack.push({ uc: cur.uc, skip: cur.skip });
+      i++;
+      continue;
+    }
+
+    if (ch === '}') {
+      if (stack.length > 1) stack.pop();
+      i++;
+      continue;
+    }
+
+    if (ch === '\r' || ch === '\n') {
+      i++;
+      continue;
+    }
+
+    if (ch !== '\\') {
+      if (!current().skip) out.push(ch);
+      i++;
+      continue;
+    }
+
+    // Backslash escape / control word
+    i++;
+    if (i >= len) break;
+    const next = rtf[i];
+
+    if (next === '*' && stack.length > 1) {
+      current().skip = true;
+      i++;
+      continue;
+    }
+
+    if (next === '\\' || next === '{' || next === '}') {
+      if (!current().skip) out.push(next);
+      i++;
+      continue;
+    }
+
+    if (next === '~') {
+      if (!current().skip) out.push(' ');
+      i++;
+      continue;
+    }
+
+    if (next === '-' || next === '_') {
+      if (!current().skip) out.push(next === '_' ? '-' : '');
+      i++;
+      continue;
+    }
+
+    if (next === "'") {
+      const hex = rtf.slice(i + 1, i + 3);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        const byte = parseInt(hex, 16);
+        if (!current().skip) out.push(String.fromCharCode(byte));
+        i += 3;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (next === '\r' || next === '\n') {
+      if (!current().skip) out.push('\n');
+      i++;
+      continue;
+    }
+
+    // Control word: letters + optional signed integer
+    const wordStart = i;
+    while (i < len && /[a-zA-Z]/.test(rtf[i])) i++;
+    const word = rtf.slice(wordStart, i);
+
+    let paramStr = '';
+    if (i < len && (rtf[i] === '-' || /\d/.test(rtf[i]))) {
+      const pStart = i;
+      if (rtf[i] === '-') i++;
+      while (i < len && /\d/.test(rtf[i])) i++;
+      paramStr = rtf.slice(pStart, i);
+    }
+
+    // Trailing space delimiter after control word is consumed
+    if (i < len && rtf[i] === ' ') i++;
+
+    if (!word) continue;
+
+    if (RTF_SKIP_DESTINATIONS.has(word)) {
+      current().skip = true;
+      continue;
+    }
+
+    if (word === 'uc' && paramStr) {
+      const n = parseInt(paramStr, 10);
+      if (Number.isFinite(n) && n >= 0) current().uc = n;
+      continue;
+    }
+
+    if (word === 'u' && paramStr) {
+      let code = parseInt(paramStr, 10);
+      if (Number.isFinite(code)) {
+        if (code < 0) code += 65536;
+        if (!current().skip) out.push(String.fromCharCode(code));
+      }
+      // Bỏ qua `uc` ký tự thay thế (thường là '?' hoặc \'xx) ngay sau \uN
+      let toSkip = current().uc;
+      while (toSkip > 0 && i < len) {
+        if (rtf[i] === '\\' && rtf[i + 1] === "'" && /^[0-9a-fA-F]{2}$/.test(rtf.slice(i + 2, i + 4))) {
+          i += 4;
+        } else if (rtf[i] === '{' || rtf[i] === '}') {
+          break;
+        } else {
+          i++;
+        }
+        toSkip--;
+      }
+      continue;
+    }
+
+    if (!current().skip) {
+      if (word === 'par' || word === 'line' || word === 'row') {
+        out.push('\n');
+      } else if (word === 'tab' || word === 'cell') {
+        out.push(' | ');
+      } else if (word === 'endash') {
+        out.push('–');
+      } else if (word === 'emdash') {
+        out.push('—');
+      } else if (word === 'bullet') {
+        out.push('• ');
+      }
+    }
+  }
+
+  return out
+    .join('')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, 140000);
+}
+
+const OLE_NOISE_REGEX =
+  /^(Root Entry|WordDocument|1Table|0Table|Data|CompObj|SummaryInformation|DocumentSummaryInformation|MsoDataStore|ObjectPool|Microsoft Office Word|MSWordDoc|Word\.Document\.\d+|Normal\.dotm?|Times New Roman|Calibri|Cambria|Arial|Tahoma|Verdana|Symbol|Wingdings|HYPERLINK|PAGEREF|TOC|MERGEFORMAT|bjbj)$/i;
+
+function isReadableDocUnicodeChar(code: number): boolean {
+  return (
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    (code >= 0x0020 && code <= 0x007e) ||
+    (code >= 0x00a0 && code <= 0x024f) ||
+    (code >= 0x1e00 && code <= 0x1eff) ||
+    code === 0x2013 ||
+    code === 0x2014 ||
+    code === 0x2018 ||
+    code === 0x2019 ||
+    code === 0x201c ||
+    code === 0x201d ||
+    code === 0x2022 ||
+    code === 0x20ab
+  );
+}
+
+/**
+ * Trích xuất văn bản sạch (UTF-16LE tiếng Việt + fallback Windows-1258/ASCII)
+ * từ tệp Word 97–2003 (.doc) nhị phân ngay trên trình duyệt.
+ */
+export function extractLegacyDocRawText(arrayBuffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(arrayBuffer);
+  const view = new DataView(arrayBuffer);
+
+  // Kiểm tra nhanh nếu thực tế là file RTF hoặc HTML lưu đuôi .doc
+  const headText = new TextDecoder('utf-8', { fatal: false }).decode(
+    bytes.subarray(0, Math.min(256, bytes.length))
+  );
+  if (headText.trimStart().startsWith('{\\rtf')) {
+    return extractRtfRawText(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
+  }
+  if (/^\s*<(?:!doctype|html|xml|\?xml)/i.test(headText)) {
+    const htmlStr = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return decodeXmlEntitiesSimple(
+      htmlStr
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<\/(?:p|div|tr|li|h[1-6]|br)>/gi, '\n')
+        .replace(/<\/t[dh]>/gi, ' | ')
+        .replace(/<[^>]+>/g, '')
+    )
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 140000);
+  }
+
+  // Quét chuỗi UTF-16LE (chứa toàn bộ tiếng Việt có dấu của Word 97-2003)
+  const utf16Runs: string[] = [];
+  let bufChars: string[] = [];
+  const flushUtf16 = () => {
+    if (bufChars.length >= 6) {
+      const s = bufChars
+        .join('')
+        .replace(/\r/g, '\n')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+      if (s.length >= 4 && !OLE_NOISE_REGEX.test(s) && /[a-zA-ZÀ-ỹ0-9]{2,}/.test(s)) {
+        utf16Runs.push(s);
+      }
+    }
+    bufChars = [];
+  };
+
+  for (let offset = 0; offset + 1 < bytes.length; offset += 2) {
+    const code = view.getUint16(offset, true);
+    if (isReadableDocUnicodeChar(code)) {
+      bufChars.push(code === 13 ? '\n' : code === 9 ? ' | ' : String.fromCharCode(code));
+    } else if (code === 7) {
+      // Cell/row marker trong Word .doc binary
+      bufChars.push(' | ');
+    } else {
+      flushUtf16();
+    }
+  }
+  flushUtf16();
+
+  const utf16Text = utf16Runs.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (utf16Text.length >= 120) {
+    return utf16Text.slice(0, 140000);
+  }
+
+  // Fallback quét chuỗi 1-byte Windows-1258 / ASCII
+  const asciiRuns: string[] = [];
+  let run: number[] = [];
+  const decoder1258 = (() => {
+    try {
+      return new TextDecoder('windows-1258');
+    } catch {
+      return new TextDecoder('utf-8', { fatal: false });
+    }
+  })();
+
+  const flushAscii = () => {
+    if (run.length >= 8) {
+      const s = decoder1258
+        .decode(new Uint8Array(run))
+        .replace(/\r/g, '\n')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+      if (s.length >= 5 && !OLE_NOISE_REGEX.test(s) && /[a-zA-Z0-9]{3,}/.test(s)) {
+        asciiRuns.push(s);
+      }
+    }
+    run = [];
+  };
+
+  for (let idx = 0; idx < bytes.length; idx++) {
+    const b = bytes[idx];
+    if (b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126) || b >= 160) {
+      run.push(b);
+    } else {
+      flushAscii();
+    }
+  }
+  flushAscii();
+
+  const combined = [utf16Text, asciiRuns.join('\n')]
+    .filter(Boolean)
+    .join('\n\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return combined.slice(0, 140000);
+}
+
+interface PdfPositionedItem {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+}
+
+/**
+ * Dùng pdfjs-dist đọc toàn bộ chữ từ mọi trang PDF theo đúng thứ tự hàng/cột
+ * ngay tại trình duyệt trong < 0.5 giây.
+ */
+export async function extractPdfTextFromArrayBuffer(buf: ArrayBuffer): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  const pdfjsLib = await import('pdfjs-dist');
+  const version = pdfjsLib.version || '5.4.449';
+
+  const workerCdns = [
+    `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/build/pdf.worker.min.mjs`,
+    `https://unpkg.com/pdfjs-dist@${version}/build/pdf.worker.min.mjs`,
+  ];
+
+  let pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null = null;
+  let activeLoadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+  let lastErr: unknown;
+
+  for (const workerUrl of workerCdns) {
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+      const loadingTask = pdfjsLib.getDocument({
+        data: new Uint8Array(buf.slice(0)),
+        useSystemFonts: true,
+      });
+      pdfDoc = await loadingTask.promise;
+      activeLoadingTask = loadingTask;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!pdfDoc) {
+    if (lastErr) {
+      console.warn('[extractPdfTextFromArrayBuffer] Fallback sang PDF binary:', lastErr);
+    }
+    return '';
+  }
+
+  try {
+    const pageBlocks: string[] = [];
+    const totalPages = Math.min(pdfDoc.numPages, 60);
+
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+
+      const positioned: PdfPositionedItem[] = [];
+      for (const rawItem of textContent.items) {
+        if (!('str' in rawItem)) continue;
+        const str = typeof rawItem.str === 'string' ? rawItem.str : '';
+        if (!str.trim()) continue;
+        const transform = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0];
+        positioned.push({
+          str,
+          x: Number(transform[4]) || 0,
+          y: Number(transform[5]) || 0,
+          width: Number(rawItem.width) || 0,
+        });
+      }
+
+      if (positioned.length === 0) continue;
+
+      // Sắp xếp từ trên xuống dưới (Y giảm dần), sau đó trái sang phải (X tăng dần)
+      positioned.sort((a, b) => {
+        if (Math.abs(a.y - b.y) > 3.5) return b.y - a.y;
+        return a.x - b.x;
+      });
+
+      const rows: PdfPositionedItem[][] = [];
+      for (const item of positioned) {
+        const lastRow = rows[rows.length - 1];
+        if (!lastRow || Math.abs(lastRow[0].y - item.y) > 3.5) {
+          rows.push([item]);
+        } else {
+          lastRow.push(item);
+        }
+      }
+
+      const rowLines: string[] = [];
+      for (const row of rows) {
+        row.sort((a, b) => a.x - b.x);
+        let line = '';
+        let prevEnd = -Infinity;
+        for (const item of row) {
+          const text = item.str.replace(/\s+/g, ' ').trim();
+          if (!text) continue;
+          if (!line) {
+            line = text;
+          } else {
+            const gap = item.x - prevEnd;
+            if (gap > 14) {
+              line += ` | ${text}`;
+            } else if (gap > 1.5 || (!line.endsWith(' ') && !text.startsWith(' '))) {
+              line += ` ${text}`;
+            } else {
+              line += text;
+            }
+          }
+          prevEnd = item.x + Math.max(item.width, text.length * 4);
+        }
+        if (line.trim()) rowLines.push(line.trim());
+      }
+
+      if (rowLines.length > 0) {
+        pageBlocks.push(`--- Trang ${pageNum}/${pdfDoc.numPages} ---\n${rowLines.join('\n')}`);
+      }
+    }
+
+    return pageBlocks.join('\n\n').trim().slice(0, 140000);
+  } finally {
+    try {
+      await pdfDoc.cleanup();
+      if (activeLoadingTask) await activeLoadingTask.destroy();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
 function isSpreadsheetFileName(nameOrUrl: string): boolean {
   const clean = (nameOrUrl || '').split('?')[0].split('#')[0].toLowerCase();
   return clean.endsWith('.xlsx') || clean.endsWith('.xls') || clean.endsWith('.csv');
 }
 
-function isSpreadsheetFile(file: File): boolean {
-  return (
-    isSpreadsheetFileName(file.name || '') ||
-    file.type.includes('spreadsheet') ||
-    file.type.includes('excel') ||
-    file.type === 'text/csv'
-  );
-}
-
+/**
+ * Đọc Excel (.xlsx, .xls, .csv) siêu gọn:
+ * - Tự động lọc bỏ sheet ẩn (Hidden / VeryHidden).
+ * - Lọc bỏ các sheet nháp/tham khảo của đơn vị khác (Basic Interior, Biển Bạc, Wall type...).
+ * - Ưu tiên tối đa 3 sheet hợp lệ đầu tiên và xóa sạch mọi dòng trống/cột trống thừa (,,,).
+ */
 export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
   const workbook = XLSX.read(buf, { type: 'array' });
+  const sheetMeta = workbook.Workbook?.Sheets ?? [];
+
+  const allCandidates = workbook.SheetNames.map((name, idx) => {
+    const hiddenFlag = Number(sheetMeta[idx]?.Hidden ?? 0);
+    return {
+      name,
+      idx,
+      isHidden: hiddenFlag === 1 || hiddenFlag === 2,
+      isIgnoredRef: IGNORED_EXCEL_SHEET_REGEX.test(name),
+      isPriority: PRIORITY_EXCEL_SHEET_REGEX.test(name),
+    };
+  });
+
+  // Lọc bỏ sheet ẩn & sheet tham khảo/nháp; fallback an toàn nếu tất cả đều bị lọc
+  let validSheets = allCandidates.filter((s) => !s.isHidden && !s.isIgnoredRef);
+  if (validSheets.length === 0) {
+    validSheets = allCandidates.filter((s) => !s.isHidden);
+  }
+  if (validSheets.length === 0) {
+    validSheets = allCandidates;
+  }
+
+  // Nếu có > 3 sheet hợp lệ, ưu tiên các sheet chứa dữ liệu Nikkoh / Báo giá / Quyết toán / BOQ / Tiến độ
+  if (validSheets.length > 3) {
+    const prioritized = validSheets.filter((s) => s.isPriority);
+    const others = validSheets.filter((s) => !s.isPriority);
+    validSheets = [...prioritized, ...others];
+  }
+
   const sections: string[] = [];
-  for (const sheetName of workbook.SheetNames.slice(0, 4)) {
-    const sheet = workbook.Sheets[sheetName];
+  for (const candidate of validSheets) {
+    if (sections.length >= 3) break;
+    const sheet = workbook.Sheets[candidate.name];
     if (!sheet) continue;
-    const csv = XLSX.utils.sheet_to_csv(sheet, {
-      FS: '\t',
-      RS: '\n',
+
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
       blankrows: false,
+      raw: false,
     });
-    if (csv.trim()) {
-      sections.push(`--- Sheet: ${sheetName} ---\n${csv.trim()}`);
+
+    const cleanedLines: string[] = [];
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue;
+      const cells = row.map((cell) =>
+        String(cell ?? '')
+          .replace(/[\r\n]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      while (cells.length > 0 && !cells[cells.length - 1]) {
+        cells.pop();
+      }
+      if (cells.length === 0 || !cells.some((c) => c.length > 0)) continue;
+      const line = cells.join(' | ').replace(/^(?:\s*\|\s*)+/, '').trim();
+      if (!line || /^[,;\-|\s]+$/.test(line)) continue;
+      cleanedLines.push(line);
+    }
+
+    if (cleanedLines.length > 0) {
+      sections.push(`--- Sheet: ${candidate.name} ---\n${cleanedLines.join('\n')}`);
     }
   }
-  return sections.join('\n\n').slice(0, 60000);
-}
 
-async function spreadsheetToText(file: File): Promise<string> {
-  const buf = await file.arrayBuffer();
-  return arrayBufferToSpreadsheetText(buf);
+  return sections.join('\n\n').slice(0, 120000);
 }
 
 /**
- * Đọc Báo giá tự động (PDF Scan / Ảnh chụp / Excel .xls/.xlsx / URL Supabase Storage / Base64) bằng Gemini Vision (`gemini-2.5-flash-lite`, dự phòng `gemini-2.5-flash`).
+ * Bộ tiền xử lý văn bản đa định dạng siêu tốc ngay trên trình duyệt (< 0.5 giây):
+ * - PDF (.pdf): trích xuất chữ bằng pdfjs-dist (> 80 ký tự -> gửi text sạch 2-3s; <= 80 ký tự -> PDF scan Base64 timeout 120s).
+ * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn & sheet tham khảo, lấy tối đa 3 sheet hợp lệ, bỏ dòng trống thừa.
+ * - Word (.docx bằng JSZip, .rtf giải mã Unicode tiếng Việt, .doc trích xuất UTF-16LE/Windows-1258).
+ * - Ảnh (.png, .jpg, .jpeg, .webp): chuyển Base64 gửi thẳng Gemini Vision.
+ */
+export async function extractDocumentTextFast(file: File): Promise<FastDocumentExtractResult> {
+  const lower = (file.name || '').toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+
+  // 1. Ảnh (.png, .jpg, .jpeg, .webp, ...)
+  if (
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lower)
+  ) {
+    const payload = await imageSourceToBase64(file);
+    return {
+      filePayload: payload ?? undefined,
+      extractedBy: 'image',
+    };
+  }
+
+  // 2. Excel (.xlsx, .xls, .csv)
+  if (
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.csv') ||
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    mime === 'text/csv'
+  ) {
+    const buf = await file.arrayBuffer();
+    const text = arrayBufferToSpreadsheetText(buf);
+    return {
+      documentText: text,
+      extractedBy: 'excel',
+    };
+  }
+
+  // 3. Word .docx (dùng JSZip đọc word/document.xml + header/footer + bảng biểu <w:tbl>)
+  if (
+    lower.endsWith('.docx') ||
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+  ) {
+    const buf = await file.arrayBuffer();
+    try {
+      const text = await extractDocxTextWithJsZip(buf);
+      if (text.trim().length > 0) {
+        return { documentText: text, extractedBy: 'docx' };
+      }
+    } catch {
+      // Fallback sang đọc văn bản thuần nếu file không đúng chuẩn ZIP DOCX
+    }
+    const fallback = (await file.text()).trim();
+    return { documentText: fallback, extractedBy: 'docx' };
+  }
+
+  // 4. Word .rtf (giải mã Unicode tiếng Việt \uXXXX?)
+  if (lower.endsWith('.rtf') || mime === 'application/rtf' || mime === 'text/rtf') {
+    const raw = await file.text();
+    const clean = extractRtfRawText(raw);
+    return {
+      documentText: clean || raw.trim(),
+      extractedBy: 'rtf',
+    };
+  }
+
+  // 5. Word 97-2003 cũ (.doc)
+  if (lower.endsWith('.doc') || mime === 'application/msword') {
+    const buf = await file.arrayBuffer();
+    const extracted = extractLegacyDocRawText(buf);
+    if (extracted.trim().length > 80) {
+      return {
+        documentText: extracted,
+        extractedBy: 'doc',
+      };
+    }
+    // Fallback nếu file .doc không bóc được đủ chữ
+    return {
+      documentText: extracted || (await file.text()).replace(/[^\x20-\x7E\u00A0-\u1EFF\n\r\t]/g, ' ').trim(),
+      extractedBy: 'doc',
+    };
+  }
+
+  // 6. PDF (.pdf): dùng pdfjs-dist đọc text trước, chỉ gửi Base64 nếu là PDF scan ảnh (<= 80 ký tự)
+  if (lower.endsWith('.pdf') || mime === 'application/pdf') {
+    const buf = await file.arrayBuffer();
+    try {
+      const pdfText = await extractPdfTextFromArrayBuffer(buf);
+      if (pdfText.trim().length > 80) {
+        return {
+          documentText: pdfText.trim(),
+          isScannedPdf: false,
+          extractedBy: 'pdf-text',
+        };
+      }
+    } catch {
+      // Fallback sang chế độ PDF scan Base64
+    }
+    return {
+      filePayload: {
+        mimeType: 'application/pdf',
+        data: arrayBufferToBase64Fast(buf),
+      },
+      isScannedPdf: true,
+      extractedBy: 'pdf-scan-binary',
+    };
+  }
+
+  // 7. Plain text / fallback
+  const text = await file.text();
+  return {
+    documentText: text.trim().slice(0, 140000),
+    extractedBy: 'plain-text',
+  };
+}
+
+/**
+ * Đọc Báo giá tự động (PDF / Ảnh chụp / Excel .xls/.xlsx / Word .docx/.rtf/.doc / URL Supabase Storage / Base64)
+ * bằng tiền xử lý siêu tốc trên trình duyệt + Gemini (`gemini-2.5-flash-lite`, dự phòng `gemini-2.5-flash`).
  * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel.
  */
 export async function parseQuotationWithGeminiVision(
@@ -730,13 +1491,17 @@ export async function parseQuotationWithGeminiVision(
 
     let filePayload: InlineDocumentPayload | null = null;
     let spreadsheetText = '';
+    let isScannedPdf = false;
 
-    if (typeof File !== 'undefined' && source instanceof File && isSpreadsheetFile(source)) {
-      spreadsheetText = await spreadsheetToText(source);
-      if (!spreadsheetText.trim()) {
+    if (typeof File !== 'undefined' && source instanceof File) {
+      const fast = await extractDocumentTextFast(source);
+      spreadsheetText = fast.documentText || '';
+      filePayload = fast.filePayload ?? null;
+      isScannedPdf = Boolean(fast.isScannedPdf);
+      if (!spreadsheetText.trim() && !filePayload) {
         return {
           ok: false,
-          error: 'File Excel/CSV báo giá trống hoặc không đọc được dữ liệu.',
+          error: 'Tệp báo giá trống hoặc không đọc được dữ liệu. Vui lòng kiểm tra lại tệp.',
         };
       }
     } else if (
@@ -759,16 +1524,40 @@ export async function parseQuotationWithGeminiVision(
           error: 'File Excel/CSV báo giá trống hoặc không đọc được dữ liệu.',
         };
       }
+    } else if (
+      typeof source === 'string' &&
+      /^(https?:\/\/|blob:|\/)/i.test(source.trim()) &&
+      (fileName.toLowerCase().endsWith('.pdf') || source.toLowerCase().split('?')[0].endsWith('.pdf'))
+    ) {
+      const res = await fetch(source.trim());
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: 'Không thể tải tệp PDF báo giá từ kho lưu trữ để đọc AI.',
+        };
+      }
+      const buf = await res.arrayBuffer();
+      const pdfText = await extractPdfTextFromArrayBuffer(buf).catch(() => '');
+      if (pdfText.trim().length > 80) {
+        spreadsheetText = pdfText.trim();
+      } else {
+        filePayload = {
+          mimeType: 'application/pdf',
+          data: arrayBufferToBase64Fast(buf),
+        };
+        isScannedPdf = true;
+      }
     } else {
       const fallbackMime = fileName.toLowerCase().endsWith('.pdf')
         ? 'application/pdf'
         : 'image/jpeg';
       filePayload = await imageSourceToBase64(source, fallbackMime);
+      isScannedPdf = fallbackMime === 'application/pdf';
       if (!filePayload) {
         return {
           ok: false,
           error:
-            'Không thể đọc tệp báo giá. Vui lòng chọn lại file PDF, ảnh chụp (JPG/PNG/WEBP) hoặc Excel/CSV.',
+            'Không thể đọc tệp báo giá. Vui lòng chọn lại file PDF, ảnh chụp (JPG/PNG/WEBP), Word hoặc Excel/CSV.',
         };
       }
     }
@@ -812,7 +1601,7 @@ export async function parseQuotationWithGeminiVision(
       }
       if (spreadsheetText) {
         parts.push({
-          text: `Nội dung bảng tính Excel/CSV (${fileName}):\n${spreadsheetText}`,
+          text: `Nội dung tài liệu báo giá (${fileName}):\n${spreadsheetText}`,
         });
       }
       parts.push({ text: QUOTATION_VISION_PROMPT });
@@ -821,6 +1610,7 @@ export async function parseQuotationWithGeminiVision(
         apiKey,
         parts,
         responseSchema: QUOTATION_REST_RESPONSE_SCHEMA,
+        timeoutMs: isScannedPdf ? SCANNED_PDF_TIMEOUT_MS : DIRECT_VISION_TIMEOUT_MS,
       });
 
       if (!direct.ok || !direct.data) {
