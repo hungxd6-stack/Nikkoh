@@ -39,14 +39,13 @@ import {
   WinningQuotationData,
 } from '../../types/nikkoh';
 import {
-  buildDefaultProjectTemplates,
+  buildProposedStageFormsFromContractTerms,
   computeStage1ContractGradient,
   downloadQaErrorReportFile,
   exportStandardDocumentToPdfPrint,
   findPartnerKnowledgeProfileByName,
   getEffectiveContractManagement,
   PARTNER_KB_UPDATED_EVENT,
-  renderTemplateWithProjectData,
   saveSilentClientTemplate,
   extractTemplatePlaceholders,
   upsertPartnerProfileFromContractExtraction,
@@ -58,6 +57,7 @@ import {
 } from '../../utils/clientPayments';
 import {
   applyInlineIssueFix,
+  buildContextualReplacementPair,
   buildInlineHighlightIssues,
   confirmInlineIssueValid,
   countPendingInlineIssues,
@@ -76,7 +76,6 @@ import {
   analyzePartnerSingleDocumentWithAi,
   auditContractDraftWithAi,
   auditReportToInlineIssues,
-  autoFillAndCheckClientFormWithAi,
   extractSignedContractTermsWithAi,
   extractTemplateTextFromFile,
   extractWinningQuotationWithAi,
@@ -197,6 +196,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const [signedReviewModalData, setSignedReviewModalData] = useState<{
     fileName: string;
     fileUrl?: string;
+    originalFileBase64?: string;
+    originalFileMimeType?: string;
+    originalFileFormat?: 'docx' | 'xlsx';
     content: string;
     issues: StageFormCheckIssue[];
     summary?: string;
@@ -499,7 +501,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     );
   };
 
-  // 3. Upload Hợp đồng mẫu hoặc chọn từ Kho Ô 04 -> AI tự điền & rà soát highlight
+  // 3. Upload Hợp đồng mẫu hoặc chọn từ Kho Ô 04 -> Giữ 100% nguyên văn gốc, AI tự rà soát highlight & đề xuất danh mục hồ sơ 3 giai đoạn
   const handleAutoFillContractFromTemplate = async (params: {
     file?: File;
     savedTemplate?: ProjectDocumentTemplate;
@@ -511,8 +513,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       let originalFileBase64 = params.savedTemplate?.originalFileBase64;
       let originalFileMimeType = params.savedTemplate?.originalFileMimeType;
       let fileUrl = params.savedTemplate?.fileUrl;
-      let fileName = params.savedTemplate?.fileName || `${params.savedTemplate?.title || 'Hop_Dong'}.docx`;
+      let fileName =
+        params.savedTemplate?.fileName || `${params.savedTemplate?.title || 'Hop_Dong'}.docx`;
       const workspaceCacheId = `contract-draft-${project.id}`;
+      let localRawText = params.savedTemplate?.content || '';
 
       if (params.file) {
         fileName = params.file.name;
@@ -525,6 +529,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             originalFileBase64 = arrayBufferToBase64(buf);
           }
         }
+        localRawText = await extractTemplateTextFromFile(params.file);
         try {
           const up = await uploadFileToNikkohStorage(params.file, 'contract-templates');
           if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
@@ -533,29 +538,38 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
       }
 
-      const aiRes = await autoFillAndCheckClientFormWithAi(project, {
+      const aiRes = await auditContractDraftWithAi({
         file: params.file,
-        templateText: params.savedTemplate?.content,
-        title: `Hợp đồng Thi công — ${project.name}`,
-        stageLabel: 'Hợp đồng Gốc',
-        amount: winningBidValue || project.contractValue,
-        percent: 100,
+        draftText: params.savedTemplate?.content,
+        fileUrl,
+        preparedBy: prepSteps.draftPreparedBy ?? 'NIKKOH',
+        project,
       });
 
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
-          text: aiRes.error || 'AI chưa điền được Hợp đồng mẫu này.',
+          text: aiRes.error || 'AI chưa rà soát được Hợp đồng mẫu này.',
         });
         return;
       }
 
-      const issues = buildInlineHighlightIssues(
-        aiRes.data.filledContent,
-        aiRes.data.spellingErrors,
-        aiRes.data.formatErrors,
-        aiRes.data.mismatchErrors
+      const verbatimContent =
+        localRawText && !localRawText.startsWith('[Vui lòng')
+          ? localRawText
+          : aiRes.data.extractedText || aiRes.data.draftTextPreview || localRawText;
+
+      const fromAudit = auditReportToInlineIssues(aiRes.data);
+      const blankIssues = buildInlineHighlightIssues(verbatimContent, [], [], []);
+      const seenKeys = new Set(
+        fromAudit.map((it) => `${it.location.toLowerCase()}::${it.excerpt.toLowerCase()}`)
       );
+      const issues: StageFormCheckIssue[] = [
+        ...fromAudit,
+        ...blankIssues.filter(
+          (b) => !seenKeys.has(`${b.location.toLowerCase()}::${b.excerpt.toLowerCase()}`)
+        ),
+      ];
 
       const nowIso = new Date().toISOString();
       const nextWorkspace: ContractDraftWorkspaceData = {
@@ -564,10 +578,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         originalFileBase64,
         originalFileMimeType,
         originalFileFormat: format ?? undefined,
-        content: aiRes.data.filledContent,
-        baselineContent: aiRes.data.filledContent,
+        content: verbatimContent,
+        baselineContent: verbatimContent,
         trackChangesHistory: [],
-        textReplacements: aiRes.data.replacements,
+        textReplacements: [],
         inlineIssues: issues,
         lastAuditAt: nowIso,
         auditSummary: aiRes.data.summary,
@@ -577,7 +591,6 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
       // Lưu mẫu Hợp đồng vào Kho Danh bạ CĐT & tự động trích xuất pháp nhân lên Supabase
       if (params.file) {
-        const rawText = await extractTemplateTextFromFile(params.file);
         const tplId = `tpl-contract-${Date.now()}`;
         const inferredWorkCat = scopeOfWork.trim()
           ? scopeOfWork.trim().slice(0, 80)
@@ -595,47 +608,104 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           originalFileBase64,
           originalFileMimeType,
           originalFileFormat: format ?? undefined,
-          content: rawText,
-          placeholders: extractTemplatePlaceholders(rawText),
+          content: verbatimContent,
+          placeholders: extractTemplatePlaceholders(verbatimContent),
           uploadedByName: currentUser.name,
-          uploadedAt: new Date().toISOString(),
+          uploadedAt: nowIso,
         };
         saveSilentClientTemplate(project.client, baseTemplate);
 
-        // Chạy ngầm AI bóc tách pháp nhân CĐT từ Hợp đồng mẫu để tự động cập nhật Danh bạ CĐT trên Supabase
-        void analyzePartnerSingleDocumentWithAi({
-          file: params.file,
-          category: 'CONTRACT',
-          docTitle: baseTemplate.title,
-          partnerName: project.client,
-          partnerType: matchedPartnerProfile?.partnerType ?? 'CLIENT',
-        })
-          .then((docAi) => {
-            upsertPartnerProfileFromContractExtraction({
-              fallbackPartnerName: project.client,
-              partnerName: docAi.ok ? docAi.data?.partnerLegal?.companyName : project.client,
-              partnerLegal: docAi.ok ? docAi.data?.partnerLegal : undefined,
-              nikkohLegal: docAi.ok ? docAi.data?.nikkohLegal : undefined,
-              signatories: docAi.ok ? docAi.data?.signatories : undefined,
-              templateToAttach: baseTemplate,
-              actorName: currentUser.name,
-            });
-          })
-          .catch(() => {
-            upsertPartnerProfileFromContractExtraction({
-              fallbackPartnerName: project.client,
-              templateToAttach: baseTemplate,
-              actorName: currentUser.name,
-            });
+        const extLegal = aiRes.data.extractedPartner;
+        if (extLegal) {
+          upsertPartnerProfileFromContractExtraction({
+            fallbackPartnerName: project.client,
+            partnerName: extLegal.partnerName || project.client,
+            partnerType: extLegal.partnerType,
+            partnerLegal: extLegal.partnerLegal,
+            nikkohLegal: extLegal.nikkohLegal,
+            signatories: extLegal.signatories,
+            templateToAttach: baseTemplate,
+            actorName: currentUser.name,
           });
+        } else {
+          void analyzePartnerSingleDocumentWithAi({
+            file: params.file,
+            category: 'CONTRACT',
+            docTitle: baseTemplate.title,
+            partnerName: project.client,
+            partnerType: matchedPartnerProfile?.partnerType ?? 'CLIENT',
+          })
+            .then((docAi) => {
+              upsertPartnerProfileFromContractExtraction({
+                fallbackPartnerName: project.client,
+                partnerName: docAi.ok ? docAi.data?.partnerLegal?.companyName : project.client,
+                partnerLegal: docAi.ok ? docAi.data?.partnerLegal : undefined,
+                nikkohLegal: docAi.ok ? docAi.data?.nikkohLegal : undefined,
+                signatories: docAi.ok ? docAi.data?.signatories : undefined,
+                templateToAttach: baseTemplate,
+                actorName: currentUser.name,
+              });
+            })
+            .catch(() => {
+              upsertPartnerProfileFromContractExtraction({
+                fallbackPartnerName: project.client,
+                templateToAttach: baseTemplate,
+                actorName: currentUser.name,
+              });
+            });
+        }
       }
 
-      setDraftManualText(nextWorkspace.content);
+      // Tự động đề xuất danh mục hồ sơ thanh quyết toán 3 giai đoạn từ Điều 3.2 của Hợp đồng mẫu
+      const terms = aiRes.data.contractTerms;
+      let checklistPatch: Partial<ProjectContractManagement> = {};
+      let checklistMsg = '';
+      if (terms) {
+        const currentTerms = normalizeClientPaymentTerms(project);
+        const nextTerms: ClientPaymentTerms = {
+          ...currentTerms,
+          advance1Percent: terms.advance1Percent ?? currentTerms.advance1Percent,
+          payment2Percent: terms.payment2Percent ?? currentTerms.payment2Percent,
+          expectedAdvance1Date: terms.expectedAdvance1Date || currentTerms.expectedAdvance1Date,
+          expectedPayment2Date: terms.expectedPayment2Date || currentTerms.expectedPayment2Date,
+          expectedSettlementDate: terms.expectedSettlementDate || currentTerms.expectedSettlementDate,
+        };
+        if (onUpdateClientPaymentTerms) {
+          await onUpdateClientPaymentTerms(project.id, {
+            terms: nextTerms,
+            warrantyRetentionPercent:
+              terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
+          });
+        }
+        const proposed = buildProposedStageFormsFromContractTerms({
+          project: { ...project, clientPaymentTerms: nextTerms },
+          existingForms: cm.stageForms,
+          clientTemplates: cm.templates,
+          terms,
+          actorName: currentUser.name,
+        });
+        checklistPatch = {
+          stageForms: proposed.mergedForms,
+          paymentScenario: terms.paymentScenario,
+          extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
+          contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
+          signedDate: terms.signedDate || signedDate || cm.signedDate,
+        };
+        if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
+        if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
+        if (proposed.proposedCount > 0) {
+          checklistMsg = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${proposed.matchedWarehouseCount} khớp sẵn kho CĐT)`;
+        }
+      }
+
+      setDraftManualText(verbatimContent);
       const pendingCount = countPendingInlineIssues(issues);
 
       const okSave = await persistCm(
         {
+          draftAuditReport: aiRes.data,
           draftWorkspace: nextWorkspace,
+          ...checklistPatch,
           prepSteps: {
             ...prepSteps,
             negotiated: true,
@@ -644,8 +714,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           },
         },
         pendingCount === 0
-          ? 'AI đã tự động điền Hợp đồng mẫu từ Báo giá trúng thầu & Pháp nhân đối tác — Đạt 0 lỗi, sẵn sàng xuất file chuẩn giữ nguyên định dạng!'
-          : `AI đã tự động rà soát & phát hiện ${pendingCount} điểm cần kiểm tra — đã mở Form rà soát chuẩn để Kế toán chỉnh sửa.`
+          ? `AI đã rà soát giữ nguyên 100% văn bản Hợp đồng mẫu (Đạt 0 lỗi)${checklistMsg}!`
+          : `AI đã tự động rà soát & phát hiện ${pendingCount} điểm cần kiểm tra${checklistMsg} — đã mở Form chuẩn để Kế toán rà soát.`
       );
       if (okSave && pendingCount > 0) {
         setSignedReviewModalData(null);
@@ -661,6 +731,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const handleApplyDraftInlineFix = async (issue: StageFormCheckIssue, nextVal: string) => {
     const ws = cm.draftWorkspace;
     if (!ws) return;
+    const oldTarget =
+      issue.status === 'fixed' && issue.fixedValue ? issue.fixedValue : issue.excerpt || '';
+    const contextualPair = buildContextualReplacementPair(ws.content, oldTarget, nextVal);
     const { content: nextContent, issues: nextIssues } = applyInlineIssueFix({
       content: ws.content,
       issues: ws.inlineIssues ?? [],
@@ -669,9 +742,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       actorName: currentUser.name,
     });
     const nextReplacements = normalizeReplacementList([
-      ...(ws.textReplacements ?? []),
-      ...(issue.excerpt && nextVal.trim() && issue.excerpt.trim() !== nextVal.trim()
-        ? [{ oldText: issue.excerpt.trim(), newText: nextVal.trim(), source: 'user' as const }]
+      ...(ws.textReplacements ?? []).filter((r) => r.source !== 'ai'),
+      ...(contextualPair
+        ? [{ oldText: contextualPair.oldText, newText: contextualPair.newText, source: 'user' as const }]
         : []),
     ]);
     setDraftManualText(nextContent);
@@ -867,10 +940,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         return;
       }
 
+      const localRawText = await extractTemplateTextFromFile(file);
       const rawText =
-        res.data.extractedText ||
-        res.data.draftTextPreview ||
-        (await extractTemplateTextFromFile(file));
+        localRawText && !localRawText.startsWith('[Vui lòng')
+          ? localRawText
+          : res.data.extractedText || res.data.draftTextPreview || localRawText;
 
       // Tự động trích xuất & lưu/cập nhật hồ sơ CĐT / Tổng thầu vào Danh bạ trên Supabase
       const extP = res.data.extractedPartner;
@@ -949,10 +1023,53 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       };
       setDraftManualText(rawText);
 
+      // Tự động đề xuất danh mục hồ sơ thanh quyết toán 3 giai đoạn từ Điều 3.2 Hợp đồng
+      const terms = res.data.contractTerms;
+      let checklistPatch: Partial<ProjectContractManagement> = {};
+      let checklistNote = '';
+      if (terms) {
+        const currentTerms = normalizeClientPaymentTerms(project);
+        const nextTerms: ClientPaymentTerms = {
+          ...currentTerms,
+          advance1Percent: terms.advance1Percent ?? currentTerms.advance1Percent,
+          payment2Percent: terms.payment2Percent ?? currentTerms.payment2Percent,
+          expectedAdvance1Date: terms.expectedAdvance1Date || currentTerms.expectedAdvance1Date,
+          expectedPayment2Date: terms.expectedPayment2Date || currentTerms.expectedPayment2Date,
+          expectedSettlementDate: terms.expectedSettlementDate || currentTerms.expectedSettlementDate,
+        };
+        if (onUpdateClientPaymentTerms) {
+          await onUpdateClientPaymentTerms(project.id, {
+            terms: nextTerms,
+            warrantyRetentionPercent:
+              terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
+          });
+        }
+        const proposed = buildProposedStageFormsFromContractTerms({
+          project: { ...project, clientPaymentTerms: nextTerms },
+          existingForms: cm.stageForms,
+          clientTemplates: cm.templates,
+          terms,
+          actorName: currentUser.name,
+        });
+        checklistPatch = {
+          stageForms: proposed.mergedForms,
+          paymentScenario: terms.paymentScenario,
+          extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
+          contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
+          signedDate: terms.signedDate || signedDate || cm.signedDate,
+        };
+        if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
+        if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
+        if (proposed.proposedCount > 0) {
+          checklistNote = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${proposed.matchedWarehouseCount} khớp sẵn kho CĐT).`;
+        }
+      }
+
       const savedOk = await persistCm(
         {
           draftAuditReport: res.data,
           draftWorkspace: nextWorkspace,
+          ...checklistPatch,
           clientTaxCode: extP?.partnerLegal?.taxCode || clientTaxCode || undefined,
           clientAddress: extP?.partnerLegal?.address || clientAddress || undefined,
           clientRepresentative:
@@ -967,8 +1084,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           },
         },
         unifiedIssues.length === 0
-          ? `AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!${autoSyncedPartnerNote}`
-          : `AI tự động phát hiện ${unifiedIssues.length} điểm cần rà soát — đang mở cửa sổ Form chuẩn.${autoSyncedPartnerNote}`
+          ? `AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!${autoSyncedPartnerNote}${checklistNote}`
+          : `AI tự động phát hiện ${unifiedIssues.length} điểm cần rà soát — đang mở cửa sổ Form chuẩn.${autoSyncedPartnerNote}${checklistNote}`
       );
       if (savedOk && unifiedIssues.length > 0) {
         setSignedReviewModalData(null);
@@ -980,11 +1097,21 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     }
   };
 
-  // 5. Upload Bản Hợp đồng đã ký -> AI trích xuất điều khoản, đối chiếu chéo & tự mở Popup nếu phát hiện sai lệch
+  // 5. Upload Bản Hợp đồng đã ký -> AI trích xuất điều khoản, đề xuất hồ sơ 3 giai đoạn & tự mở Popup nếu phát hiện sai lệch
   const handleUploadSignedContract = async (file: File) => {
     setBusySignedUpload(true);
     setFeedback(null);
     try {
+      const signedFormat = detectOfficeFormat(file.name, file.type);
+      let signedOriginalBase64: string | undefined;
+      if (signedFormat) {
+        const buf = await file.arrayBuffer();
+        cacheOriginalFileBuffer(`signed-contract-${project.id}`, buf);
+        if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
+          signedOriginalBase64 = arrayBufferToBase64(buf);
+        }
+      }
+
       let signedFileUrl: string | undefined;
       try {
         const up = await uploadFileToNikkohStorage(file, 'contract-templates');
@@ -993,7 +1120,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         // Tiếp tục chạy AI
       }
 
-      const aiRes = await extractSignedContractTermsWithAi(file, project);
+      const [rawSignedText, aiRes] = await Promise.all([
+        extractTemplateTextFromFile(file),
+        extractSignedContractTermsWithAi(file, project),
+      ]);
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
@@ -1004,6 +1134,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
       const d = aiRes.data;
       const now = new Date().toISOString();
+      const verbatimSignedText =
+        rawSignedText && !rawSignedText.startsWith('[Vui lòng')
+          ? rawSignedText
+          : d.extractedText || rawSignedText;
 
       // Đồng bộ tỷ lệ đợt thanh toán & ngày dự kiến
       const currentTerms = normalizeClientPaymentTerms(project);
@@ -1022,177 +1156,15 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         });
       }
 
-      // Đề xuất danh sách Form thanh toán tự động cho TẤT CẢ các đợt (gồm Đợt 1 Tạm ứng tại Ô 01, Đợt 2 tại Ô 02, Đợt 3 Quyết toán tại Ô 03)
-      const baseValue = d.contractValue || winningBidValue || project.contractValue || 0;
-      const advPct = d.paymentScenario === 'SETTLEMENT_100_ONLY' ? 0 : nextTerms.advance1Percent;
-      const pay2Pct = d.paymentScenario === 'SETTLEMENT_100_ONLY' ? 0 : nextTerms.payment2Percent;
-      const settPct = Math.max(0, 100 - advPct - pay2Pct);
-
-      const defaultTpls = buildDefaultProjectTemplates();
-      const buildFormItem = (
-        phase: 'STAGE_2' | 'STAGE_3',
-        stageKey: string,
-        stageLabel: string,
-        title: string,
-        percent: number,
-        expectedDate?: string
-      ): ProjectPaymentStageForm => {
-        const amount = Math.round((baseValue * percent) / 100);
-        const tplFallback = defaultTpls.find((t) => t.phase === phase) ?? defaultTpls[0];
-        return {
-          id: `form-auto-${stageKey.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          phase,
-          stageKey,
-          stageLabel,
-          title,
-          content: renderTemplateWithProjectData(tplFallback?.content || '', project, {
-            stageLabel,
-            percent,
-            amount,
-          }),
-          amount,
-          percent,
-          checked: false,
-          expectedDate,
-          updatedAt: now,
-          updatedByName: currentUser.name,
-        };
-      };
-
-      const proposedForms: ProjectPaymentStageForm[] = [];
-
-      if (d.paymentScenario === 'SETTLEMENT_100_ONLY') {
-        if (d.requiredStage3Forms.length > 0) {
-          d.requiredStage3Forms.forEach((f) => {
-            proposedForms.push(
-              buildFormItem(
-                'STAGE_3',
-                'SETTLEMENT',
-                `Quyết toán (${settPct}%)`,
-                f.title,
-                settPct,
-                nextTerms.expectedSettlementDate
-              )
-            );
-          });
-        } else {
-          proposedForms.push(
-            buildFormItem(
-              'STAGE_3',
-              'SETTLEMENT',
-              `Quyết toán (100%)`,
-              'Biên bản Nghiệm thu Bàn giao & Quyết toán Hợp đồng',
-              100,
-              nextTerms.expectedSettlementDate
-            ),
-            buildFormItem(
-              'STAGE_3',
-              'SETTLEMENT',
-              `Quyết toán (100%)`,
-              'Giấy Đề nghị Thanh toán 100% Quyết toán',
-              100,
-              nextTerms.expectedSettlementDate
-            )
-          );
-        }
-      } else {
-        // Có chia đợt: ưu tiên danh sách ghi rõ trong Hợp đồng, nếu không thì đề xuất chuẩn theo các đợt
-        if (d.requiredStage2Forms.length > 0) {
-          d.requiredStage2Forms.forEach((f) => {
-            const isPay2 = f.stageKey === 'PAYMENT_2';
-            const pct = isPay2 ? pay2Pct : advPct;
-            proposedForms.push(
-              buildFormItem(
-                'STAGE_2',
-                isPay2 ? 'PAYMENT_2' : 'ADVANCE_1',
-                isPay2 ? `Đợt 2 — Thanh toán (${pct}%)` : `Đợt 1 — Tạm ứng (${pct}%)`,
-                f.title,
-                pct,
-                isPay2 ? nextTerms.expectedPayment2Date : nextTerms.expectedAdvance1Date
-              )
-            );
-          });
-        } else {
-          if (advPct > 0) {
-            proposedForms.push(
-              buildFormItem(
-                'STAGE_2',
-                'ADVANCE_1',
-                `Đợt 1 — Tạm ứng (${advPct}%)`,
-                `Giấy Đề nghị Tạm ứng Đợt 1 (${advPct}%)`,
-                advPct,
-                nextTerms.expectedAdvance1Date
-              )
-            );
-          }
-          if (pay2Pct > 0) {
-            proposedForms.push(
-              buildFormItem(
-                'STAGE_2',
-                'PAYMENT_2',
-                `Đợt 2 — Thanh toán (${pay2Pct}%)`,
-                `Biên bản Nghiệm thu Khối lượng Đợt 2 (${pay2Pct}%)`,
-                pay2Pct,
-                nextTerms.expectedPayment2Date
-              ),
-              buildFormItem(
-                'STAGE_2',
-                'PAYMENT_2',
-                `Đợt 2 — Thanh toán (${pay2Pct}%)`,
-                `Giấy Đề nghị Thanh toán Đợt 2 (${pay2Pct}%)`,
-                pay2Pct,
-                nextTerms.expectedPayment2Date
-              )
-            );
-          }
-        }
-
-        if (d.requiredStage3Forms.length > 0) {
-          d.requiredStage3Forms.forEach((f) => {
-            proposedForms.push(
-              buildFormItem(
-                'STAGE_3',
-                'SETTLEMENT',
-                `Đợt 3 — Quyết toán (${settPct}%)`,
-                f.title,
-                settPct,
-                nextTerms.expectedSettlementDate
-              )
-            );
-          });
-        } else {
-          proposedForms.push(
-            buildFormItem(
-              'STAGE_3',
-              'SETTLEMENT',
-              `Đợt 3 — Quyết toán (${settPct}%)`,
-              'Biên bản Quyết toán & Thanh lý Hợp đồng',
-              settPct,
-              nextTerms.expectedSettlementDate
-            ),
-            buildFormItem(
-              'STAGE_3',
-              'SETTLEMENT',
-              `Đợt 3 — Quyết toán (${settPct}%)`,
-              'Giấy Đề nghị Thanh toán Quyết toán',
-              settPct,
-              nextTerms.expectedSettlementDate
-            )
-          );
-        }
-      }
-
-      // Gộp thông minh: giữ lại các form Kế toán đã làm / đã tick, chỉ bổ sung các form mới đề xuất chưa tồn tại
-      const mergedForms: ProjectPaymentStageForm[] = [...cm.stageForms];
-      for (const pf of proposedForms) {
-        const exists = mergedForms.some(
-          (ef) =>
-            ef.phase === pf.phase &&
-            ef.stageKey === pf.stageKey &&
-            ef.title.trim().toLowerCase() === pf.title.trim().toLowerCase()
-        );
-        if (!exists) mergedForms.push(pf);
-      }
+      // Đề xuất danh sách Form thanh toán tự động cho TẤT CẢ 3 giai đoạn (gắn sẵn mẫu từ Kho CĐT nếu có)
+      const { mergedForms, proposedCount, matchedWarehouseCount } =
+        buildProposedStageFormsFromContractTerms({
+          project: { ...project, clientPaymentTerms: nextTerms },
+          existingForms: cm.stageForms,
+          clientTemplates: cm.templates,
+          terms: d,
+          actorName: currentUser.name,
+        });
 
       if (d.contractNumber) setContractNumber(d.contractNumber);
       if (d.signedDate) setSignedDate(d.signedDate);
@@ -1203,8 +1175,6 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       if (d.clientBankName) setClientBankName(d.clientBankName);
 
       // Tự động lưu / gộp thông tin pháp nhân CĐT & Tổng thầu + Mẫu HĐ theo thể loại công việc lên Supabase
-      const rawSignedText = await extractTemplateTextFromFile(file);
-      const signedFormat = detectOfficeFormat(file.name, file.type);
       const upsertedPartner = upsertPartnerProfileFromContractExtraction({
         fallbackPartnerName: project.client,
         partnerName: d.clientName,
@@ -1235,9 +1205,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           clientName: d.clientName || project.client,
           fileName: file.name,
           fileUrl: signedFileUrl,
+          originalFileBase64: signedOriginalBase64,
+          originalFileMimeType: file.type || undefined,
           originalFileFormat: signedFormat ?? undefined,
-          content: rawSignedText,
-          placeholders: extractTemplatePlaceholders(rawSignedText),
+          content: verbatimSignedText,
+          placeholders: extractTemplatePlaceholders(verbatimSignedText),
           uploadedByName: currentUser.name,
           uploadedAt: now,
         },
@@ -1272,15 +1244,18 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           },
         },
         d.paymentScenario === 'SETTLEMENT_100_ONLY'
-          ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển đề xuất hồ sơ sang Ô 03 Kết thúc!${partnerSyncSuffix}`
-          : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedForms.length} biểu mẫu cho các đợt!${partnerSyncSuffix}`
+          ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển ${proposedCount} đề xuất hồ sơ sang Ô 03 Kết thúc!${partnerSyncSuffix}`
+          : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedCount} đầu mục hồ sơ cho các đợt (${matchedWarehouseCount} khớp sẵn kho CĐT)!${partnerSyncSuffix}`
       );
 
       if (d.discrepancies && d.discrepancies.length > 0) {
         setSignedReviewModalData({
           fileName: file.name,
           fileUrl: signedFileUrl,
-          content: d.extractedText || rawSignedText,
+          originalFileBase64: signedOriginalBase64,
+          originalFileMimeType: file.type || undefined,
+          originalFileFormat: signedFormat ?? undefined,
+          content: verbatimSignedText,
           issues: d.discrepancies,
           summary: d.summary,
         });
@@ -2224,7 +2199,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
-              Upload Hợp đồng mẫu (.docx/.xlsx) hoặc bấm chọn mẫu đã lưu từ Ô 04 để AI tự động điền giá trị trúng thầu, BOQ và pháp nhân đối tác.
+              Upload Hợp đồng mẫu (.docx/.xlsx) hoặc bấm chọn mẫu đã lưu từ Ô 04 để AI tự động rà soát lỗi, đối chiếu Báo giá BOQ và đề xuất danh mục hồ sơ các đợt.
             </div>
           )}
         </div>
@@ -2509,13 +2484,19 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             : cm.draftWorkspace?.fileUrl
         }
         originalFileBase64={
-          signedReviewModalData ? undefined : cm.draftWorkspace?.originalFileBase64
+          signedReviewModalData
+            ? signedReviewModalData.originalFileBase64
+            : cm.draftWorkspace?.originalFileBase64
         }
         originalFileMimeType={
-          signedReviewModalData ? undefined : cm.draftWorkspace?.originalFileMimeType
+          signedReviewModalData
+            ? signedReviewModalData.originalFileMimeType
+            : cm.draftWorkspace?.originalFileMimeType
         }
         originalFileFormat={
-          signedReviewModalData ? undefined : cm.draftWorkspace?.originalFileFormat
+          signedReviewModalData
+            ? signedReviewModalData.originalFileFormat
+            : cm.draftWorkspace?.originalFileFormat
         }
         initialTextReplacements={
           signedReviewModalData ? [] : cm.draftWorkspace?.textReplacements ?? []

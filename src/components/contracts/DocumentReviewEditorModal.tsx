@@ -41,6 +41,7 @@ import {
 } from '../../utils/formatPreservingExport';
 import {
   applyInlineIssueFix,
+  buildContextualReplacementPair,
   confirmInlineIssueValid,
   countPendingInlineIssues,
   extractQuickSuggestionValue,
@@ -193,7 +194,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     initialTrackChangesHistory ?? []
   );
   const [textReplacements, setTextReplacements] = useState<DocumentTextReplacement[]>(
-    initialTextReplacements ?? []
+    (initialTextReplacements ?? []).filter((r) => r.source !== 'ai')
   );
   const [viewMode, setViewMode] = useState<ReviewViewMode>('EDIT');
   const [rawContinuousEdit, setRawContinuousEdit] = useState(false);
@@ -221,7 +222,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     setLastSavedSnapshot(initialContent);
     setIssues(initialIssues);
     setTrackHistory(initialTrackChangesHistory ?? []);
-    setTextReplacements(initialTextReplacements ?? []);
+    setTextReplacements((initialTextReplacements ?? []).filter((r) => r.source !== 'ai'));
     setLocalSavedAt(savedStandardAt);
     setViewMode('EDIT');
     setRawContinuousEdit(false);
@@ -380,6 +381,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       return;
     }
 
+    const contextPair = issue.excerpt
+      ? buildContextualReplacementPair(content, issue.excerpt, chosenVal)
+      : null;
+
     const res = applyInlineIssueFix({
       content,
       issues,
@@ -389,10 +394,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     });
     setContent(res.content);
     setIssues(res.issues);
-    if (issue.excerpt && chosenVal !== issue.excerpt) {
+    if (contextPair && contextPair.oldText !== contextPair.newText) {
       setTextReplacements((prev) => [
-        ...prev,
-        { oldText: issue.excerpt, newText: chosenVal, source: 'user' },
+        ...prev.filter((r) => r.source !== 'ai'),
+        { oldText: contextPair.oldText, newText: contextPair.newText, source: 'user' },
       ]);
     }
     setOpenCardFixId(null);
@@ -432,12 +437,13 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           })
         : [];
     const mergedHistory = [...newEntries, ...trackHistory];
+    const userOnlyReplacements = textReplacements.filter((r) => r.source !== 'ai');
     const diffReps =
       baseline && content !== baseline
         ? inferReplacementsFromTextDiff(baseline, content, 'user')
         : [];
     const mergedReps = collectAllFormReplacements({
-      textReplacements: [...textReplacements, ...diffReps],
+      textReplacements: [...userOnlyReplacements, ...diffReps],
       inlineIssues: issues,
       baselineContent: baseline,
       content,
@@ -457,7 +463,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     };
   };
 
-  const handleSave = async (): Promise<boolean> => {
+  const handleSave = async (): Promise<DocumentReviewSavePayload | null> => {
     setSaving(true);
     setStatusNotice(null);
     try {
@@ -468,7 +474,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           type: 'error',
           message: res.error || 'Không thể lưu bản chỉnh sửa lúc này.',
         });
-        return false;
+        return null;
       }
       setLastSavedSnapshot(payload.content);
       setTrackHistory(payload.trackChangesHistory);
@@ -477,44 +483,51 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       setStatusNotice({
         type: 'success',
         message: payload.allResolved
-          ? '💾 Đã lưu bản chỉnh sửa & Lịch sử Track-Changes lên Supabase. Đã mở khóa Xuất File Chuẩn Format!'
+          ? payload.textReplacements.length === 0
+            ? '💾 Đã lưu bản chuẩn (nguyên bản 100% file gốc) lên Supabase. Đã mở khóa Xuất File Chuẩn Format!'
+            : `💾 Đã lưu bản chỉnh sửa (${payload.textReplacements.length} vị trí sửa đã xác nhận) & Lịch sử Track-Changes lên Supabase.`
           : `💾 Đã lưu bản nháp & ${payload.trackChangesHistory.length} mục Track-Changes. Vui lòng xử lý hết ${countPendingInlineIssues(
               payload.inlineIssues
             )} điểm cảnh báo còn lại để mở khóa xuất file.`,
       });
-      return true;
+      return payload;
     } finally {
       setSaving(false);
     }
   };
 
-  const ensureSavedBeforeExport = async (): Promise<boolean> => {
+  const ensureSavedBeforeExport = async (): Promise<{
+    ready: boolean;
+    payload?: DocumentReviewSavePayload;
+  }> => {
     if (pendingCount > 0) {
       setStatusNotice({
         type: 'error',
         message: `Còn ${pendingCount} điểm AI cảnh báo chưa xử lý. Vui lòng sửa hoặc bấm "✓ Giữ nguyên (Hợp lệ)" trước khi xuất file.`,
       });
-      return false;
+      return { ready: false };
     }
     if (isDirty) {
-      return await handleSave();
+      const savedPayload = await handleSave();
+      return savedPayload ? { ready: true, payload: savedPayload } : { ready: false };
     }
-    return true;
+    return { ready: true, payload: buildSavePayload() };
   };
 
   const effectiveFormat: OfficeTemplateFormat | null =
     originalFileFormat || linkedTemplate?.originalFileFormat || null;
 
   const handleExportOffice = async (targetFormat: 'docx' | 'xlsx' | 'rtf' | 'pdf') => {
-    const ready = await ensureSavedBeforeExport();
-    if (!ready) return;
+    const check = await ensureSavedBeforeExport();
+    if (!check.ready) return;
+    const latestPayload = check.payload ?? buildSavePayload();
     setExportingFormat(targetFormat);
     try {
       if (targetFormat === 'pdf') {
         exportStandardDocumentToPdfPrint({
           title: documentTitle,
           subtitle: documentSubtitle,
-          content,
+          content: latestPayload.content,
           project,
           verifiedAt: new Date().toISOString(),
         });
@@ -528,7 +541,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       if (targetFormat === 'rtf') {
         downloadRealRtfDocumentFile({
           title: documentTitle,
-          content,
+          content: latestPayload.content,
           projectCode: project.code,
         });
         setStatusNotice({
@@ -550,10 +563,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               originalFileBase64,
               originalFileMimeType,
               originalFileFormat: effectiveFormat,
-              textReplacements,
-              inlineIssues: issues,
-              baselineContent: baseline,
-              content,
+              textReplacements: latestPayload.textReplacements,
+              inlineIssues: latestPayload.inlineIssues,
+              baselineContent: latestPayload.baselineContent,
+              content: latestPayload.content,
             },
             template: linkedTemplate,
             projectCode: project.code,
@@ -561,14 +574,17 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           if (res.ok) {
             setStatusNotice({
               type: 'success',
-              message: `Đã xuất ${res.fileName} giữ nguyên 100% format Excel gốc.`,
+              message:
+                latestPayload.textReplacements.length === 0
+                  ? `Đã xuất ${res.fileName} (giữ nguyên 100% bản gốc chưa chỉnh sửa).`
+                  : `Đã xuất ${res.fileName} (áp dụng ${latestPayload.textReplacements.length} vị trí đã xác nhận, giữ nguyên 100% format Excel gốc).`,
             });
             return;
           }
         }
         const xlsxFallback = exportCleanSpreadsheetFile({
           title: documentTitle,
-          content,
+          content: latestPayload.content,
           projectCode: project.code,
         });
         setStatusNotice({
@@ -590,10 +606,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
             originalFileBase64,
             originalFileMimeType,
             originalFileFormat: effectiveFormat,
-            textReplacements,
-            inlineIssues: issues,
-            baselineContent: baseline,
-            content,
+            textReplacements: latestPayload.textReplacements,
+            inlineIssues: latestPayload.inlineIssues,
+            baselineContent: latestPayload.baselineContent,
+            content: latestPayload.content,
           },
           template: linkedTemplate,
           projectCode: project.code,
@@ -601,7 +617,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         if (res.ok) {
           setStatusNotice({
             type: 'success',
-            message: `Đã xuất ${res.fileName} giữ nguyên 100% bố cục, font chữ & bảng biểu Word gốc.`,
+            message:
+              latestPayload.textReplacements.length === 0
+                ? `Đã xuất ${res.fileName} — giữ nguyên 100% bản Word gốc (0 thay đổi).`
+                : `Đã xuất ${res.fileName} — chỉ ghi đè ${latestPayload.textReplacements.length} vị trí đã xác nhận, giữ nguyên 100% bố cục, font chữ & bảng biểu Word gốc.`,
           });
           return;
         }
@@ -609,7 +628,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       // Fallback sang .rtf chuẩn Word khi file gốc là PDF/Ảnh/Text
       downloadRealRtfDocumentFile({
         title: documentTitle,
-        content,
+        content: latestPayload.content,
         projectCode: project.code,
       });
       setStatusNotice({

@@ -48,11 +48,13 @@ import {
 } from '../utils/contractWorkflow';
 import {
   applyInlineIssueFix,
+  buildContextualReplacementPair,
   buildInlineHighlightIssues,
   confirmInlineIssueValid,
   countPendingInlineIssues,
   extractQuickSuggestionValue,
   findBestMatchingClientTemplate,
+  findStrictMatchingClientTemplate,
   resolveFormInlineIssues,
   segmentDocumentWithHighlights,
 } from '../utils/inlineFormHighlights';
@@ -232,9 +234,11 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setFullTextEditMode(false);
     setFullTextDraft(activeForm.content || '');
 
-    const bestTpl = findBestMatchingClientTemplate(activeForm.title, silentClientTemplates);
+    const bestTpl =
+      findStrictMatchingClientTemplate(activeForm.title, silentClientTemplates, phase) ??
+      findBestMatchingClientTemplate(activeForm.title, silentClientTemplates);
     setSelectedTemplateId(bestTpl?.id ?? silentClientTemplates[0]?.id ?? '');
-  }, [activeForm?.id, silentClientTemplates]);
+  }, [activeForm?.id, silentClientTemplates, phase]);
 
   const activeInlineIssues = useMemo(
     () => resolveFormInlineIssues(activeForm),
@@ -370,7 +374,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       setShowAddRowForm(false);
       setFeedback({
         type: 'ok',
-        text: `Đã thêm "${trimmed}" vào Checklist. Chọn mẫu đã lưu hoặc tải Form mẫu CĐT bên phải để AI tự điền.`,
+        text: `Đã thêm "${trimmed}" vào Checklist. Chọn mẫu trong kho hoặc tải Form mẫu CĐT để AI tự động rà soát & đối chiếu.`,
       });
     }
   };
@@ -390,31 +394,48 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     await persistForms(next);
   };
 
-  /** Lựa chọn 1: Dùng mẫu đã lưu ngầm của Chủ đầu tư -> AI tự điền & tô sáng điểm thiếu / sai */
-  const handleApplySilentClientTemplate = async (tpl: ProjectDocumentTemplate) => {
-    if (!activeForm) return;
+  /** Lựa chọn 1: Dùng mẫu đã lưu ngầm của Chủ đầu tư -> Giữ 100% nguyên văn gốc, AI tự động rà soát & highlight */
+  const handleApplySilentClientTemplate = async (
+    tpl: ProjectDocumentTemplate,
+    targetFormOverride?: ProjectPaymentStageForm
+  ) => {
+    const targetForm = targetFormOverride ?? activeForm;
+    if (!targetForm) return;
+    if (targetFormOverride) {
+      setSelectedFormId(targetForm.id);
+      setDraftTitle(targetForm.title);
+      setDraftAmount(targetForm.amount ?? 0);
+      setDraftPercent(targetForm.percent ?? 0);
+      setSelectedTemplateId(tpl.id);
+    }
+    const effectiveTitle = targetFormOverride
+      ? targetForm.title
+      : draftTitle.trim() || targetForm.title;
+    const effectiveAmount = targetFormOverride ? targetForm.amount ?? 0 : draftAmount;
+    const effectivePercent = targetFormOverride ? targetForm.percent ?? 0 : draftPercent;
+
     setBusyAi(true);
     setFeedback(null);
     try {
       const aiRes = await autoFillAndCheckClientFormWithAi(project, {
         templateText: tpl.content,
-        title: draftTitle.trim() || activeForm.title,
-        stageLabel: activeForm.stageLabel,
-        amount: draftAmount,
-        percent: draftPercent,
+        title: effectiveTitle,
+        stageLabel: targetForm.stageLabel,
+        amount: effectiveAmount,
+        percent: effectivePercent,
       });
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
-          text: aiRes.error || 'AI chưa thể tự điền mẫu đã lưu của Chủ đầu tư.',
+          text: aiRes.error || 'AI chưa thể rà soát mẫu đã lưu của Chủ đầu tư.',
         });
         return;
       }
 
       const report = aiRes.data;
-      const filledContent = report.filledContent || tpl.content || activeForm.content;
+      const verbatimContent = tpl.content || report.filledContent || targetForm.content;
       const nextIssues = buildInlineHighlightIssues(
-        filledContent,
+        verbatimContent,
         report.spellingErrors,
         report.formatErrors,
         report.mismatchErrors
@@ -425,22 +446,22 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         tpl.originalFileFormat || detectOfficeFormat(tpl.fileName, tpl.originalFileMimeType) || undefined;
 
       const nextForms = cm.stageForms.map((f) =>
-        f.id === activeForm.id
+        f.id === targetForm.id
           ? {
               ...f,
-              title: draftTitle.trim() || f.title,
+              title: effectiveTitle,
               templateId: tpl.id,
               sourceFileName: tpl.fileName || tpl.title,
               sourceFileUrl: tpl.fileUrl || f.sourceFileUrl,
               originalFileBase64: tpl.originalFileBase64 ?? f.originalFileBase64,
               originalFileMimeType: tpl.originalFileMimeType ?? f.originalFileMimeType,
               originalFileFormat: tplFormat ?? f.originalFileFormat,
-              textReplacements: report.replacements ?? [],
-              content: filledContent,
-              baselineContent: filledContent,
+              textReplacements: [],
+              content: verbatimContent,
+              baselineContent: verbatimContent,
               trackChangesHistory: [],
-              amount: draftAmount,
-              percent: draftPercent,
+              amount: effectiveAmount,
+              percent: effectivePercent,
               lastAuditAt: nowIso,
               auditPassed: nextPending === 0,
               auditErrorCount: nextPending,
@@ -456,6 +477,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       );
       await persistForms(nextForms);
       setEditingIssueId(null);
+      setFullTextDraft(verbatimContent);
       if (nextPending > 0) {
         setSettlementReviewData(null);
         setReviewModalOpen(true);
@@ -464,17 +486,33 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã dùng mẫu đã lưu của ${project.client} & AI tự động đối chiếu đạt chuẩn 100% (0 lỗi). Đã mở khóa tải File chuẩn giữ nguyên định dạng & Xuất PDF.`
-            : `AI đã tự động rà soát & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để rà soát và Track-Changes.`,
+            ? `Đã nạp mẫu kho CĐT (${tpl.fileName || tpl.title}) & AI đối chiếu đạt chuẩn 100% (0 lỗi). Đã mở khóa tải File chuẩn & Xuất PDF.`
+            : `AI đã tự động rà soát mẫu kho CĐT & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để Kế toán rà soát.`,
       });
     } finally {
       setBusyAi(false);
     }
   };
 
-  /** Lựa chọn 2: Tải Form Mẫu CĐT mới từ máy -> Lưu tệp nhị phân gốc (.docx/.xlsx) + Lưu ngầm theo Tên CĐT + AI tự điền & highlight */
-  const handleUploadClientFormTemplate = async (file?: File | null) => {
-    if (!file || !activeForm) return;
+  /** Lựa chọn 2: Tải Form Mẫu CĐT mới từ máy -> Lưu tệp nhị phân gốc (.docx/.xlsx) + Lưu ngầm theo Tên CĐT + Giữ 100% nguyên văn & AI tự quét */
+  const handleUploadClientFormTemplate = async (
+    file?: File | null,
+    targetFormOverride?: ProjectPaymentStageForm
+  ) => {
+    const targetForm = targetFormOverride ?? activeForm;
+    if (!file || !targetForm) return;
+    if (targetFormOverride) {
+      setSelectedFormId(targetForm.id);
+      setDraftTitle(targetForm.title);
+      setDraftAmount(targetForm.amount ?? 0);
+      setDraftPercent(targetForm.percent ?? 0);
+    }
+    const effectiveTitle = targetFormOverride
+      ? targetForm.title
+      : draftTitle.trim() || targetForm.title;
+    const effectiveAmount = targetFormOverride ? targetForm.amount ?? 0 : draftAmount;
+    const effectivePercent = targetFormOverride ? targetForm.percent ?? 0 : draftPercent;
+
     setBusyAi(true);
     setFeedback(null);
     try {
@@ -490,7 +528,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       const newTplId = `tpl-client-${Date.now()}`;
       if (rawBuffer) {
-        cacheOriginalFileBuffer(activeForm.id, rawBuffer);
+        cacheOriginalFileBuffer(targetForm.id, rawBuffer);
         cacheOriginalFileBuffer(newTplId, rawBuffer);
       }
 
@@ -499,7 +537,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         owner: 'CLIENT',
         clientName: project.client,
         phase,
-        title: draftTitle.trim() || activeForm.title || file.name.replace(/\.[^.]+$/, ''),
+        title: effectiveTitle || file.name.replace(/\.[^.]+$/, ''),
         fileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
         fileUrl: uploadRes.ok ? uploadRes.publicUrl : undefined,
         originalFileBase64,
@@ -514,23 +552,26 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       const aiRes = await autoFillAndCheckClientFormWithAi(project, {
         file,
-        title: draftTitle.trim() || activeForm.title,
-        stageLabel: activeForm.stageLabel,
-        amount: draftAmount,
-        percent: draftPercent,
+        title: effectiveTitle,
+        stageLabel: targetForm.stageLabel,
+        amount: effectiveAmount,
+        percent: effectivePercent,
       });
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
-          text: aiRes.error || 'AI chưa thể tự điền và kiểm tra Form mẫu của CĐT.',
+          text: aiRes.error || 'AI chưa thể rà soát và đối chiếu Form mẫu của CĐT.',
         });
         return;
       }
 
       const report = aiRes.data;
-      const filledContent = report.filledContent || rawTemplateText || activeForm.content;
+      const verbatimContent =
+        rawTemplateText && !rawTemplateText.startsWith('[Vui lòng')
+          ? rawTemplateText
+          : report.filledContent || rawTemplateText || targetForm.content;
       const nextIssues = buildInlineHighlightIssues(
-        filledContent,
+        verbatimContent,
         report.spellingErrors,
         report.formatErrors,
         report.mismatchErrors
@@ -551,22 +592,22 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       ];
 
       const nextForms = cm.stageForms.map((f) =>
-        f.id === activeForm.id
+        f.id === targetForm.id
           ? {
               ...f,
-              title: draftTitle.trim() || f.title,
+              title: effectiveTitle,
               templateId: silentTpl.id,
               sourceFileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
               sourceFileUrl: uploadRes.ok ? uploadRes.publicUrl : f.sourceFileUrl,
               originalFileBase64,
               originalFileMimeType: file.type || undefined,
               originalFileFormat: officeFormat ?? undefined,
-              textReplacements: report.replacements ?? [],
-              content: filledContent,
-              baselineContent: filledContent,
+              textReplacements: [],
+              content: verbatimContent,
+              baselineContent: verbatimContent,
               trackChangesHistory: [],
-              amount: draftAmount,
-              percent: draftPercent,
+              amount: effectiveAmount,
+              percent: effectivePercent,
               lastAuditAt: nowIso,
               auditPassed: nextPending === 0,
               auditErrorCount: nextPending,
@@ -583,6 +624,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       await persistForms(nextForms, { templates: nextTemplates });
       setEditingIssueId(null);
+      setFullTextDraft(verbatimContent);
       if (nextPending > 0) {
         setSettlementReviewData(null);
         setReviewModalOpen(true);
@@ -591,12 +633,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           nextPending === 0
-            ? `AI đã tự động quét & điền Form "${file.name}" đạt chuẩn 0 lỗi${
-                officeFormat ? ` (giữ nguyên .${officeFormat})` : ''
+            ? `AI đã tự động quét Form "${file.name}" — giữ nguyên 100% nội dung gốc & đạt chuẩn 0 lỗi${
+                officeFormat ? ` (.${officeFormat})` : ''
               }. Đã mở khóa tải File chuẩn & Xuất PDF.`
             : `AI đã tự động quét Form "${file.name}"${
-                officeFormat ? ` (đã lưu giữ tệp .${officeFormat} gốc)` : ''
-              } & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để rà soát và theo dõi Track-Changes.`,
+                officeFormat ? ` (giữ nguyên tệp .${officeFormat} gốc)` : ''
+              } & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để rà soát.`,
       });
     } finally {
       setBusyAi(false);
@@ -615,7 +657,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setEditingIssueValue(initial);
   };
 
-  /** Lưu sửa trực tiếp 1 highlight -> cập nhật thẳng vào nội dung + ghi nhận cặp (oldText -> newText) để ghi đè file gốc */
+  /** Lưu sửa trực tiếp 1 highlight -> cập nhật thẳng vào nội dung + ghi nhận cặp ngữ cảnh (oldText -> newText) để sửa file gốc an toàn */
   const handleCommitInlineFix = async (issueId: string, overrideValue?: string) => {
     if (!activeForm || !canEditCurrent) return;
     const val = (overrideValue ?? editingIssueValue).trim();
@@ -629,6 +671,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         ).trim()
       : '';
 
+    const contextualPair = buildContextualReplacementPair(
+      activeForm.content || '',
+      oldTextBeforeEdit,
+      val
+    );
+
     const applied = applyInlineIssueFix({
       content: activeForm.content || '',
       issues: activeInlineIssues,
@@ -638,9 +686,9 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     });
 
     const nextReplacements: DocumentTextReplacement[] = normalizeReplacementList([
-      ...(activeForm.textReplacements ?? []),
-      ...(oldTextBeforeEdit && oldTextBeforeEdit !== val
-        ? [{ oldText: oldTextBeforeEdit, newText: val, source: 'user' as const }]
+      ...(activeForm.textReplacements ?? []).filter((r) => r.source !== 'ai'),
+      ...(contextualPair
+        ? [{ oldText: contextualPair.oldText, newText: contextualPair.newText, source: 'user' as const }]
         : []),
     ]);
 
@@ -1319,6 +1367,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                   const formPending = countPendingInlineIssues(formIssues);
                   const formHasContent = Boolean(form.content && form.content.trim().length > 0);
                   const formReady = formHasContent && formPending === 0;
+                  const canEditRow = canEditStageForm(currentUser, form);
+                  const matchedWarehouseTpl = form.templateId
+                    ? silentClientTemplates.find((t) => t.id === form.templateId) ??
+                      cm.templates.find((t) => t.id === form.templateId) ??
+                      null
+                    : findStrictMatchingClientTemplate(form.title, silentClientTemplates, phase);
 
                   return (
                     <div
@@ -1393,6 +1447,68 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             )}
                           </div>
 
+                          {/* Trạng thái Kho CĐT & Nút tác vụ nhanh trên từng dòng Checklist */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            {matchedWarehouseTpl ? (
+                              <>
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold"
+                                  title={matchedWarehouseTpl.fileName || matchedWarehouseTpl.title}
+                                >
+                                  ⚡ Có sẵn mẫu trong kho
+                                </span>
+                                {!formHasContent && canEditRow && (
+                                  <button
+                                    type="button"
+                                    disabled={busyAi}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleApplySilentClientTemplate(matchedWarehouseTpl, form);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    {busyAi && isSelected ? (
+                                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                    ) : (
+                                      <Zap className="w-2.5 h-2.5" />
+                                    )}
+                                    Áp dụng &amp; rà soát
+                                  </button>
+                                )}
+                              </>
+                            ) : form.sourceFileName ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium truncate max-w-[190px]">
+                                📄 {form.sourceFileName}
+                              </span>
+                            ) : (
+                              <>
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                                  Chưa có mẫu trong kho
+                                </span>
+                                {canEditRow && (
+                                  <label
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-indigo-300 hover:bg-indigo-50 text-indigo-700 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    <Upload className="w-2.5 h-2.5" />
+                                    📤 Tải file mẫu lên
+                                    <input
+                                      type="file"
+                                      accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
+                                      disabled={busyAi}
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        if (f) void handleUploadClientFormTemplate(f, form);
+                                        e.target.value = '';
+                                      }}
+                                      className="hidden"
+                                    />
+                                  </label>
+                                )}
+                              </>
+                            )}
+                          </div>
+
                           {form.assignedToUserId && (
                             <div className="mt-1 text-[11px] text-amber-800">
                               Giao cho <strong>{form.assignedToUserName}</strong>
@@ -1419,7 +1535,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                               <span />
                             )}
 
-                            {canEditStageForm(currentUser, form) && (
+                            {canEditRow && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1450,12 +1566,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                   <FileText className="w-5 h-5" />
                 </div>
                 <p className="text-sm font-semibold text-slate-800 max-w-md">
-                  Chọn một loại giấy tờ ở danh sách bên trái để tải mẫu hoặc điền thông tin
+                  Chọn một loại giấy tờ ở danh sách bên trái để áp dụng mẫu kho hoặc tải file mới
                 </p>
                 <p className="text-xs text-slate-500 mt-1.5 max-w-md">
                   {silentClientTemplates.length > 0
-                    ? `Đã có ${silentClientTemplates.length} mẫu lưu sẵn của ${project.client} · Hỗ trợ AI tự điền & sửa trực tiếp trên các vị trí highlight`
-                    : 'Hỗ trợ tải Form mẫu CĐT (Word, Excel, PDF, Ảnh), AI tự điền và sửa trực tiếp tại chỗ'}
+                    ? `Đã có ${silentClientTemplates.length} mẫu lưu sẵn của ${project.client} · Giữ nguyên 100% nội dung gốc & AI tự động rà soát lỗi`
+                    : 'Hỗ trợ tải Form mẫu CĐT (Word, Excel, PDF, Ảnh), giữ nguyên 100% nội dung gốc & AI tự động rà soát'}
                 </p>
               </div>
             ) : (
@@ -1755,8 +1871,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       </p>
                       <p className="text-[11px] text-slate-500 max-w-md mx-auto">
                         {silentClientTemplates.length > 0
-                          ? `Bấm "⚡ Dùng mẫu đã lưu của ${project.client}" hoặc tải Form mẫu CĐT mới ở trên để AI tự điền dữ liệu từ Hợp đồng và hiển thị tại đây.`
-                          : 'Tải Form mẫu CĐT ở trên để AI tự điền dữ liệu từ Hợp đồng / Bảng Quyết toán và đánh dấu trực tiếp các vị trí cần bổ sung.'}
+                          ? `Bấm "⚡ Dùng mẫu đã lưu của ${project.client}" hoặc tải Form mẫu CĐT mới ở trên — giữ nguyên 100% nội dung gốc và AI tự động rà soát lỗi đối chiếu.`
+                          : 'Tải Form mẫu CĐT ở trên — giữ nguyên 100% nội dung gốc và AI tự động rà soát đối chiếu Hợp đồng / Bảng Quyết toán.'}
                       </p>
                     </div>
                   ) : fullTextEditMode ? (
