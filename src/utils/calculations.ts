@@ -321,6 +321,21 @@ export function applyProjectInfoBudgetUpdate(
     };
   }
 
+  const nextContractManagement = updates.winningQuotation
+    ? {
+        ...(project.contractManagement ?? {
+          status: 'DRAFTING' as const,
+          templates: [],
+          stageForms: [],
+        }),
+        winningQuotation: updates.winningQuotation,
+        winningBidValue:
+          updates.winningQuotation.winningBidValue ||
+          updates.winningQuotation.totalAfterVat ||
+          contractValue,
+      }
+    : project.contractManagement;
+
   return {
     ...project,
     name: updates.name.trim(),
@@ -345,6 +360,7 @@ export function applyProjectInfoBudgetUpdate(
     clientPaymentTerms: nextClientPaymentTerms,
     clientPaymentTracking: nextClientPaymentTracking,
     clientVatRatePercent: cleanedClientVatRate ?? project.clientVatRatePercent,
+    contractManagement: nextContractManagement,
     isAutoSmallProject: isAutoSmallProject(contractValue),
   };
 }
@@ -2437,6 +2453,86 @@ export function applySendContractorsToPurchasing(
   return {
     ok: true,
     sentContractors,
+    project: {
+      ...project,
+      contractors: updated,
+      estimatedSubcontractorCost: calculateTotalContractorQuotes(updated),
+      suppliers: updated.map((c) => c.name).filter(Boolean),
+    },
+  };
+}
+
+export function applyApproveSingleContractorToPurchasing(
+  project: Project,
+  actor: UserAccount,
+  contractorId: string,
+  patch?: Partial<ProjectContractor>,
+  nowIso = new Date().toISOString()
+): SendContractorsResult {
+  const canApprove =
+    actor.role === 'SUPER_ADMIN' ||
+    actor.role === 'PROJECT_DIRECTOR' ||
+    actor.role === 'PM';
+  if (!canApprove) {
+    return {
+      ok: false,
+      error:
+        'Chỉ PM phụ trách, Giám đốc dự án hoặc Giám đốc mới được duyệt & chuyển nhà thầu sang Purchasing.',
+    };
+  }
+
+  const current = project.contractors ?? [];
+  const target = current.find((c) => c.id === contractorId);
+  if (!target) {
+    return { ok: false, error: 'Không tìm thấy nhà thầu dự kiến cần duyệt.' };
+  }
+
+  const merged: ProjectContractor = sanitizeProjectContractor({
+    ...target,
+    ...(patch ?? {}),
+    id: target.id,
+    paymentMethod: patch?.paymentMethod ?? target.paymentMethod ?? 'FULL_100',
+  });
+
+  if (!merged.name.trim()) {
+    return { ok: false, error: 'Vui lòng nhập Tên nhà thầu trước khi chuyển Purchasing.' };
+  }
+  if (merged.quotedAmount <= 0) {
+    return {
+      ok: false,
+      error: `Nhà thầu "${merged.name}": Giá chốt giao thầu phải lớn hơn 0 VNĐ.`,
+    };
+  }
+  if (merged.paymentMethod === 'INSTALLMENT_ADVANCE') {
+    const pct = Number(merged.advancePercent);
+    if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+      return {
+        ok: false,
+        error: `Nhà thầu "${merged.name}": Tỷ lệ % tạm ứng phải nằm trong khoảng 1% - 100%.`,
+      };
+    }
+  }
+
+  const approvedRow: ProjectContractor = {
+    ...merged,
+    initialQuotedAmount:
+      merged.initialQuotedAmount && merged.initialQuotedAmount > 0
+        ? merged.initialQuotedAmount
+        : target.quotedAmount > 0
+        ? target.quotedAmount
+        : undefined,
+    status: 'Chờ Purchasing xử lý',
+    sentToPurchasingAt: nowIso,
+    sentToPurchasingBy: actor.name,
+    sentToAccountantAt: merged.sentToAccountantAt ?? nowIso,
+    sentToAccountantBy: merged.sentToAccountantBy ?? actor.name,
+  };
+
+  const updated = current.map((c) => (c.id === contractorId ? approvedRow : c));
+
+  return {
+    ok: true,
+    sentContractors: [approvedRow],
     project: {
       ...project,
       contractors: updated,

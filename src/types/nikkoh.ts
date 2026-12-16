@@ -2180,6 +2180,8 @@ export interface ProjectInfoBudgetUpdate {
   settlementAddendumNumber?: string;
   /** Các khoản khấu trừ / bù trừ công nợ khi quyết toán với CĐT (nếu có) */
   settlementDeductions?: ClientSettlementDeduction[];
+  /** Báo giá trúng thầu & bảng BOQ chi tiết (lưu ngầm khi Upload Báo giá Trúng thầu CĐT) */
+  winningQuotation?: WinningQuotationData;
 }
 
 export type NotificationTargetTab =

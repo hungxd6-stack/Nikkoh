@@ -63,6 +63,7 @@ type AiDocumentTask =
   | 'FORM_AUTO_FILL_AND_CHECK'
   | 'SETTLEMENT_EXTRACT'
   | 'QUOTATION_EXTRACT'
+  | 'SUBCONTRACTOR_QUOTATION_EXTRACT'
   | 'PARTNER_PACK_LEARN'
   | 'PARTNER_SINGLE_DOC_ANALYZE';
 
@@ -462,6 +463,33 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
               },
             },
           },
+        },
+      },
+    };
+  }
+
+  if (task === 'SUBCONTRACTOR_QUOTATION_EXTRACT') {
+    return {
+      prompt: `Bạn là kỹ sư QS & dự toán Nikkoh Việt Nam. Hãy đọc nhanh báo giá của Nhà thầu phụ / Tổ thợ / Nhà cung cấp (PDF, Excel, Word hoặc Ảnh) và trích xuất chính xác JSON:
+- contractorName: Tên công ty nhà thầu phụ, tổ đội thợ hoặc nhà cung cấp đứng tên báo giá.
+- trade: Hạng mục công việc / gói thầu ngắn gọn bằng tiếng Việt (VD: "Thi công M&E điện nhẹ", "Trần vách thạch cao & sơn bả", "Cung cấp & lắp đặt đồ gỗ nội thất").
+- quotedAmount: TỔNG GIÁ TRỊ BÁO GIÁ CUỐI CÙNG ĐÃ GỒM VAT (số nguyên VNĐ; nếu báo giá không ghi VAT thì lấy Tổng cộng cuối cùng; tuyệt đối không cộng các dòng Optional/Tùy chọn).
+- contactPerson: Họ tên người báo giá / đại diện liên hệ (nếu có, không có để "").
+- contactPhone: Số điện thoại liên hệ (nếu có, không có để "").
+- paymentMethod: "INSTALLMENT_ADVANCE" nếu có yêu cầu tạm ứng theo đợt, "FULL_100" nếu thanh toán 100% sau hoàn thành, hoặc "" nếu không nêu rõ.
+- advancePercent: Tỷ lệ % tạm ứng (số từ 0-100, không có để 0).
+- note: Ghi chú ngắn gọn 1 câu về VAT, tiến độ hoặc điều kiện thanh toán (nếu có).`,
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          contractorName: { type: 'STRING' },
+          trade: { type: 'STRING' },
+          quotedAmount: { type: 'NUMBER' },
+          contactPerson: { type: 'STRING' },
+          contactPhone: { type: 'STRING' },
+          paymentMethod: { type: 'STRING' },
+          advancePercent: { type: 'NUMBER' },
+          note: { type: 'STRING' },
         },
       },
     };
@@ -2102,3 +2130,99 @@ export async function learnPartnerKnowledgePackWithAi(params: {
     },
   };
 }
+
+export interface SubcontractorQuotationExtractResult {
+  contractorName: string;
+  trade: string;
+  quotedAmount: number;
+  contactPerson?: string;
+  contactPhone?: string;
+  paymentMethod?: 'FULL_100' | 'INSTALLMENT_ADVANCE';
+  advancePercent?: number;
+  note: string;
+  sourceFileName: string;
+}
+
+export async function extractSubcontractorQuotationWithAi(
+  file: File
+): Promise<{ ok: boolean; data?: SubcontractorQuotationExtractResult; error?: string }> {
+  const input = await fileToAiInput(file);
+  const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
+    task: 'SUBCONTRACTOR_QUOTATION_EXTRACT',
+    ...input,
+    fileName: file.name,
+    fastMode: true,
+    timeoutMs: 55000,
+  });
+
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      error: res.error || `Không thể đọc báo giá thầu phụ từ tệp "${file.name}".`,
+    };
+  }
+
+  const d = res.data;
+  const fallbackName = file.name
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+
+  const contractorName =
+    typeof d.contractorName === 'string' && d.contractorName.trim()
+      ? d.contractorName.trim()
+      : fallbackName || 'Nhà thầu phụ';
+
+  const trade =
+    typeof d.trade === 'string' && d.trade.trim()
+      ? d.trade.trim()
+      : 'Hạng mục theo báo giá';
+
+  const rawQuoted = Number(d.quotedAmount);
+  const quotedAmount =
+    Number.isFinite(rawQuoted) && rawQuoted > 0 ? Math.round(rawQuoted) : 0;
+
+  const contactPerson =
+    typeof d.contactPerson === 'string' && d.contactPerson.trim()
+      ? d.contactPerson.trim()
+      : undefined;
+
+  const contactPhone =
+    typeof d.contactPhone === 'string' && d.contactPhone.trim()
+      ? d.contactPhone.trim()
+      : undefined;
+
+  const rawMethod =
+    typeof d.paymentMethod === 'string' ? d.paymentMethod.trim().toUpperCase() : '';
+  const paymentMethod: 'FULL_100' | 'INSTALLMENT_ADVANCE' | undefined =
+    rawMethod === 'FULL_100' || rawMethod === 'INSTALLMENT_ADVANCE'
+      ? rawMethod
+      : undefined;
+
+  const rawAdv = Number(d.advancePercent);
+  const advancePercent =
+    paymentMethod === 'INSTALLMENT_ADVANCE' && Number.isFinite(rawAdv) && rawAdv > 0
+      ? Math.min(100, Math.round(rawAdv * 10) / 10)
+      : undefined;
+
+  const note =
+    typeof d.note === 'string' && d.note.trim()
+      ? d.note.trim()
+      : `Trích xuất AI từ ${file.name}`;
+
+  return {
+    ok: true,
+    data: {
+      contractorName,
+      trade,
+      quotedAmount,
+      contactPerson,
+      contactPhone,
+      paymentMethod,
+      advancePercent,
+      note,
+      sourceFileName: file.name,
+    },
+  };
+}
+

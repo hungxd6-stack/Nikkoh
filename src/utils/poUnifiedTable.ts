@@ -565,7 +565,10 @@ export function buildUnifiedPoTableRows(
       pos.map((p) => p.linkedContractorId).filter(Boolean)
     );
     const unlinked = (project.contractors ?? []).filter(
-      (c) => c.name.trim() && !linkedContractorIds.has(c.id)
+      (c) =>
+        c.name.trim() &&
+        !linkedContractorIds.has(c.id) &&
+        c.status !== 'Dự kiến'
     );
     for (const ctr of unlinked) {
       const isCancelledCtr = ctr.status === 'Đã hủy bỏ';

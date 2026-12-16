@@ -48,6 +48,7 @@ import { COMPANY_LEGAL_NAME } from './utils/companyInfo';
 import {
   applyAccountantConfirmContractorContract,
   applyAccountantConfirmPayment70,
+  applyApproveSingleContractorToPurchasing,
   applyDirectAssignQuestUser,
   applyDirectPenaltyAdjustment,
   applyDirectorClosePayment70,
@@ -2935,6 +2936,91 @@ export default function App() {
         read: false,
       });
     }
+    return { ok: true };
+  };
+
+  const handleApproveSingleContractorToPurchasing = async (
+    projectId: string,
+    contractorId: string,
+    patch?: Partial<ProjectContractor>
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực người dùng.' };
+    const target = state.projects.find((p) => p.id === projectId);
+    if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
+
+    const approveRes = applyApproveSingleContractorToPurchasing(
+      target,
+      currentUser,
+      contractorId,
+      patch
+    );
+    if (!approveRes.ok || !approveRes.project) {
+      return {
+        ok: false,
+        error: approveRes.error || 'Không thể duyệt & chuyển nhà thầu sang Purchasing.',
+      };
+    }
+
+    const syncedProj: Project = {
+      ...approveRes.project,
+      kt02Entries: syncContractorsToKt02Entries(
+        approveRes.project.contractors,
+        approveRes.project.kt02Entries,
+        currentUser,
+        undefined,
+        approveRes.project.purchaseOrders
+      ),
+    };
+
+    const dbRes = await updateDuAnDirect(syncedProj);
+    if (!dbRes.ok) {
+      return {
+        ok: false,
+        error: dbRes.error || 'Không thể lưu trạng thái duyệt nhà thầu lên Supabase.',
+      };
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? syncedProj : p)),
+    }));
+
+    const approvedCtr = (approveRes.sentContractors ?? [])[0];
+    if (approvedCtr) {
+      const acctDelegated = isAccountantPoDelegated(syncedProj, state.users);
+      const purchasingIds = state.users
+        .filter(
+          (u) =>
+            u.status === 'ACTIVE' &&
+            (u.role === 'PURCHASING' || (acctDelegated && u.role === 'ACCOUNTANT'))
+        )
+        .map((u) => u.id);
+
+      dispatchAppNotification({
+        id: `n-ctr-approve-purch-${contractorId}-${Date.now()}`,
+        title: `🚀 Đã duyệt nhà thầu chuyển Purchasing lập PO — ${syncedProj.code}`,
+        message: `${currentUser.name} đã chốt & chuyển nhà thầu "${approvedCtr.name}" (${
+          approvedCtr.trade || 'Thầu phụ'
+        } · Giá chốt: ${formatVND(approvedCtr.quotedAmount)} · ${formatContractorPaymentRequirement(
+          approvedCtr
+        )}${
+          approvedCtr.contactPerson || approvedCtr.contactPhone
+            ? ` · LH: ${approvedCtr.contactPerson || ''} ${approvedCtr.contactPhone || ''}`.trimEnd()
+            : ''
+        }) sang Purchasing để tạo Đơn đặt hàng (PO).`,
+        type: 'warning',
+        targetRoles: acctDelegated
+          ? ['PURCHASING', 'ACCOUNTANT', 'SUPER_ADMIN', 'PROJECT_DIRECTOR']
+          : ['PURCHASING', 'SUPER_ADMIN', 'PROJECT_DIRECTOR', 'ACCOUNTANT'],
+        targetUserIds: purchasingIds.length > 0 ? purchasingIds : undefined,
+        projectId,
+        targetTab: 'purchaseOrders',
+        targetEntityId: approvedCtr.id,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
+
     return { ok: true };
   };
 
@@ -10202,6 +10288,7 @@ export default function App() {
             onCloseProjectQuest={handleCloseProjectQuest}
             onSaveContractors={handleSaveContractors}
             onSendContractorsToAccountant={handleSendContractorsToAccountant}
+            onApproveSingleContractorToPurchasing={handleApproveSingleContractorToPurchasing}
             onAccountantConfirmContractor={handleAccountantConfirmContractor}
             onToggleAllowPmSubcontractors={handleToggleAllowPmSubcontractors}
             onToggleAccountantPoDelegation={handleToggleAccountantPoDelegation}
