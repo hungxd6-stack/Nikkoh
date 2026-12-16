@@ -1321,25 +1321,77 @@ export async function deleteNhanSuDirect(userId: string): Promise<void> {
   await supabase.from(SUPABASE_TABLES.nhanSu).delete().eq('id', userId);
 }
 
+function stripRedundantBase64WhenStoredInCloud(project: Project): Project {
+  const cm = project.contractManagement;
+  if (!cm) return project;
+  let changed = false;
+  const trimDraftWs =
+    cm.draftWorkspace && cm.draftWorkspace.fileUrl && cm.draftWorkspace.originalFileBase64
+      ? ((changed = true), { ...cm.draftWorkspace, originalFileBase64: undefined })
+      : cm.draftWorkspace;
+  const trimTemplates = Array.isArray(cm.templates)
+    ? cm.templates.map((t) => {
+        if (t.fileUrl && t.originalFileBase64) {
+          changed = true;
+          return { ...t, originalFileBase64: undefined };
+        }
+        return t;
+      })
+    : cm.templates;
+  const trimStageForms = Array.isArray(cm.stageForms)
+    ? cm.stageForms.map((f) => {
+        if (f.sourceFileUrl && f.originalFileBase64) {
+          changed = true;
+          return { ...f, originalFileBase64: undefined };
+        }
+        return f;
+      })
+    : cm.stageForms;
+  if (!changed) return project;
+  return {
+    ...project,
+    contractManagement: {
+      ...cm,
+      draftWorkspace: trimDraftWs,
+      templates: trimTemplates,
+      stageForms: trimStageForms,
+    },
+  };
+}
+
 export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteResult> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: true };
   }
-  try {
-    const { error } = await supabase
+  const attemptUpdate = async (proj: Project) =>
+    supabase!
       .from(SUPABASE_TABLES.duAn)
       .update({
-        ...toDuAnRow(project),
+        ...toDuAnRow(proj),
         updated_at: new Date().toISOString(),
       })
-      .eq('id', project.id);
-    if (error) {
+      .eq('id', proj.id);
+
+  try {
+    const { error } = await attemptUpdate(project);
+    if (!error) {
+      return { ok: true };
+    }
+    const trimmed = stripRedundantBase64WhenStoredInCloud(project);
+    if (trimmed !== project) {
+      const retry = await attemptUpdate(trimmed);
+      if (!retry.error) {
+        return { ok: true };
+      }
       return {
         ok: false,
-        error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${error.message}`,
+        error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${retry.error.message}`,
       };
     }
-    return { ok: true };
+    return {
+      ok: false,
+      error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${error.message}`,
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
     return {

@@ -460,7 +460,65 @@ export default function App() {
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const recentNotifDispatchRef = useRef<Map<string, number>>(new Map());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
+  const inFlightProjectSaveCountRef = useRef<Record<string, number>>({});
+  const lastLocalProjectWriteAtRef = useRef<Record<string, number>>({});
   const currentUserRef = useRef<UserAccount | null>(null);
+
+  const markProjectSaveStart = (projectId: string) => {
+    inFlightProjectSaveCountRef.current[projectId] =
+      (inFlightProjectSaveCountRef.current[projectId] ?? 0) + 1;
+    lastLocalProjectWriteAtRef.current[projectId] = Date.now();
+  };
+
+  const markProjectSaveEnd = (projectId: string, succeeded: boolean) => {
+    const cur = inFlightProjectSaveCountRef.current[projectId] ?? 0;
+    inFlightProjectSaveCountRef.current[projectId] = Math.max(0, cur - 1);
+    if (succeeded) {
+      lastLocalProjectWriteAtRef.current[projectId] = Date.now();
+    }
+  };
+
+  const mergeRemoteProjectsPreservingLocalWrites = (
+    prevProjects: Project[],
+    incomingProjects: Project[]
+  ): Project[] => {
+    const prevById = new Map<string, Project>();
+    for (const p of prevProjects) {
+      if (p?.id) prevById.set(p.id, p);
+    }
+    const now = Date.now();
+    return incomingProjects.map((inc) => {
+      const prev = latestProjectsByIdRef.current[inc.id] ?? prevById.get(inc.id);
+      if (!prev) return inc;
+
+      const hasInFlight = (inFlightProjectSaveCountRef.current[inc.id] ?? 0) > 0;
+      const recentlyWritten = now - (lastLocalProjectWriteAtRef.current[inc.id] ?? 0) < 5000;
+      if (hasInFlight || recentlyWritten) {
+        return {
+          ...prev,
+          expenses: Array.isArray(inc.expenses) ? inc.expenses : prev.expenses,
+          contractVariations: Array.isArray(inc.contractVariations)
+            ? inc.contractVariations
+            : prev.contractVariations,
+        };
+      }
+
+      const prevCmAt = prev.contractManagement?.updatedAt || '';
+      const incCmAt = inc.contractManagement?.updatedAt || '';
+      const keepPrevCm = Boolean(prevCmAt && (!incCmAt || prevCmAt > incCmAt));
+
+      const prevInitAt = prev.initiationData?.updatedAt || '';
+      const incInitAt = inc.initiationData?.updatedAt || '';
+      const keepPrevInit = Boolean(prevInitAt && (!incInitAt || prevInitAt > incInitAt));
+
+      if (!keepPrevCm && !keepPrevInit) return inc;
+      return {
+        ...inc,
+        ...(keepPrevCm ? { contractManagement: prev.contractManagement } : {}),
+        ...(keepPrevInit ? { initiationData: prev.initiationData } : {}),
+      };
+    });
+  };
 
   const mergeAppNotifications = (
     prevList: AppNotification[],
@@ -501,7 +559,10 @@ export default function App() {
       isRemoteSyncRef.current = true;
       setState((prev) => ({
         ...prev,
-        projects: res.ok && res.projects ? res.projects : prev.projects,
+        projects:
+          res.ok && res.projects
+            ? mergeRemoteProjectsPreservingLocalWrites(prev.projects, res.projects)
+            : prev.projects,
         notifications:
           latestNotifs.length > 0
             ? mergeAppNotifications(prev.notifications, latestNotifs)
@@ -638,7 +699,9 @@ export default function App() {
             }
             setState((prev) => ({
               ...fresh,
-              projects: Array.isArray(fresh.projects) ? fresh.projects : prev.projects,
+              projects: Array.isArray(fresh.projects)
+                ? mergeRemoteProjectsPreservingLocalWrites(prev.projects, fresh.projects)
+                : prev.projects,
               users: Array.isArray(fresh.users) ? fresh.users : prev.users,
               notifications: mergeAppNotifications(
                 Array.isArray(prev.notifications) ? prev.notifications : [],
@@ -3027,7 +3090,9 @@ export default function App() {
     if (!currentUser) {
       return { ok: false, error: 'Phiên đăng nhập không hợp lệ.' };
     }
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) {
       return { ok: false, error: 'Không tìm thấy dự án cần chỉnh sửa.' };
     }
@@ -3047,10 +3112,21 @@ export default function App() {
         currentUser
       ),
     };
-    const dbRes = await updateDuAnDirect(updatedProject);
+    markProjectSaveStart(projectId);
+    latestProjectsByIdRef.current[projectId] = updatedProject;
+    let dbRes: { ok: boolean; error?: string };
+    try {
+      dbRes = await updateDuAnDirect(updatedProject);
+    } finally {
+      markProjectSaveEnd(projectId, false);
+    }
     if (!dbRes.ok) {
+      if (latestProjectsByIdRef.current[projectId] === updatedProject) {
+        latestProjectsByIdRef.current[projectId] = target;
+      }
       return { ok: false, error: dbRes.error || 'Không thể lưu thay đổi dự án lên Supabase.' };
     }
+    lastLocalProjectWriteAtRef.current[projectId] = Date.now();
 
     if (updates.clientPaymentTerms) {
       for (const key of Array.from(autoGuaranteeAlertedIdsRef.current)) {
@@ -3060,7 +3136,7 @@ export default function App() {
       }
     }
 
-    updateState((prev) => ({
+    setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
     }));
@@ -9367,21 +9443,34 @@ export default function App() {
     initiationData: ProjectInitiationData
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const updatedProj: Project = {
       ...target,
       initiationData,
     };
-    const dbRes = await updateDuAnDirect(updatedProj);
+    markProjectSaveStart(projectId);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    let dbRes: { ok: boolean; error?: string };
+    try {
+      dbRes = await updateDuAnDirect(updatedProj);
+    } finally {
+      markProjectSaveEnd(projectId, false);
+    }
     if (!dbRes.ok) {
+      if (latestProjectsByIdRef.current[projectId] === updatedProj) {
+        latestProjectsByIdRef.current[projectId] = target;
+      }
       return {
         ok: false,
         error: dbRes.error || 'Không thể lưu dữ liệu Chuẩn bị dự án lên Supabase.',
       };
     }
-    updateState((prev) => ({
+    lastLocalProjectWriteAtRef.current[projectId] = Date.now();
+    setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
@@ -9523,12 +9612,19 @@ export default function App() {
         ? 'DRAFTING'
         : 'NEGOTIATING';
 
+    const nowIso = new Date().toISOString();
+    const normalizedNextCm: ProjectContractManagement = {
+      ...next,
+      updatedAt: next.updatedAt || nowIso,
+      updatedByName: next.updatedByName || currentUser.name,
+    };
+
     const existingInit = target.initiationData ?? {};
     const existingContractInit = existingInit.clientContract ?? {
       status: derivedContractStatus,
-      contractNumber: next.contractNumber || `HĐTC-${target.code}`,
-      expectedSignDate: next.targetSignDate || target.startDate || '',
-      signedDate: next.signedDate || '',
+      contractNumber: normalizedNextCm.contractNumber || `HĐTC-${target.code}`,
+      expectedSignDate: normalizedNextCm.targetSignDate || target.startDate || '',
+      signedDate: normalizedNextCm.signedDate || '',
       contactPerson: target.client || '',
       note: '',
       attachments: [],
@@ -9538,28 +9634,38 @@ export default function App() {
       clientContract: {
         ...existingContractInit,
         status: derivedContractStatus,
-        contractNumber: next.contractNumber || existingContractInit.contractNumber,
-        expectedSignDate: next.targetSignDate || existingContractInit.expectedSignDate,
-        signedDate: next.signedDate || existingContractInit.signedDate,
+        contractNumber: normalizedNextCm.contractNumber || existingContractInit.contractNumber,
+        expectedSignDate: normalizedNextCm.targetSignDate || existingContractInit.expectedSignDate,
+        signedDate: normalizedNextCm.signedDate || existingContractInit.signedDate,
       },
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
       updatedByName: currentUser.name,
     };
 
     const updatedProj: Project = {
       ...target,
-      contractManagement: next,
+      contractManagement: normalizedNextCm,
       initiationData: nextInitiationData,
     };
-    const dbRes = await updateDuAnDirect(updatedProj);
+    markProjectSaveStart(projectId);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    let dbRes: { ok: boolean; error?: string };
+    try {
+      dbRes = await updateDuAnDirect(updatedProj);
+    } finally {
+      markProjectSaveEnd(projectId, false);
+    }
     if (!dbRes.ok) {
+      if (latestProjectsByIdRef.current[projectId] === updatedProj) {
+        latestProjectsByIdRef.current[projectId] = target;
+      }
       return {
         ok: false,
         error: dbRes.error || 'Không thể lưu hồ sơ Hợp đồng CĐT lên Supabase.',
       };
     }
-    latestProjectsByIdRef.current[projectId] = updatedProj;
-    updateState((prev) => ({
+    lastLocalProjectWriteAtRef.current[projectId] = Date.now();
+    setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
@@ -9659,18 +9765,28 @@ export default function App() {
         updatedByName: currentUser.name,
       },
     };
-    const dbRes = await updateDuAnDirect(updatedProj);
+    markProjectSaveStart(projectId);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    let dbRes: { ok: boolean; error?: string };
+    try {
+      dbRes = await updateDuAnDirect(updatedProj);
+    } finally {
+      markProjectSaveEnd(projectId, false);
+    }
     if (!dbRes.ok) {
+      if (latestProjectsByIdRef.current[projectId] === updatedProj) {
+        latestProjectsByIdRef.current[projectId] = target;
+      }
       return { ok: false, error: dbRes.error || 'Không thể lưu điều khoản thanh toán lên Supabase.' };
     }
 
-    latestProjectsByIdRef.current[projectId] = updatedProj;
+    lastLocalProjectWriteAtRef.current[projectId] = Date.now();
     for (const key of Array.from(autoGuaranteeAlertedIdsRef.current)) {
       if (key.startsWith(`${projectId}:`)) {
         autoGuaranteeAlertedIdsRef.current.delete(key);
       }
     }
-    updateState((prev) => ({
+    setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
@@ -9683,7 +9799,9 @@ export default function App() {
     patch: { clientVatRatePercent?: number; corporateTaxRate?: number }
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const updatingCit = patch.corporateTaxRate !== undefined;
@@ -9749,12 +9867,22 @@ export default function App() {
       ...(nextSettlement ? { bonusSettlement: nextSettlement } : {}),
     };
 
-    const dbRes = await updateDuAnDirect(updatedProj);
+    markProjectSaveStart(projectId);
+    latestProjectsByIdRef.current[projectId] = updatedProj;
+    let dbRes: { ok: boolean; error?: string };
+    try {
+      dbRes = await updateDuAnDirect(updatedProj);
+    } finally {
+      markProjectSaveEnd(projectId, false);
+    }
     if (!dbRes.ok) {
+      if (latestProjectsByIdRef.current[projectId] === updatedProj) {
+        latestProjectsByIdRef.current[projectId] = target;
+      }
       return { ok: false, error: dbRes.error || 'Không thể lưu cấu hình thuế lên Supabase.' };
     }
-
-    updateState((prev) => ({
+    lastLocalProjectWriteAtRef.current[projectId] = Date.now();
+    setState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
