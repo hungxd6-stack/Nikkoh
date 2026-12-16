@@ -39,6 +39,7 @@ import {
   formatIsoDateVn,
   getClientPaymentStageLabel,
   isClientSettlementLocked,
+  resolveClientPaymentExpectedDates,
   RevokeClientPaymentStagePayload,
   UpdateClientPaymentTermsPayload,
   validateClientPaymentTerms,
@@ -982,6 +983,28 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               <tr key={row.stage} data-testid={`client-payment-row-${row.stage}`} className="hover:bg-slate-50/70">
                 <td className="py-3 px-3">
                   <p className="font-semibold text-slate-900">{row.label}</p>
+                  {row.expectedDate && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <span className="text-[11px] font-mono-tabular text-slate-600">
+                        Dự kiến: <strong className="text-slate-800">{formatIsoDateVn(row.expectedDate)}</strong>
+                      </span>
+                      {row.expectedDateSourceLabel && (
+                        <span
+                          title={row.expectedDateHint}
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${
+                            row.expectedDateSource === 'CONTRACT_DATE' ||
+                            row.expectedDateSource === 'CONTRACT_OFFSET'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : row.expectedDateSource === 'MANUAL'
+                              ? 'bg-slate-100 text-slate-600 border-slate-200'
+                              : 'bg-sky-50 text-sky-700 border-sky-200'
+                          }`}
+                        >
+                          {row.expectedDateSourceLabel}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {row.note && (
                     <p className="text-[11px] text-amber-700 font-medium mt-0.5">{row.note}</p>
                   )}
@@ -2095,6 +2118,10 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                     payment2Received: Boolean(schedule.stages[1]?.received),
                     payment2Actual: schedule.stages[1]?.actualAmount ?? 0,
                   }}
+                  resolvedExpectedDates={resolveClientPaymentExpectedDates({
+                    ...project,
+                    clientPaymentTerms: draftTerms,
+                  })}
                   onChangeTerms={setDraftTerms}
                   onChangeWarrantyDurationMonths={setDraftWarrantyMonths}
                   onChangeWarrantyRetentionPercent={setDraftWarrantyRetentionPct}

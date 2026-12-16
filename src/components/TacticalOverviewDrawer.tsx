@@ -8,12 +8,29 @@ import {
   Clock,
   Coins,
   Package,
+  Pencil,
+  Save,
   Truck,
   X,
 } from 'lucide-react';
-import { Project, UserAccount } from '../types/nikkoh';
-import { calculateClientPaymentSchedule, formatIsoDateVn } from '../utils/clientPayments';
+import {
+  ClientPaymentTerms,
+  ClientSettlementDeduction,
+  PaymentDateSource,
+  Project,
+  UserAccount,
+} from '../types/nikkoh';
+import {
+  calculateClientPaymentSchedule,
+  canEditClientPaymentTerms,
+  canEditClientSettlementValues,
+  formatIsoDateVn,
+  resolveClientPaymentExpectedDates,
+  UpdateClientPaymentTermsPayload,
+  validateClientPaymentTerms,
+} from '../utils/clientPayments';
 import { formatVND } from '../utils/formatters';
+import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
 
 interface TacticalOverviewDrawerProps {
   project: Project;
@@ -22,6 +39,20 @@ interface TacticalOverviewDrawerProps {
   onJumpToClientCashflow?: () => void;
   onJumpToSchedule?: () => void;
   onJumpToPurchaseOrders?: () => void;
+  onUpdateClientPaymentTerms?: (
+    projectId: string,
+    payload: UpdateClientPaymentTermsPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string } | void;
+}
+
+function getDrawerSourceBadgeClass(source?: PaymentDateSource): string {
+  if (source === 'CONTRACT_DATE' || source === 'CONTRACT_OFFSET') {
+    return 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40';
+  }
+  if (source === 'MANUAL') {
+    return 'bg-slate-600/50 text-slate-200 border-slate-400/40';
+  }
+  return 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40';
 }
 
 function daysBetweenTodayAndIso(targetIso?: string): number | null {
@@ -88,6 +119,7 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
   onJumpToClientCashflow,
   onJumpToSchedule,
   onJumpToPurchaseOrders,
+  onUpdateClientPaymentTerms,
 }) => {
   const [open, setOpen] = useState(false);
   const swipeStartXRef = useRef<number | null>(null);
@@ -96,9 +128,80 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
   const isFieldRole =
     currentUser.role === 'SITE_SUPERVISOR' || currentUser.role === 'PURCHASING';
 
+  const paymentSchedule = useMemo(
+    () => calculateClientPaymentSchedule(project),
+    [project]
+  );
+
+  const canEditTerms =
+    Boolean(onUpdateClientPaymentTerms) &&
+    canEditClientPaymentTerms(currentUser, project);
+  const canEditSettlement = canEditClientSettlementValues(currentUser, project);
+
+  const [showTermsModal, setShowTermsModal] = useState(false);
+  const [draftTerms, setDraftTerms] = useState<ClientPaymentTerms>(paymentSchedule.terms);
+  const [draftWarrantyMonths, setDraftWarrantyMonths] = useState<number>(
+    project.warrantyDurationMonths ?? 12
+  );
+  const [draftWarrantyRetentionPct, setDraftWarrantyRetentionPct] = useState<number>(
+    project.warrantyRetentionPercent ?? 5
+  );
+  const [draftDeductions, setDraftDeductions] = useState<ClientSettlementDeduction[]>(
+    paymentSchedule.settlementDeductions ?? []
+  );
+  const [termsError, setTermsError] = useState('');
+  const [isSavingTerms, setIsSavingTerms] = useState(false);
+
+  const openQuickTermsModal = () => {
+    if (!canEditTerms) return;
+    setDraftTerms({ ...paymentSchedule.terms });
+    setDraftWarrantyMonths(project.warrantyDurationMonths ?? 12);
+    setDraftWarrantyRetentionPct(project.warrantyRetentionPercent ?? 5);
+    setDraftDeductions([...(paymentSchedule.settlementDeductions ?? [])]);
+    setTermsError('');
+    setShowTermsModal(true);
+  };
+
+  const handleQuickTermsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateClientPaymentTerms) return;
+    const validation = validateClientPaymentTerms(draftTerms, draftWarrantyRetentionPct);
+    if (!validation.isValid) {
+      setTermsError(validation.error || 'Điều khoản thanh toán chưa hợp lệ.');
+      return;
+    }
+    setTermsError('');
+    setIsSavingTerms(true);
+    try {
+      const res = await onUpdateClientPaymentTerms(project.id, {
+        terms: draftTerms,
+        warrantyDurationMonths: draftWarrantyMonths,
+        warrantyRetentionPercent: draftWarrantyRetentionPct,
+        settlementDeductions: draftDeductions,
+      });
+      if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+        setTermsError(res.error || 'Chưa lưu được điều khoản thanh toán.');
+        return;
+      }
+      setShowTermsModal(false);
+    } finally {
+      setIsSavingTerms(false);
+    }
+  };
+
+  const draftResolvedExpectedDates = useMemo(
+    () =>
+      resolveClientPaymentExpectedDates({
+        ...project,
+        clientPaymentTerms: draftTerms,
+      }),
+    [project, draftTerms]
+  );
+
   // Touch swipe from left screen edge (<= 28px) to open, or swipe left to close
   useEffect(() => {
     const onTouchStart = (e: TouchEvent) => {
+      if (showTermsModal) return;
       if (e.touches.length !== 1) return;
       const t = e.touches[0];
       if (!open && t.clientX <= 28) {
@@ -110,6 +213,7 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
       }
     };
     const onTouchEnd = (e: TouchEvent) => {
+      if (showTermsModal) return;
       if (swipeStartXRef.current === null || swipeStartYRef.current === null) return;
       const t = e.changedTouches[0];
       if (!t) return;
@@ -125,7 +229,13 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && open) setOpen(false);
+      if (e.key === 'Escape') {
+        if (showTermsModal) {
+          setShowTermsModal(false);
+        } else if (open) {
+          setOpen(false);
+        }
+      }
     };
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
@@ -135,12 +245,7 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open]);
-
-  const paymentSchedule = useMemo(
-    () => calculateClientPaymentSchedule(project),
-    [project]
-  );
+  }, [open, showTermsModal]);
 
   const fieldMetrics = useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -396,18 +501,32 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
                   <Coins className="w-3.5 h-3.5 shrink-0" />
                   <span>Các đợt Thu tiền CĐT</span>
                 </span>
-                {onJumpToClientCashflow && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      onJumpToClientCashflow();
-                    }}
-                    className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
-                  >
-                    Chi tiết
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {canEditTerms && (
+                    <button
+                      type="button"
+                      data-testid="drawer-edit-payment-terms-btn"
+                      onClick={openQuickTermsModal}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-200 hover:text-amber-100 cursor-pointer"
+                      title="Điều chỉnh Điều khoản & Mốc ngày thanh toán"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      <span>Sửa mốc</span>
+                    </button>
+                  )}
+                  {onJumpToClientCashflow && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        onJumpToClientCashflow();
+                      }}
+                      className="text-[11px] font-bold text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
+                    >
+                      Chi tiết
+                    </button>
+                  )}
+                </div>
               </div>
 
               {paymentSchedule.stages.map((stageRow) => {
@@ -417,22 +536,60 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
                 return (
                   <div
                     key={stageRow.stage}
-                    className="rounded-2xl bg-white/8 border border-white/15 p-3 space-y-2"
+                    role={canEditTerms ? 'button' : undefined}
+                    tabIndex={canEditTerms ? 0 : undefined}
+                    onClick={canEditTerms ? openQuickTermsModal : undefined}
+                    onKeyDown={
+                      canEditTerms
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openQuickTermsModal();
+                            }
+                          }
+                        : undefined
+                    }
+                    title={
+                      canEditTerms
+                        ? `${stageRow.expectedDateHint || 'Mốc dự kiến'} — Bấm để điều chỉnh điều khoản & ngày thanh toán`
+                        : stageRow.expectedDateHint
+                    }
+                    className={`rounded-2xl bg-white/8 border border-white/15 p-3 space-y-2 transition-colors ${
+                      canEditTerms
+                        ? 'hover:bg-white/14 hover:border-cyan-300/45 cursor-pointer group'
+                        : ''
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="text-xs font-extrabold text-white truncate">
-                          {stageRow.label}{' '}
-                          <span className="text-cyan-300 font-mono-tabular">
-                            ({stageRow.percent}%)
+                        <p className="text-xs font-extrabold text-white truncate flex items-center gap-1.5">
+                          <span className="truncate">
+                            {stageRow.label}{' '}
+                            <span className="text-cyan-300 font-mono-tabular">
+                              ({stageRow.percent}%)
+                            </span>
                           </span>
+                          {canEditTerms && (
+                            <Pencil className="w-3 h-3 text-slate-400 group-hover:text-cyan-300 shrink-0 transition-colors" />
+                          )}
                         </p>
-                        <p className="text-[11px] font-mono-tabular text-slate-300 mt-0.5">
-                          Mốc dự kiến:{' '}
-                          <strong className="text-white">
-                            {formatIsoDateVn(stageRow.expectedDate)}
-                          </strong>
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span className="text-[11px] font-mono-tabular text-slate-300">
+                            Dự kiến:{' '}
+                            <strong className="text-white">
+                              {formatIsoDateVn(stageRow.expectedDate)}
+                            </strong>
+                          </span>
+                          {stageRow.expectedDate && stageRow.expectedDateSourceLabel && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold leading-none ${getDrawerSourceBadgeClass(
+                                stageRow.expectedDateSource
+                              )}`}
+                            >
+                              {stageRow.expectedDateSourceLabel}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <span
                         className={`shrink-0 px-2 py-0.5 rounded-lg border text-[10px] font-extrabold whitespace-nowrap inline-flex items-center gap-1 ${visual.badgeClass}`}
@@ -482,6 +639,89 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
           </button>
         </div>
       </aside>
+
+      {/* Quick Modal: Điều chỉnh Điều khoản & Mốc ngày Thanh toán (opened directly from Overview Drawer) */}
+      {showTermsModal && (
+        <div className="no-print fixed inset-0 z-[60] bg-slate-900/60 flex items-center justify-center p-3 sm:p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="drawer-edit-payment-terms-title"
+            data-testid="drawer-edit-payment-terms-modal"
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
+              <div>
+                <h4 id="drawer-edit-payment-terms-title" className="text-sm font-bold">
+                  Điều chỉnh Điều khoản Thanh toán &amp; Mốc ngày dự kiến
+                </h4>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  {project.code} — {project.name} · HĐ hiệu lực:{' '}
+                  {formatVND(paymentSchedule.effectiveContractValue)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTermsModal(false)}
+                className="p-1 rounded-lg text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                aria-label="Đóng hộp thoại điều chỉnh điều khoản"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickTermsSubmit} className="flex-1 min-h-0 flex flex-col">
+              <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                <ContractPaymentTermsFields
+                  idPrefix="drawer-terms"
+                  contractValue={paymentSchedule.originalContractValue}
+                  terms={draftTerms}
+                  warrantyDurationMonths={draftWarrantyMonths}
+                  warrantyRetentionPercent={draftWarrantyRetentionPct}
+                  referenceHandoverDate={project.completedDate || project.endDate}
+                  showSettlementReconciliation={true}
+                  canEditSettlement={canEditSettlement}
+                  settlementDeductions={draftDeductions}
+                  onChangeSettlementDeductions={setDraftDeductions}
+                  priorCollectedStages={{
+                    advance1Received: Boolean(paymentSchedule.stages[0]?.received),
+                    advance1Actual: paymentSchedule.stages[0]?.actualAmount ?? 0,
+                    payment2Received: Boolean(paymentSchedule.stages[1]?.received),
+                    payment2Actual: paymentSchedule.stages[1]?.actualAmount ?? 0,
+                  }}
+                  resolvedExpectedDates={draftResolvedExpectedDates}
+                  onChangeTerms={setDraftTerms}
+                  onChangeWarrantyDurationMonths={setDraftWarrantyMonths}
+                  onChangeWarrantyRetentionPercent={setDraftWarrantyRetentionPct}
+                />
+                {termsError && (
+                  <p className="text-xs text-rose-700 font-medium">{termsError}</p>
+                )}
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0 text-xs">
+                <button
+                  type="button"
+                  disabled={isSavingTerms}
+                  onClick={() => setShowTermsModal(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingTerms}
+                  data-testid="drawer-save-payment-terms-btn"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{isSavingTerms ? 'Đang lưu...' : 'Lưu điều khoản thanh toán'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </>
   );
 };

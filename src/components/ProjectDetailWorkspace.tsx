@@ -2308,6 +2308,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           }
           onJumpToSchedule={() => navigateToDetailTab('schedule')}
           onJumpToPurchaseOrders={() => navigateToDetailTab('purchaseOrders')}
+          onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
         />
       )}
 

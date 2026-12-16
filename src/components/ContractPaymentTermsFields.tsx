@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  ClientPaymentStageKey,
   ClientPaymentTerms,
   ClientSettlementAddendum,
   ClientSettlementDeduction,
@@ -19,6 +20,7 @@ import {
 } from '../types/nikkoh';
 import { computeClientSettlementBreakdown } from '../utils/calculations';
 import {
+  ResolvedPaymentStageDate,
   roundPaymentPercent,
   validateClientPaymentTerms,
 } from '../utils/clientPayments';
@@ -48,6 +50,8 @@ interface ContractPaymentTermsFieldsProps {
     payment2Received: boolean;
     payment2Actual: number;
   };
+  /** Mốc ngày dự kiến đã phân giải tự động theo 3 tầng ưu tiên (HĐ -> Tiến độ/70% PO/Hoàn thành+15 -> Nhập tay) */
+  resolvedExpectedDates?: Record<ClientPaymentStageKey, ResolvedPaymentStageDate>;
   onChangeTerms: (next: ClientPaymentTerms) => void;
   onChangeWarrantyDurationMonths: (months: number) => void;
   onChangeWarrantyRetentionPercent: (percent: number) => void;
@@ -82,10 +86,86 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
   canEditSettlement = true,
   settlementDeductions = [],
   onChangeSettlementDeductions,
+  resolvedExpectedDates,
   onChangeTerms,
   onChangeWarrantyDurationMonths,
   onChangeWarrantyRetentionPercent,
 }) => {
+  const getStageSourceBadgeClass = (source?: ResolvedPaymentStageDate['source']): string => {
+    if (source === 'CONTRACT_DATE' || source === 'CONTRACT_OFFSET') {
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    }
+    if (source === 'MANUAL') {
+      return 'bg-slate-100 text-slate-600 border-slate-200';
+    }
+    return 'bg-sky-50 text-sky-700 border-sky-200';
+  };
+
+  const handleStageExpectedDateChange = (
+    stage: ClientPaymentStageKey,
+    fieldKey: 'expectedAdvance1Date' | 'expectedPayment2Date' | 'expectedSettlementDate',
+    rawValue: string
+  ) => {
+    const trimmed = rawValue.trim();
+    const nextOverrides = { ...(terms.manualExpectedDateOverrides ?? {}) };
+    if (trimmed) {
+      nextOverrides[stage] = true;
+    } else {
+      delete nextOverrides[stage];
+    }
+    onChangeTerms({
+      ...terms,
+      [fieldKey]: trimmed || undefined,
+      manualExpectedDateOverrides:
+        Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+    });
+  };
+
+  const handleResetStageDateToAuto = (
+    stage: ClientPaymentStageKey,
+    fieldKey: 'expectedAdvance1Date' | 'expectedPayment2Date' | 'expectedSettlementDate'
+  ) => {
+    const nextOverrides = { ...(terms.manualExpectedDateOverrides ?? {}) };
+    delete nextOverrides[stage];
+    onChangeTerms({
+      ...terms,
+      [fieldKey]: undefined,
+      manualExpectedDateOverrides:
+        Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+    });
+  };
+
+  const renderExpectedDateMeta = (
+    stage: ClientPaymentStageKey,
+    fieldKey: 'expectedAdvance1Date' | 'expectedPayment2Date' | 'expectedSettlementDate',
+    explicitDate?: string
+  ) => {
+    const resolved = resolvedExpectedDates?.[stage];
+    const isManual =
+      Boolean(terms.manualExpectedDateOverrides?.[stage] && explicitDate) ||
+      Boolean(explicitDate && resolved?.source === 'MANUAL');
+    const displayValue = isManual
+      ? explicitDate ?? ''
+      : resolved?.date ?? explicitDate ?? '';
+    return { resolved, isManual, displayValue, fieldKey };
+  };
+
+  const adv1DateMeta = renderExpectedDateMeta(
+    'ADVANCE_1',
+    'expectedAdvance1Date',
+    terms.expectedAdvance1Date
+  );
+  const pay2DateMeta = renderExpectedDateMeta(
+    'PAYMENT_2',
+    'expectedPayment2Date',
+    terms.expectedPayment2Date
+  );
+  const settleDateMeta = renderExpectedDateMeta(
+    'SETTLEMENT',
+    'expectedSettlementDate',
+    terms.expectedSettlementDate
+  );
+
   const originalContractValue = Math.max(0, Math.round(Number(contractValue) || 0));
   const breakdown = computeClientSettlementBreakdown(originalContractValue, terms);
   const effectiveContractValue = breakdown.finalSettlementValue;
@@ -842,26 +922,59 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               Dự kiến nhận: <strong className="text-slate-900">{formatVND(advance1Amount)}</strong>
             </p>
           </div>
-          <div className="pt-1.5 border-t border-slate-100">
-            <label
-              htmlFor={`${idPrefix}-advance1-expected-date`}
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Ngày dự kiến thanh toán Lần 1
-            </label>
+          <div className="pt-1.5 border-t border-slate-100 space-y-1">
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              <label
+                htmlFor={`${idPrefix}-advance1-expected-date`}
+                className="text-[11px] font-semibold text-slate-600"
+              >
+                Ngày dự kiến Lần 1
+              </label>
+              <div className="flex items-center gap-1">
+                {adv1DateMeta.resolved?.date && (
+                  <span
+                    title={adv1DateMeta.resolved.detailHint}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${getStageSourceBadgeClass(
+                      adv1DateMeta.resolved.source
+                    )}`}
+                  >
+                    {adv1DateMeta.resolved.sourceLabel}
+                  </span>
+                )}
+                {adv1DateMeta.isManual && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleResetStageDateToAuto('ADVANCE_1', 'expectedAdvance1Date')
+                    }
+                    title="Khôi phục ngày tính tự động theo HĐ / Tiến độ"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[10px] font-semibold text-sky-700 cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    <span>Tự động</span>
+                  </button>
+                )}
+              </div>
+            </div>
             <input
               id={`${idPrefix}-advance1-expected-date`}
               data-testid={`${idPrefix}-advance1-expected-date`}
               type="date"
-              value={terms.expectedAdvance1Date ?? ''}
+              value={adv1DateMeta.displayValue}
               onChange={(e) =>
-                onChangeTerms({
-                  ...terms,
-                  expectedAdvance1Date: e.target.value || undefined,
-                })
+                handleStageExpectedDateChange(
+                  'ADVANCE_1',
+                  'expectedAdvance1Date',
+                  e.target.value
+                )
               }
               className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
+            {adv1DateMeta.resolved?.detailHint && (
+              <p className="text-[10px] text-slate-500 leading-tight truncate" title={adv1DateMeta.resolved.detailHint}>
+                {adv1DateMeta.resolved.detailHint}
+              </p>
+            )}
           </div>
         </div>
 
@@ -895,26 +1008,59 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               Dự kiến nhận: <strong className="text-slate-900">{formatVND(payment2Amount)}</strong>
             </p>
           </div>
-          <div className="pt-1.5 border-t border-slate-100">
-            <label
-              htmlFor={`${idPrefix}-payment2-expected-date`}
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Ngày dự kiến thanh toán Lần 2
-            </label>
+          <div className="pt-1.5 border-t border-slate-100 space-y-1">
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              <label
+                htmlFor={`${idPrefix}-payment2-expected-date`}
+                className="text-[11px] font-semibold text-slate-600"
+              >
+                Ngày dự kiến Lần 2
+              </label>
+              <div className="flex items-center gap-1">
+                {pay2DateMeta.resolved?.date && (
+                  <span
+                    title={pay2DateMeta.resolved.detailHint}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${getStageSourceBadgeClass(
+                      pay2DateMeta.resolved.source
+                    )}`}
+                  >
+                    {pay2DateMeta.resolved.sourceLabel}
+                  </span>
+                )}
+                {pay2DateMeta.isManual && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleResetStageDateToAuto('PAYMENT_2', 'expectedPayment2Date')
+                    }
+                    title="Khôi phục ngày tính tự động theo HĐ / 70% PO / Tiến độ"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[10px] font-semibold text-sky-700 cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    <span>Tự động</span>
+                  </button>
+                )}
+              </div>
+            </div>
             <input
               id={`${idPrefix}-payment2-expected-date`}
               data-testid={`${idPrefix}-payment2-expected-date`}
               type="date"
-              value={terms.expectedPayment2Date ?? ''}
+              value={pay2DateMeta.displayValue}
               onChange={(e) =>
-                onChangeTerms({
-                  ...terms,
-                  expectedPayment2Date: e.target.value || undefined,
-                })
+                handleStageExpectedDateChange(
+                  'PAYMENT_2',
+                  'expectedPayment2Date',
+                  e.target.value
+                )
               }
               className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
+            {pay2DateMeta.resolved?.detailHint && (
+              <p className="text-[10px] text-slate-500 leading-tight truncate" title={pay2DateMeta.resolved.detailHint}>
+                {pay2DateMeta.resolved.detailHint}
+              </p>
+            )}
           </div>
         </div>
 
@@ -945,26 +1091,59 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               {totalDeductions > 0 ? ` − Khấu trừ (${formatVND(totalDeductions)})` : ''}
             </p>
           </div>
-          <div className="pt-1.5 border-t border-slate-100">
-            <label
-              htmlFor={`${idPrefix}-settlement-expected-date`}
-              className="block text-[11px] font-semibold text-slate-600 mb-1"
-            >
-              Ngày dự kiến Quyết toán
-            </label>
+          <div className="pt-1.5 border-t border-slate-100 space-y-1">
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              <label
+                htmlFor={`${idPrefix}-settlement-expected-date`}
+                className="text-[11px] font-semibold text-slate-600"
+              >
+                Ngày dự kiến Quyết toán
+              </label>
+              <div className="flex items-center gap-1">
+                {settleDateMeta.resolved?.date && (
+                  <span
+                    title={settleDateMeta.resolved.detailHint}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${getStageSourceBadgeClass(
+                      settleDateMeta.resolved.source
+                    )}`}
+                  >
+                    {settleDateMeta.resolved.sourceLabel}
+                  </span>
+                )}
+                {settleDateMeta.isManual && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleResetStageDateToAuto('SETTLEMENT', 'expectedSettlementDate')
+                    }
+                    title="Khôi phục ngày tính tự động (Bàn giao / Hoàn thành + 15 ngày)"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sky-200 bg-sky-50 hover:bg-sky-100 text-[10px] font-semibold text-sky-700 cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    <span>Tự động</span>
+                  </button>
+                )}
+              </div>
+            </div>
             <input
               id={`${idPrefix}-settlement-expected-date`}
               data-testid={`${idPrefix}-settlement-expected-date`}
               type="date"
-              value={terms.expectedSettlementDate ?? ''}
+              value={settleDateMeta.displayValue}
               onChange={(e) =>
-                onChangeTerms({
-                  ...terms,
-                  expectedSettlementDate: e.target.value || undefined,
-                })
+                handleStageExpectedDateChange(
+                  'SETTLEMENT',
+                  'expectedSettlementDate',
+                  e.target.value
+                )
               }
               className="w-full px-2.5 py-1.5 text-xs border border-slate-300 bg-white rounded-lg font-mono-tabular text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
+            {settleDateMeta.resolved?.detailHint && (
+              <p className="text-[10px] text-slate-500 leading-tight truncate" title={settleDateMeta.resolved.detailHint}>
+                {settleDateMeta.resolved.detailHint}
+              </p>
+            )}
           </div>
         </div>
       </div>
