@@ -13,11 +13,14 @@ const ALLOWED_MIME_TYPES = new Set([
   'text/csv',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/rtf',
+  'text/rtf',
+  'text/plain',
 ]);
 
-const ALLOWED_EXTENSIONS = /\.(jpg|jpeg|png|webp|gif|pdf|xlsx|xls|csv|doc|docx)$/i;
+const ALLOWED_EXTENSIONS = /\.(jpg|jpeg|png|webp|gif|pdf|xlsx|xls|csv|doc|docx|rtf|txt)$/i;
 
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 
 export type StorageFolder =
   | 'company-logo'
@@ -151,7 +154,7 @@ export async function uploadFileToNikkohStorage(
     return {
       ok: false,
       error:
-        'Định dạng tệp không được hỗ trợ. Vui lòng chọn ảnh (.jpg, .png, .webp), .pdf hoặc Excel (.xlsx, .xls, .csv).',
+        'Định dạng tệp không được hỗ trợ. Vui lòng chọn ảnh (.jpg, .png, .webp), .pdf, Word (.docx, .doc, .rtf) hoặc Excel (.xlsx, .xls, .csv).',
     };
   }
 
@@ -164,7 +167,7 @@ export async function uploadFileToNikkohStorage(
   if (processedFile.size > MAX_FILE_SIZE_BYTES) {
     return {
       ok: false,
-      error: 'Dung lượng tệp vượt quá giới hạn 10 MB.',
+      error: 'Dung lượng tệp vượt quá giới hạn 50 MB.',
     };
   }
 

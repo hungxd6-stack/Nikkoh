@@ -1,18 +1,19 @@
 import {
   parseQuotationWithGeminiVision,
   QuotationVisionParseResult,
+  type SmartAiProgress,
 } from '../utils/aiDocumentParser';
 
 export type QuotationOcrResult = QuotationVisionParseResult;
 
 /**
- * Đọc báo giá tự động (PDF / Ảnh chụp / Excel / Base64 / URL Supabase Storage)
- * bằng Gemini Vision (`gemini-2.5-flash-lite`, tự động dự phòng `gemini-2.5-flash`).
- * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel.
+ * Đọc báo giá tự động (PDF dung lượng lớn tới 50MB / Ảnh chụp / Excel / Base64 / URL Supabase Storage)
+ * qua bộ xử lý trung tâm analyzeAnyDocumentSmart -> /api/gemini-analyze (gemini-2.5-flash).
  */
 export async function extractQuotationFromFile(
   file: File | string,
-  optionalFileName?: string
+  optionalFileName?: string,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<QuotationOcrResult> {
-  return parseQuotationWithGeminiVision(file, optionalFileName);
+  return parseQuotationWithGeminiVision(file, optionalFileName, onProgress);
 }

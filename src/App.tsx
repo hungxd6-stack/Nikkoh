@@ -9211,7 +9211,9 @@ export default function App() {
     next: ProjectContractManagement
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const derivedContractStatus: 'NEGOTIATING' | 'DRAFTING' | 'PENDING_SIGN' | 'SIGNED' =
@@ -9258,6 +9260,7 @@ export default function App() {
         error: dbRes.error || 'Không thể lưu hồ sơ Hợp đồng CĐT lên Supabase.',
       };
     }
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     updateState((prev) => ({
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
@@ -9293,7 +9296,9 @@ export default function App() {
     payload: UpdateClientPaymentTermsPayload
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
-    const target = state.projects.find((p) => p.id === projectId);
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
     const result = applyUpdateClientPaymentTerms(target, currentUser, payload);
@@ -9361,6 +9366,7 @@ export default function App() {
       return { ok: false, error: dbRes.error || 'Không thể lưu điều khoản thanh toán lên Supabase.' };
     }
 
+    latestProjectsByIdRef.current[projectId] = updatedProj;
     for (const key of Array.from(autoGuaranteeAlertedIdsRef.current)) {
       if (key.startsWith(`${projectId}:`)) {
         autoGuaranteeAlertedIdsRef.current.delete(key);

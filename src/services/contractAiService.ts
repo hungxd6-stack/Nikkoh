@@ -14,19 +14,11 @@ import {
   WinningQuotationData,
 } from '../types/nikkoh';
 import {
-  arrayBufferToBase64Fast,
-  deleteGeminiUploadedFile,
+  analyzeAnyDocumentSmart,
   extractDocumentTextFast,
   extractDocxTextWithJsZip,
-  extractLegacyDocRawText,
-  extractRtfRawText,
-  GEMINI_VISION_MODELS,
-  type GeminiRestPart,
-  MISSING_GEMINI_KEY_MESSAGE,
-  parseGeminiJsonText,
-  resolveGeminiApiKey,
   SCANNED_PDF_TIMEOUT_MS,
-  uploadFileToGemini,
+  type SmartAiProgress,
 } from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import {
@@ -37,12 +29,16 @@ import {
 import { detectOfficeFormat } from '../utils/formatPreservingExport';
 
 export {
+  analyzeAnyDocumentSmart,
   deleteGeminiUploadedFile,
   extractDocumentTextFast,
   extractDocxTextWithJsZip,
   extractLegacyDocRawText,
   extractRtfRawText,
   uploadFileToGemini,
+  uploadFileToGeminiResumable,
+  type SmartAiProgress,
+  type SmartAiStage,
 } from '../utils/aiDocumentParser';
 
 export {
@@ -80,7 +76,34 @@ interface AiDocumentInput {
   isScannedPdf?: boolean;
 }
 
-async function fileToAiInput(file: File): Promise<AiDocumentInput> {
+async function fileToAiInput(
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<AiDocumentInput> {
+  const lower = (file.name || '').toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+  const isOffice =
+    /\.(docx?|rtf|xlsx?|csv|txt)$/i.test(lower) ||
+    mime.includes('word') ||
+    mime.includes('rtf') ||
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    mime === 'text/csv';
+
+  if (isOffice) {
+    onProgress?.({
+      stage: 'extracting',
+      message: 'Đang giải mã nhanh tài liệu Office (< 1s)...',
+      percent: 25,
+    });
+  } else {
+    onProgress?.({
+      stage: 'uploading',
+      message: 'Đang chuẩn bị tải hồ sơ lên AI (1/3)...',
+      percent: 5,
+    });
+  }
+
   const fast = await extractDocumentTextFast(file);
   return {
     filePayload: fast.filePayload,
@@ -91,13 +114,6 @@ async function fileToAiInput(file: File): Promise<AiDocumentInput> {
   };
 }
 
-const FAST_BOQ_AI_MODELS = [
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-3-flash-preview',
-] as const;
-const CONTRACT_AI_MODELS = [...GEMINI_VISION_MODELS] as const;
 const DEFAULT_AI_TIMEOUT_MS = 120000;
 
 const ISSUE_ITEM_REST_SCHEMA = {
@@ -315,14 +331,14 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
    - "SETTLEMENT_100_ONLY": Nếu Hợp đồng quy định thanh toán 100% sau khi hoàn thành/nghiệm thu (KHÔNG có tạm ứng / thanh toán đợt giữa chừng). Khi đó: advance1Percent = 0, payment2Percent = 0, settlementPercent = 100, requiredStage2Forms = [].
    - "EXPLICIT_DOCS": Nếu Hợp đồng có chia đợt hoặc nêu TÊN từng loại giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán cho từng đợt (VD: Điều 3.2). BẮT BUỘC liệt kê ĐẦY ĐỦ VÀ TÁCH RỜI TỪNG TÊN GIẤY TỜ cụ thể vào requiredStage2Forms (stageKey: "ADVANCE_1" cho Đợt 1, "PAYMENT_2" cho các đợt giữa kỳ) và requiredStage3Forms (cho Đợt cuối / Quyết toán). Nếu một đợt liệt kê nhiều giấy tờ trong cùng 1 câu (VD: "Công văn đề nghị thanh toán, Biên bản nghiệm thu thực tế đạt 70% Tổng Giá Trị Hợp Đồng, Hóa đơn GTGT đến 70% Tổng Giá Trị Hợp Đồng"), TUYỆT ĐỐI TÁCH THÀNH TỪNG MỤC RIÊNG BIỆT (kèm số Đợt hoặc % nếu có), KHÔNG gộp chung và KHÔNG bỏ sót Phụ lục hợp đồng phát sinh / Thanh lý hợp đồng / Hồ sơ nghiệm thu / Bản quyết toán!
    - "UNSPECIFIED_DOCS": Chỉ dùng khi Hợp đồng chia đợt nhưng hoàn toàn không đề cập bất kỳ tên giấy tờ hồ sơ thanh toán nào.
-2. Trích xuất các trường:
-- contractNumber, signedDate (YYYY-MM-DD), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory
+2. Trích xuất chính xác TOÀN BỘ nội dung kể cả chữ in, con dấu đỏ và chữ viết tay điền ngày ký / sửa tay trên bản hợp đồng đã ký:
+- contractNumber, signedDate (YYYY-MM-DD, ưu tiên ngày ký viết tay hoặc đóng dấu trên bản ký nếu có), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory
 - clientName, clientNameEn, clientTaxCode, clientAddress, clientAddressEn, clientRepresentative, clientRepTitle, clientRepTitleEn, clientBankAccount, clientBankName, clientPhone, clientEmail
 - nikkohLegal, signatories
 - contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
-- extractedText (chỉ cần trích xuất đầy đủ khi đầu vào là PDF/Ảnh scan): PHẢI trích xuất NGUYÊN VĂN 100% từ Quốc hiệu, TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ Điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên. CẤM viết lại hoặc thêm đoạn văn.
+- extractedText (chỉ cần trích xuất đầy đủ khi đầu vào là PDF/Ảnh scan): PHẢI trích xuất NGUYÊN VĂN 100% từ Quốc hiệu, TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ Điều khoản, bảng biểu phân tách cột "|" và chữ ký/con dấu/chữ viết tay hai bên. CẤM viết lại hoặc thêm đoạn văn.
 - discrepancies: các điểm sai sót/mâu thuẫn thật sự phát hiện trong hợp đồng (location, excerpt nguyên văn giàu ngữ cảnh, suggestion, riskLevel).
 - summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.${baselineBlock}`,
       responseSchema: {
@@ -734,19 +750,6 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
   };
 }
 
-function safeParseJsonObject(rawText: string): Record<string, unknown> | null {
-  const trimmed = (rawText || '').trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 async function callAnalyzeDocumentApi<T>(payload: {
   task: AiDocumentTask;
   filePayload?: { mimeType: string; data: string };
@@ -758,287 +761,38 @@ async function callAnalyzeDocumentApi<T>(payload: {
   fastMode?: boolean;
   isScannedPdf?: boolean;
   timeoutMs?: number;
+  onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: T; error?: string }> {
-  const apiKey = resolveGeminiApiKey();
-  if (!apiKey) {
-    return {
-      ok: false,
-      error: MISSING_GEMINI_KEY_MESSAGE,
-    };
-  }
-
-  const wantsFileApi = Boolean(payload.useGeminiFileApi && payload.rawFile);
-  const cleanFileData = payload.filePayload?.data
-    ? payload.filePayload.data.replace(/^data:[^;]+;base64,/i, '').trim()
-    : '';
-  const hasBinaryFile =
-    !wantsFileApi &&
-    Boolean(payload.filePayload?.mimeType) &&
-    /^(image\/(jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf)$/i.test(
-      payload.filePayload!.mimeType.trim()
-    ) &&
-    cleanFileData.length >= 16;
-
-  // Giới hạn an toàn cho payload inlineData gửi trực tiếp lên Gemini REST (~15MB gốc ≈ 20MB base64)
-  if (hasBinaryFile && cleanFileData.length > 20 * 1024 * 1024) {
-    return {
-      ok: false,
-      error:
-        'Tệp Ảnh vượt quá dung lượng cho phép (>15MB). Vui lòng nén nhỏ trước khi gửi AI phân tích.',
-    };
-  }
-
-  const cleanText =
-    typeof payload.documentText === 'string'
-      ? payload.documentText.trim().slice(0, 120000)
-      : '';
-
-  if (!wantsFileApi && !hasBinaryFile && cleanText.length < 3) {
-    return {
-      ok: false,
-      error: 'Vui lòng cung cấp tệp (Ảnh, PDF, Word, Excel) hoặc nội dung văn bản hợp lệ.',
-    };
-  }
-
-  const parts: GeminiRestPart[] = [];
-  let uploadedGeminiFileName = '';
-
-  if (wantsFileApi && payload.rawFile) {
-    const uploaded = await uploadFileToGemini(payload.rawFile, apiKey);
-    if (uploaded.ok && uploaded.file) {
-      uploadedGeminiFileName = uploaded.file.name;
-      parts.push({
-        text: `Tệp chứng từ đính kèm (${payload.fileName || 'document.pdf'}):`,
-      });
-      parts.push({
-        fileData: {
-          mimeType: uploaded.file.mimeType,
-          fileUri: uploaded.file.uri,
-        },
-      });
-    } else if (payload.rawFile.size <= 12 * 1024 * 1024) {
-      // Fallback sang inlineData Base64 nếu Google File API tạm thời gián đoạn và tệp <= 12MB
-      const buf = await payload.rawFile.arrayBuffer();
-      parts.push({
-        text: `Tệp chứng từ đính kèm (${payload.fileName || 'document.pdf'}):`,
-      });
-      parts.push({
-        inlineData: {
-          mimeType: payload.rawFile.type || 'application/pdf',
-          data: arrayBufferToBase64Fast(buf),
-        },
-      });
-    } else {
-      return {
-        ok: false,
-        error:
-          uploaded.error ||
-          'Không thể tải tệp PDF lên Google Gemini File API. Vui lòng thử lại.',
-      };
-    }
-  } else if (hasBinaryFile && payload.filePayload) {
-    parts.push({
-      text: `Tệp chứng từ đính kèm (${payload.fileName || 'document'}):`,
-    });
-    parts.push({
-      inlineData: {
-        mimeType: payload.filePayload.mimeType.trim(),
-        data: cleanFileData,
-      },
-    });
-  }
-
-  if (cleanText) {
-    parts.push({
-      text: `Nội dung văn bản / bảng tính (${payload.fileName || 'text'}):\n${cleanText}`,
-    });
-  }
-
   const { prompt, responseSchema } = buildTaskPromptAndSchema(
     payload.task,
     payload.contractBaseline
   );
-  parts.push({ text: prompt });
 
-  const modelList = Array.from(
-    new Set<string>(payload.fastMode ? FAST_BOQ_AI_MODELS : CONTRACT_AI_MODELS)
-  );
   const isBinaryPdf =
     Boolean(payload.isScannedPdf) ||
-    wantsFileApi ||
-    (hasBinaryFile && payload.filePayload?.mimeType.trim().toLowerCase() === 'application/pdf');
-  const totalBudgetMs =
-    payload.timeoutMs ?? (isBinaryPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS);
-  const totalBudgetSec = Math.round(totalBudgetMs / 1000);
-  const startedAtMs = Date.now();
-  let lastError = 'Không thể kết nối Google Gemini API lúc này. Vui lòng thử lại sau.';
+    Boolean(payload.useGeminiFileApi) ||
+    payload.filePayload?.mimeType.trim().toLowerCase() === 'application/pdf';
 
-  try {
-    for (let modelIdx = 0; modelIdx < modelList.length; modelIdx++) {
-      const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-      if (remainingMs <= 1500) {
-        return {
-          ok: false,
-          error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc dùng tệp PDF/Excel rõ nét hơn.`,
-        };
-      }
+  const result = await analyzeAnyDocumentSmart<T>({
+    file: payload.useGeminiFileApi ? payload.rawFile : undefined,
+    fileName: payload.fileName,
+    documentText: payload.documentText,
+    filePayload: payload.useGeminiFileApi ? undefined : payload.filePayload,
+    prompt,
+    responseSchema,
+    fastMode: payload.fastMode,
+    timeoutMs:
+      payload.timeoutMs ?? (isBinaryPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS),
+    onProgress: payload.onProgress,
+  });
 
-      const modelName = modelList[modelIdx];
-      const hasNextModel = modelIdx < modelList.length - 1;
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-        apiKey
-      )}`;
-
-      const generationConfig: Record<string, unknown> = {
-        responseMimeType: 'application/json',
-        responseSchema,
-        temperature: 0.1,
-      };
-      // Tắt suy nghĩ sâu (thinkingBudget: 0) trên gemini-2.5-flash-lite & gemini-2.5-flash để phản hồi siêu nhanh 2-5 giây
-      if (/^gemini-2\.5-flash/i.test(modelName)) {
-        generationConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
-
-      const maxAttempts = payload.fastMode ? 1 : 2;
-
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const attemptRemainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-        if (attemptRemainingMs <= 1000) {
-          return {
-            ok: false,
-            error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc kiểm tra kết nối mạng.`,
-          };
-        }
-
-        const controller = new AbortController();
-        const timerId = setTimeout(() => controller.abort(), attemptRemainingMs);
-
-        try {
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts }],
-              generationConfig,
-            }),
-          });
-
-          const rawText = await res.text();
-          const jsonBody = safeParseJsonObject(rawText) as {
-            candidates?: Array<{
-              content?: { parts?: Array<{ text?: string }> };
-            }>;
-            error?: { code?: number; message?: string; status?: string };
-          } | null;
-
-          if (!res.ok) {
-            const apiMsg =
-              jsonBody?.error?.message ||
-              (rawText.trim() ? rawText.trim().slice(0, 180) : `HTTP ${res.status}`);
-
-            if (
-              res.status === 403 ||
-              /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)
-            ) {
-              return {
-                ok: false,
-                error:
-                  'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trong Vercel Settings.',
-              };
-            }
-
-            if (
-              res.status === 413 ||
-              /payload size|too large|exceeds the maximum/i.test(apiMsg)
-            ) {
-              return {
-                ok: false,
-                error:
-                  'Tệp gửi lên quá dung lượng cho phép của Gemini API. Vui lòng nén nhỏ file PDF/Ảnh rồi thử lại.',
-              };
-            }
-
-            if (
-              res.status === 404 ||
-              /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
-            ) {
-              lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
-              if (hasNextModel) break;
-              return { ok: false, error: lastError };
-            }
-
-            if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {
-              lastError =
-                'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây hoặc nhập tay.';
-              if (hasNextModel) break;
-              if (attempt < maxAttempts) {
-                await new Promise((r) => setTimeout(r, 700 * attempt));
-                continue;
-              }
-              return { ok: false, error: lastError };
-            }
-
-            lastError = `Lỗi Gemini AI (${modelName} - HTTP ${res.status}): ${apiMsg}`;
-            if (hasNextModel) break;
-            if (res.status >= 500 && attempt < maxAttempts) {
-              await new Promise((r) => setTimeout(r, 700 * attempt));
-              continue;
-            }
-            return { ok: false, error: lastError };
-          }
-
-          if (!jsonBody) {
-            lastError = `Phản hồi từ Gemini (${modelName}) không phải định dạng JSON hợp lệ.`;
-            if (hasNextModel) break;
-            return { ok: false, error: lastError };
-          }
-
-          const modelOutputText = (jsonBody.candidates?.[0]?.content?.parts ?? [])
-            .map((p) => (typeof p.text === 'string' ? p.text : ''))
-            .join('')
-            .trim();
-
-          const parsedData = parseGeminiJsonText(modelOutputText);
-          if (Object.keys(parsedData).length === 0) {
-            lastError = `AI (${modelName}) chưa trích xuất được dữ liệu cấu trúc từ tệp này. Vui lòng thử lại hoặc kiểm tra độ rõ nét của file.`;
-            if (hasNextModel) break;
-            return { ok: false, error: lastError };
-          }
-
-          return { ok: true, data: parsedData as T };
-        } catch (err) {
-          const isAbort =
-            err instanceof Error &&
-            (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
-          if (isAbort) {
-            return {
-              ok: false,
-              error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Dữ liệu hiện có được giữ nguyên — vui lòng thử lại.`,
-            };
-          }
-          lastError =
-            err instanceof Error
-              ? `Lỗi kết nối Gemini AI (${modelName}): ${err.message}`
-              : 'Không thể kết nối Google Gemini API.';
-          if (hasNextModel) break;
-          if (attempt < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 600));
-            continue;
-          }
-        } finally {
-          clearTimeout(timerId);
-        }
-      }
-    }
-
-    return { ok: false, error: lastError };
-  } finally {
-    // Dọn dẹp file tạm trên Google Gemini File API ngay sau khi trích xuất xong
-    if (uploadedGeminiFileName) {
-      void deleteGeminiUploadedFile(uploadedGeminiFileName, apiKey);
-    }
+  if (!result.ok || !result.data) {
+    return {
+      ok: false,
+      error: result.error || 'Không thể phân tích tài liệu bằng AI lúc này.',
+    };
   }
+  return { ok: true, data: result.data };
 }
 
 export interface ReceiptOcrResult {
@@ -1048,13 +802,15 @@ export interface ReceiptOcrResult {
 }
 
 export async function extractReceiptWithAi(
-  file: File
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<{ ok: boolean; data?: ReceiptOcrResult; error?: string }> {
-  const input = await fileToAiInput(file);
+  const input = await fileToAiInput(file, onProgress);
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'RECEIPT_OCR',
     ...input,
     fileName: file.name,
+    onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
   return {
@@ -1068,13 +824,15 @@ export async function extractReceiptWithAi(
 }
 
 export async function extractPreliminaryScheduleWithAi(
-  file: File
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<{ ok: boolean; data?: PreliminaryScheduleData; error?: string }> {
-  const input = await fileToAiInput(file);
+  const input = await fileToAiInput(file, onProgress);
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'SCHEDULE_EXTRACT',
     ...input,
     fileName: file.name,
+    onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
   const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -1300,11 +1058,12 @@ export async function auditContractDraftWithAi(params: {
   fileUrl?: string;
   preparedBy?: 'NIKKOH' | 'CLIENT';
   project?: Project;
+  onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: ContractDraftAuditReport; error?: string }> {
   let input: AiDocumentInput = {};
   let fileName = 'Du-thao-hop-dong.txt';
   if (params.file) {
-    input = await fileToAiInput(params.file);
+    input = await fileToAiInput(params.file, params.onProgress);
     fileName = params.file.name;
   } else if (params.draftText?.trim()) {
     input = { documentText: params.draftText.trim() };
@@ -1332,6 +1091,7 @@ export async function auditContractDraftWithAi(params: {
     ...input,
     fileName,
     contractBaseline,
+    onProgress: params.onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -1596,9 +1356,33 @@ export interface ExtractedContractTermsResult {
 
 export async function extractSignedContractTermsWithAi(
   file: File,
-  project?: Project
+  project?: Project,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<{ ok: boolean; data?: ExtractedContractTermsResult; error?: string }> {
-  const input = await fileToAiInput(file);
+  let input: AiDocumentInput;
+  try {
+    input = await fileToAiInput(file, onProgress);
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `Không thể đọc tệp "${file.name}": ${err.message}`
+          : `Không thể đọc tệp "${file.name}".`,
+    };
+  }
+
+  if (
+    !input.useGeminiFileApi &&
+    !input.filePayload &&
+    (!input.documentText || input.documentText.trim().length < 3)
+  ) {
+    return {
+      ok: false,
+      error: `Tệp "${file.name}" không có văn bản đọc được (có thể là file Word chứa ảnh scan hoặc file bị trống). Vui lòng lưu sang PDF hoặc tải ảnh chụp rõ nét.`,
+    };
+  }
+
   const contractBaseline = project
     ? buildContractBaseline(project, {
         title: `Hợp đồng đã ký — ${project.name}`,
@@ -1607,13 +1391,30 @@ export async function extractSignedContractTermsWithAi(
         percent: 100,
       })
     : undefined;
-  const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
-    task: 'CONTRACT_EXTRACT_TERMS',
-    ...input,
-    fileName: file.name,
-    contractBaseline,
-  });
-  if (!res.ok || !res.data) return { ok: false, error: res.error };
+  let res: { ok: boolean; data?: Record<string, unknown>; error?: string };
+  try {
+    res = await callAnalyzeDocumentApi<Record<string, unknown>>({
+      task: 'CONTRACT_EXTRACT_TERMS',
+      ...input,
+      fileName: file.name,
+      contractBaseline,
+      onProgress,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `Lỗi kết nối AI khi đọc Hợp đồng đã ký: ${err.message}`
+          : 'Lỗi kết nối AI khi đọc Hợp đồng đã ký.',
+    };
+  }
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      error: res.error || 'AI chưa trích xuất được điều khoản từ Hợp đồng đã ký.',
+    };
+  }
   const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   const numPos = (v: unknown) => {
     const n = Number(v);
@@ -1967,6 +1768,7 @@ export async function crossCheckStageFormWithAi(
     amount?: number;
     percent?: number;
     file?: File;
+    onProgress?: (progress: SmartAiProgress) => void;
   }
 ): Promise<{ ok: boolean; data?: FormCrossCheckResult; error?: string }> {
   const contractBaseline = buildContractBaseline(project, form);
@@ -1974,7 +1776,7 @@ export async function crossCheckStageFormWithAi(
   let fileName = `${form.title}.txt`;
 
   if (form.file) {
-    inputPayload = await fileToAiInput(form.file);
+    inputPayload = await fileToAiInput(form.file, form.onProgress);
     fileName = form.file.name;
   } else {
     inputPayload = {
@@ -1987,6 +1789,7 @@ export async function crossCheckStageFormWithAi(
     ...inputPayload,
     fileName,
     contractBaseline,
+    onProgress: form.onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -2031,6 +1834,7 @@ export async function autoFillAndCheckClientFormWithAi(
     stageLabel: string;
     amount?: number;
     percent?: number;
+    onProgress?: (progress: SmartAiProgress) => void;
   }
 ): Promise<{ ok: boolean; data?: FormAutoFillAndCheckResult; error?: string }> {
   const contractBaseline = buildContractBaseline(project, params);
@@ -2038,7 +1842,7 @@ export async function autoFillAndCheckClientFormWithAi(
   let fileName = `${params.title}.docx`;
 
   if (params.file) {
-    inputPayload = await fileToAiInput(params.file);
+    inputPayload = await fileToAiInput(params.file, params.onProgress);
     fileName = params.file.name;
   } else if (params.templateText?.trim()) {
     inputPayload = { documentText: params.templateText.trim() };
@@ -2051,6 +1855,7 @@ export async function autoFillAndCheckClientFormWithAi(
     ...inputPayload,
     fileName,
     contractBaseline,
+    onProgress: params.onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -2107,9 +1912,10 @@ export interface SettlementSheetExtractResult {
 
 export async function extractSettlementSheetWithAi(
   file: File,
-  project?: Project
+  project?: Project,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<{ ok: boolean; data?: SettlementSheetExtractResult; error?: string }> {
-  const input = await fileToAiInput(file);
+  const input = await fileToAiInput(file, onProgress);
   const contractBaseline = project
     ? buildContractBaseline(project, {
         title: `Bảng giá trị Quyết toán — ${project.name}`,
@@ -2123,6 +1929,7 @@ export async function extractSettlementSheetWithAi(
     ...input,
     fileName: file.name,
     contractBaseline,
+    onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -2266,15 +2073,17 @@ function parseFlexibleVndNumber(raw: unknown): number {
 }
 
 export async function extractWinningQuotationWithAi(
-  file: File
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<{ ok: boolean; data?: WinningQuotationData; error?: string }> {
-  const input = await fileToAiInput(file);
+  const input = await fileToAiInput(file, onProgress);
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'QUOTATION_EXTRACT',
     ...input,
     fileName: file.name,
     fastMode: true,
     timeoutMs: input.isScannedPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS,
+    onProgress,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -2429,8 +2238,9 @@ export async function analyzePartnerSingleDocumentWithAi(params: {
   docTitle: string;
   category: PartnerKnowledgeTemplateCategory;
   file: File;
+  onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: PartnerSingleDocAnalyzeResult; error?: string }> {
-  const input = await fileToAiInput(params.file);
+  const input = await fileToAiInput(params.file, params.onProgress);
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'PARTNER_SINGLE_DOC_ANALYZE',
     ...input,
@@ -2442,6 +2252,7 @@ export async function analyzePartnerSingleDocumentWithAi(params: {
       category: params.category,
       isChangeNotice: params.category === 'CHANGE_NOTICE',
     },
+    onProgress: params.onProgress,
   });
 
   if (!res.ok || !res.data) {
@@ -2546,6 +2357,7 @@ export async function learnPartnerKnowledgePackWithAi(params: {
   partnerName: string;
   partnerType: 'CLIENT' | 'GENERAL_CONTRACTOR';
   fileTexts: Array<{ fileName: string; text: string }>;
+  onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: PartnerPackLearnResult; error?: string }> {
   const combinedDoc = [
     `ĐỐI TÁC: ${params.partnerName} (${
@@ -2553,14 +2365,17 @@ export async function learnPartnerKnowledgePackWithAi(params: {
     })`,
     ...params.fileTexts.map(
       (f, idx) =>
-        `\n===== TỆP #${idx + 1}: ${f.fileName} =====\n${(f.text || '').slice(0, 14000)}`
+        `\n===== TỆP #${idx + 1}: ${f.fileName} =====\n${(f.text || '').slice(0, 40000)}`
     ),
-  ].join('\n');
+  ]
+    .join('\n')
+    .slice(0, 240000);
 
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'PARTNER_PACK_LEARN',
     documentText: combinedDoc,
     fileName: `${params.partnerName}_Bo_Ho_So.txt`,
+    onProgress: params.onProgress,
   });
 
   if (!res.ok || !res.data) {
@@ -2678,15 +2493,17 @@ export interface SubcontractorQuotationExtractResult {
 }
 
 export async function extractSubcontractorQuotationWithAi(
-  file: File
+  file: File,
+  onProgress?: (progress: SmartAiProgress) => void
 ): Promise<{ ok: boolean; data?: SubcontractorQuotationExtractResult; error?: string }> {
-  const input = await fileToAiInput(file);
+  const input = await fileToAiInput(file, onProgress);
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'SUBCONTRACTOR_QUOTATION_EXTRACT',
     ...input,
     fileName: file.name,
     fastMode: true,
-    timeoutMs: DEFAULT_AI_TIMEOUT_MS,
+    timeoutMs: input.isScannedPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS,
+    onProgress,
   });
 
   if (!res.ok || !res.data) {

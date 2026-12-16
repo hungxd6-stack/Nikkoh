@@ -1410,6 +1410,7 @@ export interface ProjectContractManagement {
   targetSignDate?: string;
   signedFileUrl?: string;
   signedFileName?: string;
+  signedUploadedAt?: string;
   clientTaxCode?: string;
   clientAddress?: string;
   clientRepresentative?: string;
