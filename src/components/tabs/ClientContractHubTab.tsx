@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
   FileSignature,
+  Loader2,
   Lock,
   ShieldAlert,
 } from 'lucide-react';
@@ -84,21 +86,7 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
   onUpdateClientPaymentTerms,
   onNotifyFormAssigned,
 }) => {
-  // BẢO MẬT TUYỆT ĐỐI: CHỈ Giám đốc (SUPER_ADMIN) và Kế toán (ACCOUNTANT) được mở Bảng Quản lý Hợp đồng
-  if (!canAccessClientContractHub(currentUser)) {
-    return (
-      <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-8 text-center space-y-2">
-        <Lock className="w-8 h-8 text-rose-600 mx-auto" />
-        <h3 className="text-base font-extrabold text-rose-950">
-          Khu vực bảo mật — Chỉ dành cho Giám đốc và Kế toán
-        </h3>
-        <p className="text-xs text-rose-800 max-w-md mx-auto">
-          Bảng Quản lý Hợp đồng &amp; Hồ sơ Thanh Quyết Toán CĐT chỉ phân quyền cho Giám đốc và Kế toán. PM / GĐDA vui lòng theo dõi tiến độ 3 giai đoạn ở thẻ tổng quan dự án.
-        </p>
-      </div>
-    );
-  }
-
+  const canAccess = canAccessClientContractHub(currentUser);
   const todayStr = new Date().toISOString().slice(0, 10);
   const cm = useMemo(() => getEffectiveContractManagement(project), [project]);
   const metrics = useMemo(
@@ -108,6 +96,13 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
 
   const [kbRefreshTick, setKbRefreshTick] = useState(0);
   const [partnerModalOpen, setPartnerModalOpen] = useState(false);
+
+  const [autoSaveStatus, setAutoSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
+    cm.updatedAt ? 'saved' : 'idle'
+  );
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(cm.updatedAt ?? null);
+  const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
+  const pendingSavesRef = React.useRef(0);
 
   useEffect(() => {
     const onKbUpdated = () => setKbRefreshTick((v) => v + 1);
@@ -129,15 +124,92 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
     if (lastProjectIdRef.current !== project.id) {
       lastProjectIdRef.current = project.id;
       setSelectedTile(metrics.activeStageId);
+      setAutoSaveStatus(cm.updatedAt ? 'saved' : 'idle');
+      setLastSavedAt(cm.updatedAt ?? null);
+      setAutoSaveError(null);
     }
-  }, [project.id, metrics.activeStageId]);
+  }, [project.id, metrics.activeStageId, cm.updatedAt]);
+
+  useEffect(() => {
+    if (cm.updatedAt && pendingSavesRef.current === 0 && autoSaveStatus !== 'error') {
+      setAutoSaveStatus('saved');
+      setLastSavedAt(cm.updatedAt);
+    }
+  }, [cm.updatedAt, autoSaveStatus]);
+
+  const trackAutoSave = async (
+    runner: () =>
+      | Promise<{ ok: boolean; error?: string } | void>
+      | { ok: boolean; error?: string }
+      | void
+  ): Promise<{ ok: boolean; error?: string }> => {
+    pendingSavesRef.current += 1;
+    setAutoSaveStatus('saving');
+    setAutoSaveError(null);
+    try {
+      const res = await runner();
+      if (res && typeof res === 'object' && 'ok' in res && !res.ok) {
+        setAutoSaveStatus('error');
+        setAutoSaveError(res.error || 'Không thể lưu lên Supabase.');
+        return res;
+      }
+      if (pendingSavesRef.current <= 1) {
+        setAutoSaveStatus('saved');
+        setLastSavedAt(new Date().toISOString());
+      }
+      return res && typeof res === 'object' && 'ok' in res ? res : { ok: true };
+    } catch (err) {
+      setAutoSaveStatus('error');
+      setAutoSaveError(err instanceof Error ? err.message : 'Lỗi kết nối Supabase.');
+      throw err;
+    } finally {
+      pendingSavesRef.current = Math.max(0, pendingSavesRef.current - 1);
+    }
+  };
+
+  const wrappedSaveContractManagement = (
+    projectId: string,
+    next: ProjectContractManagement
+  ): Promise<{ ok: boolean; error?: string }> =>
+    trackAutoSave(() => onSaveContractManagement(projectId, next));
+
+  const wrappedUpdateProjectInfo = onUpdateProjectInfo
+    ? (
+        projectId: string,
+        updates: ProjectInfoBudgetUpdate
+      ): Promise<{ ok: boolean; error?: string }> =>
+        trackAutoSave(() => onUpdateProjectInfo(projectId, updates))
+    : undefined;
+
+  const wrappedUpdateClientPaymentTerms = onUpdateClientPaymentTerms
+    ? (
+        projectId: string,
+        payload: UpdateClientPaymentTermsPayload
+      ): Promise<{ ok: boolean; error?: string }> =>
+        trackAutoSave(() => onUpdateClientPaymentTerms(projectId, payload))
+    : undefined;
+
+  // BẢO MẬT TUYỆT ĐỐI: CHỈ Giám đốc (SUPER_ADMIN) và Kế toán (ACCOUNTANT) được mở Bảng Quản lý Hợp đồng
+  if (!canAccess) {
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-8 text-center space-y-2">
+        <Lock className="w-8 h-8 text-rose-600 mx-auto" />
+        <h3 className="text-base font-extrabold text-rose-950">
+          Khu vực bảo mật — Chỉ dành cho Giám đốc và Kế toán
+        </h3>
+        <p className="text-xs text-rose-800 max-w-md mx-auto">
+          Bảng Quản lý Hợp đồng &amp; Hồ sơ Thanh Quyết Toán CĐT chỉ phân quyền cho Giám đốc và Kế toán. PM / GĐDA vui lòng theo dõi tiến độ 3 giai đoạn ở thẻ tổng quan dự án.
+        </p>
+      </div>
+    );
+  }
 
   const handlePartnerModalSaved = async (savedProfile: PartnerKnowledgeProfile) => {
     setKbRefreshTick((v) => v + 1);
     // Tự động đồng bộ pháp nhân CĐT vừa cập nhật vào dự án hiện tại
     const legal = savedProfile.partnerLegal;
     if (legal) {
-      await onSaveContractManagement(project.id, {
+      await wrappedSaveContractManagement(project.id, {
         ...cm,
         clientTaxCode: legal.taxCode || cm.clientTaxCode,
         clientAddress: legal.address || cm.clientAddress,
@@ -234,9 +306,44 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
                 <ShieldAlert className="w-3.5 h-3.5" /> Giám đốc &amp; Kế toán
               </span>
             </div>
-            <h1 className="text-2xl font-extrabold tracking-tight text-white leading-tight">
-              {project.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-2xl font-extrabold tracking-tight text-white leading-tight">
+                {project.name}
+              </h1>
+              {autoSaveStatus === 'saving' ? (
+                <span
+                  data-testid="contract-hub-autosave-badge"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-indigo-500/25 border border-indigo-300/40 text-indigo-100 text-[11px] font-bold"
+                >
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Đang tự động lưu lên hệ thống...
+                </span>
+              ) : autoSaveStatus === 'error' ? (
+                <span
+                  data-testid="contract-hub-autosave-badge"
+                  title={autoSaveError || 'Không thể lưu lên Supabase'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-rose-500/25 border border-rose-300/50 text-rose-100 text-[11px] font-bold max-w-[320px] truncate"
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span className="truncate">
+                    Lỗi lưu hệ thống{autoSaveError ? `: ${autoSaveError}` : ''}
+                  </span>
+                </span>
+              ) : autoSaveStatus === 'saved' ? (
+                <span
+                  data-testid="contract-hub-autosave-badge"
+                  title={
+                    lastSavedAt
+                      ? `Đồng bộ Supabase lúc ${new Date(lastSavedAt).toLocaleTimeString('vi-VN')}`
+                      : 'Mọi thay đổi được tự động lưu ngay lên Supabase'
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold"
+                >
+                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                  ✓ Đã tự động lưu lên hệ thống
+                </span>
+              ) : null}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -366,9 +473,9 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
             project={project}
             currentUser={currentUser}
             users={users}
-            onSaveContractManagement={onSaveContractManagement}
-            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
-            onUpdateProjectInfo={onUpdateProjectInfo}
+            onSaveContractManagement={wrappedSaveContractManagement}
+            onUpdateClientPaymentTerms={wrappedUpdateClientPaymentTerms}
+            onUpdateProjectInfo={wrappedUpdateProjectInfo}
             onNotifyFormAssigned={onNotifyFormAssigned}
             onJumpToStageTile={(nextTile) => setSelectedTile(nextTile)}
           />
@@ -380,8 +487,8 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
             project={project}
             currentUser={currentUser}
             users={users}
-            onSaveContractManagement={onSaveContractManagement}
-            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onSaveContractManagement={wrappedSaveContractManagement}
+            onUpdateClientPaymentTerms={wrappedUpdateClientPaymentTerms}
             onNotifyFormAssigned={onNotifyFormAssigned}
           />
         )}
@@ -392,8 +499,8 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
             project={project}
             currentUser={currentUser}
             users={users}
-            onSaveContractManagement={onSaveContractManagement}
-            onUpdateClientPaymentTerms={onUpdateClientPaymentTerms}
+            onSaveContractManagement={wrappedSaveContractManagement}
+            onUpdateClientPaymentTerms={wrappedUpdateClientPaymentTerms}
             onNotifyFormAssigned={onNotifyFormAssigned}
           />
         )}

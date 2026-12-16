@@ -217,8 +217,53 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const latestCmRef = useRef<ProjectContractManagement>(cm);
-  latestCmRef.current = cm;
+  const lastProjectIdSyncRef = useRef<string>(project.id);
+  if (lastProjectIdSyncRef.current !== project.id) {
+    lastProjectIdSyncRef.current = project.id;
+    latestCmRef.current = cm;
+  } else if (!latestCmRef.current.updatedAt || (cm.updatedAt && cm.updatedAt >= latestCmRef.current.updatedAt)) {
+    latestCmRef.current = cm;
+  }
   const lastSignedFileRef = useRef<File | null>(null);
+
+  const metaDirtyRef = useRef(false);
+  const boqDirtyRef = useRef(false);
+  const draftDirtyRef = useRef(false);
+
+  const latestMetaValuesRef = useRef({
+    targetSignDate,
+    contractNumber,
+    signedDate,
+    clientTaxCode,
+    clientAddress,
+    clientRepresentative,
+    clientBankAccount,
+    clientBankName,
+  });
+  latestMetaValuesRef.current = {
+    targetSignDate,
+    contractNumber,
+    signedDate,
+    clientTaxCode,
+    clientAddress,
+    clientRepresentative,
+    clientBankAccount,
+    clientBankName,
+  };
+
+  const latestBoqValuesRef = useRef({
+    boqItems,
+    winningBidValue,
+    scopeOfWork,
+  });
+  latestBoqValuesRef.current = {
+    boqItems,
+    winningBidValue,
+    scopeOfWork,
+  };
+
+  const latestDraftManualTextRef = useRef(draftManualText);
+  latestDraftManualTextRef.current = draftManualText;
 
   const quotationInputRef = useRef<HTMLInputElement | null>(null);
   const draftTemplateInputRef = useRef<HTMLInputElement | null>(null);
@@ -226,6 +271,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const signedContractInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    metaDirtyRef.current = false;
+    boqDirtyRef.current = false;
+    draftDirtyRef.current = false;
     setTargetSignDate(cm.targetSignDate || '');
     setContractNumber(cm.contractNumber || '');
     setSignedDate(cm.signedDate || '');
@@ -253,7 +301,40 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     setEditingDraftIssueId(null);
     setDraftEditMode(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id, cm.winningQuotation?.uploadedAt, project.contractValue]);
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!metaDirtyRef.current) {
+      setTargetSignDate(cm.targetSignDate || '');
+      setContractNumber(cm.contractNumber || '');
+      setSignedDate(cm.signedDate || '');
+      setClientTaxCode(cm.clientTaxCode || matchedPartnerProfile?.partnerLegal?.taxCode || '');
+      setClientAddress(
+        cm.clientAddress || matchedPartnerProfile?.partnerLegal?.address || project.location || ''
+      );
+      setClientRepresentative(
+        cm.clientRepresentative || matchedPartnerProfile?.partnerLegal?.representative || ''
+      );
+      setClientBankAccount(
+        cm.clientBankAccount || matchedPartnerProfile?.partnerLegal?.bankAccount || ''
+      );
+      setClientBankName(cm.clientBankName || matchedPartnerProfile?.partnerLegal?.bankName || '');
+    }
+    if (!boqDirtyRef.current) {
+      setBoqItems(cm.winningQuotation?.boqItems ?? []);
+      setWinningBidValue(
+        cm.winningQuotation?.totalAfterVat ??
+          cm.winningQuotation?.winningBidValue ??
+          project.contractValue ??
+          0
+      );
+      setScopeOfWork(cm.winningQuotation?.scopeOfWork ?? '');
+    }
+    if (!draftDirtyRef.current) {
+      setDraftManualText(cm.draftWorkspace?.content || '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cm.updatedAt, cm.winningQuotation?.uploadedAt, project.contractValue]);
 
   useEffect(() => {
     lastSignedFileRef.current = null;
@@ -290,10 +371,12 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const togglePrepStep = async (
     key: 'negotiated' | 'drafted' | 'submittedForSign' | 'signed'
   ) => {
+    const curCm = latestCmRef.current;
+    const curSteps = curCm.prepSteps ?? {};
     const now = new Date().toISOString();
-    const nextVal = !prepSteps[key];
+    const nextVal = !curSteps[key];
     const nextSteps = {
-      ...prepSteps,
+      ...curSteps,
       [key]: nextVal,
       [`${key}At`]: nextVal ? now : undefined,
     };
@@ -313,14 +396,15 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     await persistCm({
       prepSteps: nextSteps,
       status: nextSteps.signed ? 'SIGNED' : 'DRAFTING',
-      signedDate: nextSteps.signed ? signedDate || todayStr : cm.signedDate,
+      signedDate: nextSteps.signed ? signedDate || todayStr : curCm.signedDate,
     });
   };
 
   const setDraftPreparedBy = async (who: 'NIKKOH' | 'CLIENT') => {
+    const curSteps = latestCmRef.current.prepSteps ?? {};
     await persistCm({
       prepSteps: {
-        ...prepSteps,
+        ...curSteps,
         draftPreparedBy: who,
       },
     });
@@ -391,6 +475,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         source: 'CONTRACT_REVISION',
       };
 
+      boqDirtyRef.current = false;
       setBoqItems(finalBoqItems);
       if (finalValue > 0) setWinningBidValue(finalValue);
       if (finalScope) setScopeOfWork(finalScope);
@@ -451,20 +536,28 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     }
   };
 
-  const handleSaveBoqEdits = async (syncValueToProjectContract = false) => {
-    const sumTotal = boqItems.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0);
-    const effectiveVal = winningBidValue > 0 ? winningBidValue : sumTotal;
+  const handleSaveBoqEdits = async (
+    syncValueToProjectContract = false,
+    silent = false,
+    overrideItems?: WinningBidBoqItem[]
+  ) => {
+    const snap = latestBoqValuesRef.current;
+    const effectiveItems = overrideItems ?? snap.boqItems;
+    const sumTotal = effectiveItems.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0);
+    const effectiveVal = snap.winningBidValue > 0 ? snap.winningBidValue : sumTotal;
+    const curCm = latestCmRef.current;
     const nextQuotation: WinningQuotationData = {
-      ...(cm.winningQuotation ?? { boqItems: [] }),
+      ...(curCm.winningQuotation ?? { boqItems: [] }),
       winningBidValue: effectiveVal,
       totalAfterVat: effectiveVal,
-      subtotal: sumTotal > 0 ? sumTotal : cm.winningQuotation?.subtotal,
-      scopeOfWork: scopeOfWork.trim() || undefined,
-      boqItems,
-      uploadedAt: cm.winningQuotation?.uploadedAt || new Date().toISOString(),
+      subtotal: sumTotal > 0 ? sumTotal : curCm.winningQuotation?.subtotal,
+      scopeOfWork: snap.scopeOfWork.trim() || undefined,
+      boqItems: effectiveItems,
+      uploadedAt: curCm.winningQuotation?.uploadedAt || new Date().toISOString(),
       uploadedByName: currentUser.name,
     };
 
+    boqDirtyRef.current = false;
     const ok = await persistCm({ winningQuotation: nextQuotation });
     if (!ok) return;
 
@@ -486,32 +579,37 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         excessProfitTeamSharePercent: project.excessProfitTeamSharePercent,
         suppliers: project.suppliers ?? [],
         budgetMode: project.budgetMode,
+        winningQuotation: nextQuotation,
       });
       setFeedback({
         type: 'ok',
         text: `Đã lưu Phụ lục BOQ & đồng bộ Giá trị Hợp đồng gốc (${formatVND(effectiveVal)}) sang toàn bộ dự án!`,
       });
-    } else {
+    } else if (!silent) {
       setFeedback({
         type: 'ok',
-        text: `Đã lưu Bảng Phụ lục Hợp đồng BOQ (${boqItems.length} hạng mục — ${formatVND(effectiveVal)}).`,
+        text: `Đã lưu Bảng Phụ lục Hợp đồng BOQ (${effectiveItems.length} hạng mục — ${formatVND(effectiveVal)}).`,
       });
     }
   };
 
   const handleAddBoqRow = () => {
-    setBoqItems((prev) => [
-      ...prev,
+    boqDirtyRef.current = true;
+    const nextItems: WinningBidBoqItem[] = [
+      ...boqItems,
       {
         id: `boq-manual-${Date.now()}`,
-        stt: String(prev.length + 1),
+        stt: String(boqItems.length + 1),
         description: '',
         unit: 'Gói',
         quantity: 1,
         unitPrice: 0,
         totalPrice: 0,
       },
-    ]);
+    ];
+    setBoqItems(nextItems);
+    latestBoqValuesRef.current = { ...latestBoqValuesRef.current, boqItems: nextItems };
+    void handleSaveBoqEdits(false, true, nextItems);
   };
 
   const handleUpdateBoqRow = (
@@ -519,6 +617,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     field: keyof WinningBidBoqItem,
     value: string | number
   ) => {
+    boqDirtyRef.current = true;
     setBoqItems((prev) =>
       prev.map((row) => {
         if (row.id !== id) return row;
@@ -708,19 +807,22 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
           });
         }
+        const curCmAfterTerms = latestCmRef.current;
         const proposed = buildProposedStageFormsFromContractTerms({
           project: { ...project, clientPaymentTerms: nextTerms },
-          existingForms: cm.stageForms,
-          clientTemplates: cm.templates,
+          existingForms: curCmAfterTerms.stageForms,
+          clientTemplates: curCmAfterTerms.templates,
           terms,
           actorName: currentUser.name,
         });
         checklistPatch = {
           stageForms: proposed.mergedForms,
           paymentScenario: terms.paymentScenario,
-          extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
-          contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
-          signedDate: terms.signedDate || signedDate || cm.signedDate,
+          extractedPaymentSummary: terms.summary || curCmAfterTerms.extractedPaymentSummary,
+          settlementTargetDate:
+            nextTerms.expectedSettlementDate || curCmAfterTerms.settlementTargetDate,
+          contractNumber: terms.contractNumber || contractNumber || curCmAfterTerms.contractNumber,
+          signedDate: terms.signedDate || signedDate || curCmAfterTerms.signedDate,
         };
         if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
         if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
@@ -729,8 +831,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
       }
 
+      draftDirtyRef.current = false;
       setDraftManualText(verbatimContent);
       const pendingCount = countPendingInlineIssues(issues);
+      const curSteps = latestCmRef.current.prepSteps ?? {};
 
       const okSave = await persistCm(
         {
@@ -738,7 +842,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           draftWorkspace: nextWorkspace,
           ...checklistPatch,
           prepSteps: {
-            ...prepSteps,
+            ...curSteps,
             negotiated: true,
             drafted: true,
             draftedAt: nowIso,
@@ -760,7 +864,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
   // Inline fix / confirm valid trên bản dự thảo Hợp đồng
   const handleApplyDraftInlineFix = async (issue: StageFormCheckIssue, nextVal: string) => {
-    const ws = cm.draftWorkspace;
+    const ws = latestCmRef.current.draftWorkspace;
     if (!ws) return;
     const oldTarget =
       issue.status === 'fixed' && issue.fixedValue ? issue.fixedValue : issue.excerpt || '';
@@ -778,6 +882,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         ? [{ oldText: contextualPair.oldText, newText: contextualPair.newText, source: 'user' as const }]
         : []),
     ]);
+    draftDirtyRef.current = false;
     setDraftManualText(nextContent);
     setEditingDraftIssueId(null);
     await persistCm({
@@ -793,7 +898,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   };
 
   const handleConfirmDraftInlineValid = async (issue: StageFormCheckIssue) => {
-    const ws = cm.draftWorkspace;
+    const ws = latestCmRef.current.draftWorkspace;
     if (!ws) return;
     const { issues: nextIssues } = confirmInlineIssueValid({
       issues: ws.inlineIssues ?? [],
@@ -811,20 +916,22 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     });
   };
 
-  const handleSaveManualDraftText = async () => {
-    const ws = cm.draftWorkspace;
+  const handleSaveManualDraftText = async (exitEditMode = true, silent = false) => {
+    const ws = latestCmRef.current.draftWorkspace;
     if (!ws) return;
-    setDraftEditMode(false);
+    const textToSave = latestDraftManualTextRef.current;
+    draftDirtyRef.current = false;
+    if (exitEditMode) setDraftEditMode(false);
     await persistCm(
       {
         draftWorkspace: {
           ...ws,
-          content: draftManualText,
+          content: textToSave,
           updatedAt: new Date().toISOString(),
           updatedByName: currentUser.name,
         },
       },
-      'Đã lưu nội dung chỉnh sửa trực tiếp bản Hợp đồng!'
+      silent ? undefined : 'Đã lưu nội dung chỉnh sửa trực tiếp bản Hợp đồng!'
     );
   };
 
@@ -854,7 +961,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   };
 
   const handleAppendBoqToDraft = async () => {
-    const ws = cm.draftWorkspace;
+    const ws = latestCmRef.current.draftWorkspace;
     if (!ws || boqItems.length === 0) return;
     const appendix = buildBoqAddendumText(boqItems, winningBidValue || boqSumTotal);
     const nextContent = ws.content.includes('PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG')
@@ -863,6 +970,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           appendix
         )
       : `${ws.content.trim()}${appendix}`;
+    draftDirtyRef.current = false;
     setDraftManualText(nextContent);
     await persistCm(
       {
@@ -1054,6 +1162,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         updatedAt: nowIso,
         updatedByName: currentUser.name,
       };
+      draftDirtyRef.current = false;
       setDraftManualText(rawText);
 
       // Tự động đề xuất danh mục hồ sơ thanh quyết toán 3 giai đoạn từ Điều 3.2 Hợp đồng
@@ -1077,19 +1186,22 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
           });
         }
+        const curCmAfterTerms = latestCmRef.current;
         const proposed = buildProposedStageFormsFromContractTerms({
           project: { ...project, clientPaymentTerms: nextTerms },
-          existingForms: cm.stageForms,
-          clientTemplates: cm.templates,
+          existingForms: curCmAfterTerms.stageForms,
+          clientTemplates: curCmAfterTerms.templates,
           terms,
           actorName: currentUser.name,
         });
         checklistPatch = {
           stageForms: proposed.mergedForms,
           paymentScenario: terms.paymentScenario,
-          extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
-          contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
-          signedDate: terms.signedDate || signedDate || cm.signedDate,
+          extractedPaymentSummary: terms.summary || curCmAfterTerms.extractedPaymentSummary,
+          settlementTargetDate:
+            nextTerms.expectedSettlementDate || curCmAfterTerms.settlementTargetDate,
+          contractNumber: terms.contractNumber || contractNumber || curCmAfterTerms.contractNumber,
+          signedDate: terms.signedDate || signedDate || curCmAfterTerms.signedDate,
         };
         if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
         if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
@@ -1098,6 +1210,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
       }
 
+      const curSteps = latestCmRef.current.prepSteps ?? {};
       const savedOk = await persistCm(
         {
           draftAuditReport: res.data,
@@ -1110,7 +1223,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           clientBankAccount: extP?.partnerLegal?.bankAccount || clientBankAccount || undefined,
           clientBankName: extP?.partnerLegal?.bankName || clientBankName || undefined,
           prepSteps: {
-            ...prepSteps,
+            ...curSteps,
             negotiated: true,
             drafted: true,
             draftedAt: nowIso,
@@ -1175,6 +1288,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         return;
       }
 
+      metaDirtyRef.current = false;
       if (result.fields?.contractNumber) setContractNumber(result.fields.contractNumber);
       if (result.fields?.signedDate) setSignedDate(result.fields.signedDate);
       if (result.fields?.clientTaxCode) setClientTaxCode(result.fields.clientTaxCode);
@@ -1186,6 +1300,18 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         setClientBankAccount(result.fields.clientBankAccount);
       }
       if (result.fields?.clientBankName) setClientBankName(result.fields.clientBankName);
+      latestMetaValuesRef.current = {
+        ...latestMetaValuesRef.current,
+        contractNumber: result.fields?.contractNumber || latestMetaValuesRef.current.contractNumber,
+        signedDate: result.fields?.signedDate || latestMetaValuesRef.current.signedDate,
+        clientTaxCode: result.fields?.clientTaxCode || latestMetaValuesRef.current.clientTaxCode,
+        clientAddress: result.fields?.clientAddress || latestMetaValuesRef.current.clientAddress,
+        clientRepresentative:
+          result.fields?.clientRepresentative || latestMetaValuesRef.current.clientRepresentative,
+        clientBankAccount:
+          result.fields?.clientBankAccount || latestMetaValuesRef.current.clientBankAccount,
+        clientBankName: result.fields?.clientBankName || latestMetaValuesRef.current.clientBankName,
+      };
 
       await persistCm(result.finalPatch, result.successMessage);
 
@@ -1232,16 +1358,35 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   };
 
   // 6. Lưu thông tin HĐ & tự động cập nhật sang toàn bộ biểu mẫu thanh toán các đợt
-  const handleSaveAndPropagateContractMeta = async () => {
-    setBusySavingMeta(true);
-    setFeedback(null);
+  const handleSaveAndPropagateContractMeta = async (silent = false) => {
+    if (!silent) {
+      setBusySavingMeta(true);
+      setFeedback(null);
+    }
     try {
-      const oldContractNum = cm.contractNumber || '';
-      const newContractNum = contractNumber.trim();
-      const oldTax = cm.clientTaxCode || '';
-      const newTax = clientTaxCode.trim();
-      const oldAddr = cm.clientAddress || '';
-      const newAddr = clientAddress.trim();
+      const curCm = latestCmRef.current;
+      const meta = latestMetaValuesRef.current;
+      const oldContractNum = curCm.contractNumber || '';
+      const newContractNum = meta.contractNumber.trim();
+      const oldTax = curCm.clientTaxCode || '';
+      const newTax = meta.clientTaxCode.trim();
+      const oldAddr = curCm.clientAddress || '';
+      const newAddr = meta.clientAddress.trim();
+
+      if (
+        silent &&
+        (meta.targetSignDate || undefined) === (curCm.targetSignDate || undefined) &&
+        (newContractNum || undefined) === (curCm.contractNumber || undefined) &&
+        (meta.signedDate || undefined) === (curCm.signedDate || undefined) &&
+        (newTax || undefined) === (curCm.clientTaxCode || undefined) &&
+        (newAddr || undefined) === (curCm.clientAddress || undefined) &&
+        (meta.clientRepresentative.trim() || undefined) === (curCm.clientRepresentative || undefined) &&
+        (meta.clientBankAccount.trim() || undefined) === (curCm.clientBankAccount || undefined) &&
+        (meta.clientBankName.trim() || undefined) === (curCm.clientBankName || undefined)
+      ) {
+        metaDirtyRef.current = false;
+        return;
+      }
 
       const autoPairs: DocumentTextReplacement[] = [];
       if (oldContractNum && newContractNum && oldContractNum !== newContractNum) {
@@ -1254,7 +1399,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         autoPairs.push({ oldText: oldAddr, newText: newAddr, source: 'user' });
       }
 
-      const updatedForms = cm.stageForms.map((f) => {
+      const updatedForms = curCm.stageForms.map((f) => {
+        if (autoPairs.length === 0) return f;
         let nextContent = f.content;
         for (const pair of autoPairs) {
           if (nextContent.includes(pair.oldText)) {
@@ -1269,24 +1415,87 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         };
       });
 
+      metaDirtyRef.current = false;
       await persistCm(
         {
-          targetSignDate: targetSignDate || undefined,
+          targetSignDate: meta.targetSignDate || undefined,
           contractNumber: newContractNum || undefined,
-          signedDate: signedDate || undefined,
+          signedDate: meta.signedDate || undefined,
           clientTaxCode: newTax || undefined,
           clientAddress: newAddr || undefined,
-          clientRepresentative: clientRepresentative.trim() || undefined,
-          clientBankAccount: clientBankAccount.trim() || undefined,
-          clientBankName: clientBankName.trim() || undefined,
+          clientRepresentative: meta.clientRepresentative.trim() || undefined,
+          clientBankAccount: meta.clientBankAccount.trim() || undefined,
+          clientBankName: meta.clientBankName.trim() || undefined,
           stageForms: updatedForms,
         },
-        `Đã lưu thông tin Hợp đồng & tự động cập nhật đồng bộ sang toàn bộ ${updatedForms.length} biểu mẫu thanh quyết toán!`
+        silent
+          ? undefined
+          : `Đã lưu thông tin Hợp đồng & tự động cập nhật đồng bộ sang toàn bộ ${updatedForms.length} biểu mẫu thanh quyết toán!`
       );
     } finally {
-      setBusySavingMeta(false);
+      if (!silent) setBusySavingMeta(false);
     }
   };
+
+  // Debounce auto-save cho các trường Bước 3B (số HĐ, ngày ký, MST, đại diện, địa chỉ, STK, ngân hàng)
+  useEffect(() => {
+    if (!metaDirtyRef.current) return;
+    const timer = setTimeout(() => {
+      if (metaDirtyRef.current) {
+        void handleSaveAndPropagateContractMeta(true);
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    contractNumber,
+    signedDate,
+    clientTaxCode,
+    clientAddress,
+    clientRepresentative,
+    clientBankAccount,
+    clientBankName,
+  ]);
+
+  // Debounce auto-save cho BOQ & Scope of Work (Bước 2)
+  useEffect(() => {
+    if (!boqDirtyRef.current) return;
+    const timer = setTimeout(() => {
+      if (boqDirtyRef.current) {
+        void handleSaveBoqEdits(false, true);
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boqItems, winningBidValue, scopeOfWork]);
+
+  // Debounce auto-save cho chế độ Toàn quyền sửa Dự thảo HĐ (Bước 3A)
+  useEffect(() => {
+    if (!draftDirtyRef.current) return;
+    const timer = setTimeout(() => {
+      if (draftDirtyRef.current) {
+        void handleSaveManualDraftText(false, true);
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftManualText]);
+
+  // Flush tự động mọi thay đổi đang dở khi chuyển tab / rời panel
+  useEffect(() => {
+    return () => {
+      if (metaDirtyRef.current) {
+        void handleSaveAndPropagateContractMeta(true);
+      }
+      if (boqDirtyRef.current) {
+        void handleSaveBoqEdits(false, true);
+      }
+      if (draftDirtyRef.current) {
+        void handleSaveManualDraftText(false, true);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
 
   // Đếm form theo đợt để hiển thị tổng quan đề xuất ngay trong Ô 01
   const adv1FormsCount = cm.stageForms.filter(
@@ -1712,13 +1921,18 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               {isBoqExpanded && (
                 <div className="border-t border-slate-200 bg-white">
                   <div className="p-3 grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-50/60 border-b border-slate-200">
-                    <div>
+                    <div onBlur={() => {
+                      if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                    }}>
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">
                         Giá trị Trúng thầu (VNĐ)
                       </label>
                       <CurrencyInput
                         value={winningBidValue}
-                        onChangeValue={(val) => setWinningBidValue(val)}
+                        onChangeValue={(val) => {
+                          boqDirtyRef.current = true;
+                          setWinningBidValue(val);
+                        }}
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-900 font-mono-tabular"
                       />
                     </div>
@@ -1729,7 +1943,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                       <input
                         type="text"
                         value={scopeOfWork}
-                        onChange={(e) => setScopeOfWork(e.target.value)}
+                        onChange={(e) => {
+                          boqDirtyRef.current = true;
+                          setScopeOfWork(e.target.value);
+                        }}
+                        onBlur={() => {
+                          if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                        }}
                         placeholder="VD: Thi công hoàn thiện nội thất, hệ thống MEP và biển hiệu showroom..."
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
                       />
@@ -1785,6 +2005,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                                   type="text"
                                   value={row.stt}
                                   onChange={(e) => handleUpdateBoqRow(row.id, 'stt', e.target.value)}
+                                  onBlur={() => {
+                                    if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                                  }}
                                   className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
                                 />
                               </td>
@@ -1795,6 +2018,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                                   onChange={(e) =>
                                     handleUpdateBoqRow(row.id, 'description', e.target.value)
                                   }
+                                  onBlur={() => {
+                                    if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                                  }}
                                   placeholder="Tên hạng mục"
                                   className="w-full rounded border border-slate-200 px-2 py-1 text-xs font-medium"
                                 />
@@ -1806,6 +2032,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                                   onChange={(e) =>
                                     handleUpdateBoqRow(row.id, 'specAndBrand', e.target.value)
                                   }
+                                  onBlur={() => {
+                                    if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                                  }}
                                   placeholder="Quy cách / Hãng"
                                   className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-600"
                                 />
@@ -1815,6 +2044,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                                   type="text"
                                   value={row.unit}
                                   onChange={(e) => handleUpdateBoqRow(row.id, 'unit', e.target.value)}
+                                  onBlur={() => {
+                                    if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                                  }}
                                   className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs"
                                 />
                               </td>
@@ -1825,10 +2057,18 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                                   onChange={(e) =>
                                     handleUpdateBoqRow(row.id, 'quantity', Number(e.target.value) || 0)
                                   }
+                                  onBlur={() => {
+                                    if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                                  }}
                                   className="w-full rounded border border-slate-200 px-1.5 py-1 text-xs text-right font-mono-tabular"
                                 />
                               </td>
-                              <td className="px-2 py-1.5">
+                              <td
+                                className="px-2 py-1.5"
+                                onBlur={() => {
+                                  if (boqDirtyRef.current) void handleSaveBoqEdits(false, true);
+                                }}
+                              >
                                 <CurrencyInput
                                   value={row.unitPrice}
                                   onChangeValue={(v) => handleUpdateBoqRow(row.id, 'unitPrice', v)}
@@ -1841,9 +2081,16 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                               <td className="px-1.5 py-1.5 text-center">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setBoqItems((prev) => prev.filter((x) => x.id !== row.id))
-                                  }
+                                  onClick={() => {
+                                    const nextItems = boqItems.filter((x) => x.id !== row.id);
+                                    boqDirtyRef.current = true;
+                                    setBoqItems(nextItems);
+                                    latestBoqValuesRef.current = {
+                                      ...latestBoqValuesRef.current,
+                                      boqItems: nextItems,
+                                    };
+                                    void handleSaveBoqEdits(false, true, nextItems);
+                                  }}
                                   className="p-1 rounded text-slate-400 hover:text-rose-600"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -2095,7 +2342,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               {draftEditMode ? (
                 <textarea
                   value={draftManualText}
-                  onChange={(e) => setDraftManualText(e.target.value)}
+                  onChange={(e) => {
+                    draftDirtyRef.current = true;
+                    setDraftManualText(e.target.value);
+                  }}
+                  onBlur={() => {
+                    if (draftDirtyRef.current) void handleSaveManualDraftText(false, true);
+                  }}
                   rows={14}
                   className="w-full rounded-xl border border-indigo-300 bg-white p-3 text-xs font-mono leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
@@ -2350,7 +2603,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="text"
                 value={contractNumber}
-                onChange={(e) => setContractNumber(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setContractNumber(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 placeholder="VD: 12/2026/HĐTC-NIKKOH"
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
               />
@@ -2360,7 +2619,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="date"
                 value={signedDate}
-                onChange={(e) => setSignedDate(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setSignedDate(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
               />
             </div>
@@ -2369,7 +2634,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="text"
                 value={clientTaxCode}
-                onChange={(e) => setClientTaxCode(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setClientTaxCode(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 placeholder="Mã số thuế"
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900"
               />
@@ -2379,7 +2650,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="text"
                 value={clientRepresentative}
-                onChange={(e) => setClientRepresentative(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setClientRepresentative(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 placeholder="Đại diện ký"
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
               />
@@ -2389,7 +2666,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="text"
                 value={clientAddress}
-                onChange={(e) => setClientAddress(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setClientAddress(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 placeholder="Địa chỉ ghi trên Hợp đồng"
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
               />
@@ -2399,7 +2682,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="text"
                 value={clientBankAccount}
-                onChange={(e) => setClientBankAccount(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setClientBankAccount(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 placeholder="Số tài khoản"
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-mono text-slate-900"
               />
@@ -2409,7 +2698,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               <input
                 type="text"
                 value={clientBankName}
-                onChange={(e) => setClientBankName(e.target.value)}
+                onChange={(e) => {
+                  metaDirtyRef.current = true;
+                  setClientBankName(e.target.value);
+                }}
+                onBlur={() => {
+                  if (metaDirtyRef.current) void handleSaveAndPropagateContractMeta(true);
+                }}
                 placeholder="Ngân hàng"
                 className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
               />
@@ -2605,13 +2900,14 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
         onSaveRevision={async (payload: DocumentReviewSavePayload) => {
           const nowIso = new Date().toISOString();
+          const curCm = latestCmRef.current;
           if (signedReviewModalData) {
             setSignedReviewModalData((prev) =>
               prev
                 ? { ...prev, content: payload.content, issues: payload.inlineIssues }
                 : null
             );
-            const ws = cm.draftWorkspace;
+            const ws = curCm.draftWorkspace;
             const ok = await persistCm({
               draftWorkspace: {
                 ...(ws ?? {}),
@@ -2630,8 +2926,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             });
             return { ok };
           }
-          const ws = cm.draftWorkspace;
+          const ws = curCm.draftWorkspace;
           if (!ws) return { ok: false, error: 'Không tìm thấy dữ liệu dự thảo Hợp đồng.' };
+          draftDirtyRef.current = false;
           setDraftManualText(payload.content);
           const ok = await persistCm({
             draftWorkspace: {
@@ -2648,9 +2945,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               updatedAt: nowIso,
               updatedByName: currentUser.name,
             },
-            draftAuditReport: cm.draftAuditReport
+            draftAuditReport: curCm.draftAuditReport
               ? {
-                  ...cm.draftAuditReport,
+                  ...curCm.draftAuditReport,
                   passed: payload.allResolved,
                   totalErrors: countPendingInlineIssues(payload.inlineIssues),
                   standardSavedAt: payload.savedStandardAt,

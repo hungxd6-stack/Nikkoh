@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -220,6 +220,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
   // Đồng bộ form meta & gợi ý mẫu khớp nhất khi chọn đầu mục mới ở cột trái
   useEffect(() => {
+    metaDirtyRef.current = false;
+    fullTextDirtyRef.current = false;
     if (!activeForm) {
       setEditingIssueId(null);
       setEditingIssueValue('');
@@ -301,37 +303,95 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     );
   }, [activeForm, linkedTemplateForActiveForm]);
 
+  const latestCmRef = useRef<ProjectContractManagement>(cm);
+  const lastProjectSyncRef = useRef<string>(project.id);
+  if (lastProjectSyncRef.current !== project.id) {
+    lastProjectSyncRef.current = project.id;
+    latestCmRef.current = cm;
+  } else if (
+    !latestCmRef.current.updatedAt ||
+    (cm.updatedAt && cm.updatedAt >= latestCmRef.current.updatedAt)
+  ) {
+    latestCmRef.current = cm;
+  }
+
+  const metaDirtyRef = useRef(false);
+  const fullTextDirtyRef = useRef(false);
+  const latestMetaRef = useRef({
+    formId: activeForm?.id ?? null,
+    canEdit: canEditCurrent,
+    title: draftTitle,
+    amount: draftAmount,
+    percent: draftPercent,
+  });
+  latestMetaRef.current = {
+    formId: activeForm?.id ?? null,
+    canEdit: canEditCurrent,
+    title: draftTitle,
+    amount: draftAmount,
+    percent: draftPercent,
+  };
+  const latestFullTextRef = useRef({
+    formId: activeForm?.id ?? null,
+    canEdit: canEditCurrent,
+    content: fullTextDraft,
+  });
+  latestFullTextRef.current = {
+    formId: activeForm?.id ?? null,
+    canEdit: canEditCurrent,
+    content: fullTextDraft,
+  };
+
   const persistForms = async (
     nextStageForms: ProjectPaymentStageForm[],
     extraPatch?: Partial<ProjectContractManagement>
   ) => {
+    const prevCm = latestCmRef.current;
     const nextCm: ProjectContractManagement = {
-      ...cm,
+      ...prevCm,
       ...extraPatch,
       stageForms: nextStageForms,
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
-    return await onSaveContractManagement(project.id, nextCm);
+    latestCmRef.current = nextCm;
+    const res = await onSaveContractManagement(project.id, nextCm);
+    if (!res.ok) {
+      latestCmRef.current = prevCm;
+      setFeedback({
+        type: 'err',
+        text: res.error || 'Không thể lưu biểu mẫu lên Supabase.',
+      });
+    }
+    return res;
   };
 
   const handleSaveMetaIfChanged = async () => {
-    if (!activeForm || !canEditCurrent) return;
-    const cleanTitle = draftTitle.trim() || activeForm.title;
-    if (
-      cleanTitle === activeForm.title &&
-      draftAmount === (activeForm.amount ?? 0) &&
-      draftPercent === (activeForm.percent ?? 0)
-    ) {
+    const meta = latestMetaRef.current;
+    if (!meta.formId || !meta.canEdit) return;
+    const curForms = latestCmRef.current.stageForms;
+    const target = curForms.find((f) => f.id === meta.formId);
+    if (!target) {
+      metaDirtyRef.current = false;
       return;
     }
-    const next = cm.stageForms.map((f) =>
-      f.id === activeForm.id
+    const cleanTitle = meta.title.trim() || target.title;
+    if (
+      cleanTitle === target.title &&
+      meta.amount === (target.amount ?? 0) &&
+      meta.percent === (target.percent ?? 0)
+    ) {
+      metaDirtyRef.current = false;
+      return;
+    }
+    metaDirtyRef.current = false;
+    const next = curForms.map((f) =>
+      f.id === target.id
         ? {
             ...f,
             title: cleanTitle,
-            amount: draftAmount,
-            percent: draftPercent,
+            amount: meta.amount,
+            percent: meta.percent,
             updatedAt: new Date().toISOString(),
             updatedByName: currentUser.name,
           }
@@ -339,6 +399,55 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     );
     await persistForms(next);
   };
+
+  const handleSaveFullTextAuto = async () => {
+    const snap = latestFullTextRef.current;
+    if (!snap.formId || !snap.canEdit) return;
+    const curForms = latestCmRef.current.stageForms;
+    const target = curForms.find((f) => f.id === snap.formId);
+    if (!target || target.content === snap.content) {
+      fullTextDirtyRef.current = false;
+      return;
+    }
+    fullTextDirtyRef.current = false;
+    const updated = curForms.map((f) =>
+      f.id === target.id
+        ? {
+            ...f,
+            content: snap.content,
+            updatedAt: new Date().toISOString(),
+            updatedByName: currentUser.name,
+          }
+        : f
+    );
+    await persistForms(updated);
+  };
+
+  useEffect(() => {
+    if (!metaDirtyRef.current) return;
+    const timer = setTimeout(() => {
+      if (metaDirtyRef.current) void handleSaveMetaIfChanged();
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftTitle, draftAmount, draftPercent]);
+
+  useEffect(() => {
+    if (!fullTextDirtyRef.current) return;
+    const timer = setTimeout(() => {
+      if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullTextDraft]);
+
+  useEffect(() => {
+    return () => {
+      if (metaDirtyRef.current) void handleSaveMetaIfChanged();
+      if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, activeForm?.id]);
 
   const handleAddChecklistItem = async () => {
     const trimmed = newRowTitle.trim();
@@ -368,7 +477,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
-    const res = await persistForms([...cm.stageForms, newForm]);
+    const res = await persistForms([...latestCmRef.current.stageForms, newForm]);
     if (res.ok) {
       setSelectedFormId(newForm.id);
       setNewRowTitle('');
@@ -381,7 +490,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   };
 
   const handleDeleteChecklistItem = async (form: ProjectPaymentStageForm) => {
-    const next = cm.stageForms.filter((f) => f.id !== form.id);
+    const next = latestCmRef.current.stageForms.filter((f) => f.id !== form.id);
     const res = await persistForms(next);
     if (res.ok && selectedFormId === form.id) {
       setSelectedFormId(null);
@@ -389,7 +498,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   };
 
   const handleToggleFormChecked = async (form: ProjectPaymentStageForm) => {
-    const next = cm.stageForms.map((f) =>
+    const next = latestCmRef.current.stageForms.map((f) =>
       f.id === form.id ? { ...f, checked: !f.checked, updatedAt: new Date().toISOString() } : f
     );
     await persistForms(next);
@@ -446,7 +555,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       const tplFormat =
         tpl.originalFileFormat || detectOfficeFormat(tpl.fileName, tpl.originalFileMimeType) || undefined;
 
-      const nextForms = cm.stageForms.map((f) =>
+      const nextForms = latestCmRef.current.stageForms.map((f) =>
         f.id === targetForm.id
           ? {
               ...f,
@@ -476,7 +585,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
             }
           : f
       );
-      await persistForms(nextForms);
+      const saveRes = await persistForms(nextForms);
+      if (!saveRes.ok) return;
+      metaDirtyRef.current = false;
+      fullTextDirtyRef.current = false;
       setEditingIssueId(null);
       setFullTextDraft(verbatimContent);
       if (nextPending > 0) {
@@ -582,9 +694,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       const nextPending = countPendingInlineIssues(nextIssues);
       const nowIso = new Date().toISOString();
 
+      const curCm = latestCmRef.current;
       const nextTemplates = [
         silentTpl,
-        ...cm.templates.filter(
+        ...curCm.templates.filter(
           (t) =>
             !(
               t.owner === 'CLIENT' &&
@@ -594,7 +707,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         ),
       ];
 
-      const nextForms = cm.stageForms.map((f) =>
+      const nextForms = curCm.stageForms.map((f) =>
         f.id === targetForm.id
           ? {
               ...f,
@@ -625,7 +738,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           : f
       );
 
-      await persistForms(nextForms, { templates: nextTemplates });
+      const saveRes = await persistForms(nextForms, { templates: nextTemplates });
+      if (!saveRes.ok) return;
+      metaDirtyRef.current = false;
+      fullTextDirtyRef.current = false;
       setEditingIssueId(null);
       setFullTextDraft(verbatimContent);
       if (nextPending > 0) {
@@ -696,7 +812,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     ]);
 
     const nowIso = new Date().toISOString();
-    const nextForms = cm.stageForms.map((f) =>
+    metaDirtyRef.current = false;
+    const nextForms = latestCmRef.current.stageForms.map((f) =>
       f.id === activeForm.id
         ? {
             ...f,
@@ -738,7 +855,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     });
 
     const nowIso = new Date().toISOString();
-    const nextForms = cm.stageForms.map((f) =>
+    metaDirtyRef.current = false;
+    const nextForms = latestCmRef.current.stageForms.map((f) =>
       f.id === activeForm.id
         ? {
             ...f,
@@ -772,7 +890,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const handleSaveStandardOnly = async () => {
     if (!activeForm || !isPrintUnlocked) return;
     const nowIso = new Date().toISOString();
-    const next = cm.stageForms.map((f) =>
+    metaDirtyRef.current = false;
+    const next = latestCmRef.current.stageForms.map((f) =>
       f.id === activeForm.id
         ? {
             ...f,
@@ -942,24 +1061,30 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           ? extracted.remainingPayable
           : (settStage?.expectedAmount ?? 0);
 
-      const updatedForms = cm.stageForms.map((f) => {
+      const updatedForms = latestCmRef.current.stageForms.map((f) => {
         if (f.phase !== 'STAGE_3') return f;
         return {
           ...f,
+          percent: settStage?.percent ?? f.percent,
           amount: payableForSettlement,
+          expectedDate: nextTerms.expectedSettlementDate || f.expectedDate,
           updatedAt: new Date().toISOString(),
           updatedByName: currentUser.name,
         };
       });
 
-      await persistForms(updatedForms, {
+      const saveRes = await persistForms(updatedForms, {
         settlementSheetUrl: uploadRes.publicUrl,
         settlementSheetName: uploadRes.fileName || file.name,
         settlementSheetExtractedAt: new Date().toISOString(),
         settlementSheetSummary: extracted.summary,
+        settlementTargetDate:
+          nextTerms.expectedSettlementDate || latestCmRef.current.settlementTargetDate,
       });
+      if (!saveRes.ok) return;
 
       if (activeForm && activeForm.phase === 'STAGE_3') {
+        metaDirtyRef.current = false;
         setDraftAmount(payableForSettlement);
       }
 
@@ -1014,7 +1139,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     if (!assignModalFormId || !assignUserId) return;
     const assignee = users.find((u) => u.id === assignUserId);
     if (!assignee) return;
-    const targetForm = cm.stageForms.find((f) => f.id === assignModalFormId);
+    const curForms = latestCmRef.current.stageForms;
+    const targetForm = curForms.find((f) => f.id === assignModalFormId);
     if (!targetForm) return;
 
     const nowIso = new Date().toISOString();
@@ -1029,7 +1155,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       resubmittedAt: undefined,
       updatedAt: nowIso,
     };
-    const next = cm.stageForms.map((f) => (f.id === updatedForm.id ? updatedForm : f));
+    const next = curForms.map((f) => (f.id === updatedForm.id ? updatedForm : f));
     const res = await persistForms(next);
     if (res.ok) {
       onNotifyFormAssigned?.(project.id, updatedForm, assignee);
@@ -1590,7 +1716,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         type="text"
                         value={draftTitle}
                         disabled={!canEditCurrent}
-                        onChange={(e) => setDraftTitle(e.target.value)}
+                        onChange={(e) => {
+                          metaDirtyRef.current = true;
+                          setDraftTitle(e.target.value);
+                        }}
                         onBlur={() => void handleSaveMetaIfChanged()}
                         className="w-full bg-transparent text-base font-bold text-slate-900 focus:bg-white focus:px-2 focus:py-0.5 rounded-lg border border-transparent focus:border-indigo-300 focus:outline-none"
                       />
@@ -1618,7 +1747,11 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedFormId(null)}
+                      onClick={() => {
+                        if (metaDirtyRef.current) void handleSaveMetaIfChanged();
+                        if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
+                        setSelectedFormId(null);
+                      }}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
                       title="Đóng khung xem giấy tờ"
                     >
@@ -1638,7 +1771,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       <CurrencyInput
                         value={draftAmount}
                         disabled={!canEditCurrent}
-                        onChangeValue={(val) => setDraftAmount(val)}
+                        onChangeValue={(val) => {
+                          metaDirtyRef.current = true;
+                          setDraftAmount(val);
+                        }}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-semibold text-slate-900 disabled:bg-slate-100"
                       />
                     </div>
@@ -1652,7 +1788,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         max={100}
                         value={draftPercent}
                         disabled={!canEditCurrent}
-                        onChange={(e) => setDraftPercent(Number(e.target.value) || 0)}
+                        onChange={(e) => {
+                          metaDirtyRef.current = true;
+                          setDraftPercent(Number(e.target.value) || 0);
+                        }}
                         onBlur={() => void handleSaveMetaIfChanged()}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-semibold text-slate-900 disabled:bg-slate-100"
                       />
@@ -1823,7 +1962,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             type="button"
                             onClick={async () => {
                               if (fullTextEditMode && activeForm) {
-                                const updated = cm.stageForms.map((f) =>
+                                fullTextDirtyRef.current = false;
+                                const updated = latestCmRef.current.stageForms.map((f) =>
                                   f.id === activeForm.id
                                     ? {
                                         ...f,
@@ -1833,12 +1973,14 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                                       }
                                     : f
                                 );
-                                await persistForms(updated);
-                                setFullTextEditMode(false);
-                                setFeedback({
-                                  type: 'ok',
-                                  text: 'Đã lưu toàn bộ nội dung chỉnh sửa trực tiếp của biểu mẫu.',
-                                });
+                                const res = await persistForms(updated);
+                                if (res.ok) {
+                                  setFullTextEditMode(false);
+                                  setFeedback({
+                                    type: 'ok',
+                                    text: 'Đã lưu toàn bộ nội dung chỉnh sửa trực tiếp của biểu mẫu.',
+                                  });
+                                }
                               } else {
                                 setFullTextDraft(activeForm?.content || '');
                                 setFullTextEditMode(true);
@@ -1888,7 +2030,13 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       </div>
                       <textarea
                         value={fullTextDraft}
-                        onChange={(e) => setFullTextDraft(e.target.value)}
+                        onChange={(e) => {
+                          fullTextDirtyRef.current = true;
+                          setFullTextDraft(e.target.value);
+                        }}
+                        onBlur={() => {
+                          if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
+                        }}
                         rows={16}
                         className="w-full rounded-lg border border-slate-200 p-3 text-xs leading-relaxed font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
@@ -2409,7 +2557,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                   }
                 : null
             );
-            const res = await persistForms(cm.stageForms, {
+            const res = await persistForms(latestCmRef.current.stageForms, {
               settlementSheetSummary: payload.allResolved
                 ? `${settlementReviewData.summary || 'Đã rà soát đối chiếu'} · Đã kiểm chuẩn 0 lỗi bởi ${currentUser.name}`
                 : settlementReviewData.summary,
@@ -2451,7 +2599,9 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           onSaveRevision={async (payload: DocumentReviewSavePayload) => {
             const nowIso = new Date().toISOString();
             const remaining = countPendingInlineIssues(payload.inlineIssues);
-            const nextForms = cm.stageForms.map((f) =>
+            metaDirtyRef.current = false;
+            fullTextDirtyRef.current = false;
+            const nextForms = latestCmRef.current.stageForms.map((f) =>
               f.id === activeForm.id
                 ? {
                     ...f,
