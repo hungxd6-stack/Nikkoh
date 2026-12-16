@@ -1097,7 +1097,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   )}
                 </div>
                 <p className="font-semibold">
-                  {requesterName || po.createdByName}
+                  {requesterName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Purchasing lập PO
+                    </span>
+                  )}
                 </p>
               </div>
               <div>
@@ -1116,7 +1120,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     />
                   )}
                 </div>
-                <p className="font-semibold">{pmName || '\u00A0'}</p>
+                <p className="font-semibold">
+                  {pmName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ PM xác nhận
+                    </span>
+                  )}
+                </p>
               </div>
               <div className="relative">
                 <p className="font-bold">Giám đốc/ Director</p>
@@ -1143,7 +1153,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   )}
                 </div>
                 <p className="font-bold">
-                  {directorName}
+                  {directorName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Giám đốc duyệt
+                    </span>
+                  )}
                 </p>
               </div>
             </div>

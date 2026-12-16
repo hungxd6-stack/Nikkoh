@@ -40,6 +40,8 @@ import {
   getOtherExpenseStatusBadge,
   recomputeDnttTotals,
 } from '../utils/otherExpenses';
+import { getInternalNikkohStaff } from '../utils/permissions';
+import { isSuperAdminIdentity } from '../utils/documentApprovals';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { CurrencyInput } from './CurrencyInput';
 import { NikkohLogo } from './NikkohLogo';
@@ -193,24 +195,162 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     return [];
   }, [expense]);
 
-  const pmOrDirectorSignerName = useMemo(() => {
-    const dir = project.directorId
-      ? users.find((u) => u.id === project.directorId)
-      : undefined;
-    if (dir?.name) return dir.name;
-    const pm = project.leadPmId
-      ? users.find((u) => u.id === project.leadPmId)
-      : undefined;
-    return pm?.name || '';
-  }, [project.directorId, project.leadPmId, users]);
+  const findUserSigByNameOrId = (userId?: string, userName?: string): string | undefined => {
+    if (userId) {
+      const u = users.find((x) => x.id === userId);
+      if (u?.signatureUrl) return u.signatureUrl;
+    }
+    const clean = (userName || '').trim().toLowerCase();
+    if (!clean) return undefined;
+    return users.find((x) => x.name.trim().toLowerCase() === clean)?.signatureUrl;
+  };
 
-  const superAdminSignerName = useMemo(() => {
-    const admin = users.find((u) => u.role === 'SUPER_ADMIN' && u.status === 'ACTIVE');
-    return expense.directorDnttApprovedByName || admin?.name || 'Nguyễn Duy Hưng';
-  }, [users, expense.directorDnttApprovedByName]);
+  // 1. NGƯỜI ĐỀ NGHỊ
+  const requesterSignerName = (expense.enteredBy || '').trim();
+  const requesterSignerSigUrl = findUserSigByNameOrId(expense.enteredById, requesterSignerName);
 
+  // 2. KẾ TOÁN LẬP PHIẾU (CHỈ Kế toán ACCOUNTANT — TUYỆT ĐỐI KHÔNG tự điền Giám đốc SUPER_ADMIN)
+  const accountantSignerInfo = useMemo(() => {
+    const candidates: Array<{ id?: string; name?: string }> = [
+      { id: draft.createdById, name: draft.createdByName },
+      { id: expense.accountantCompletedById, name: expense.accountantCompletedByName },
+      { id: undefined, name: draft.paidByAccountantName },
+      { id: undefined, name: expense.docCheckedByName },
+    ];
+    for (const c of candidates) {
+      const cleanName = (c.name || '').trim();
+      if (!cleanName) continue;
+      if (isSuperAdminIdentity(c.id, cleanName, users)) continue;
+      const matched =
+        (c.id ? users.find((u) => u.id === c.id) : undefined) ||
+        users.find((u) => u.name.trim().toLowerCase() === cleanName.toLowerCase());
+      if (matched && matched.role !== 'ACCOUNTANT') continue;
+      return {
+        name: matched?.name || cleanName,
+        sigUrl: matched?.signatureUrl,
+      };
+    }
+    const hasPassedAccountant =
+      expense.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' ||
+      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      expense.workflowStatus === 'COMPLETED';
+    if (hasPassedAccountant) {
+      const activeAcct =
+        users.find((u) => u.role === 'ACCOUNTANT' && u.status === 'ACTIVE' && Boolean(u.signatureUrl)) ||
+        users.find((u) => u.role === 'ACCOUNTANT' && u.status === 'ACTIVE');
+      if (activeAcct) {
+        return { name: activeAcct.name, sigUrl: activeAcct.signatureUrl };
+      }
+    }
+    return { name: '', sigUrl: undefined };
+  }, [
+    draft.createdById,
+    draft.createdByName,
+    draft.paidByAccountantName,
+    expense.accountantCompletedById,
+    expense.accountantCompletedByName,
+    expense.docCheckedByName,
+    expense.workflowStatus,
+    users,
+  ]);
+
+  // 3. GIÁM ĐỐC DỰ ÁN / PM (CHỈ PM hoặc PROJECT_DIRECTOR phụ trách dự án — TUYỆT ĐỐI KHÔNG điền SUPER_ADMIN)
+  const pmSignerInfo = useMemo(() => {
+    const reviewedName = (expense.leaderReviewedByName || '').trim();
+    if (
+      reviewedName &&
+      !isSuperAdminIdentity(expense.leaderReviewedById, reviewedName, users)
+    ) {
+      const matched =
+        (expense.leaderReviewedById
+          ? users.find((u) => u.id === expense.leaderReviewedById)
+          : undefined) ||
+        users.find((u) => u.name.trim().toLowerCase() === reviewedName.toLowerCase());
+      if (!matched || matched.role === 'PM' || matched.role === 'PROJECT_DIRECTOR') {
+        return { name: matched?.name || reviewedName, sigUrl: matched?.signatureUrl };
+      }
+    }
+    const hasPassedPmOrApproved =
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      expense.workflowStatus === 'COMPLETED' ||
+      (!expense.workflowStatus && expense.approvalStatus === 'Đã duyệt');
+    if (hasPassedPmOrApproved) {
+      const dir = project.directorId
+        ? users.find(
+            (u) =>
+              u.id === project.directorId &&
+              (u.role === 'PROJECT_DIRECTOR' || u.role === 'PM')
+          )
+        : undefined;
+      if (dir) return { name: dir.name, sigUrl: dir.signatureUrl };
+      const pm = project.leadPmId
+        ? users.find(
+            (u) =>
+              u.id === project.leadPmId &&
+              (u.role === 'PM' || u.role === 'PROJECT_DIRECTOR')
+          )
+        : undefined;
+      if (pm) return { name: pm.name, sigUrl: pm.signatureUrl };
+      const teamPm = (project.teamMemberIds ?? [])
+        .map((id) => users.find((u) => u.id === id))
+        .find((u): u is UserAccount =>
+          Boolean(u && (u.role === 'PM' || u.role === 'PROJECT_DIRECTOR'))
+        );
+      if (teamPm) return { name: teamPm.name, sigUrl: teamPm.signatureUrl };
+    }
+    return { name: '', sigUrl: undefined };
+  }, [
+    expense.leaderReviewedById,
+    expense.leaderReviewedByName,
+    expense.workflowStatus,
+    expense.approvalStatus,
+    project.directorId,
+    project.leadPmId,
+    project.teamMemberIds,
+    users,
+  ]);
+
+  // 4. GIÁM ĐỐC DUYỆT (CHỈ hiển thị khi Giám đốc thực sự đã phê duyệt — xem chỉ đọc sẽ hiển thị chờ duyệt)
+  const directorSignerInfo = useMemo(() => {
+    const isDirectorApproved =
+      Boolean(expense.directorDnttApprovedByName) ||
+      Boolean(draft.approvedByDirectorName) ||
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      expense.workflowStatus === 'COMPLETED' ||
+      (!expense.workflowStatus && expense.approvalStatus === 'Đã duyệt');
+    if (!isDirectorApproved) {
+      return { name: '', sigUrl: undefined };
+    }
+    const admin =
+      (expense.directorDnttApprovedById
+        ? users.find((u) => u.id === expense.directorDnttApprovedById)
+        : undefined) ||
+      users.find((u) => u.role === 'SUPER_ADMIN' && u.status === 'ACTIVE') ||
+      users.find((u) => u.role === 'SUPER_ADMIN');
+    return {
+      name:
+        expense.directorDnttApprovedByName ||
+        draft.approvedByDirectorName ||
+        admin?.name ||
+        'Nguyễn Duy Hưng',
+      sigUrl: admin?.signatureUrl,
+    };
+  }, [
+    draft.approvedByDirectorName,
+    expense.approvalStatus,
+    expense.directorDnttApprovedById,
+    expense.directorDnttApprovedByName,
+    expense.workflowStatus,
+    users,
+  ]);
+
+  // Lọc TUYỆT ĐỐI chỉ nhân sự nội bộ Nikkoh đang hoạt động (loại bỏ CĐT / Thiết kế CĐT / Tư vấn / Đối tác ngoài)
   const activeUsersForQuickSelect = useMemo(
-    () => users.filter((u) => u.status === 'ACTIVE'),
+    () => getInternalNikkohStaff(users),
     [users]
   );
 
@@ -876,18 +1016,28 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
                       className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300"
                     />
                     <select
-                      aria-label="Chọn nhanh từ nhân sự"
+                      aria-label="Chọn nhanh từ nhân sự nội bộ Nikkoh"
                       value=""
                       onChange={(e) => {
-                        if (e.target.value) {
-                          setDraft((prev) => ({ ...prev, recipientName: e.target.value }));
+                        const pickedId = e.target.value;
+                        if (!pickedId) return;
+                        const pickedUser = activeUsersForQuickSelect.find(
+                          (u) => u.id === pickedId
+                        );
+                        if (pickedUser) {
+                          setDraft((prev) => ({
+                            ...prev,
+                            recipientName: pickedUser.name,
+                            bankAccountNumber: pickedUser.bankAccountNumber?.trim() || '',
+                            bankName: pickedUser.bankName?.trim() || '',
+                          }));
                         }
                       }}
-                      className="w-36 px-2 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-[11px]"
+                      className="w-44 px-2 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-[11px]"
                     >
-                      <option value="">Chọn nhân sự...</option>
+                      <option value="">Chọn nhân sự nội bộ...</option>
                       {activeUsersForQuickSelect.map((u) => (
-                        <option key={u.id} value={u.name}>
+                        <option key={u.id} value={u.id}>
                           {u.name}
                         </option>
                       ))}
@@ -1298,35 +1448,91 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
               Hà Nội, ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}
             </div>
 
-            {/* 4-Column Signature Block */}
+            {/* 4-Column Signature Block (Khóa cứng đúng vai trò — Không bao giờ trộn Giám đốc sang cột khác) */}
             <div className="grid grid-cols-4 gap-3 text-center pt-1 print-avoid-break">
               <div>
                 <p className="font-bold uppercase text-[11.5px]">NGƯỜI ĐỀ NGHỊ</p>
                 <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
-                <div className="h-20" />
-                <p className="font-semibold text-[12px]">{expense.enteredBy}</p>
+                <div className="h-20 flex items-center justify-center my-1">
+                  {requesterSignerSigUrl && (
+                    <img
+                      src={requesterSignerSigUrl}
+                      alt={`Chữ ký ${requesterSignerName}`}
+                      className="max-h-[68px] max-w-[130px] object-contain select-none"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                </div>
+                <p className="font-semibold text-[12px]">
+                  {requesterSignerName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ người đề nghị
+                    </span>
+                  )}
+                </p>
               </div>
               <div>
                 <p className="font-bold uppercase text-[11.5px]">KẾ TOÁN LẬP PHIẾU</p>
                 <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
-                <div className="h-20" />
+                <div className="h-20 flex items-center justify-center my-1">
+                  {accountantSignerInfo.sigUrl && (
+                    <img
+                      src={accountantSignerInfo.sigUrl}
+                      alt={`Chữ ký ${accountantSignerInfo.name}`}
+                      className="max-h-[68px] max-w-[130px] object-contain select-none"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                </div>
                 <p className="font-semibold text-[12px]">
-                  {draft.createdByName || expense.accountantCompletedByName || ''}
+                  {accountantSignerInfo.name || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Kế toán xác nhận
+                    </span>
+                  )}
                 </p>
               </div>
               <div>
                 <p className="font-bold uppercase text-[11.5px]">GIÁM ĐỐC DỰ ÁN / PM</p>
                 <p className="italic text-[11px] text-slate-600">(Ký xác nhận)</p>
-                <div className="h-20" />
+                <div className="h-20 flex items-center justify-center my-1">
+                  {pmSignerInfo.sigUrl && (
+                    <img
+                      src={pmSignerInfo.sigUrl}
+                      alt={`Chữ ký ${pmSignerInfo.name}`}
+                      className="max-h-[68px] max-w-[130px] object-contain select-none"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                </div>
                 <p className="font-semibold text-[12px]">
-                  {expense.leaderReviewedByName || pmOrDirectorSignerName}
+                  {pmSignerInfo.name || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ PM xác nhận
+                    </span>
+                  )}
                 </p>
               </div>
               <div>
                 <p className="font-bold uppercase text-[11.5px]">GIÁM ĐỐC DUYỆT</p>
                 <p className="italic text-[11px] text-slate-600">(Ký duyệt, đóng dấu)</p>
-                <div className="h-20" />
-                <p className="font-semibold text-[12px]">{superAdminSignerName}</p>
+                <div className="h-20 flex items-center justify-center my-1">
+                  {directorSignerInfo.sigUrl && (
+                    <img
+                      src={directorSignerInfo.sigUrl}
+                      alt={`Chữ ký ${directorSignerInfo.name}`}
+                      className="max-h-[68px] max-w-[130px] object-contain select-none"
+                      style={{ mixBlendMode: 'multiply' }}
+                    />
+                  )}
+                </div>
+                <p className="font-bold text-[12px]">
+                  {directorSignerInfo.name || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Giám đốc duyệt
+                    </span>
+                  )}
+                </p>
               </div>
             </div>
           </div>

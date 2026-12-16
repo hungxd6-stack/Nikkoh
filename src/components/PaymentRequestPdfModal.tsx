@@ -2539,7 +2539,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     />
                   )}
                 </div>
-                <p className="font-semibold text-[12px]">{requesterName}</p>
+                <p className="font-semibold text-[12px]">
+                  {requesterName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Purchasing ký
+                    </span>
+                  )}
+                </p>
               </div>
               <div>
                 <p className="font-bold uppercase text-[12px]">PHÒNG KẾ TOÁN</p>
@@ -2555,7 +2561,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     />
                   )}
                 </div>
-                <p className="font-semibold text-[12px]">{acctName}</p>
+                <p className="font-semibold text-[12px]">
+                  {acctName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Kế toán xác nhận
+                    </span>
+                  )}
+                </p>
               </div>
               <div className="relative">
                 <p className="font-bold uppercase text-[12px]">GIÁM ĐỐC</p>
@@ -2579,7 +2591,13 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
                     </div>
                   )}
                 </div>
-                <p className="font-bold text-[12px]">{dirName}</p>
+                <p className="font-bold text-[12px]">
+                  {dirName || (
+                    <span className="italic font-normal text-slate-400 print:hidden">
+                      Chờ Giám đốc duyệt
+                    </span>
+                  )}
+                </p>
               </div>
             </div>
           </div>

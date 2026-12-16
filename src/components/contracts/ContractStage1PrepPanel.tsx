@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
+  Lock,
   Plus,
   Printer,
   RefreshCw,
@@ -75,6 +76,7 @@ import {
   analyzePartnerSingleDocumentWithAi,
   auditContractDraftWithAi,
   autoFillAndCheckClientFormWithAi,
+  crossCheckStageFormWithAi,
   extractSignedContractTermsWithAi,
   extractTemplateTextFromFile,
   extractWinningQuotationWithAi,
@@ -183,6 +185,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   // Busy flags & feedback
   const [busyQuotation, setBusyQuotation] = useState(false);
   const [busyDraftTemplate, setBusyDraftTemplate] = useState(false);
+  const [busyDraftPrePrintCheck, setBusyDraftPrePrintCheck] = useState(false);
   const [busyAuditDraft, setBusyAuditDraft] = useState(false);
   const [busySignedUpload, setBusySignedUpload] = useState(false);
   const [busySavingMeta, setBusySavingMeta] = useState(false);
@@ -798,10 +801,56 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     }
   };
 
-  // 4. AI rà soát rủi ro khi CĐT gửi dự thảo Hợp đồng
+  const handlePrePrintCheckDraftContract = async () => {
+    const ws = cm.draftWorkspace;
+    if (!ws?.content?.trim()) return;
+    setBusyDraftPrePrintCheck(true);
+    setFeedback(null);
+    try {
+      const checkRes = await crossCheckStageFormWithAi(project, {
+        title: ws.fileName || `Hợp đồng Thi công — ${project.name}`,
+        stageLabel: '01. Chuẩn bị Hợp đồng (Kiểm tra trước khi in bản cứng)',
+        content: ws.content,
+        amount: winningBidValue || project.contractValue,
+        percent: 100,
+      });
+      if (!checkRes.ok || !checkRes.data) {
+        setFeedback({
+          type: 'err',
+          text: checkRes.error || 'AI chưa hoàn tất kiểm tra bản dự thảo Hợp đồng.',
+        });
+        return;
+      }
+      const issues = buildInlineHighlightIssues(
+        ws.content,
+        checkRes.data.spellingErrors,
+        checkRes.data.formatErrors,
+        checkRes.data.mismatchErrors
+      );
+      const pendingCount = countPendingInlineIssues(issues);
+      await persistCm(
+        {
+          draftWorkspace: {
+            ...ws,
+            inlineIssues: issues,
+            updatedAt: new Date().toISOString(),
+            updatedByName: currentUser.name,
+          },
+        },
+        pendingCount === 0
+          ? '✓ AI Kiểm tra trước khi in bản cứng: Đạt chuẩn 0 lỗi — Đã mở khóa Xuất bản chuẩn đi in!'
+          : `AI phát hiện ${pendingCount} lỗi (chính tả / format / số liệu / thông tin ký tá). Bấm từng điểm highlight để sửa hoặc xác nhận hợp lệ để mở khóa in.`
+      );
+    } finally {
+      setBusyDraftPrePrintCheck(false);
+    }
+  };
+
+  // 4. AI kiểm tra Hợp đồng trước khi in (cho cả Nikkoh chuẩn bị lẫn CĐT chuẩn bị)
   const handleAuditClientContractDraft = async (file: File) => {
     setBusyAuditDraft(true);
     setFeedback(null);
+    const activePreparedBy = prepSteps.draftPreparedBy ?? 'NIKKOH';
     try {
       let fileUrl: string | undefined;
       try {
@@ -810,9 +859,14 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       } catch {
         // Bỏ qua nếu Storage bận
       }
-      const res = await auditContractDraftWithAi({ file, fileUrl });
+      const res = await auditContractDraftWithAi({
+        file,
+        fileUrl,
+        preparedBy: activePreparedBy,
+        project,
+      });
       if (!res.ok || !res.data) {
-        setFeedback({ type: 'err', text: res.error || 'AI chưa rà soát được dự thảo Hợp đồng.' });
+        setFeedback({ type: 'err', text: res.error || 'AI chưa kiểm tra được dự thảo Hợp đồng.' });
         return;
       }
 
@@ -1361,7 +1415,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           ))}
         </div>
 
-        {/* Chọn bên soạn thảo HĐ + Rà soát AI khi CĐT gửi dự thảo */}
+        {/* Chọn bên soạn thảo HĐ + LUÔN hiển thị AI Kiểm tra Hợp đồng trước khi in (cả Nikkoh lẫn CĐT) */}
         <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold text-slate-600">Bên chuẩn bị dự thảo HĐ:</span>
@@ -1389,33 +1443,39 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             </button>
           </div>
 
-          {prepSteps.draftPreparedBy === 'CLIENT' && (
-            <div className="flex items-center gap-2">
-              <input
-                ref={clientDraftAuditInputRef}
-                type="file"
-                accept=".docx,.doc,.rtf,.pdf,.txt,.png,.jpg,.jpeg,.webp"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void handleAuditClientContractDraft(f);
-                }}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={busyAuditDraft}
-                onClick={() => clientDraftAuditInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
-              >
-                {busyAuditDraft ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                Upload dự thảo CĐT để AI rà soát điều khoản bất lợi
-              </button>
-            </div>
-          )}
+          <div className="flex items-center gap-2">
+            <input
+              ref={clientDraftAuditInputRef}
+              type="file"
+              accept=".docx,.doc,.rtf,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleAuditClientContractDraft(f);
+              }}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={busyAuditDraft}
+              onClick={() => clientDraftAuditInputRef.current?.click()}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer transition-colors ${
+                prepSteps.draftPreparedBy === 'CLIENT'
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : 'bg-indigo-600 hover:bg-indigo-700'
+              }`}
+            >
+              {busyAuditDraft ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {busyAuditDraft
+                ? 'AI đang kiểm tra Hợp đồng...'
+                : prepSteps.draftPreparedBy === 'CLIENT'
+                ? '🤖 Upload & AI Kiểm tra HĐ CĐT (Rà soát điều khoản bất lợi)'
+                : '🤖 Upload & AI Kiểm tra Hợp đồng trước khi in'}
+            </button>
+          </div>
         </div>
 
         {/* Kết quả AI rà soát dự thảo CĐT (nếu có) */}
@@ -1921,6 +1981,17 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
+                    disabled={busyDraftPrePrintCheck}
+                    onClick={() => void handlePrePrintCheckDraftContract()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${busyDraftPrePrintCheck ? 'animate-spin' : ''}`} />
+                    {busyDraftPrePrintCheck
+                      ? 'Đang kiểm tra...'
+                      : '🔍 AI Kiểm tra trước khi in bản cứng'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       if (draftEditMode) {
                         void handleSaveManualDraftText();
@@ -1941,25 +2012,70 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                   {cm.draftWorkspace.originalFileFormat && (
                     <button
                       type="button"
+                      disabled={draftPendingCount > 0}
+                      title={
+                        draftPendingCount > 0
+                          ? `Xử lý hoặc xác nhận hợp lệ ${draftPendingCount} vị trí highlight để mở khóa xuất bản chuẩn đi in`
+                          : 'Xuất file chuẩn giữ nguyên định dạng gốc'
+                      }
                       onClick={() => void handleExportDraftContract('original')}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold"
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${
+                        draftPendingCount === 0
+                          ? 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
+                          : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                      }`}
                     >
-                      <Download className="w-3 h-3" /> Xuất .{cm.draftWorkspace.originalFileFormat} gốc
+                      {draftPendingCount === 0 ? (
+                        <Download className="w-3 h-3" />
+                      ) : (
+                        <Lock className="w-3 h-3" />
+                      )}{' '}
+                      Xuất .{cm.draftWorkspace.originalFileFormat} chuẩn
                     </button>
                   )}
                   <button
                     type="button"
+                    disabled={draftPendingCount > 0}
+                    title={
+                      draftPendingCount > 0
+                        ? `Xử lý hoặc xác nhận hợp lệ ${draftPendingCount} vị trí highlight để mở khóa`
+                        : 'Tải file Word (.rtf)'
+                    }
                     onClick={() => void handleExportDraftContract('doc')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-bold"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                      draftPendingCount === 0
+                        ? 'bg-white border-slate-300 hover:bg-slate-50 text-slate-700 cursor-pointer'
+                        : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                    }`}
                   >
-                    <Download className="w-3 h-3" /> .rtf
+                    {draftPendingCount === 0 ? (
+                      <Download className="w-3 h-3" />
+                    ) : (
+                      <Lock className="w-3 h-3" />
+                    )}{' '}
+                    .rtf
                   </button>
                   <button
                     type="button"
+                    disabled={draftPendingCount > 0}
+                    title={
+                      draftPendingCount > 0
+                        ? `Xử lý hoặc xác nhận hợp lệ ${draftPendingCount} vị trí highlight để mở khóa Xuất bản chuẩn đi in`
+                        : 'Xuất bản chuẩn đi in (PDF)'
+                    }
                     onClick={() => void handleExportDraftContract('pdf')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-bold"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                      draftPendingCount === 0
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 cursor-pointer'
+                        : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                    }`}
                   >
-                    <Printer className="w-3 h-3" /> In PDF
+                    {draftPendingCount === 0 ? (
+                      <Printer className="w-3 h-3" />
+                    ) : (
+                      <Lock className="w-3 h-3" />
+                    )}{' '}
+                    🖨️ Xuất bản chuẩn đi in
                   </button>
                 </div>
               </div>

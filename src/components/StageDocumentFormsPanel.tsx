@@ -1761,12 +1761,14 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             type="button"
                             disabled={busyAi}
                             onClick={() => void handleRunAiRecheck()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-800 text-[11px] font-bold cursor-pointer transition-colors"
                           >
                             <RefreshCw
                               className={`w-3.5 h-3.5 ${busyAi ? 'animate-spin' : ''}`}
                             />
-                            AI rà soát lại
+                            {busyAi
+                              ? 'AI đang kiểm tra...'
+                              : '🔍 AI Kiểm tra trước khi in bản cứng'}
                           </button>
                         )}
                       </div>
@@ -2199,7 +2201,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         ) : (
                           <Lock className="w-3.5 h-3.5" />
                         )}
-                        🖨️ Xuất PDF xem nhanh
+                        🖨️ Xuất bản chuẩn đi in (PDF)
                       </button>
                     </div>
                   </div>
@@ -2238,7 +2240,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 >
                   <option value="">-- Chọn nhân sự --</option>
                   {users
-                    .filter((u) => u.status === 'ACTIVE' && !u.role.startsWith('CLIENT_'))
+                    .filter(
+                      (u) =>
+                        u.status === 'ACTIVE' &&
+                        !u.role.startsWith('CLIENT_') &&
+                        !u.partnerCompany?.trim()
+                    )
                     .map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name} — {getRoleShortLabel(u.role)}
