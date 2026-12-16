@@ -525,9 +525,6 @@ export const ProjectHandoverTab: React.FC<ProjectHandoverTabProps> = ({
                 Nghiệm thu Vật tư đầu vào &amp; 7 Hạng mục Công tác Thi công
               </h3>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Lập và ký duyệt biên bản nghiệm thu kèm hình ảnh hiện trường cho từng hạng mục.
-            </p>
           </div>
 
           {canInspectOrApprove && (

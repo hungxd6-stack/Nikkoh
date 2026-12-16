@@ -67,6 +67,10 @@ import {
 import { PoAuditRequestModal } from '../PoAuditRequestModal';
 import { PoDuplicateResolveModal } from '../PoDuplicateResolveModal';
 import {
+  ExcelStyleFilterBar,
+  type PaymentStatusFilterValue,
+} from '../ExcelStyleFilterBar';
+import {
   canManageOrTransferExpense,
   canManagePaymentRequests,
   canManagePurchaseOrders,
@@ -98,7 +102,6 @@ import {
   canViewOrOpenOtherExpenseDntt,
   getOtherExpenseFlowLabel,
   getOtherExpenseStatusBadge,
-  hasValidDirectorDnttApproval,
 } from '../../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { extractReceiptWithAi } from '../../services/contractAiService';
@@ -424,10 +427,6 @@ interface ProjectExpensesTabProps {
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onPmConfirmOtherExpenseDntt?: (
-    projectId: string,
-    expenseId: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onFinalizeOtherExpense?: (
     projectId: string,
     expenseId: string,
@@ -495,7 +494,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onResubmitTh3Docs,
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
-  onPmConfirmOtherExpenseDntt,
   onFinalizeOtherExpense,
   onCreateAdHocPaymentRequest,
   onUpsertPaymentRequest,
@@ -737,9 +735,12 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   );
 
   const [onlyMyActions, setOnlyMyActions] = useState(false);
+  const [paymentStatusFilter, setPaymentStatusFilter] =
+    useState<PaymentStatusFilterValue>('ALL');
 
   useEffect(() => {
     setOnlyMyActions(false);
+    setPaymentStatusFilter('ALL');
   }, [project.id, currentUser.id]);
 
   useEffect(() => {
@@ -777,8 +778,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
     return kt02Entries.filter((e) => {
       if (onlyMyActions && !kt02ActionReasonById[e.id]) return false;
       if (!onlyMyActions && !matchesKt02Filter(e, categoryFilter)) return false;
-      if (!q) return true;
       const linkedPo = resolveKt02PipelineState(e, project).linkedPo;
+      if (paymentStatusFilter !== 'ALL') {
+        const metrics = computeKt02RowMetrics(e, linkedPo ?? null);
+        const isPaidRow = metrics.effectiveBaseline > 0 && metrics.remainingTotal <= 0;
+        if (paymentStatusFilter === 'PAID' && !isPaidRow) return false;
+        if (paymentStatusFilter === 'UNPAID' && isPaidRow) return false;
+      }
+      if (!q) return true;
       const haystack = [
         e.vendorName,
         e.workScope,
@@ -793,6 +800,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   }, [
     kt02Entries,
     categoryFilter,
+    paymentStatusFilter,
     searchQuery,
     project,
     onlyMyActions,
@@ -2165,89 +2173,40 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
 
       {/* KHỐI 2: Bảng Chi phí & Công nợ Tối Giản 4 Cột (Đồng bộ Tab Đặt hàng PO) */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        {/* Filter Tabs + Search Input */}
-        <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {myExpenseActionItems.length > 0 && (
-              <button
-                type="button"
-                data-testid="expenses-filter-my-actions"
-                onClick={() => {
-                  setOnlyMyActions((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      setCategoryFilter('ALL');
-                      const first = myExpenseActionItems[0];
-                      if (first?.targetDomId) {
-                        setTimeout(() => {
-                          scrollToAndHighlightDomId(first.targetDomId!);
-                        }, 60);
-                      }
-                    }
-                    return next;
-                  });
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
-                  onlyMyActions
-                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                    : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
-                }`}
-              >
-                <span>🔴 Việc của tôi cần xử lý ({myExpenseActionItems.length})</span>
-              </button>
-            )}
-            {filterTabs.map((tab) => {
-              const isActive = !onlyMyActions && categoryFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`kt02-filter-${tab.id}`}
-                  onClick={() => {
-                    setOnlyMyActions(false);
-                    setCategoryFilter(tab.id);
-                  }}
-                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                    isActive
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  <span
-                    className={`font-mono-tabular text-[10px] ${
-                      isActive ? 'text-slate-300' : 'text-slate-400'
-                    }`}
-                  >
-                    ({tab.count})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              data-testid="kt02-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm đối tác, hạng mục hoặc số PO..."
-              className="w-full pl-9 pr-8 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white focus:border-slate-400 focus:outline-none text-xs text-slate-800 placeholder:text-slate-400"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Xóa tìm kiếm"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+        {/* 1-Row Excel-Style Quick Search & Filter Dropdown */}
+        <ExcelStyleFilterBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Tìm đối tác, hạng mục hoặc số PO..."
+          searchTestId="kt02-search-input"
+          partnerOptions={filterTabs.map((tab) => ({
+            id: tab.id,
+            label: tab.label,
+            count: tab.count,
+          }))}
+          selectedPartnerId={categoryFilter}
+          onSelectPartnerId={(id) => {
+            setOnlyMyActions(false);
+            setCategoryFilter(id as Kt02UnifiedFilter);
+          }}
+          paymentStatus={paymentStatusFilter}
+          onSelectPaymentStatus={(st) => setPaymentStatusFilter(st)}
+          onlyMyActions={onlyMyActions}
+          myActionsCount={myExpenseActionItems.length}
+          onToggleOnlyMyActions={(next) => {
+            setOnlyMyActions(next);
+            if (next) {
+              setCategoryFilter('ALL');
+              const first = myExpenseActionItems[0];
+              if (first?.targetDomId) {
+                setTimeout(() => {
+                  scrollToAndHighlightDomId(first.targetDomId!);
+                }, 60);
+              }
+            }
+          }}
+          testIdPrefix="kt02-filter"
+        />
 
         {filteredEntries.length === 0 ? (
           <div>
@@ -3738,14 +3697,10 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 !isInactive &&
                 exp.workflowStatus === 'NEED_MORE_DOCS' &&
                 canResubmitOtherExpenseDocs(currentUser, project, exp);
-              const isExpDirectorTrulyApproved = hasValidDirectorDnttApproval(exp, users);
               const canDirectorApproveDntt =
                 !isInactive &&
-                !isExpDirectorTrulyApproved &&
-                exp.workflowStatus !== 'COMPLETED' &&
-                exp.workflowStatus !== 'REJECTED' &&
-                canDirectorApproveReimbursementDntt(currentUser) &&
-                (exp.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' || Boolean(exp.dntt));
+                exp.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' &&
+                canDirectorApproveReimbursementDntt(currentUser);
               const expAfterTax = calculateExpenseAfterTax(exp);
 
               const myOtherExpReason = !isInactive
@@ -4094,15 +4049,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             onClick={() =>
                               void onDirectorReviewTh3Dntt(project.id, exp.id, 'APPROVE')
                             }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white font-semibold cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>✅ Giám đốc Duyệt ĐNTT</span>
+                            <span>Phê duyệt chi hoàn ứng</span>
                           </button>
                         )}
 
                         {canAcctProcess &&
-                          isExpDirectorTrulyApproved &&
                           (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
                             exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
                             exp.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY') &&
@@ -4971,7 +4925,6 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           companyLogoUrl={companyLogoUrl}
           onClose={() => setActiveDnttExpenseId(null)}
           onSaveDntt={onSaveOtherExpenseDntt}
-          onPmConfirmDntt={onPmConfirmOtherExpenseDntt}
           onTh3CheckDocs={onAccountantCheckTh3Docs}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}

@@ -60,6 +60,7 @@ import {
   resolveUnifiedPoHeader,
   UnifiedPoTabId,
 } from '../utils/unifiedPoWorkspace';
+import { ZoomableDocumentViewport } from './ZoomableDocumentViewport';
 import {
   canDirectlyCreateAddendumPo,
   canEditOrDeletePoContract as checkCanEditOrDeletePoContract,
@@ -1102,138 +1103,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         </div>
       </header>
 
-      {/* ================= TẦNG 2: LƯỚI THÔNG TIN PHẲNG 3 CỘT CỐ ĐỊNH ================= */}
-      <section
-        data-testid="unified-info-grid-3col"
-        className="no-print bg-white border-b border-slate-200 px-3 sm:px-5 py-2 shrink-0 text-[11px]"
-      >
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-1.5">
-          {/* Cột 1: Đối tác, Phân loại, MST/CCCD, Địa chỉ */}
-          <div className="space-y-0.5 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Đối tác:</span>
-              <span
-                data-testid="unified-po-header-title"
-                className="font-extrabold text-slate-900 text-xs truncate"
-              >
-                {header.partnerTitle}
-              </span>
-              <span className="text-slate-500 shrink-0">
-                ({header.categoryLabel})
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">
-                {taxOrCccdLabel}:
-              </span>
-              <span className="font-mono-tabular font-semibold text-slate-800 truncate">
-                {taxOrCccdValue}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Địa chỉ:</span>
-              <span className="text-slate-700 truncate">
-                {effectivePo?.partnerAddress || '—'}
-              </span>
-            </div>
-          </div>
-
-          {/* Cột 2: Số PO / Mã PR, SĐT, Số TK, Ngân hàng */}
-          <div className="space-y-0.5 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">
-                {isPrStage ? 'Mã PR:' : 'Số PO:'}
-              </span>
-              <span className="font-mono-tabular font-bold text-slate-900 truncate">
-                {header.poCodeDisplay}
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className="text-slate-500 shrink-0">SĐT:</span>
-              <span className="font-mono-tabular text-slate-800 truncate">
-                {effectivePo?.partnerMobile || '—'}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Số TK:</span>
-              <span className="font-mono-tabular font-semibold text-slate-800 truncate">
-                {effectivePo?.bankAccountNumber || '—'}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Ngân hàng:</span>
-              <span className="text-slate-700 truncate">
-                {effectivePo?.bankName || '—'}
-              </span>
-            </div>
-          </div>
-
-          {/* Cột 3: Giá trị / Nguồn chi / Ngày lập / Trạng thái */}
-          <div className="space-y-0.5 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Giá trị:</span>
-              <span
-                data-testid="unified-po-header-subtitle"
-                className="font-mono-tabular font-bold text-emerald-700 truncate"
-              >
-                {header.amountSummary}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Nguồn chi:</span>
-              <span className="text-slate-800 truncate">
-                {effectivePoPaidFromAdvance
-                  ? 'Tạm ứng công trường'
-                  : 'Thanh toán trực tiếp (ĐNTT)'}
-              </span>
-              <span className="text-slate-400">·</span>
-              <span className="text-slate-500 shrink-0">
-                {formatDateShort(effectivePo?.poDate)}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-slate-500 shrink-0 w-16">Trạng thái:</span>
-              <DocumentStatusBadge
-                testId="unified-po-status-badge"
-                size="sm"
-                tone={
-                  isPoCancelled
-                    ? 'CANCELLED'
-                    : isFullyPaidLocked
-                    ? 'PAID'
-                    : effectivePo?.directorApproval
-                    ? 'APPROVED'
-                    : effectivePo?.status === 'COMPLETED' ||
-                      Boolean(effectivePo?.requesterSignature)
-                    ? 'PENDING'
-                    : 'DRAFT'
-                }
-                label={
-                  isPoCancelled
-                    ? '✕ ĐÃ HỦY BỎ'
-                    : isFullyPaidLocked
-                    ? '💰 ĐÃ THANH TOÁN'
-                    : hasAnyPaidInstallment
-                    ? '💰 THANH TOÁN 1 PHẦN'
-                    : effectivePo?.directorApproval
-                    ? '✅ ĐÃ DUYỆT (APPROVED)'
-                    : effectivePo?.status === 'COMPLETED' ||
-                      Boolean(effectivePo?.requesterSignature)
-                    ? '⏳ CHỜ DUYỆT'
-                    : isPrStage
-                    ? '📝 PHIẾU YÊU CẦU (PR)'
-                    : '📝 BẢN NHÁP PO'
-                }
-              />
-              {!isPoEditActionLocked && isEditingMode && !isUnsavedDraft && (
-                <span className="text-[11px] font-semibold text-indigo-700">
-                  · Đang sửa
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-      </section>
-
       {/* Feedback Banner */}
       {banner && (
         <div
@@ -1763,37 +1632,42 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
         {effectivePo &&
           activeTab === 'PO' &&
           (!isEditingMode || !canEditOrDeletePoContract || isPoEditActionLocked) && (
-            <div className="no-print py-3 px-2 sm:px-4">
-              <PurchaseOrderPdfModal
-                embedded
-                project={project}
-                po={effectivePo}
-                currentUser={currentUser}
-                users={users}
-                companyLogoUrl={companyLogoUrl}
-                canManage={canEditOrDeletePoContract && !isPoEditActionLocked}
-                onCompletePo={
-                  editingPo && onCompletePo ? () => onCompletePo(editingPo.id) : undefined
-                }
-                onApprovePoTier={
-                  editingPo && onApprovePoTier
-                    ? (tier) => onApprovePoTier(editingPo.id, tier)
-                    : undefined
-                }
-                canAdjustPo={
-                  !isPoCancelled &&
-                  !isUnsavedDraft &&
-                  Boolean(onAdjustPo) &&
-                  canAdjustExistingPo(currentUser, effectivePo)
-                }
-                onOpenAdjustPo={
-                  editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
-                }
-                isUnsavedDraft={isUnsavedDraft}
-                isPrStage={isPrStage}
-                submitBlockedReason={poSubmitBlockedReason}
-                onClose={onClose}
-              />
+            <div className="no-print">
+              <ZoomableDocumentViewport
+                label={`Đơn đặt hàng (${header.poCodeDisplay})`}
+                baseWidthPx={820}
+              >
+                <PurchaseOrderPdfModal
+                  embedded
+                  project={project}
+                  po={effectivePo}
+                  currentUser={currentUser}
+                  users={users}
+                  companyLogoUrl={companyLogoUrl}
+                  canManage={canEditOrDeletePoContract && !isPoEditActionLocked}
+                  onCompletePo={
+                    editingPo && onCompletePo ? () => onCompletePo(editingPo.id) : undefined
+                  }
+                  onApprovePoTier={
+                    editingPo && onApprovePoTier
+                      ? (tier) => onApprovePoTier(editingPo.id, tier)
+                      : undefined
+                  }
+                  canAdjustPo={
+                    !isPoCancelled &&
+                    !isUnsavedDraft &&
+                    Boolean(onAdjustPo) &&
+                    canAdjustExistingPo(currentUser, effectivePo)
+                  }
+                  onOpenAdjustPo={
+                    editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
+                  }
+                  isUnsavedDraft={isUnsavedDraft}
+                  isPrStage={isPrStage}
+                  submitBlockedReason={poSubmitBlockedReason}
+                  onClose={onClose}
+                />
+              </ZoomableDocumentViewport>
             </div>
           )}
 
@@ -1825,62 +1699,67 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             }
           >
             {fin?.needsContract ? (
-              <LinkedContractModal
-                embedded
-                isUnsavedDraft={isUnsavedDraft}
-                project={project}
-                po={effectivePo}
-                currentUser={currentUser}
-                canManage={canEditOrDeletePoContract}
-                onClose={onClose}
-                onSaveContract={async (updates) => {
-                  if (isPaidLocked) {
-                    return {
-                      ok: false,
-                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
-                    };
+              <ZoomableDocumentViewport
+                label={`Hợp đồng (${header.poCodeDisplay})`}
+                baseWidthPx={820}
+              >
+                <LinkedContractModal
+                  embedded
+                  isUnsavedDraft={isUnsavedDraft}
+                  project={project}
+                  po={effectivePo}
+                  currentUser={currentUser}
+                  canManage={canEditOrDeletePoContract}
+                  onClose={onClose}
+                  onSaveContract={async (updates) => {
+                    if (isPaidLocked) {
+                      return {
+                        ok: false,
+                        error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                      };
+                    }
+                    if (!editingPo || !onUpdateLinkedContract) {
+                      return {
+                        ok: false,
+                        error:
+                          'Vui lòng lưu PO trước khi lưu chỉnh sửa hợp đồng.',
+                      };
+                    }
+                    return onUpdateLinkedContract(editingPo.id, updates);
+                  }}
+                  onCompleteContract={async () => {
+                    if (isPaidLocked) {
+                      return {
+                        ok: false,
+                        error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
+                      };
+                    }
+                    if (!editingPo || !onCompleteLinkedContract) {
+                      return { ok: false, error: 'Chưa có PO đã lưu để gửi hợp đồng.' };
+                    }
+                    return onCompleteLinkedContract(editingPo.id);
+                  }}
+                  onSkipContract={
+                    !isPaidLocked && editingPo && onSkipLinkedContract
+                      ? () => onSkipLinkedContract(editingPo.id)
+                      : undefined
                   }
-                  if (!editingPo || !onUpdateLinkedContract) {
-                    return {
-                      ok: false,
-                      error:
-                        'Vui lòng lưu PO trước khi lưu chỉnh sửa hợp đồng.',
-                    };
+                  onAdvanceToDntt={() => {
+                    setActiveTab('DNTT');
+                    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onAccountantApprovePrint={
+                    !isPaidLocked && editingPo && onAccountantApproveContractPrint
+                      ? () => onAccountantApproveContractPrint(editingPo.id)
+                      : undefined
                   }
-                  return onUpdateLinkedContract(editingPo.id, updates);
-                }}
-                onCompleteContract={async () => {
-                  if (isPaidLocked) {
-                    return {
-                      ok: false,
-                      error: 'Hồ sơ đã thanh toán và đã khóa chỉnh sửa.',
-                    };
+                  onAccountantReturn={
+                    !isPaidLocked && editingPo && onAccountantReturnContract
+                      ? (reason) => onAccountantReturnContract(editingPo.id, reason)
+                      : undefined
                   }
-                  if (!editingPo || !onCompleteLinkedContract) {
-                    return { ok: false, error: 'Chưa có PO đã lưu để gửi hợp đồng.' };
-                  }
-                  return onCompleteLinkedContract(editingPo.id);
-                }}
-                onSkipContract={
-                  !isPaidLocked && editingPo && onSkipLinkedContract
-                    ? () => onSkipLinkedContract(editingPo.id)
-                    : undefined
-                }
-                onAdvanceToDntt={() => {
-                  setActiveTab('DNTT');
-                  scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                onAccountantApprovePrint={
-                  !isPaidLocked && editingPo && onAccountantApproveContractPrint
-                    ? () => onAccountantApproveContractPrint(editingPo.id)
-                    : undefined
-                }
-                onAccountantReturn={
-                  !isPaidLocked && editingPo && onAccountantReturnContract
-                    ? (reason) => onAccountantReturnContract(editingPo.id, reason)
-                    : undefined
-                }
-              />
+                />
+              </ZoomableDocumentViewport>
             ) : (
               <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-3">
                 <FileCheck2 className="w-10 h-10 text-emerald-600 mx-auto" />
@@ -2084,6 +1963,10 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   (canEditUnpaidDnttByRole || (canEditOrDeletePoContract && canEditDntt))) ||
                   isPostPayAdjustmentUnlocked);
               return (
+              <ZoomableDocumentViewport
+                label={`Phiếu Đề nghị Thanh toán (${livePaymentRequest.requestNumber || header.poCodeDisplay})`}
+                baseWidthPx={820}
+              >
               <PaymentRequestPdfModal
                 embedded
                 isUnsavedDraft={isUnsavedDraft}
@@ -2185,6 +2068,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   }
                 }}
               />
+              </ZoomableDocumentViewport>
               );
             })() : (
               <div className="p-10 text-center bg-white max-w-2xl mx-auto my-6 rounded-xl border border-slate-200 space-y-2">

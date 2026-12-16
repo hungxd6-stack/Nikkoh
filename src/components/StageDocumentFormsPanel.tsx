@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -33,17 +33,22 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import {
+  buildDnttReuseReplacementsAndContent,
   canAssignStageFormTask,
   canEditStageForm,
   canUploadSettlementSheet,
   canViewContractAndPaymentWarnings,
+  computeFinalSettlementDnttBreakdown,
   computeStage2PaymentWarnings,
   computeStage3SettlementGradient,
   downloadQaErrorReportFile,
   exportStandardDocumentToPdfPrint,
   extractTemplatePlaceholders,
+  findProjectDnttTemplateSource,
   getEffectiveContractManagement,
   getSilentClientTemplates,
+  isDnttFormTitle,
+  propagateProjectDnttTemplate,
   saveSilentClientTemplate,
 } from '../utils/contractWorkflow';
 import {
@@ -88,6 +93,7 @@ import {
 interface StageDocumentFormsPanelProps {
   phase: 'STAGE_2' | 'STAGE_3';
   stageKeyFilter?: 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT';
+  excludeStageKeys?: string[];
   hidePhaseBanner?: boolean;
   project: Project;
   currentUser: UserAccount;
@@ -110,6 +116,7 @@ interface StageDocumentFormsPanelProps {
 export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = ({
   phase,
   stageKeyFilter,
+  excludeStageKeys,
   hidePhaseBanner = false,
   project,
   currentUser,
@@ -125,13 +132,21 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const canUploadSettlement = canUploadSettlementSheet(currentUser);
 
   const schedule = useMemo(() => calculateClientPaymentSchedule(project), [project]);
+  const settlementDnttBreakdown = useMemo(
+    () => computeFinalSettlementDnttBreakdown(project),
+    [project]
+  );
   const isSettlement100Only = cm.paymentScenario === 'SETTLEMENT_100_ONLY';
 
   const stage2Warnings = useMemo(() => {
     if (phase !== 'STAGE_2') return [];
     const list = computeStage2PaymentWarnings(project, todayStr, true);
-    return stageKeyFilter ? list.filter((w) => w.stageKey === stageKeyFilter) : list;
-  }, [phase, project, todayStr, stageKeyFilter]);
+    return list.filter(
+      (w) =>
+        (!stageKeyFilter || w.stageKey === stageKeyFilter) &&
+        (!excludeStageKeys || !excludeStageKeys.includes(w.stageKey))
+    );
+  }, [phase, project, todayStr, stageKeyFilter, excludeStageKeys]);
   const stage3Warning = useMemo(
     () => (phase === 'STAGE_3' ? computeStage3SettlementGradient(project, todayStr) : null),
     [phase, project, todayStr]
@@ -140,9 +155,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const forms = useMemo(
     () =>
       cm.stageForms.filter(
-        (f) => f.phase === phase && (!stageKeyFilter || f.stageKey === stageKeyFilter)
+        (f) =>
+          f.phase === phase &&
+          (!stageKeyFilter || f.stageKey === stageKeyFilter) &&
+          (!excludeStageKeys || !excludeStageKeys.includes(f.stageKey))
       ),
-    [cm.stageForms, phase, stageKeyFilter]
+    [cm.stageForms, phase, stageKeyFilter, excludeStageKeys]
   );
 
   // Mẫu lưu ngầm theo Tên Chủ đầu tư (tự gợi ý khi có sẵn)
@@ -176,8 +194,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   // Thêm đầu mục giấy tờ mới
   const [showAddRowForm, setShowAddRowForm] = useState(false);
   const [newRowTitle, setNewRowTitle] = useState('');
+  const defaultRowStageKey: 'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT' =
+    stageKeyFilter ??
+    (phase === 'STAGE_3'
+      ? 'SETTLEMENT'
+      : excludeStageKeys?.includes('ADVANCE_1')
+      ? 'PAYMENT_2'
+      : 'ADVANCE_1');
   const [newRowStageKey, setNewRowStageKey] = useState<'ADVANCE_1' | 'PAYMENT_2' | 'SETTLEMENT'>(
-    stageKeyFilter ?? (phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1')
+    defaultRowStageKey
   );
 
   // Chế độ Kế toán toàn quyền chỉnh sửa tự do toàn văn biểu mẫu
@@ -215,13 +240,11 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setShowAddRowForm(false);
     setReviewModalOpen(false);
     setSettlementReviewData(null);
-    setNewRowStageKey(stageKeyFilter ?? (phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1'));
-  }, [project.id, phase, stageKeyFilter]);
+    setNewRowStageKey(defaultRowStageKey);
+  }, [project.id, phase, stageKeyFilter, defaultRowStageKey]);
 
   // Đồng bộ form meta & gợi ý mẫu khớp nhất khi chọn đầu mục mới ở cột trái
   useEffect(() => {
-    metaDirtyRef.current = false;
-    fullTextDirtyRef.current = false;
     if (!activeForm) {
       setEditingIssueId(null);
       setEditingIssueValue('');
@@ -303,95 +326,37 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     );
   }, [activeForm, linkedTemplateForActiveForm]);
 
-  const latestCmRef = useRef<ProjectContractManagement>(cm);
-  const lastProjectSyncRef = useRef<string>(project.id);
-  if (lastProjectSyncRef.current !== project.id) {
-    lastProjectSyncRef.current = project.id;
-    latestCmRef.current = cm;
-  } else if (
-    !latestCmRef.current.updatedAt ||
-    (cm.updatedAt && cm.updatedAt >= latestCmRef.current.updatedAt)
-  ) {
-    latestCmRef.current = cm;
-  }
-
-  const metaDirtyRef = useRef(false);
-  const fullTextDirtyRef = useRef(false);
-  const latestMetaRef = useRef({
-    formId: activeForm?.id ?? null,
-    canEdit: canEditCurrent,
-    title: draftTitle,
-    amount: draftAmount,
-    percent: draftPercent,
-  });
-  latestMetaRef.current = {
-    formId: activeForm?.id ?? null,
-    canEdit: canEditCurrent,
-    title: draftTitle,
-    amount: draftAmount,
-    percent: draftPercent,
-  };
-  const latestFullTextRef = useRef({
-    formId: activeForm?.id ?? null,
-    canEdit: canEditCurrent,
-    content: fullTextDraft,
-  });
-  latestFullTextRef.current = {
-    formId: activeForm?.id ?? null,
-    canEdit: canEditCurrent,
-    content: fullTextDraft,
-  };
-
   const persistForms = async (
     nextStageForms: ProjectPaymentStageForm[],
     extraPatch?: Partial<ProjectContractManagement>
   ) => {
-    const prevCm = latestCmRef.current;
     const nextCm: ProjectContractManagement = {
-      ...prevCm,
+      ...cm,
       ...extraPatch,
       stageForms: nextStageForms,
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
-    latestCmRef.current = nextCm;
-    const res = await onSaveContractManagement(project.id, nextCm);
-    if (!res.ok) {
-      latestCmRef.current = prevCm;
-      setFeedback({
-        type: 'err',
-        text: res.error || 'Không thể lưu biểu mẫu lên Supabase.',
-      });
-    }
-    return res;
+    return await onSaveContractManagement(project.id, nextCm);
   };
 
   const handleSaveMetaIfChanged = async () => {
-    const meta = latestMetaRef.current;
-    if (!meta.formId || !meta.canEdit) return;
-    const curForms = latestCmRef.current.stageForms;
-    const target = curForms.find((f) => f.id === meta.formId);
-    if (!target) {
-      metaDirtyRef.current = false;
-      return;
-    }
-    const cleanTitle = meta.title.trim() || target.title;
+    if (!activeForm || !canEditCurrent) return;
+    const cleanTitle = draftTitle.trim() || activeForm.title;
     if (
-      cleanTitle === target.title &&
-      meta.amount === (target.amount ?? 0) &&
-      meta.percent === (target.percent ?? 0)
+      cleanTitle === activeForm.title &&
+      draftAmount === (activeForm.amount ?? 0) &&
+      draftPercent === (activeForm.percent ?? 0)
     ) {
-      metaDirtyRef.current = false;
       return;
     }
-    metaDirtyRef.current = false;
-    const next = curForms.map((f) =>
-      f.id === target.id
+    const next = cm.stageForms.map((f) =>
+      f.id === activeForm.id
         ? {
             ...f,
             title: cleanTitle,
-            amount: meta.amount,
-            percent: meta.percent,
+            amount: draftAmount,
+            percent: draftPercent,
             updatedAt: new Date().toISOString(),
             updatedByName: currentUser.name,
           }
@@ -400,62 +365,20 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     await persistForms(next);
   };
 
-  const handleSaveFullTextAuto = async () => {
-    const snap = latestFullTextRef.current;
-    if (!snap.formId || !snap.canEdit) return;
-    const curForms = latestCmRef.current.stageForms;
-    const target = curForms.find((f) => f.id === snap.formId);
-    if (!target || target.content === snap.content) {
-      fullTextDirtyRef.current = false;
-      return;
-    }
-    fullTextDirtyRef.current = false;
-    const updated = curForms.map((f) =>
-      f.id === target.id
-        ? {
-            ...f,
-            content: snap.content,
-            updatedAt: new Date().toISOString(),
-            updatedByName: currentUser.name,
-          }
-        : f
-    );
-    await persistForms(updated);
-  };
-
-  useEffect(() => {
-    if (!metaDirtyRef.current) return;
-    const timer = setTimeout(() => {
-      if (metaDirtyRef.current) void handleSaveMetaIfChanged();
-    }, 700);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftTitle, draftAmount, draftPercent]);
-
-  useEffect(() => {
-    if (!fullTextDirtyRef.current) return;
-    const timer = setTimeout(() => {
-      if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
-    }, 700);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fullTextDraft]);
-
-  useEffect(() => {
-    return () => {
-      if (metaDirtyRef.current) void handleSaveMetaIfChanged();
-      if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id, activeForm?.id]);
-
   const handleAddChecklistItem = async () => {
     const trimmed = newRowTitle.trim();
     if (!trimmed) return;
-    const stageKey = phase === 'STAGE_3' ? 'SETTLEMENT' : newRowStageKey;
+    const stageKey =
+      phase === 'STAGE_3'
+        ? 'SETTLEMENT'
+        : stageKeyFilter ??
+          (excludeStageKeys?.includes(newRowStageKey) ? 'PAYMENT_2' : newRowStageKey);
     const stageObj = schedule.stages.find((s) => s.stage === stageKey);
     const pct = stageObj?.percent ?? 0;
-    const amt = stageObj?.expectedAmount ?? 0;
+    const isFinalSettlementDntt = stageKey === 'SETTLEMENT' && isDnttFormTitle(trimmed);
+    const amt = isFinalSettlementDntt
+      ? settlementDnttBreakdown.netFinalPayable
+      : stageObj?.expectedAmount ?? 0;
     const stageLabel =
       stageKey === 'ADVANCE_1'
         ? `Đợt 1 — Tạm ứng (${pct}%)`
@@ -477,20 +400,39 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
-    const res = await persistForms([...latestCmRef.current.stageForms, newForm]);
+
+    let nextAllForms = [...cm.stageForms, newForm];
+    let autoAppliedMsg = '';
+    if (isDnttFormTitle(trimmed)) {
+      const existingDnttSource = findProjectDnttTemplateSource(cm.stageForms);
+      if (existingDnttSource) {
+        const propagated = propagateProjectDnttTemplate({
+          stageForms: nextAllForms,
+          sourceForm: existingDnttSource,
+          project,
+          actorName: currentUser.name,
+        });
+        nextAllForms = propagated.updatedForms;
+        if (propagated.reusedFormIds.includes(newForm.id)) {
+          autoAppliedMsg = ' · ⚡ Đã tự động áp dụng mẫu ĐNTT của dự án.';
+        }
+      }
+    }
+
+    const res = await persistForms(nextAllForms);
     if (res.ok) {
       setSelectedFormId(newForm.id);
       setNewRowTitle('');
       setShowAddRowForm(false);
       setFeedback({
         type: 'ok',
-        text: `Đã thêm "${trimmed}" vào Checklist. Chọn mẫu trong kho hoặc tải Form mẫu CĐT để AI tự động rà soát & đối chiếu.`,
+        text: `Đã thêm "${trimmed}" vào Checklist${autoAppliedMsg}`,
       });
     }
   };
 
   const handleDeleteChecklistItem = async (form: ProjectPaymentStageForm) => {
-    const next = latestCmRef.current.stageForms.filter((f) => f.id !== form.id);
+    const next = cm.stageForms.filter((f) => f.id !== form.id);
     const res = await persistForms(next);
     if (res.ok && selectedFormId === form.id) {
       setSelectedFormId(null);
@@ -498,7 +440,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   };
 
   const handleToggleFormChecked = async (form: ProjectPaymentStageForm) => {
-    const next = latestCmRef.current.stageForms.map((f) =>
+    const next = cm.stageForms.map((f) =>
       f.id === form.id ? { ...f, checked: !f.checked, updatedAt: new Date().toISOString() } : f
     );
     await persistForms(next);
@@ -555,52 +497,64 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       const tplFormat =
         tpl.originalFileFormat || detectOfficeFormat(tpl.fileName, tpl.originalFileMimeType) || undefined;
 
-      const nextForms = latestCmRef.current.stageForms.map((f) =>
-        f.id === targetForm.id
-          ? {
-              ...f,
-              title: effectiveTitle,
-              templateId: tpl.id,
-              sourceFileName: tpl.fileName || tpl.title,
-              sourceFileUrl: tpl.fileUrl || f.sourceFileUrl,
-              originalFileBase64: tpl.originalFileBase64 ?? f.originalFileBase64,
-              originalFileMimeType: tpl.originalFileMimeType ?? f.originalFileMimeType,
-              originalFileFormat: tplFormat ?? f.originalFileFormat,
-              textReplacements: [],
-              content: verbatimContent,
-              baselineContent: verbatimContent,
-              trackChangesHistory: [],
-              amount: effectiveAmount,
-              percent: effectivePercent,
-              lastAuditAt: nowIso,
-              auditPassed: nextPending === 0,
-              auditErrorCount: nextPending,
-              spellingErrors: report.spellingErrors,
-              formatErrors: report.formatErrors,
-              mismatchErrors: report.mismatchErrors,
-              inlineIssues: nextIssues,
-              auditSummary: report.summary,
-              updatedAt: nowIso,
-              updatedByName: currentUser.name,
-            }
-          : f
+      const updatedTargetForm: ProjectPaymentStageForm = {
+        ...targetForm,
+        title: effectiveTitle,
+        templateId: tpl.id,
+        sourceFileName: tpl.fileName || tpl.title,
+        sourceFileUrl: tpl.fileUrl || targetForm.sourceFileUrl,
+        originalFileBase64: tpl.originalFileBase64 ?? targetForm.originalFileBase64,
+        originalFileMimeType: tpl.originalFileMimeType ?? targetForm.originalFileMimeType,
+        originalFileFormat: tplFormat ?? targetForm.originalFileFormat,
+        autoReusedProjectDnttTemplate: false,
+        autoReusedFromStageLabel: undefined,
+        textReplacements: [],
+        content: verbatimContent,
+        baselineContent: verbatimContent,
+        trackChangesHistory: [],
+        amount: effectiveAmount,
+        percent: effectivePercent,
+        lastAuditAt: nowIso,
+        auditPassed: nextPending === 0,
+        auditErrorCount: nextPending,
+        spellingErrors: report.spellingErrors,
+        formatErrors: report.formatErrors,
+        mismatchErrors: report.mismatchErrors,
+        inlineIssues: nextIssues,
+        auditSummary: report.summary,
+        updatedAt: nowIso,
+        updatedByName: currentUser.name,
+      };
+
+      const baseForms = cm.stageForms.map((f) =>
+        f.id === targetForm.id ? updatedTargetForm : f
       );
-      const saveRes = await persistForms(nextForms);
-      if (!saveRes.ok) return;
-      metaDirtyRef.current = false;
-      fullTextDirtyRef.current = false;
+      const propagated = isDnttFormTitle(effectiveTitle)
+        ? propagateProjectDnttTemplate({
+            stageForms: baseForms,
+            sourceForm: updatedTargetForm,
+            project,
+            actorName: currentUser.name,
+          })
+        : { updatedForms: baseForms, reusedFormIds: [] as string[] };
+
+      await persistForms(propagated.updatedForms);
       setEditingIssueId(null);
       setFullTextDraft(verbatimContent);
       if (nextPending > 0) {
         setSettlementReviewData(null);
         setReviewModalOpen(true);
       }
+      const reuseSuffix =
+        propagated.reusedFormIds.length > 0
+          ? ` · ⚡ Đã tự động dùng mẫu ĐNTT này cho ${propagated.reusedFormIds.length} đợt thanh toán khác.`
+          : '';
       setFeedback({
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã nạp mẫu kho CĐT (${tpl.fileName || tpl.title}) & AI đối chiếu đạt chuẩn 100% (0 lỗi). Đã mở khóa tải File chuẩn & Xuất PDF.`
-            : `AI đã tự động rà soát mẫu kho CĐT & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để Kế toán rà soát.`,
+            ? `Đã nạp mẫu kho CĐT (${tpl.fileName || tpl.title}) & AI đối chiếu đạt chuẩn 100% (0 lỗi)${reuseSuffix}`
+            : `AI đã rà soát mẫu kho CĐT & phát hiện ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
       });
     } finally {
       setBusyAi(false);
@@ -694,10 +648,9 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       const nextPending = countPendingInlineIssues(nextIssues);
       const nowIso = new Date().toISOString();
 
-      const curCm = latestCmRef.current;
       const nextTemplates = [
         silentTpl,
-        ...curCm.templates.filter(
+        ...cm.templates.filter(
           (t) =>
             !(
               t.owner === 'CLIENT' &&
@@ -707,57 +660,73 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         ),
       ];
 
-      const nextForms = curCm.stageForms.map((f) =>
-        f.id === targetForm.id
-          ? {
-              ...f,
-              title: effectiveTitle,
-              templateId: silentTpl.id,
-              sourceFileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
-              sourceFileUrl: uploadRes.ok ? uploadRes.publicUrl : f.sourceFileUrl,
-              originalFileBase64,
-              originalFileMimeType: file.type || undefined,
-              originalFileFormat: officeFormat ?? undefined,
-              textReplacements: [],
-              content: verbatimContent,
-              baselineContent: verbatimContent,
-              trackChangesHistory: [],
-              amount: effectiveAmount,
-              percent: effectivePercent,
-              lastAuditAt: nowIso,
-              auditPassed: nextPending === 0,
-              auditErrorCount: nextPending,
-              spellingErrors: report.spellingErrors,
-              formatErrors: report.formatErrors,
-              mismatchErrors: report.mismatchErrors,
-              inlineIssues: nextIssues,
-              auditSummary: report.summary,
-              updatedAt: nowIso,
-              updatedByName: currentUser.name,
-            }
-          : f
+      const updatedTargetForm: ProjectPaymentStageForm = {
+        ...targetForm,
+        title: effectiveTitle,
+        templateId: silentTpl.id,
+        sourceFileName: uploadRes.ok ? uploadRes.fileName || file.name : file.name,
+        sourceFileUrl: uploadRes.ok ? uploadRes.publicUrl : targetForm.sourceFileUrl,
+        originalFileBase64,
+        originalFileMimeType: file.type || undefined,
+        originalFileFormat: officeFormat ?? undefined,
+        autoReusedProjectDnttTemplate: false,
+        autoReusedFromStageLabel: undefined,
+        textReplacements: [],
+        content: verbatimContent,
+        baselineContent: verbatimContent,
+        trackChangesHistory: [],
+        amount: effectiveAmount,
+        percent: effectivePercent,
+        lastAuditAt: nowIso,
+        auditPassed: nextPending === 0,
+        auditErrorCount: nextPending,
+        spellingErrors: report.spellingErrors,
+        formatErrors: report.formatErrors,
+        mismatchErrors: report.mismatchErrors,
+        inlineIssues: nextIssues,
+        auditSummary: report.summary,
+        updatedAt: nowIso,
+        updatedByName: currentUser.name,
+      };
+
+      const baseForms = cm.stageForms.map((f) =>
+        f.id === targetForm.id ? updatedTargetForm : f
       );
 
-      const saveRes = await persistForms(nextForms, { templates: nextTemplates });
-      if (!saveRes.ok) return;
-      metaDirtyRef.current = false;
-      fullTextDirtyRef.current = false;
+      const propagated = isDnttFormTitle(effectiveTitle)
+        ? propagateProjectDnttTemplate({
+            stageForms: baseForms,
+            sourceForm: updatedTargetForm,
+            project,
+            actorName: currentUser.name,
+          })
+        : { updatedForms: baseForms, reusedFormIds: [] as string[] };
+
+      if (rawBuffer && propagated.reusedFormIds.length > 0) {
+        propagated.reusedFormIds.forEach((reusedId) => {
+          cacheOriginalFileBuffer(reusedId, rawBuffer);
+        });
+      }
+
+      await persistForms(propagated.updatedForms, { templates: nextTemplates });
       setEditingIssueId(null);
       setFullTextDraft(verbatimContent);
       if (nextPending > 0) {
         setSettlementReviewData(null);
         setReviewModalOpen(true);
       }
+      const reuseSuffix =
+        propagated.reusedFormIds.length > 0
+          ? ` · ⚡ Tự động tái sử dụng mẫu ĐNTT cho ${propagated.reusedFormIds.length} đợt thanh toán khác.`
+          : '';
       setFeedback({
         type: 'ok',
         text:
           nextPending === 0
-            ? `AI đã tự động quét Form "${file.name}" — giữ nguyên 100% nội dung gốc & đạt chuẩn 0 lỗi${
+            ? `Đã quét Form "${file.name}" — đạt chuẩn 0 lỗi${
                 officeFormat ? ` (.${officeFormat})` : ''
-              }. Đã mở khóa tải File chuẩn & Xuất PDF.`
-            : `AI đã tự động quét Form "${file.name}"${
-                officeFormat ? ` (giữ nguyên tệp .${officeFormat} gốc)` : ''
-              } & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để rà soát.`,
+              }${reuseSuffix}`
+            : `Đã quét Form "${file.name}" & phát hiện ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
       });
     } finally {
       setBusyAi(false);
@@ -812,8 +781,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     ]);
 
     const nowIso = new Date().toISOString();
-    metaDirtyRef.current = false;
-    const nextForms = latestCmRef.current.stageForms.map((f) =>
+    const nextForms = cm.stageForms.map((f) =>
       f.id === activeForm.id
         ? {
             ...f,
@@ -855,8 +823,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     });
 
     const nowIso = new Date().toISOString();
-    metaDirtyRef.current = false;
-    const nextForms = latestCmRef.current.stageForms.map((f) =>
+    const nextForms = cm.stageForms.map((f) =>
       f.id === activeForm.id
         ? {
             ...f,
@@ -890,8 +857,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const handleSaveStandardOnly = async () => {
     if (!activeForm || !isPrintUnlocked) return;
     const nowIso = new Date().toISOString();
-    metaDirtyRef.current = false;
-    const next = latestCmRef.current.stageForms.map((f) =>
+    const next = cm.stageForms.map((f) =>
       f.id === activeForm.id
         ? {
             ...f,
@@ -1054,37 +1020,55 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         ...project,
         clientPaymentTerms: nextTerms,
       };
-      const updatedSchedule = calculateClientPaymentSchedule(updatedProjectSnapshot);
-      const settStage = updatedSchedule.stages.find((s) => s.stage === 'SETTLEMENT');
-      const payableForSettlement =
-        extracted.remainingPayable > 0
-          ? extracted.remainingPayable
-          : (settStage?.expectedAmount ?? 0);
+      // Công thức chính xác ĐNTT Đợt cuối: Giá trị Quyết toán − Đã TT các đợt trước − Giữ lại bảo hành (nếu > 0%)
+      const finalBreakdown = computeFinalSettlementDnttBreakdown(
+        updatedProjectSnapshot,
+        computedFinal
+      );
+      const payableForSettlement = finalBreakdown.netFinalPayable;
 
-      const updatedForms = latestCmRef.current.stageForms.map((f) => {
+      const updatedForms = cm.stageForms.map((f) => {
         if (f.phase !== 'STAGE_3') return f;
+        const shouldRewriteDntt =
+          isDnttFormTitle(f.title) && Boolean(f.content && f.content.trim().length > 0);
+        if (shouldRewriteDntt) {
+          const rewritten = buildDnttReuseReplacementsAndContent({
+            sourceContent: f.content,
+            sourceStageKey: f.stageKey,
+            sourceAmount: f.amount ?? 0,
+            sourcePercent: f.percent,
+            targetStageKey: f.stageKey,
+            targetStageLabel: f.stageLabel,
+            targetAmount: payableForSettlement,
+            targetPercent: f.percent,
+            existingReplacements: f.textReplacements,
+          });
+          return {
+            ...f,
+            amount: payableForSettlement,
+            content: rewritten.content,
+            baselineContent: rewritten.content,
+            textReplacements: rewritten.textReplacements,
+            updatedAt: new Date().toISOString(),
+            updatedByName: currentUser.name,
+          };
+        }
         return {
           ...f,
-          percent: settStage?.percent ?? f.percent,
           amount: payableForSettlement,
-          expectedDate: nextTerms.expectedSettlementDate || f.expectedDate,
           updatedAt: new Date().toISOString(),
           updatedByName: currentUser.name,
         };
       });
 
-      const saveRes = await persistForms(updatedForms, {
+      await persistForms(updatedForms, {
         settlementSheetUrl: uploadRes.publicUrl,
         settlementSheetName: uploadRes.fileName || file.name,
         settlementSheetExtractedAt: new Date().toISOString(),
         settlementSheetSummary: extracted.summary,
-        settlementTargetDate:
-          nextTerms.expectedSettlementDate || latestCmRef.current.settlementTargetDate,
       });
-      if (!saveRes.ok) return;
 
       if (activeForm && activeForm.phase === 'STAGE_3') {
-        metaDirtyRef.current = false;
         setDraftAmount(payableForSettlement);
       }
 
@@ -1139,8 +1123,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     if (!assignModalFormId || !assignUserId) return;
     const assignee = users.find((u) => u.id === assignUserId);
     if (!assignee) return;
-    const curForms = latestCmRef.current.stageForms;
-    const targetForm = curForms.find((f) => f.id === assignModalFormId);
+    const targetForm = cm.stageForms.find((f) => f.id === assignModalFormId);
     if (!targetForm) return;
 
     const nowIso = new Date().toISOString();
@@ -1155,7 +1138,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       resubmittedAt: undefined,
       updatedAt: nowIso,
     };
-    const next = curForms.map((f) => (f.id === updatedForm.id ? updatedForm : f));
+    const next = cm.stageForms.map((f) => (f.id === updatedForm.id ? updatedForm : f));
     const res = await persistForms(next);
     if (res.ok) {
       onNotifyFormAssigned?.(project.id, updatedForm, assignee);
@@ -1439,23 +1422,25 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   />
                 </div>
-                {phase === 'STAGE_2' && (
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Thuộc đợt thanh toán
-                    </label>
-                    <select
-                      value={newRowStageKey}
-                      onChange={(e) =>
-                        setNewRowStageKey(e.target.value as 'ADVANCE_1' | 'PAYMENT_2')
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                    >
-                      <option value="ADVANCE_1">Đợt 1 — Tạm ứng</option>
-                      <option value="PAYMENT_2">Đợt 2 — Thanh toán tiến độ</option>
-                    </select>
-                  </div>
-                )}
+                {phase === 'STAGE_2' &&
+                  !stageKeyFilter &&
+                  !excludeStageKeys?.includes('ADVANCE_1') && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Thuộc đợt thanh toán
+                      </label>
+                      <select
+                        value={newRowStageKey}
+                        onChange={(e) =>
+                          setNewRowStageKey(e.target.value as 'ADVANCE_1' | 'PAYMENT_2')
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                      >
+                        <option value="ADVANCE_1">Đợt 1 — Tạm ứng</option>
+                        <option value="PAYMENT_2">Đợt 2 — Thanh toán tiến độ</option>
+                      </select>
+                    </div>
+                  )}
                 <div className="flex justify-end gap-1.5">
                   <button
                     type="button"
@@ -1581,7 +1566,41 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
                           {/* Trạng thái Kho CĐT & Nút tác vụ nhanh trên từng dòng Checklist */}
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            {matchedWarehouseTpl ? (
+                            {form.autoReusedProjectDnttTemplate ? (
+                              <>
+                                <span
+                                  data-testid={`dntt-auto-reused-badge-${form.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-bold"
+                                  title={
+                                    form.autoReusedFromStageLabel
+                                      ? `Tái sử dụng mẫu ĐNTT từ ${form.autoReusedFromStageLabel}`
+                                      : 'Tự động dùng mẫu ĐNTT của dự án'
+                                  }
+                                >
+                                  ⚡ Tự động dùng mẫu ĐNTT của dự án
+                                </span>
+                                {canEditRow && (
+                                  <label
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-300 hover:border-indigo-400 hover:text-indigo-700 text-slate-700 text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    <Upload className="w-2.5 h-2.5" />
+                                    Thay mẫu khác
+                                    <input
+                                      type="file"
+                                      accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
+                                      disabled={busyAi}
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        if (f) void handleUploadClientFormTemplate(f, form);
+                                        e.target.value = '';
+                                      }}
+                                      className="hidden"
+                                    />
+                                  </label>
+                                )}
+                              </>
+                            ) : matchedWarehouseTpl ? (
                               <>
                                 <span
                                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold"
@@ -1716,10 +1735,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         type="text"
                         value={draftTitle}
                         disabled={!canEditCurrent}
-                        onChange={(e) => {
-                          metaDirtyRef.current = true;
-                          setDraftTitle(e.target.value);
-                        }}
+                        onChange={(e) => setDraftTitle(e.target.value)}
                         onBlur={() => void handleSaveMetaIfChanged()}
                         className="w-full bg-transparent text-base font-bold text-slate-900 focus:bg-white focus:px-2 focus:py-0.5 rounded-lg border border-transparent focus:border-indigo-300 focus:outline-none"
                       />
@@ -1747,17 +1763,119 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (metaDirtyRef.current) void handleSaveMetaIfChanged();
-                        if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
-                        setSelectedFormId(null);
-                      }}
+                      onClick={() => setSelectedFormId(null)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
                       title="Đóng khung xem giấy tờ"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
+
+                  {/* Badge Tự động dùng mẫu ĐNTT + Nút Thay mẫu khác */}
+                  {activeForm.autoReusedProjectDnttTemplate && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-xs">
+                      <span className="font-bold text-indigo-900">
+                        ⚡ Tự động dùng mẫu ĐNTT của dự án
+                        {activeForm.autoReusedFromStageLabel
+                          ? ` (${activeForm.autoReusedFromStageLabel})`
+                          : ''}
+                      </span>
+                      {canEditCurrent && (
+                        <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-300 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold cursor-pointer">
+                          <Upload className="w-3 h-3" />
+                          Thay mẫu khác
+                          <input
+                            type="file"
+                            accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"
+                            disabled={busyAi}
+                            onChange={(e) => {
+                              void handleUploadClientFormTemplate(e.target.files?.[0]);
+                              e.target.value = '';
+                            }}
+                            className="hidden"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Công thức tính số tiền ĐNTT Đợt cuối (Quyết toán − Đã TT trước − Bảo hành) */}
+                  {(activeForm.stageKey === 'SETTLEMENT' || activeForm.phase === 'STAGE_3') &&
+                    isDnttFormTitle(activeForm.title) && (
+                      <div
+                        data-testid="final-settlement-dntt-formula-bar"
+                        className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="text-emerald-950 font-mono-tabular flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span>
+                            QT <strong>{formatVND(settlementDnttBreakdown.finalSettlementValue)}</strong>
+                          </span>
+                          <span>−</span>
+                          <span>
+                            Đã TT trước{' '}
+                            <strong>{formatVND(settlementDnttBreakdown.totalPriorPayments)}</strong>
+                          </span>
+                          {settlementDnttBreakdown.warrantyRetentionPercent > 0 && (
+                            <>
+                              <span>−</span>
+                              <span>
+                                Bảo hành ({settlementDnttBreakdown.warrantyRetentionPercent}%){' '}
+                                <strong>
+                                  {formatVND(settlementDnttBreakdown.warrantyRetentionAmount)}
+                                </strong>
+                              </span>
+                            </>
+                          )}
+                          <span>=</span>
+                          <strong className="text-emerald-800">
+                            ĐNTT Đợt cuối: {formatVND(settlementDnttBreakdown.netFinalPayable)}
+                          </strong>
+                        </div>
+                        {canEditCurrent && draftAmount !== settlementDnttBreakdown.netFinalPayable && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextAmt = settlementDnttBreakdown.netFinalPayable;
+                              setDraftAmount(nextAmt);
+                              const rewritten = activeForm.content?.trim()
+                                ? buildDnttReuseReplacementsAndContent({
+                                    sourceContent: activeForm.content,
+                                    sourceStageKey: activeForm.stageKey,
+                                    sourceAmount: activeForm.amount ?? 0,
+                                    sourcePercent: activeForm.percent,
+                                    targetStageKey: activeForm.stageKey,
+                                    targetStageLabel: activeForm.stageLabel,
+                                    targetAmount: nextAmt,
+                                    targetPercent: activeForm.percent,
+                                    existingReplacements: activeForm.textReplacements,
+                                  })
+                                : null;
+                              const nextForms = cm.stageForms.map((f) =>
+                                f.id === activeForm.id
+                                  ? {
+                                      ...f,
+                                      amount: nextAmt,
+                                      ...(rewritten
+                                        ? {
+                                            content: rewritten.content,
+                                            baselineContent: rewritten.content,
+                                            textReplacements: rewritten.textReplacements,
+                                          }
+                                        : {}),
+                                      updatedAt: new Date().toISOString(),
+                                      updatedByName: currentUser.name,
+                                    }
+                                  : f
+                              );
+                              await persistForms(nextForms);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                          >
+                            Đồng bộ số tiền Đợt cuối
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                   {/* Giá trị & Tỷ lệ đợt thanh toán gọn trong 1 hàng */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 text-xs">
@@ -1771,10 +1889,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       <CurrencyInput
                         value={draftAmount}
                         disabled={!canEditCurrent}
-                        onChangeValue={(val) => {
-                          metaDirtyRef.current = true;
-                          setDraftAmount(val);
-                        }}
+                        onChangeValue={(val) => setDraftAmount(val)}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-semibold text-slate-900 disabled:bg-slate-100"
                       />
                     </div>
@@ -1788,10 +1903,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         max={100}
                         value={draftPercent}
                         disabled={!canEditCurrent}
-                        onChange={(e) => {
-                          metaDirtyRef.current = true;
-                          setDraftPercent(Number(e.target.value) || 0);
-                        }}
+                        onChange={(e) => setDraftPercent(Number(e.target.value) || 0)}
                         onBlur={() => void handleSaveMetaIfChanged()}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-tabular font-semibold text-slate-900 disabled:bg-slate-100"
                       />
@@ -1962,8 +2074,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             type="button"
                             onClick={async () => {
                               if (fullTextEditMode && activeForm) {
-                                fullTextDirtyRef.current = false;
-                                const updated = latestCmRef.current.stageForms.map((f) =>
+                                const updated = cm.stageForms.map((f) =>
                                   f.id === activeForm.id
                                     ? {
                                         ...f,
@@ -1973,14 +2084,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                                       }
                                     : f
                                 );
-                                const res = await persistForms(updated);
-                                if (res.ok) {
-                                  setFullTextEditMode(false);
-                                  setFeedback({
-                                    type: 'ok',
-                                    text: 'Đã lưu toàn bộ nội dung chỉnh sửa trực tiếp của biểu mẫu.',
-                                  });
-                                }
+                                await persistForms(updated);
+                                setFullTextEditMode(false);
+                                setFeedback({
+                                  type: 'ok',
+                                  text: 'Đã lưu toàn bộ nội dung chỉnh sửa trực tiếp của biểu mẫu.',
+                                });
                               } else {
                                 setFullTextDraft(activeForm?.content || '');
                                 setFullTextEditMode(true);
@@ -2030,13 +2139,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       </div>
                       <textarea
                         value={fullTextDraft}
-                        onChange={(e) => {
-                          fullTextDirtyRef.current = true;
-                          setFullTextDraft(e.target.value);
-                        }}
-                        onBlur={() => {
-                          if (fullTextDirtyRef.current) void handleSaveFullTextAuto();
-                        }}
+                        onChange={(e) => setFullTextDraft(e.target.value)}
                         rows={16}
                         className="w-full rounded-lg border border-slate-200 p-3 text-xs leading-relaxed font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
@@ -2557,7 +2660,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                   }
                 : null
             );
-            const res = await persistForms(latestCmRef.current.stageForms, {
+            const res = await persistForms(cm.stageForms, {
               settlementSheetSummary: payload.allResolved
                 ? `${settlementReviewData.summary || 'Đã rà soát đối chiếu'} · Đã kiểm chuẩn 0 lỗi bởi ${currentUser.name}`
                 : settlementReviewData.summary,
@@ -2599,9 +2702,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           onSaveRevision={async (payload: DocumentReviewSavePayload) => {
             const nowIso = new Date().toISOString();
             const remaining = countPendingInlineIssues(payload.inlineIssues);
-            metaDirtyRef.current = false;
-            fullTextDirtyRef.current = false;
-            const nextForms = latestCmRef.current.stageForms.map((f) =>
+            const nextForms = cm.stageForms.map((f) =>
               f.id === activeForm.id
                 ? {
                     ...f,

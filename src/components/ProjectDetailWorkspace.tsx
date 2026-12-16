@@ -72,6 +72,7 @@ import {
 import { ClientContractHubTab } from './tabs/ClientContractHubTab';
 import { ReadonlyContractProgressBarCard } from './contracts/ReadonlyContractProgressBarCard';
 import { LaunchOrderBanner } from './LaunchOrderBanner';
+import { TacticalOverviewDrawer } from './TacticalOverviewDrawer';
 import { canAccessClientContractHub } from '../utils/contractWorkflow';
 import {
   formatCountdown,
@@ -798,10 +799,6 @@ interface ProjectDetailWorkspaceProps {
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onPmConfirmOtherExpenseDntt?: (
-    projectId: string,
-    expenseId: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onFinalizeOtherExpense?: (
     projectId: string,
     expenseId: string,
@@ -1065,7 +1062,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onResubmitTh3Docs,
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
-  onPmConfirmOtherExpenseDntt,
   onFinalizeOtherExpense,
   onCreatePartnerAccount,
   onUpdatePartnerAccessStage,
@@ -1978,7 +1974,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const renderDirectorQuickButtons = () => {
     if (isPartner) return null;
     return (
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-1.5">
         {project.stage === 'COMPLETED' ? (
           !isSupervisor &&
           !isPurchasingOnly && (
@@ -1986,45 +1982,37 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               type="button"
               data-testid="header-bonus-cashflow-btn"
               onClick={() => setShowBonusPopup(true)}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap"
+              title="Quỹ thưởng đã chốt"
+              className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap"
             >
               <Wallet className="w-3.5 h-3.5 shrink-0" />
-              <span>Quỹ thưởng đã chốt</span>
+              <span className="hidden lg:inline">Quỹ thưởng</span>
             </button>
           )
         ) : (
           <>
-            {currentUser.role === 'SUPER_ADMIN' ? (
+            {currentUser.role === 'SUPER_ADMIN' && (
               <button
                 type="button"
                 data-testid="header-director-bonus-preview-btn"
                 onClick={() => setShowBonusPopup(true)}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap"
+                title="Quỹ thưởng tạm tính"
+                className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl hud-btn-amber text-xs font-bold cursor-pointer whitespace-nowrap"
               >
-                <span>💰 Quỹ thưởng tạm tính</span>
+                <Wallet className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">Quỹ thưởng</span>
               </button>
-            ) : (
-              !isSupervisor &&
-              !isPurchasingOnly && (
-                <span
-                  data-testid="header-bonus-locked-badge"
-                  title={PROJECT_BONUS_LOCKED_NOTICE}
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-xl bg-slate-800/80 border border-slate-600/70 text-slate-100 text-[11px] font-bold whitespace-nowrap"
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>Quỹ thưởng đang khóa</span>
-                </span>
-              )
             )}
             {currentUser.role === 'SUPER_ADMIN' && (
               <button
                 type="button"
                 data-testid="header-close-project-btn"
                 onClick={() => setShowClosureModal(true)}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer whitespace-nowrap"
+                title="Đóng & Chốt Quyết Toán"
+                className="inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-xl hud-btn-emerald text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>🔒 Đóng &amp; Chốt Quyết Toán</span>
+                <span className="hidden xl:inline">Chốt QT</span>
               </button>
             )}
           </>
@@ -2033,20 +2021,21 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setShowEditModal(true)}
-            className="inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer whitespace-nowrap"
+            title="Sửa thông tin dự án"
+            className="inline-flex items-center justify-center h-9 w-9 sm:w-auto sm:px-2.5 rounded-xl hud-btn-blue3d text-xs font-bold cursor-pointer whitespace-nowrap"
           >
             <Pencil className="w-3.5 h-3.5 shrink-0" />
-            <span>Sửa</span>
+            <span className="hidden lg:inline ml-1">Sửa</span>
           </button>
         )}
         {allowDelete && (
           <button
             type="button"
             onClick={() => setShowDeleteConfirm(true)}
-            className="inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-xl hud-btn-rose text-xs font-bold cursor-pointer whitespace-nowrap"
+            title="Xóa dự án"
+            className="inline-flex items-center justify-center h-9 w-9 rounded-xl hud-btn-rose text-xs font-bold cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Xóa</span>
           </button>
         )}
       </div>
@@ -2096,8 +2085,95 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     </div>
   );
 
+  // Build fixed right-side square action icon rail (always available for internal staff)
+  const rightActionRailItems = useMemo(() => {
+    if (isPartner || activeStage === 'client_contract') return [];
+    if (activeStage === 'stage1_init' || activeStage === 'stage3_close') {
+      return leftContextualSubTabs;
+    }
+    // For overview & stage2_exec: crisp vertical tactical action rail
+    return [
+      {
+        id: 'purchaseOrders',
+        label: 'Đặt hàng (PO)',
+        icon: ShoppingCart,
+        badge: tabPendingCounts.purchaseOrders,
+        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'purchaseOrders',
+        onSelect: () => navigateToDetailTab('purchaseOrders'),
+      },
+      {
+        id: 'expenses',
+        label: isRestrictedExpensesTabViewer(currentUser, project)
+          ? 'Tạm ứng & Chi phí'
+          : 'Chi phí (KT-02)',
+        icon: Receipt,
+        badge: tabPendingCounts.expenses,
+        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'expenses',
+        onSelect: () => navigateToDetailTab('expenses'),
+      },
+      ...(canSeeClientPaymentBlock
+        ? [
+            {
+              id: 'clientCashflow',
+              label: 'Dòng tiền CĐT',
+              icon: Coins,
+              badge: payment70MyActionReason ? 1 : 0,
+              active: activeStage === 'stage2_exec' && stage2ShowClientCashflow,
+              onSelect: () => navigateToDetailTab('expenses', { clientCashflow: true }),
+            },
+          ]
+        : []),
+      {
+        id: 'materials',
+        label: 'Vật tư & Mẫu',
+        icon: Package,
+        badge: tabPendingCounts.materials,
+        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'materials',
+        onSelect: () => navigateToDetailTab('materials'),
+      },
+      {
+        id: 'schedule',
+        label: 'Tiến độ & Báo cáo',
+        icon: Calendar,
+        badge: tabPendingCounts.schedule,
+        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'schedule',
+        onSelect: () => navigateToDetailTab('schedule'),
+      },
+      {
+        id: 'handover_defect',
+        label: 'Nghiệm thu & Defect',
+        icon: ClipboardCheck,
+        badge: defectStats.pendingReview,
+        active: false,
+        onSelect: () => navigateToDetailTab('handover'),
+      },
+      {
+        id: 'warranty',
+        label: 'Bảo hành',
+        icon: ShieldCheck,
+        badge: tabPendingCounts.warranty,
+        active: false,
+        onSelect: () => navigateToDetailTab('warranty'),
+      },
+    ];
+  }, [
+    isPartner,
+    activeStage,
+    leftContextualSubTabs,
+    tabPendingCounts,
+    stage2ShowClientCashflow,
+    activeTab,
+    currentUser,
+    project,
+    canSeeClientPaymentBlock,
+    payment70MyActionReason,
+    defectStats.pendingReview,
+  ]);
+
+  const threeStageButtons = rightStageDockItems.filter((st) => st.id !== 'overview');
+
   return (
-    <div className="space-y-4 pb-4">
+    <div className="space-y-3.5 pb-4">
       {/* EXTERNAL CLIENT PORTAL HEADER ONLY */}
       {isPartner && (
         <div className="no-print hud-header-bar rounded-2xl px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -2135,12 +2211,103 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* BANNER LỆNH KHỞI CÔNG 12H (GHIM ĐẦU KHÔNG GIAN LÀM VIỆC) */}
+      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER (Fixed Name + Code + 3 Square Game-Style Stage Icons) */}
+      {!isPartner && activeStage !== 'client_contract' && (
+        <header
+          data-testid="workspace-sticky-project-header"
+          className="no-print sticky top-[54px] sm:top-[62px] z-30 hud-header-bar rounded-2xl px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-lg border border-blue-200/35 flex items-center justify-between gap-2.5 mr-12 sm:mr-14"
+        >
+          <div className="min-w-0 flex-1">
+            <h1 className="text-base sm:text-xl md:text-2xl font-extrabold text-white tracking-tight leading-tight truncate">
+              {project.name}
+            </h1>
+            <p className="text-[11px] sm:text-xs font-mono-tabular font-extrabold text-cyan-200 tracking-wide mt-0.5 truncate">
+              {project.code}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Compact Square Overview Button */}
+            <button
+              type="button"
+              data-testid="workspace-stage-overview"
+              onClick={() => navigateToStage('overview')}
+              title="Tổng quan dự án"
+              aria-label="Tổng quan dự án"
+              className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl border-2 flex items-center justify-center cursor-pointer transition-all shadow-md ${
+                activeStage === 'overview'
+                  ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.03]'
+                  : 'bg-white/15 hover:bg-white/25 border-white/25 text-white'
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+            </button>
+
+            {/* 3 Compact Square Game-Style Stage Buttons (01, 02, 03 — Icon + Red Badge only) */}
+            {threeStageButtons.map((st) => {
+              const Icon = st.icon;
+              const isActive = activeStage === st.id;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  data-testid={`workspace-stage-${st.id}`}
+                  onClick={() => navigateToStage(st.id)}
+                  title={`${st.stageCode}. ${st.shortLabel}`}
+                  aria-label={`${st.stageCode}. ${st.shortLabel}`}
+                  className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl border-2 flex flex-col items-center justify-center cursor-pointer transition-all shadow-md ${
+                    isActive
+                      ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.04]'
+                      : 'bg-gradient-to-b from-blue-400/90 to-blue-600/95 hover:brightness-110 border-blue-200/80 text-white active:scale-95'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <span className="text-[8px] font-mono-tabular font-black leading-none mt-0.5 opacity-90">
+                    {st.stageCode}
+                  </span>
+                  {st.badge > 0 && (
+                    <span
+                      data-testid={`workspace-stage-badge-${st.id}`}
+                      className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[9px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
+                    >
+                      {st.badge > 99 ? '99+' : st.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="hidden sm:flex items-center pl-1 border-l border-white/20">
+              {renderDirectorQuickButtons()}
+            </div>
+          </div>
+        </header>
+      )}
+
+      {/* BANNER LỆNH KHỞI CÔNG TINH GỌN */}
       {!isPartner && activeStage !== 'client_contract' && onAcknowledgeLaunchOrder && (
-        <LaunchOrderBanner
-          projects={[project]}
+        <div className="mr-12 sm:mr-14">
+          <LaunchOrderBanner
+            projects={[project]}
+            currentUser={currentUser}
+            onAcknowledgeLaunchOrder={onAcknowledgeLaunchOrder}
+          />
+        </div>
+      )}
+
+      {/* LEFT-EDGE SLIDE-OUT TACTICAL OVERVIEW DRAWER */}
+      {!isPartner && activeStage !== 'client_contract' && (
+        <TacticalOverviewDrawer
+          project={project}
           currentUser={currentUser}
-          onAcknowledgeLaunchOrder={onAcknowledgeLaunchOrder}
+          avgProgress={supervisorOverviewStats.avgProgress}
+          onJumpToClientCashflow={
+            canSeeClientPaymentBlock
+              ? () => navigateToDetailTab('expenses', { clientCashflow: true })
+              : undefined
+          }
+          onJumpToSchedule={() => navigateToDetailTab('schedule')}
+          onJumpToPurchaseOrders={() => navigateToDetailTab('purchaseOrders')}
         />
       )}
 
@@ -2149,43 +2316,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         className={
           isPartner
             ? 'flex flex-col-reverse lg:flex-row lg:items-start gap-4'
-            : `space-y-4 transition-[padding] duration-200 ${
-                activeStage !== 'overview' && activeStage !== 'client_contract' ? 'md:pl-52' : ''
-              }`
+            : `space-y-4 ${activeStage !== 'client_contract' ? 'pr-12 sm:pr-14' : ''}`
         }
       >
         <div className={isPartner ? 'flex-1 min-w-0 space-y-4' : 'min-w-0 space-y-4'}>
-          {/* INTERNAL STAFF: OPEN CENTER OVERVIEW (NO LEFT SUB-TABS) */}
+          {/* INTERNAL STAFF: OPEN CENTER OVERVIEW */}
           {!isPartner && isProjectOpenCanvas && (
             <div className="space-y-4">
-              <div className="bg-white/90 backdrop-blur-md border border-[#cbd5e1] rounded-2xl px-4 sm:px-5 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 min-w-0">
-                  <span className="px-3 py-1 rounded-xl bg-[#3b4b72] text-white text-xs font-extrabold font-mono-tabular shrink-0">
-                    {project.code}
-                  </span>
-                  <div className="min-w-0">
-                    <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-tight">
-                      {project.name}
-                    </h1>
-                    <p className="text-xs font-semibold text-slate-500 mt-0.5 truncate">
-                      {project.client} · {formatDateVN(project.startDate)} – {formatDateVN(project.endDate)}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="overview-subtab-team"
-                    onClick={() => setOverviewSection('team')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl hud-btn-neutral text-xs font-extrabold cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Đội ngũ ({teamUsers.length})</span>
-                  </button>
-                  {renderDirectorQuickButtons()}
-                </div>
-              </div>
-
               {project.stage === 'WAITING_DIRECTOR_APPROVAL' && (
                 <div
                   id="alert-target-project-approval"
@@ -2236,72 +2373,13 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           {/* CLIENT PORTAL OR INTERNAL STAGE / SUB-TAB SHELL */}
           {(isPartner || !isProjectOpenCanvas) && (
             <section
-              aria-label={isPartner ? project.name : activeProjectPopupTitle}
+              aria-label={project.name}
               className={
                 isPartner
                   ? 'space-y-4'
-                  : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-2xl overflow-hidden'
+                  : 'rounded-2xl border-2 border-[#cbd5e1] bg-[#f1f5f9] shadow-xl overflow-hidden'
               }
             >
-              {!isPartner && activeStage !== 'client_contract' && (
-                <div className="no-print hud-header-bar px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      type="button"
-                      data-testid="hud-project-popup-back-btn"
-                      onClick={() => navigateToStage('overview')}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-extrabold cursor-pointer shrink-0 transition-colors"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      <span>Tổng quan</span>
-                    </button>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded-md bg-white/20 text-white text-[11px] font-extrabold font-mono-tabular shrink-0">
-                          {project.code}
-                        </span>
-                        <span className="text-xs font-bold text-indigo-100">
-                          {activeProjectPopupTitle}
-                        </span>
-                      </div>
-                      <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight leading-snug truncate mt-0.5">
-                        {project.name}
-                      </h2>
-                    </div>
-                  </div>
-                  {renderDirectorQuickButtons()}
-                </div>
-              )}
-
-              {/* MOBILE CONTEXTUAL SUB-TAB BAR (visible < md when inside Stage 1/2/3) */}
-              {!isPartner && leftContextualSubTabs.length > 0 && (
-                <div className="no-print md:hidden px-3 pt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {leftContextualSubTabs.map((sub) => {
-                    const SubIcon = sub.icon;
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={sub.onSelect}
-                        className={`relative shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all ${
-                          sub.active
-                            ? 'hud-btn-blue3d'
-                            : 'bg-white border border-[#cbd5e1] text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        <SubIcon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="whitespace-nowrap">{sub.label}</span>
-                        {sub.badge > 0 && (
-                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold inline-flex items-center justify-center font-mono-tabular">
-                            {sub.badge > 99 ? '99+' : sub.badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
               <div className={isPartner ? 'space-y-4' : 'p-3 sm:p-5 space-y-4'}>
                 {/* TAB 1: OVERVIEW & TEAM (EXTERNAL CLIENT PORTAL) */}
                 {activeTab === 'overview' && isExternalClient && (
@@ -3961,7 +4039,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onResubmitTh3Docs={onResubmitTh3Docs}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
-          onPmConfirmOtherExpenseDntt={onPmConfirmOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
           onJumpToExpensesTab={() => navigateToDetailTab('expenses')}
         />
@@ -4099,7 +4176,6 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onResubmitTh3Docs={onResubmitTh3Docs}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
-          onPmConfirmOtherExpenseDntt={onPmConfirmOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
           onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
           onUpsertPaymentRequest={onUpsertPaymentRequest}
@@ -4428,46 +4504,36 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         )}
       </div>
 
-      {/* INTERNAL STAFF: LEFT CONTEXTUAL SUB-TABS (Hidden on Tổng quan, Auto-Open for Stages 01/02/03) */}
-      {!isPartner && leftContextualSubTabs.length > 0 && (
+      {/* INTERNAL STAFF: FIXED RIGHT VERTICAL SQUARE ICON ACTION RAIL (Mobile, Tablet & PC) */}
+      {!isPartner && activeStage !== 'client_contract' && rightActionRailItems.length > 0 && (
         <aside
-          aria-label="Tab chi tiết theo giai đoạn"
-          data-testid="hud-left-contextual-subtabs"
-          className="no-print fixed left-3 top-1/2 -translate-y-1/2 z-30 hidden md:flex flex-col gap-1.5 w-48 rounded-2xl bg-white/95 backdrop-blur-md border-2 border-[#cbd5e1] shadow-xl p-2"
+          aria-label="Cột tác vụ dự án"
+          data-testid="hud-right-action-rail"
+          className="no-print fixed right-1.5 sm:right-2.5 top-1/2 -translate-y-1/2 z-40 flex flex-col items-center gap-1.5 sm:gap-2 py-2 px-1 rounded-2xl bg-slate-900/78 backdrop-blur-md border border-blue-200/35 shadow-2xl max-h-[72vh] overflow-y-auto no-scrollbar"
         >
-          <div className="px-2 py-1 border-b border-slate-200 mb-0.5">
-            <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#3b4b72] truncate">
-              {activeStageHeading}
-            </p>
-          </div>
-          {leftContextualSubTabs.map((sub) => {
-            const SubIcon = sub.icon;
+          {rightActionRailItems.map((item) => {
+            const ItemIcon = item.icon;
             return (
               <button
-                key={sub.id}
+                key={item.id}
                 type="button"
-                data-testid={`left-subtab-${sub.id}`}
-                onClick={sub.onSelect}
-                className={`relative w-full text-left px-2.5 py-2.5 rounded-xl flex items-center justify-between gap-2 text-xs font-extrabold cursor-pointer transition-all ${
-                  sub.active
-                    ? 'bg-gradient-to-r from-[#2563eb] to-[#3b82f6] text-white shadow-md'
-                    : 'bg-[#f8fafc] hover:bg-blue-50/80 text-slate-700 border border-slate-200/80'
+                data-testid={`left-subtab-${item.id}`}
+                onClick={item.onSelect}
+                title={item.label}
+                aria-label={item.label}
+                className={`relative w-10 h-10 sm:w-11 sm:h-11 shrink-0 rounded-xl border-2 flex items-center justify-center cursor-pointer transition-all shadow-md ${
+                  item.active
+                    ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.05]'
+                    : 'bg-gradient-to-b from-blue-500/90 to-blue-700/95 hover:brightness-110 border-blue-200/70 text-white active:scale-95'
                 }`}
               >
-                <span className="inline-flex items-center gap-2 min-w-0">
-                  <SubIcon
-                    className={`w-4 h-4 shrink-0 ${
-                      sub.active ? 'text-white' : 'text-[#3b4b72]'
-                    }`}
-                  />
-                  <span className="truncate">{sub.label}</span>
-                </span>
-                {sub.badge > 0 && (
+                <ItemIcon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                {item.badge > 0 && (
                   <span
-                    data-testid={`left-subtab-badge-${sub.id}`}
-                    className="shrink-0 min-w-[20px] h-[20px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
+                    data-testid={`left-subtab-badge-${item.id}`}
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[9px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
                   >
-                    {sub.badge > 99 ? '99+' : sub.badge}
+                    {item.badge > 99 ? '99+' : item.badge}
                   </span>
                 )}
               </button>
@@ -4476,96 +4542,19 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </aside>
       )}
 
-      {/* INTERNAL STAFF: FIXED RIGHT FLOATING 3-STAGE DOCK (HIDDEN IN CLIENT CONTRACT HUB) */}
-      {!isPartner && activeStage !== 'client_contract' && (
-        <>
-          <aside
-            aria-label="3 giai đoạn vòng đời dự án"
-            data-testid="hud-right-stage-dock"
-            className="no-print fixed right-3 top-1/2 -translate-y-1/2 z-40 hidden md:flex flex-col items-center gap-2.5 py-1 pr-0.5"
-          >
-            {rightStageDockItems.map((st) => {
-              const Icon = st.icon;
-              const isActive = activeStage === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  data-testid={`workspace-stage-${st.id}`}
-                  onClick={() => navigateToStage(st.id)}
-                  className={`relative w-[76px] h-[68px] shrink-0 rounded-2xl border-2 px-1 py-1.5 flex flex-col items-center justify-center gap-1 cursor-pointer transition-all shadow-lg ${
-                    isActive
-                      ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.04]'
-                      : 'bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-blue-200 text-white active:scale-95'
-                  }`}
-                >
-                  {st.stageCode && (
-                    <span className="text-[9px] font-mono-tabular font-black opacity-85 leading-none">
-                      {st.stageCode}
-                    </span>
-                  )}
-                  <Icon className="w-5 h-5 shrink-0 drop-shadow-xs" />
-                  <span className="text-[10.5px] font-extrabold leading-tight text-center whitespace-nowrap px-0.5 drop-shadow-xs">
-                    {st.shortLabel}
-                  </span>
-                  {st.badge > 0 && (
-                    <span
-                      data-testid={`workspace-stage-badge-${st.id}`}
-                      className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-md"
-                    >
-                      {st.badge > 99 ? '99+' : st.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </aside>
-
-          {/* Mobile 3-Stage Dock Strip */}
-          <div className="no-print md:hidden fixed bottom-[72px] inset-x-3 z-30 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar py-1">
-            {rightStageDockItems.map((st) => {
-              const Icon = st.icon;
-              const isActive = activeStage === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => navigateToStage(st.id)}
-                  className={`relative shrink-0 h-11 px-3 rounded-2xl border-2 flex items-center gap-1.5 cursor-pointer shadow-lg text-white text-[11px] font-extrabold ${
-                    isActive
-                      ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200'
-                      : 'bg-gradient-to-b from-blue-400 to-blue-600 border-blue-200'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="whitespace-nowrap">
-                    {st.stageCode ? `${st.stageCode}. ${st.shortLabel}` : st.shortLabel}
-                  </span>
-                  {st.badge > 0 && (
-                    <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border border-white text-white text-[9px] font-extrabold flex items-center justify-center font-mono-tabular">
-                      {st.badge > 99 ? '99+' : st.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </>
-      )}
-
-      {/* BOTTOM ACTION BAR (Internal Staff Only — Hidden in Client Contract Hub) */}
+      {/* BOTTOM ACTION BAR (Clean: + Tạo mới & Tất cả Dự án ONLY — No bottom priority status bar) */}
       {!isPartner && activeStage !== 'client_contract' && (
         <div
           data-testid="hud-bottom-action-bar"
-          className="no-print fixed bottom-3 inset-x-3 z-40 flex items-center justify-between gap-2 sm:gap-4 pointer-events-none"
+          className="no-print fixed bottom-3 inset-x-3 z-40 flex items-center justify-between gap-2 pointer-events-none"
         >
-          {/* Bottom-Left: Large + Tạo mới 3D Blue CTA */}
+          {/* Bottom-Left: Compact + Tạo mới */}
           <div className="relative shrink-0 pointer-events-auto">
             <button
               type="button"
               data-testid="hud-bottom-propose-btn"
               onClick={() => setQuickProposalMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 min-h-[46px] px-4 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 sm:px-4 py-2 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap active:scale-95 transition-transform"
             >
               <Plus className="w-4 h-4 shrink-0" />
               <span>Tạo mới</span>
@@ -4620,90 +4609,17 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Bottom-Center: Dark #1 Priority Task Bar */}
-          <div className="relative flex-1 max-w-xl mx-auto min-w-0 pointer-events-auto">
-            {topPriorityAction ? (
-              <div
-                data-testid="workspace-top-my-actions-box"
-                className="bg-slate-900/90 backdrop-blur-md text-white rounded-2xl border border-slate-700/80 shadow-2xl px-3.5 py-2 flex items-center justify-between gap-2.5"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 animate-pulse" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-extrabold text-white truncate">
-                      {topPriorityAction.title}
-                    </p>
-                    <p className="text-[11px] font-semibold text-amber-300 truncate">
-                      {topPriorityAction.reason}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {allMyProjectActions.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllTopActions((v) => !v)}
-                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[10px] font-extrabold text-slate-100 cursor-pointer whitespace-nowrap"
-                    >
-                      +{allMyProjectActions.length - 1} việc
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid={`workspace-top-action-jump-${topPriorityAction.id}`}
-                    onClick={() => handleJumpToRoleAction(topPriorityAction)}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-b from-amber-400 to-amber-600 border border-amber-200 text-white text-[11px] font-extrabold shadow cursor-pointer whitespace-nowrap"
-                  >
-                    Xử lý ngay
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="bg-slate-900/85 backdrop-blur-md text-emerald-300 rounded-2xl border border-slate-700/80 shadow-xl px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-bold">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span className="truncate">Không có đầu việc cá nhân tồn đọng</span>
-              </div>
-            )}
-
-            {showAllTopActions && allMyProjectActions.length > 1 && (
-              <div className="absolute bottom-full left-0 right-0 mb-2 max-h-64 overflow-y-auto rounded-2xl bg-white border-2 border-[#cbd5e1] shadow-2xl p-2.5 space-y-2 z-50">
-                {allMyProjectActions.map((item) => (
-                  <div
-                    key={item.id}
-                    data-testid={`workspace-top-action-item-${item.id}`}
-                    className="rounded-xl bg-[#f1f5f9] border border-[#cbd5e1] px-3 py-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold text-slate-900 truncate">
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] font-bold text-rose-700 truncate">
-                        {item.reason}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleJumpToRoleAction(item)}
-                      className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-blue3d text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      Mở
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Bottom-Right: Large Tất cả Dự án 3D Blue CTA */}
+          {/* Bottom-Right: Compact Tất cả Dự án */}
           {!hideBackButton && (
             <button
               type="button"
               data-testid="hud-bottom-project-list-btn"
               onClick={onBack}
-              className="pointer-events-auto inline-flex items-center gap-1.5 min-h-[46px] px-4 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap shrink-0 active:scale-95 transition-transform"
+              className="pointer-events-auto inline-flex items-center gap-1.5 min-h-[42px] px-3.5 sm:px-4 py-2 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 hover:from-blue-400 hover:to-blue-500 border-2 border-blue-200 text-white text-xs sm:text-sm font-extrabold shadow-xl cursor-pointer whitespace-nowrap shrink-0 active:scale-95 transition-transform"
             >
               <FolderKanban className="w-4 h-4 shrink-0" />
-              <span>Tất cả Dự án</span>
+              <span className="hidden sm:inline">Tất cả Dự án</span>
+              <span className="sm:hidden">Dự án</span>
             </button>
           )}
         </div>

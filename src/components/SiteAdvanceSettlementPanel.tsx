@@ -648,13 +648,14 @@ export const SiteAdvanceSettlementPanel: React.FC<
               type="button"
               data-testid="site-advance-filter-my-actions"
               onClick={onToggleOnlyShowActionable}
-              className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
+              className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer border ${
                 onlyShowActionable
                   ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                  : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                  : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
               }`}
             >
-              <span>🔴 Việc của tôi cần xử lý ({actionableCount})</span>
+              <span className="w-2 h-2 rounded-full bg-current" />
+              <span>Cần xử lý ({actionableCount})</span>
             </button>
           )}
           {canProposeFieldPo && onCreateFieldPoProposal && (

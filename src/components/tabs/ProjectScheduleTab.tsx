@@ -430,13 +430,14 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                     return next;
                   });
                 }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer border ${
                   onlyMyActions
                     ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                    : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
                 }`}
               >
-                <span>🔴 Việc của tôi cần xử lý ({myScheduleActionItems.length})</span>
+                <span className="w-2 h-2 rounded-full bg-current" />
+                <span>Cần xử lý ({myScheduleActionItems.length})</span>
               </button>
             )}
           </div>

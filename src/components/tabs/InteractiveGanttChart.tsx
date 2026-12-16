@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Activity, GripVertical, MoveHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  Activity,
+  GripVertical,
+  Maximize2,
+  Minimize2,
+  MoveHorizontal,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { ScheduleTask } from '../../types/nikkoh';
 import { formatDateVN } from '../../utils/formatters';
 import {
@@ -47,11 +55,55 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
   onUpdateTaskDates,
   onUpdateTaskProgress,
 }) => {
-  const [dayWidthPx, setDayWidthPx] = useState<number>(28); // 28px = daily detail, 16px = compact
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showJaggedLine, setShowJaggedLine] = useState<boolean>(true);
   const [hoveredSegment, setHoveredSegment] = useState<GanttProgressLineSegment | null>(null);
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
+  const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null);
+
+  const dayWidthPx = Math.max(10, Math.round((28 * zoomPercent) / 100));
+
+  const clampZoom = (next: number) => Math.max(40, Math.min(200, Math.round(next)));
+
+  const handleTouchStartPinch = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartRef.current = {
+        dist: Math.hypot(dx, dy) || 1,
+        startZoom: zoomPercent,
+      };
+    }
+  };
+
+  const handleTouchMovePinch = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStartRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0) {
+        const ratio = dist / pinchStartRef.current.dist;
+        setZoomPercent(clampZoom(pinchStartRef.current.startZoom * ratio));
+      }
+    }
+  };
+
+  const handleTouchEndPinch = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      pinchStartRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullscreen]);
 
   // Direct inline % completion editing on left WBS column
   const [progressDrafts, setProgressDrafts] = useState<Record<string, string>>({});
@@ -195,26 +247,26 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
   const xTodayPx = todayOffsetDays * dayWidthPx + dayWidthPx / 2;
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div
+      data-testid="interactive-gantt-wrapper"
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[75] bg-white flex flex-col overflow-hidden shadow-2xl'
+          : 'bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col'
+      }
+    >
       {/* Gantt Toolbar */}
-      <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h4 className="text-sm font-bold text-slate-900">
-            Biểu đồ Gantt Tương tác ({dates.length} ngày · {formatDateVN(timelineStart)} –{' '}
+      <div className="px-3.5 sm:px-5 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 bg-white shrink-0">
+        <div className="min-w-0">
+          <h4 className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+            Biểu đồ Gantt ({dates.length} ngày · {formatDateVN(timelineStart)} –{' '}
             {formatDateVN(dates[dates.length - 1])})
           </h4>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {canEditDates && allowInlineProgressEdit
-              ? 'Nhấp trực tiếp vào ô % bên trái để cập nhật tiến độ (0–100%), hoặc kéo thanh Gantt để điều chỉnh ngày bắt đầu/kết thúc.'
-              : canEditDates
-              ? 'Kéo thân thanh công việc để dời lịch, hoặc kéo mép trái/phải để điều chỉnh ngày bắt đầu và ngày kết thúc.'
-              : 'Chế độ chỉ xem biểu đồ Gantt theo quyền vai trò hiện tại.'}
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {activePreview && activeTask && (
-            <div className="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 font-mono-tabular">
+            <div className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 font-mono-tabular">
               {activeTask.wbs}: {formatDateVN(activePreview.plannedStart)} →{' '}
               {formatDateVN(activePreview.plannedEnd)} (
               {getTaskDurationDays(activePreview.plannedStart, activePreview.plannedEnd)} ngày)
@@ -230,7 +282,7 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
               setShowJaggedLine((prev) => !prev);
               setHoveredSegment(null);
             }}
-            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
               showJaggedLine
                 ? 'bg-amber-50 border-amber-300 text-amber-900'
                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
@@ -239,7 +291,7 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
             <Activity
               className={`w-3.5 h-3.5 ${showJaggedLine ? 'text-amber-600' : 'text-slate-400'}`}
             />
-            <span>Hiển thị đường răng cưa tiến độ</span>
+            <span className="hidden sm:inline">Đường tiến độ</span>
             <span
               className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
                 showJaggedLine ? 'bg-amber-500' : 'bg-slate-300'
@@ -253,46 +305,80 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
             </span>
           </button>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          {/* Zoom Controls: Thu nhỏ (-) / 100% / Phóng to (+) */}
+          <div className="inline-flex items-center gap-0.5 p-1 bg-slate-100 rounded-lg border border-slate-200">
             <button
               type="button"
-              onClick={() => setDayWidthPx(28)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
-                dayWidthPx >= 24
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-              <span>Theo ngày</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDayWidthPx(16)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
-                dayWidthPx < 24
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              data-testid="gantt-zoom-out-btn"
+              onClick={() => setZoomPercent((z) => clampZoom(z - 20))}
+              title="Thu nhỏ (-)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-bold text-slate-700 hover:bg-white cursor-pointer"
             >
               <ZoomOut className="w-3.5 h-3.5" />
-              <span>Tổng quan tuần</span>
+              <span className="hidden md:inline">Thu nhỏ</span>
+            </button>
+            <button
+              type="button"
+              data-testid="gantt-zoom-reset-btn"
+              onClick={() => setZoomPercent(100)}
+              title="Đặt lại 100%"
+              className="px-2 py-1 rounded text-xs font-mono-tabular font-extrabold text-slate-900 bg-white shadow-xs cursor-pointer"
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              data-testid="gantt-zoom-in-btn"
+              onClick={() => setZoomPercent((z) => clampZoom(z + 20))}
+              title="Phóng to (+)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-bold text-slate-700 hover:bg-white cursor-pointer"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Phóng to</span>
             </button>
           </div>
+
+          {/* Fullscreen Toggle */}
+          <button
+            type="button"
+            data-testid="gantt-fullscreen-btn"
+            onClick={() => setIsFullscreen((v) => !v)}
+            title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>Thu gọn</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Toàn màn hình</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Scrollable Gantt Grid */}
-      <div className="overflow-x-auto select-none">
+      {/* 4-Way Scrollable & Pinch-to-Zoom Gantt Grid */}
+      <div
+        onTouchStart={handleTouchStartPinch}
+        onTouchMove={handleTouchMovePinch}
+        onTouchEnd={handleTouchEndPinch}
+        className={`overflow-auto select-none touch-pan-x touch-pan-y ${
+          isFullscreen ? 'flex-1' : 'max-h-[65vh]'
+        }`}
+      >
         <div className="min-w-max">
-          {/* Timeline Header Row */}
-          <div className="flex border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+          {/* Sticky Timeline Header Row */}
+          <div className="sticky top-0 z-30 flex border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 shadow-xs">
             <div
               style={{ width: GANTT_LEFT_COL_WIDTH_PX }}
               className="shrink-0 sticky left-0 z-40 bg-slate-50 border-r border-slate-200 px-4 py-2.5 flex items-center justify-between"
             >
               <span>WBS · Đầu việc thi công</span>
-              <span>{allowInlineProgressEdit ? '% Thực tế (Nhấp sửa)' : '% Thực tế'}</span>
+              <span>{allowInlineProgressEdit ? '% Thực tế' : '% Thực tế'}</span>
             </div>
 
             <div className="relative flex" style={{ width: timelineWidthPx }}>

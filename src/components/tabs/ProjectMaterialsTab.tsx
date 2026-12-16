@@ -1404,9 +1404,6 @@ export const ProjectMaterialsTab: React.FC<ProjectMaterialsTabProps> = ({
                 <h3 className="text-sm font-bold text-slate-900">
                   Lập Phiếu Sử dụng Vật tư từ Kho Công Ty (KCT)
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Kiểm tra tồn kho KCT và đề xuất xuất vật tư cho công trình {project.code}. Khi quản lý cao nhất bấm &quot;Phê duyệt&quot;, tồn kho KCT sẽ tự động trừ và chi phí tự động cộng vào dự án.
-                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">

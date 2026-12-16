@@ -36,11 +36,8 @@ import {
   buildDefaultDnttForExpense,
   canAccountantProcessOtherExpense,
   canDirectorApproveReimbursementDntt,
-  canPmConfirmOtherExpenseDntt,
   getOtherExpenseFlowLabel,
   getOtherExpenseStatusBadge,
-  hasValidDirectorDnttApproval,
-  hasValidPmDnttConfirmation,
   recomputeDnttTotals,
 } from '../utils/otherExpenses';
 import { getInternalNikkohStaff } from '../utils/permissions';
@@ -62,10 +59,6 @@ interface OtherExpenseDnttModalProps {
     expenseId: string,
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onPmConfirmDntt?: (
-    projectId: string,
-    expenseId: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onTh3CheckDocs?: (
     projectId: string,
@@ -120,7 +113,6 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
   companyLogoUrl,
   onClose,
   onSaveDntt,
-  onPmConfirmDntt,
   onTh3CheckDocs,
   onDirectorReviewTh3Dntt,
   onFinalizeOtherExpense,
@@ -134,8 +126,6 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     expense.workflowStatus !== 'REJECTED';
   const canDirectorApprove =
     !isArchivedRecord && canDirectorApproveReimbursementDntt(currentUser);
-  const canPmConfirm =
-    !isArchivedRecord && canPmConfirmOtherExpenseDntt(currentUser, project, expense);
   const isCompleted = expense.workflowStatus === 'COMPLETED';
   const isRejected = expense.workflowStatus === 'REJECTED';
 
@@ -159,9 +149,6 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [cleanedCorruptedDirectorNotice, setCleanedCorruptedDirectorNotice] = useState<
-    string | null
-  >(null);
 
   // TH3 Return Docs Reason / Director Reject Reason inline inputs
   const [showReturnReasonBox, setShowReturnReasonBox] = useState(false);
@@ -169,46 +156,11 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
   const [showDirectorRejectBox, setShowDirectorRejectBox] = useState(false);
   const [directorRejectReason, setDirectorRejectReason] = useState('');
 
-  // Tự động phát hiện & dọn sạch tên không phải SUPER_ADMIN bị ghi nhầm vào cột GIÁM ĐỐC DUYỆT
-  const corruptedDirectorDetectedName = useMemo(() => {
-    const expName = (expense.directorDnttApprovedByName || '').trim();
-    const expId = (expense.directorDnttApprovedById || '').trim();
-    if (
-      (expName || expId) &&
-      !isSuperAdminIdentity(expId || undefined, expName || undefined, users)
-    ) {
-      return expName || expId;
-    }
-    const rawDnttDir = (
-      expense.dntt?.approvedByDirectorName ||
-      project.otherExpenseDntts?.[expense.id]?.approvedByDirectorName ||
-      ''
-    ).trim();
-    if (rawDnttDir && !isSuperAdminIdentity(undefined, rawDnttDir, users)) {
-      return rawDnttDir;
-    }
-    return '';
-  }, [
-    expense.directorDnttApprovedById,
-    expense.directorDnttApprovedByName,
-    expense.dntt?.approvedByDirectorName,
-    expense.id,
-    project.otherExpenseDntts,
-    users,
-  ]);
-
   useEffect(() => {
     setDraft(initialDntt);
     setUncAttachments(expense.uncAttachments ?? []);
     setErrorMsg(null);
-    if (corruptedDirectorDetectedName) {
-      setCleanedCorruptedDirectorNotice(
-        `Đã tự động xóa tên/chữ ký bị ghi nhầm (${corruptedDirectorDetectedName}) khỏi cột GIÁM ĐỐC DUYỆT và mở lại quyền Giám đốc Duyệt ĐNTT.`
-      );
-    } else {
-      setCleanedCorruptedDirectorNotice(null);
-    }
-  }, [initialDntt, expense.uncAttachments, corruptedDirectorDetectedName]);
+  }, [initialDntt, expense.uncAttachments]);
 
   useEffect(() => {
     document.body.classList.add('nikkoh-print-modal-open');
@@ -217,31 +169,13 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     };
   }, []);
 
-  const isDirectorTrulyApproved = useMemo(
-    () => hasValidDirectorDnttApproval(expense, users, draft),
-    [draft, expense, users]
-  );
-  const isPmTrulyConfirmed = useMemo(
-    () => hasValidPmDnttConfirmation(expense, users),
-    [expense, users]
-  );
-
   const recomputed = useMemo(() => recomputeDnttTotals(draft.items), [draft.items]);
   const amountInWords = useMemo(
     () => `${numberToVietnameseWords(recomputed.totalAmount)}.`,
     [recomputed.totalAmount]
   );
   const dateParts = splitIsoDate(draft.requestDate);
-  const rawStatusBadge = getOtherExpenseStatusBadge(expense);
-  const statusBadge =
-    !isDirectorTrulyApproved &&
-    !isCompleted &&
-    !isRejected &&
-    (expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
-      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
-      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY')
-      ? { label: '⏳ Chờ PM / Giám đốc duyệt ĐNTT', tone: 'purple' as const }
-      : rawStatusBadge;
+  const statusBadge = getOtherExpenseStatusBadge(expense);
 
   const receiptList: OtherExpenseAttachment[] = useMemo(() => {
     if (expense.receiptAttachments && expense.receiptAttachments.length > 0) {
@@ -296,6 +230,18 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
         sigUrl: matched?.signatureUrl,
       };
     }
+    const hasPassedAccountant =
+      expense.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' ||
+      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      expense.workflowStatus === 'COMPLETED';
+    if (hasPassedAccountant) {
+      const activeAcct =
+        users.find((u) => u.role === 'ACCOUNTANT' && u.status === 'ACTIVE' && Boolean(u.signatureUrl)) ||
+        users.find((u) => u.role === 'ACCOUNTANT' && u.status === 'ACTIVE');
+      if (activeAcct) {
+        return { name: activeAcct.name, sigUrl: activeAcct.signatureUrl };
+      }
+    }
     return { name: '', sigUrl: undefined };
   }, [
     draft.createdById,
@@ -304,73 +250,101 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     expense.accountantCompletedById,
     expense.accountantCompletedByName,
     expense.docCheckedByName,
+    expense.workflowStatus,
     users,
   ]);
 
-  // 3. GIÁM ĐỐC DỰ ÁN / PM (CHỈ hiển thị khi PM hoặc PROJECT_DIRECTOR thực sự đã bấm Xác nhận ĐNTT)
+  // 3. GIÁM ĐỐC DỰ ÁN / PM (CHỈ PM hoặc PROJECT_DIRECTOR phụ trách dự án — TUYỆT ĐỐI KHÔNG điền SUPER_ADMIN)
   const pmSignerInfo = useMemo(() => {
-    if (!isPmTrulyConfirmed) {
-      return { name: '', sigUrl: undefined };
-    }
     const reviewedName = (expense.leaderReviewedByName || '').trim();
-    const matched =
-      (expense.leaderReviewedById
-        ? users.find((u) => u.id === expense.leaderReviewedById)
-        : undefined) ||
-      users.find((u) => u.name.trim().toLowerCase() === reviewedName.toLowerCase());
-    return {
-      name: matched?.name || reviewedName,
-      sigUrl: matched?.signatureUrl,
-    };
+    if (
+      reviewedName &&
+      !isSuperAdminIdentity(expense.leaderReviewedById, reviewedName, users)
+    ) {
+      const matched =
+        (expense.leaderReviewedById
+          ? users.find((u) => u.id === expense.leaderReviewedById)
+          : undefined) ||
+        users.find((u) => u.name.trim().toLowerCase() === reviewedName.toLowerCase());
+      if (!matched || matched.role === 'PM' || matched.role === 'PROJECT_DIRECTOR') {
+        return { name: matched?.name || reviewedName, sigUrl: matched?.signatureUrl };
+      }
+    }
+    const hasPassedPmOrApproved =
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      expense.workflowStatus === 'COMPLETED' ||
+      (!expense.workflowStatus && expense.approvalStatus === 'Đã duyệt');
+    if (hasPassedPmOrApproved) {
+      const dir = project.directorId
+        ? users.find(
+            (u) =>
+              u.id === project.directorId &&
+              (u.role === 'PROJECT_DIRECTOR' || u.role === 'PM')
+          )
+        : undefined;
+      if (dir) return { name: dir.name, sigUrl: dir.signatureUrl };
+      const pm = project.leadPmId
+        ? users.find(
+            (u) =>
+              u.id === project.leadPmId &&
+              (u.role === 'PM' || u.role === 'PROJECT_DIRECTOR')
+          )
+        : undefined;
+      if (pm) return { name: pm.name, sigUrl: pm.signatureUrl };
+      const teamPm = (project.teamMemberIds ?? [])
+        .map((id) => users.find((u) => u.id === id))
+        .find((u): u is UserAccount =>
+          Boolean(u && (u.role === 'PM' || u.role === 'PROJECT_DIRECTOR'))
+        );
+      if (teamPm) return { name: teamPm.name, sigUrl: teamPm.signatureUrl };
+    }
+    return { name: '', sigUrl: undefined };
   }, [
-    isPmTrulyConfirmed,
     expense.leaderReviewedById,
     expense.leaderReviewedByName,
+    expense.workflowStatus,
+    expense.approvalStatus,
+    project.directorId,
+    project.leadPmId,
+    project.teamMemberIds,
     users,
   ]);
 
-  // 4. GIÁM ĐỐC DUYỆT (CHỈ hiển thị khi Giám đốc SUPER_ADMIN thực sự đã bấm Duyệt ĐNTT — TUYỆT ĐỐI để trống nếu chưa duyệt hoặc lưu nhầm tên Kế toán)
+  // 4. GIÁM ĐỐC DUYỆT (CHỈ hiển thị khi Giám đốc thực sự đã phê duyệt — xem chỉ đọc sẽ hiển thị chờ duyệt)
   const directorSignerInfo = useMemo(() => {
-    if (!isDirectorTrulyApproved) {
+    const isDirectorApproved =
+      Boolean(expense.directorDnttApprovedByName) ||
+      Boolean(draft.approvedByDirectorName) ||
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+      expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+      expense.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+      expense.workflowStatus === 'COMPLETED' ||
+      (!expense.workflowStatus && expense.approvalStatus === 'Đã duyệt');
+    if (!isDirectorApproved) {
       return { name: '', sigUrl: undefined };
     }
     const admin =
       (expense.directorDnttApprovedById
-        ? users.find(
-            (u) => u.id === expense.directorDnttApprovedById && u.role === 'SUPER_ADMIN'
-          )
+        ? users.find((u) => u.id === expense.directorDnttApprovedById)
         : undefined) ||
-      users.find(
-        (u) =>
-          u.role === 'SUPER_ADMIN' &&
-          u.name.trim().toLowerCase() ===
-            (expense.directorDnttApprovedByName || draft.approvedByDirectorName || '')
-              .trim()
-              .toLowerCase()
-      ) ||
       users.find((u) => u.role === 'SUPER_ADMIN' && u.status === 'ACTIVE') ||
       users.find((u) => u.role === 'SUPER_ADMIN');
     return {
       name:
-        (isSuperAdminIdentity(
-          expense.directorDnttApprovedById,
-          expense.directorDnttApprovedByName,
-          users
-        )
-          ? expense.directorDnttApprovedByName
-          : '') ||
-        (isSuperAdminIdentity(undefined, draft.approvedByDirectorName, users)
-          ? draft.approvedByDirectorName
-          : '') ||
+        expense.directorDnttApprovedByName ||
+        draft.approvedByDirectorName ||
         admin?.name ||
-        '',
+        'Nguyễn Duy Hưng',
       sigUrl: admin?.signatureUrl,
     };
   }, [
-    isDirectorTrulyApproved,
     draft.approvedByDirectorName,
+    expense.approvalStatus,
     expense.directorDnttApprovedById,
     expense.directorDnttApprovedByName,
+    expense.workflowStatus,
     users,
   ]);
 
@@ -529,20 +503,6 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     setSuccessMsg('Đã trả lại đề xuất & thông báo tới người đề nghị bổ sung chứng từ.');
   };
 
-  const handlePmConfirm = async () => {
-    if (!onPmConfirmDntt) return;
-    setSaving(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    const res = await onPmConfirmDntt(project.id, expense.id);
-    setSaving(false);
-    if (!res.ok) {
-      setErrorMsg(res.error || 'Không thể xác nhận ĐNTT với vai trò PM / Giám đốc dự án.');
-      return;
-    }
-    setSuccessMsg('PM / Giám đốc dự án đã ký xác nhận vào cột GIÁM ĐỐC DỰ ÁN / PM.');
-  };
-
   const handleDirectorApproveTh3 = async () => {
     if (!onDirectorReviewTh3Dntt) return;
     setSaving(true);
@@ -551,17 +511,16 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     const res = await onDirectorReviewTh3Dntt(project.id, expense.id, 'APPROVE');
     setSaving(false);
     if (!res.ok) {
-      setErrorMsg(res.error || 'Không thể phê duyệt Phiếu ĐNTT.');
+      setErrorMsg(res.error || 'Không thể phê duyệt ĐNTT hoàn ứng.');
       return;
     }
-    setCleanedCorruptedDirectorNotice(null);
-    setSuccessMsg('Đã duyệt ĐNTT — Chờ Kế toán chi tiền.');
+    setSuccessMsg('Giám đốc đã phê duyệt ĐNTT hoàn ứng — Chuyển Kế toán chi hoàn ứng.');
   };
 
   const handleDirectorRejectTh3 = async () => {
     if (!onDirectorReviewTh3Dntt) return;
     if (!directorRejectReason.trim()) {
-      setErrorMsg('Vui lòng nhập lý do từ chối Phiếu ĐNTT.');
+      setErrorMsg('Vui lòng nhập lý do từ chối Phiếu ĐNTT hoàn ứng.');
       return;
     }
     setSaving(true);
@@ -579,12 +538,11 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
     }
     setShowDirectorRejectBox(false);
     setDirectorRejectReason('');
-    setSuccessMsg('Đã từ chối Phiếu ĐNTT.');
+    setSuccessMsg('Đã từ chối Phiếu ĐNTT hoàn ứng.');
   };
 
   const canAccountantFinalize =
     canEditDntt &&
-    isDirectorTrulyApproved &&
     Boolean(onFinalizeOtherExpense) &&
     (expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
       expense.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
@@ -702,22 +660,8 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
                 </>
               )}
 
-            {canPmConfirm && !isPmTrulyConfirmed && onPmConfirmDntt && (
-              <button
-                type="button"
-                data-testid="other-dntt-pm-confirm-btn"
-                disabled={saving}
-                onClick={() => void handlePmConfirm()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-              >
-                <FileCheck2 className="w-3.5 h-3.5" />
-                <span>✍️ PM Xác nhận ĐNTT</span>
-              </button>
-            )}
-
             {canDirectorApprove &&
-              !isDirectorTrulyApproved &&
-              !isRejected &&
+              expense.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' &&
               onDirectorReviewTh3Dntt && (
                 <>
                   <button
@@ -725,10 +669,10 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
                     data-testid="other-dntt-director-approve-btn"
                     disabled={saving}
                     onClick={() => void handleDirectorApproveTh3()}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>✅ Giám đốc Duyệt ĐNTT</span>
+                    <span>Phê duyệt chi hoàn ứng</span>
                   </button>
                   <button
                     type="button"
@@ -779,13 +723,6 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="overflow-y-auto flex-1 bg-slate-100/75 p-4 sm:p-6 space-y-4 print:p-0 print:bg-white print:overflow-visible">
-          {cleanedCorruptedDirectorNotice && (
-            <div className="no-print rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>{cleanedCorruptedDirectorNotice}</span>
-            </div>
-          )}
-
           {errorMsg && (
             <div className="no-print rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -845,7 +782,7 @@ export const OtherExpenseDnttModal: React.FC<OtherExpenseDnttModalProps> = ({
           {showDirectorRejectBox && (
             <div className="no-print rounded-xl border border-rose-300 bg-rose-50 p-3.5 space-y-2 text-xs">
               <label className="block font-bold text-rose-900">
-                Lý do Giám đốc từ chối Phiếu ĐNTT *
+                Lý do Giám đốc từ chối Phiếu ĐNTT hoàn ứng *
               </label>
               <textarea
                 rows={2}

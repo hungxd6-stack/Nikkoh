@@ -10,6 +10,7 @@ import {
   FileUp,
   Loader2,
   Lock,
+  Pencil,
   Printer,
   RefreshCw,
   Rocket,
@@ -95,8 +96,94 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
   const [busySave, setBusySave] = useState(false);
   const [busyLaunch, setBusyLaunch] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [editingPrepCardKey, setEditingPrepCardKey] = useState<string | null>(null);
+  const [activeTooltipCardKey, setActiveTooltipCardKey] = useState<string | null>(null);
 
   const launchActive = isLaunchOrderActive(project.launchOrder);
+
+  const formatDateDdMmYyyy = (iso?: string): string => {
+    if (!iso) return '--/--/----';
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+    if (!m) return iso;
+    return `${m[3]}/${m[2]}/${m[1]}`;
+  };
+
+  const evaluatePrepTimelineCard = (
+    startIso?: string,
+    endIso?: string,
+    isCompleted?: boolean
+  ) => {
+    const now = new Date();
+    const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    const parseUtc = (v?: string) => {
+      if (!v) return null;
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v.trim());
+      if (!m) return null;
+      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    };
+    const startMs = parseUtc(startIso);
+    const endMs = parseUtc(endIso);
+    const msPerDay = 1000 * 60 * 60 * 24;
+
+    if (isCompleted) {
+      return {
+        isOverdue: false,
+        overdueDays: 0,
+        daysLeft: 0,
+        fillPct: 100,
+        overflowPct: 0,
+        tooltipText: '✓ Đã hoàn thành',
+        statusTone: 'done' as const,
+      };
+    }
+
+    if (endMs === null) {
+      return {
+        isOverdue: false,
+        overdueDays: 0,
+        daysLeft: null as number | null,
+        fillPct: 18,
+        overflowPct: 0,
+        tooltipText: 'Chưa thiết lập mốc hạn',
+        statusTone: 'neutral' as const,
+      };
+    }
+
+    const daysDiff = Math.round((endMs - todayUtc) / msPerDay);
+    if (daysDiff < 0) {
+      const overdueDays = Math.abs(daysDiff);
+      // Track is 0..80% (scheduled span), 80..100% is overdue visual overflow zone
+      const overflowPct = Math.min(20, Math.max(6, Math.round(overdueDays * 2.5)));
+      return {
+        isOverdue: true,
+        overdueDays,
+        daysLeft: daysDiff,
+        fillPct: 80,
+        overflowPct,
+        tooltipText: `⚠️ Trễ hạn ${overdueDays} ngày`,
+        statusTone: 'overdue' as const,
+      };
+    }
+
+    let elapsedRatio = 0.35;
+    if (startMs !== null && endMs > startMs) {
+      elapsedRatio = Math.max(0.08, Math.min(0.96, (todayUtc - startMs) / (endMs - startMs)));
+    } else if (daysDiff <= 3) {
+      elapsedRatio = 0.88;
+    } else if (daysDiff <= 7) {
+      elapsedRatio = 0.68;
+    }
+
+    return {
+      isOverdue: false,
+      overdueDays: 0,
+      daysLeft: daysDiff,
+      fillPct: Math.round(elapsedRatio * 100),
+      overflowPct: 0,
+      tooltipText: daysDiff === 0 ? 'Đến hạn hôm nay' : `Còn ${daysDiff} ngày`,
+      statusTone: daysDiff <= 3 ? ('warning' as const) : ('active' as const),
+    };
+  };
 
   const handleUploadScheduleFile = async (file?: File | null) => {
     if (!file) return;
@@ -343,86 +430,219 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          {/* Thời gian chuẩn bị */}
+          {/* Thời gian chuẩn bị — 3 Thẻ dải màu Gradient 3 tầng trực quan */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
             <div className="font-extrabold text-slate-800 uppercase tracking-wide text-[11px]">
-              1. Thời gian chuẩn bị (Hợp đồng · Shop-drawing · ĐK Thi công)
+              1. Thời gian chuẩn bị
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Hợp đồng — Bắt đầu
-                </label>
-                <input
-                  type="date"
-                  disabled={!canEdit}
-                  value={draft.prepContractStart ?? ''}
-                  onChange={(e) => setDraft({ ...draft, prepContractStart: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular disabled:bg-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Hợp đồng — Hạn ký xong
-                </label>
-                <input
-                  type="date"
-                  disabled={!canEdit}
-                  value={draft.prepContractEnd ?? ''}
-                  onChange={(e) => setDraft({ ...draft, prepContractEnd: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular disabled:bg-slate-100"
-                />
-              </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Shop-drawing — Bắt đầu
-                </label>
-                <input
-                  type="date"
-                  disabled={!canEdit}
-                  value={draft.shopDrawingStart ?? ''}
-                  onChange={(e) => setDraft({ ...draft, shopDrawingStart: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular disabled:bg-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Shop-drawing — Hạn duyệt
-                </label>
-                <input
-                  type="date"
-                  disabled={!canEdit}
-                  value={draft.shopDrawingEnd ?? ''}
-                  onChange={(e) => setDraft({ ...draft, shopDrawingEnd: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular disabled:bg-slate-100"
-                />
-              </div>
+            <div className="space-y-2.5">
+              {(
+                [
+                  {
+                    key: 'contract',
+                    title: 'Hợp đồng',
+                    startKey: 'prepContractStart' as const,
+                    endKey: 'prepContractEnd' as const,
+                    completed:
+                      Boolean(project.contractManagement?.signedFileUrl) ||
+                      project.contractManagement?.status === 'SIGNED' ||
+                      Boolean(project.initiationData?.clientContract?.signedDate),
+                  },
+                  {
+                    key: 'shopDrawing',
+                    title: 'Bản vẽ',
+                    startKey: 'shopDrawingStart' as const,
+                    endKey: 'shopDrawingEnd' as const,
+                    completed:
+                      project.initiationData?.buildingPermit?.permitStatus === 'APPROVED',
+                  },
+                  {
+                    key: 'registration',
+                    title: 'Đăng ký thi công',
+                    startKey: 'registrationStart' as const,
+                    endKey: 'registrationEnd' as const,
+                    completed:
+                      project.initiationData?.buildingPermit?.registrationStatus === 'APPROVED' ||
+                      project.initiationData?.buildingPermit?.permitStatus === 'APPROVED',
+                  },
+                ] as const
+              ).map((item) => {
+                const startVal = draft[item.startKey] ?? '';
+                const endVal = draft[item.endKey] ?? '';
+                const metrics = evaluatePrepTimelineCard(startVal, endVal, item.completed);
+                const isEditingCard = editingPrepCardKey === item.key;
+                const isTooltipPinned = activeTooltipCardKey === item.key;
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  ĐK Thi công BQL — Bắt đầu
-                </label>
-                <input
-                  type="date"
-                  disabled={!canEdit}
-                  value={draft.registrationStart ?? ''}
-                  onChange={(e) => setDraft({ ...draft, registrationStart: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular disabled:bg-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  ĐK Thi công BQL — Hoàn tất
-                </label>
-                <input
-                  type="date"
-                  disabled={!canEdit}
-                  value={draft.registrationEnd ?? ''}
-                  onChange={(e) => setDraft({ ...draft, registrationEnd: e.target.value })}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular disabled:bg-slate-100"
-                />
-              </div>
+                return (
+                  <div
+                    key={item.key}
+                    data-testid={`prep-gradient-card-${item.key}`}
+                    onClick={() =>
+                      setActiveTooltipCardKey((prev) => (prev === item.key ? null : item.key))
+                    }
+                    className={`group relative rounded-xl border bg-white p-3 shadow-xs transition-all cursor-pointer ${
+                      metrics.isOverdue
+                        ? 'border-rose-300 ring-1 ring-rose-200/70'
+                        : metrics.statusTone === 'done'
+                        ? 'border-emerald-200'
+                        : 'border-slate-200 hover:border-blue-300'
+                    }`}
+                  >
+                    {/* TẦNG 1 (TRÊN): Tên hạng mục + Badge trạng thái + Nút sửa ngày */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-900">
+                        {item.title}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold whitespace-nowrap ${
+                            metrics.isOverdue
+                              ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                              : metrics.statusTone === 'done'
+                              ? 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                              : metrics.statusTone === 'warning'
+                              ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {metrics.tooltipText}
+                        </span>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingPrepCardKey((prev) =>
+                                prev === item.key ? null : item.key
+                              );
+                            }}
+                            title={`Sửa ngày ${item.title}`}
+                            className={`p-1 rounded-lg border text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50 cursor-pointer transition-colors ${
+                              isEditingCard
+                                ? 'bg-blue-50 border-blue-300 text-blue-700'
+                                : 'bg-white border-slate-200'
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* TẦNG 2 (GIỮA): Thanh màu Gradient mịn (Xanh -> Vàng -> Đỏ) + Tràn đỏ khi trễ hạn */}
+                    <div className="relative mt-2.5 mb-2">
+                      {/* Hover (PC) & Tap (Mobile/Tablet) Tooltip */}
+                      <div
+                        className={`pointer-events-none absolute -top-8 right-0 z-20 px-2.5 py-1 rounded-lg text-[11px] font-extrabold shadow-lg whitespace-nowrap transition-opacity duration-150 ${
+                          metrics.isOverdue
+                            ? 'bg-rose-700 text-white'
+                            : 'bg-slate-900 text-white'
+                        } ${
+                          isTooltipPinned
+                            ? 'opacity-100'
+                            : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        {metrics.tooltipText}
+                      </div>
+
+                      <div className="relative h-3 w-full rounded-full bg-slate-100 border border-slate-200/80 overflow-hidden flex items-center">
+                        {metrics.statusTone === 'done' ? (
+                          <div
+                            className="h-full rounded-full transition-all duration-500"
+                            style={{
+                              width: '100%',
+                              background: 'linear-gradient(90deg, #10b981 0%, #34d399 100%)',
+                            }}
+                          />
+                        ) : metrics.isOverdue ? (
+                          <>
+                            {/* Scheduled span filled to 80% marker */}
+                            <div
+                              className="h-full transition-all duration-500"
+                              style={{
+                                width: `${metrics.fillPct}%`,
+                                background:
+                                  'linear-gradient(90deg, #10b981 0%, #eab308 55%, #ef4444 100%)',
+                              }}
+                            />
+                            {/* Overdue visual overflow past end-date marker */}
+                            <div
+                              className="h-full rounded-r-full bg-gradient-to-r from-rose-600 to-red-700 shadow-[inset_0_0_6px_rgba(255,255,255,0.45)] transition-all duration-500"
+                              style={{ width: `${metrics.overflowPct}%` }}
+                            />
+                            {/* Vertical End-Date Marker Line at 80% */}
+                            <span
+                              aria-hidden="true"
+                              title={`Mốc hạn: ${formatDateDdMmYyyy(endVal)}`}
+                              className="absolute top-0 bottom-0 left-[80%] w-[2px] bg-slate-900/85 z-10"
+                            />
+                          </>
+                        ) : (
+                          <div
+                            className="h-full rounded-full transition-all duration-500"
+                            style={{
+                              width: `${metrics.fillPct}%`,
+                              background:
+                                'linear-gradient(90deg, #10b981 0%, #eab308 62%, #ef4444 100%)',
+                            }}
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* TẦNG 3 (DƯỚI): Ngày bắt đầu (Trái) & Ngày kết thúc (Phải) định dạng dd/mm/yyyy */}
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
+                      <span className="font-bold text-slate-600">
+                        {formatDateDdMmYyyy(startVal)}
+                      </span>
+                      <span
+                        className={`font-extrabold ${
+                          metrics.isOverdue ? 'text-rose-700' : 'text-slate-800'
+                        }`}
+                      >
+                        {formatDateDdMmYyyy(endVal)}
+                      </span>
+                    </div>
+
+                    {/* Inline Date Inputs (Revealed cleanly only when editing) */}
+                    {canEdit && isEditingCard && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-2.5 pt-2.5 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2"
+                      >
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                            Ngày bắt đầu
+                          </label>
+                          <input
+                            type="date"
+                            value={startVal}
+                            onChange={(e) =>
+                              setDraft({ ...draft, [item.startKey]: e.target.value })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                            Ngày kết thúc
+                          </label>
+                          <input
+                            type="date"
+                            value={endVal}
+                            onChange={(e) =>
+                              setDraft({ ...draft, [item.endKey]: e.target.value })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 

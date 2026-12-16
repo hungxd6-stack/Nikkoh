@@ -69,8 +69,13 @@ import {
   DEFAULT_NOTIF_DEDUP_WINDOW_MS,
   getBrowserNotificationPermission,
   isIosSafariNonStandalone,
+  requestBrowserNotificationPermission,
+  syncWebPushSubscription,
 } from '../services/notificationService';
-import { subscribeUserToPush } from '../utils/mobilePushService';
+import {
+  compressImageFileForUpload,
+  uploadFileToNikkohStorage,
+} from '../services/storageService';
 import { NikkohLogo } from './NikkohLogo';
 
 export type GlobalHudPopupId =
@@ -165,7 +170,45 @@ interface HudTopLeftBarProps {
   onSelectUserId: (userId: string) => void;
   onOpenChangePassword: () => void;
   onOpenMySignature?: () => void;
+  onUpdateMyAvatar?: (avatarUrl: string | null) => Promise<{ ok: boolean; error?: string }>;
   onLogout: () => void;
+}
+
+async function fileToCompactAvatarDataUrl(file: File): Promise<string | null> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return null;
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 200;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve(null);
+          return;
+        }
+        const minSide = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+        const sx = Math.max(0, ((img.naturalWidth || img.width) - minSide) / 2);
+        const sy = Math.max(0, ((img.naturalHeight || img.height) - minSide) / 2);
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        URL.revokeObjectURL(objectUrl);
+        resolve(dataUrl);
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(null);
+    };
+    img.src = objectUrl;
+  });
 }
 
 export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
@@ -177,10 +220,46 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
   onSelectUserId,
   onOpenChangePassword,
   onOpenMySignature,
+  onUpdateMyAvatar,
   onLogout,
 }) => {
   const [accountOpen, setAccountOpen] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarMessage, setAvatarMessage] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUpdateMyAvatar) return;
+    if (!file.type.startsWith('image/')) {
+      setAvatarMessage('Vui lòng chọn tệp ảnh (.jpg, .png, .webp).');
+      return;
+    }
+    setUploadingAvatar(true);
+    setAvatarMessage(null);
+    try {
+      const compressed = await compressImageFileForUpload(file, 480, 0.85);
+      const uploaded = await uploadFileToNikkohStorage(compressed, 'avatars', currentUser.id);
+      let finalUrl: string | null = uploaded.ok && uploaded.publicUrl ? uploaded.publicUrl : null;
+      if (!finalUrl) {
+        finalUrl = await fileToCompactAvatarDataUrl(compressed);
+      }
+      if (!finalUrl) {
+        setAvatarMessage('Không thể xử lý ảnh đại diện. Vui lòng thử ảnh khác.');
+        return;
+      }
+      const res = await onUpdateMyAvatar(finalUrl);
+      if (!res.ok) {
+        setAvatarMessage(res.error || 'Không thể lưu ảnh đại diện.');
+      } else {
+        setAvatarMessage(null);
+      }
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
 
   useEffect(() => {
     if (!accountOpen) return;
@@ -419,23 +498,58 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
     <div
       ref={menuRef}
       data-testid="game-hud-resource-bar"
-      className="no-print fixed top-3 left-3 z-40 max-w-[calc(100vw-118px)] sm:max-w-[calc(100vw-230px)]"
+      className="no-print fixed top-2.5 left-2.5 sm:top-3 sm:left-3 z-40 max-w-[calc(100vw-156px)] sm:max-w-[calc(100vw-290px)]"
     >
+      <input
+        ref={avatarInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif"
+        onChange={handleAvatarFileSelected}
+        className="hidden"
+        data-testid="hud-avatar-file-input"
+      />
       <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
         {/* Avatar + Name/Role Cluster */}
         <div className="relative">
-          <button
-            type="button"
-            data-testid="hud-user-avatar-btn"
-            onClick={() => setAccountOpen((v) => !v)}
-            className="flex items-center gap-2 rounded-2xl bg-[#3b4b72]/95 hover:bg-[#435582] backdrop-blur-md border-2 border-blue-200/70 px-2.5 py-1.5 text-left text-white shadow-lg cursor-pointer transition-all"
-          >
-            <span className="w-9 h-9 rounded-xl bg-gradient-to-b from-blue-400 to-blue-600 border border-blue-200 flex items-center justify-center text-xs font-extrabold tracking-wide shadow-inner shrink-0">
-              {getInitials(currentUser.name)}
-            </span>
-            <div className="min-w-0 pr-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-extrabold text-white truncate max-w-[130px] sm:max-w-[165px]">
+          <div className="flex items-center gap-1.5 sm:gap-2 rounded-2xl bg-[#3b4b72]/95 hover:bg-[#435582] backdrop-blur-md border-2 border-blue-200/70 pl-1.5 pr-2.5 py-1 text-left text-white shadow-lg transition-all">
+            <button
+              type="button"
+              data-testid="hud-avatar-upload-trigger"
+              disabled={uploadingAvatar || !onUpdateMyAvatar}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onUpdateMyAvatar) {
+                  avatarInputRef.current?.click();
+                } else {
+                  setAccountOpen((v) => !v);
+                }
+              }}
+              title="Bấm để đổi ảnh đại diện cá nhân"
+              className="group relative w-9 h-9 rounded-full overflow-hidden bg-gradient-to-b from-blue-400 to-blue-600 border-2 border-blue-200 flex items-center justify-center text-xs font-extrabold tracking-wide shadow-inner shrink-0 cursor-pointer"
+            >
+              {currentUser.avatarUrl ? (
+                <img
+                  src={currentUser.avatarUrl}
+                  alt={currentUser.name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span>{getInitials(currentUser.name)}</span>
+              )}
+              {onUpdateMyAvatar && (
+                <span className="absolute inset-0 bg-slate-950/55 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                  <Camera className="w-3.5 h-3.5 text-white" />
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="hud-user-avatar-btn"
+              onClick={() => setAccountOpen((v) => !v)}
+              className="min-w-0 text-left cursor-pointer py-0.5"
+            >
+              <div className="flex items-center gap-1">
+                <span className="text-xs font-extrabold text-white truncate max-w-[110px] sm:max-w-[165px]">
                   {currentUser.name}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-blue-200 shrink-0" />
@@ -444,19 +558,32 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
                 {getRoleShortLabel(currentUser.role)}
                 {selectedProject ? ` · ${selectedProject.code}` : ''}
               </p>
-            </div>
-          </button>
+            </button>
+          </div>
 
           {accountOpen && (
             <div className="absolute left-0 mt-2 w-72 rounded-2xl bg-[#f1f5f9] border-2 border-[#cbd5e1] shadow-2xl overflow-hidden z-50">
-              <div className="hud-header-bar px-3.5 py-2.5 flex items-center justify-between">
-                <div className="min-w-0">
-                  <p className="text-xs font-extrabold text-white truncate">
-                    {currentUser.name}
-                  </p>
-                  <p className="text-[10px] text-amber-300 font-bold truncate">
-                    {currentUser.position || getRoleLabel(currentUser.role)}
-                  </p>
+              <div className="hud-header-bar px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-9 h-9 rounded-full overflow-hidden bg-blue-500 border border-white/50 flex items-center justify-center text-xs font-extrabold text-white shrink-0">
+                    {currentUser.avatarUrl ? (
+                      <img
+                        src={currentUser.avatarUrl}
+                        alt={currentUser.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      getInitials(currentUser.name)
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-white truncate">
+                      {currentUser.name}
+                    </p>
+                    <p className="text-[10px] text-amber-300 font-bold truncate">
+                      {currentUser.position || getRoleLabel(currentUser.role)}
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -467,6 +594,45 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
                 </button>
               </div>
               <div className="p-2.5 space-y-2 text-xs">
+                {avatarMessage && (
+                  <p className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
+                    {avatarMessage}
+                  </p>
+                )}
+
+                {onUpdateMyAvatar && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="header-upload-avatar-btn"
+                      disabled={uploadingAvatar}
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="flex-1 flex items-center gap-2 px-3 py-2 rounded-xl bg-white hover:bg-blue-50 border border-[#cbd5e1] text-slate-800 font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>
+                        {uploadingAvatar
+                          ? 'Đang tải ảnh...'
+                          : currentUser.avatarUrl
+                          ? 'Đổi ảnh đại diện'
+                          : 'Tải ảnh đại diện'}
+                      </span>
+                    </button>
+                    {currentUser.avatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onUpdateMyAvatar(null);
+                        }}
+                        title="Xóa ảnh đại diện"
+                        className="px-2.5 py-2 rounded-xl bg-white hover:bg-rose-50 border border-[#cbd5e1] text-rose-600 text-[11px] font-bold cursor-pointer"
+                      >
+                        Xóa
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {currentUser.role === 'SUPER_ADMIN' && activeUsers.length > 1 && (
                   <div className="bg-white border border-[#cbd5e1] rounded-xl p-2 space-y-1">
                     <label
@@ -673,8 +839,6 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
     }
   });
   const [showIosHint] = useState(() => isIosSafariNonStandalone());
-  const [showIosGuideCard, setShowIosGuideCard] = useState(false);
-  const [pushNotice, setPushNotice] = useState<string | null>(null);
   const [requestingPush, setRequestingPush] = useState(false);
 
   useEffect(() => {
@@ -747,32 +911,20 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
   };
 
   const handleEnableDevicePush = async () => {
-    if (showIosHint) {
-      setShowIosGuideCard((v) => !v);
-      return;
-    }
     setRequestingPush(true);
-    setPushNotice(null);
     try {
-      const res = await subscribeUserToPush(currentUser.id, currentUser.role);
-      setPushPermission(res.permission);
-      if (res.needsIosHomeScreen) {
-        setShowIosGuideCard(true);
-      } else if (!res.ok && res.error) {
-        setPushNotice(res.error);
-        setTimeout(() => setPushNotice(null), 5000);
+      const next = await requestBrowserNotificationPermission();
+      setPushPermission(next);
+      if (next === 'granted') {
+        void syncWebPushSubscription(currentUser.id);
       }
     } finally {
       setRequestingPush(false);
     }
   };
 
-  const showEnablePushHudBtn =
-    pushPermission !== 'granted' &&
-    (pushPermission !== 'unsupported' || showIosHint);
-
   return (
-    <div className="no-print fixed top-3 right-3 z-40 flex items-center gap-2">
+    <div className="no-print fixed top-2.5 right-2.5 sm:top-3 sm:right-3 z-40 flex items-center gap-1.5 sm:gap-2">
       {/* Compact Brand Emblem (desktop) */}
       <div className="hidden xl:flex items-center rounded-2xl bg-[#3b4b72]/90 backdrop-blur-md border-2 border-blue-200/60 px-3 py-1.5 shadow-lg">
         <NikkohLogo
@@ -783,7 +935,7 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
         />
       </div>
 
-      {/* Independent HĐ & Thu CĐT button (Strictly SUPER_ADMIN & ACCOUNTANT when viewing a project) */}
+      {/* Compact Hợp đồng button (Strictly SUPER_ADMIN & ACCOUNTANT) */}
       {showClientContractBtn &&
         (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
         onToggleClientContract && (
@@ -791,15 +943,16 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
             type="button"
             data-testid="hud-top-client-contract-btn"
             onClick={onToggleClientContract}
-            title="Hợp đồng & Thu tiền Chủ đầu tư (Bảo mật Giám đốc & Kế toán)"
-            className={`relative h-11 px-3.5 rounded-2xl border-2 shadow-lg flex items-center gap-1.5 text-xs font-extrabold text-white cursor-pointer transition-all ${
+            title="Hợp đồng & Thu tiền Chủ đầu tư"
+            aria-label="Hợp đồng"
+            className={`relative h-10 w-10 sm:w-auto sm:px-3 rounded-xl sm:rounded-2xl border-2 shadow-lg flex items-center justify-center gap-1.5 text-xs font-extrabold text-white cursor-pointer transition-all ${
               isClientContractActive
                 ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 ring-2 ring-amber-300/60'
                 : 'bg-gradient-to-b from-emerald-500 to-teal-700 border-emerald-200 hover:brightness-105'
             }`}
           >
             <FileSignature className="w-4 h-4 shrink-0" />
-            <span className="whitespace-nowrap">HĐ &amp; Thu CĐT</span>
+            <span className="hidden sm:inline whitespace-nowrap">Hợp đồng</span>
           </button>
         )}
 
@@ -810,70 +963,21 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
           data-testid="hud-top-accounts-btn"
           onClick={onOpenAccountsPopup}
           title="Nhân sự & Tài khoản"
-          className={`relative h-11 px-3 rounded-2xl border-2 shadow-lg flex items-center gap-1.5 text-xs font-extrabold text-white cursor-pointer transition-all ${
+          aria-label="Nhân sự"
+          className={`relative h-10 w-10 sm:w-auto sm:px-3 rounded-xl sm:rounded-2xl border-2 shadow-lg flex items-center justify-center gap-1.5 text-xs font-extrabold text-white cursor-pointer transition-all ${
             isAccountsActive
               ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200'
               : 'bg-gradient-to-b from-blue-400 to-blue-600 border-blue-200 hover:brightness-105'
           }`}
         >
           <Users className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Nhân sự</span>
+          <span className="hidden md:inline whitespace-nowrap">Nhân sự</span>
           {pendingApprovalsCount > 0 && (
             <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[10px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm">
               {pendingApprovalsCount}
             </span>
           )}
         </button>
-      )}
-
-      {/* Compact Mobile Web Push Activate Button (Only shown when permission not granted yet) */}
-      {showEnablePushHudBtn && (
-        <div className="relative">
-          <button
-            type="button"
-            data-testid="enable-mobile-push-btn"
-            disabled={requestingPush}
-            onClick={() => void handleEnableDevicePush()}
-            title="Bật thông báo đẩy về điện thoại như Zalo"
-            className="relative h-11 px-2.5 sm:px-3 rounded-2xl border-2 border-amber-200 bg-gradient-to-b from-amber-400 to-amber-600 text-slate-950 shadow-lg flex items-center gap-1.5 text-xs font-extrabold cursor-pointer hover:brightness-105 disabled:opacity-60"
-          >
-            <BellRing className="w-4 h-4 shrink-0" />
-            <span className="whitespace-nowrap">
-              {requestingPush ? 'Đang bật...' : 'Bật thông báo ĐT'}
-            </span>
-          </button>
-
-          {showIosGuideCard && (
-            <div
-              data-testid="ios-push-guide-popover"
-              className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border-2 border-amber-300 shadow-2xl p-3 text-xs text-slate-800 z-50 space-y-1.5"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-extrabold text-slate-900">
-                  Nhận thông báo iPhone như Zalo
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowIosGuideCard(false)}
-                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-700">
-                1. Bấm nút <strong>Chia sẻ (Share ⬆️)</strong> trên thanh Safari.
-                <br />
-                2. Chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong>, sau đó mở app từ màn hình chính và bấm bật thông báo.
-              </p>
-            </div>
-          )}
-
-          {pushNotice && !showIosGuideCard && (
-            <div className="absolute right-0 mt-2 w-72 rounded-xl bg-slate-900 text-white text-[11px] font-medium px-3 py-2 shadow-xl z-50">
-              {pushNotice}
-            </div>
-          )}
-        </div>
       )}
 
       {/* Notification Bell Button + Tasks/Mail Popover */}
@@ -885,10 +989,10 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
           aria-expanded={showNotifMenu}
           aria-haspopup="dialog"
           data-testid="notification-bell-btn"
-          className="relative h-11 w-11 sm:w-auto sm:px-3 rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 border-2 border-blue-200 shadow-lg text-white flex items-center justify-center gap-1.5 text-xs font-extrabold cursor-pointer hover:brightness-105"
+          className="relative h-10 w-10 sm:w-auto sm:px-3 rounded-xl sm:rounded-2xl bg-gradient-to-b from-blue-400 to-blue-600 border-2 border-blue-200 shadow-lg text-white flex items-center justify-center gap-1.5 text-xs font-extrabold cursor-pointer hover:brightness-105"
         >
           <Bell className="w-4 h-4 shrink-0" />
-          <span className="hidden sm:inline">Thông báo</span>
+          <span className="hidden md:inline whitespace-nowrap">Thông báo</span>
           {unreadCount > 0 && (
             <span
               data-testid="notification-unread-badge"
@@ -1501,30 +1605,26 @@ interface HudBottomActionBarProps {
 
 export const HudBottomActionBar: React.FC<HudBottomActionBarProps> = ({
   currentUser,
-  priorityTasks,
   onOpenCreateProject,
   onQuickCreatePr,
   onQuickCreateDailyReport,
   onQuickCreateExpense,
   onOpenWarehouse,
-  onExecuteTask,
 }) => {
   const [createOpen, setCreateOpen] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const topTask = priorityTasks[0] ?? null;
 
   return (
     <div
       data-testid="hud-bottom-action-bar"
-      className="no-print fixed bottom-3 inset-x-3 z-40 flex items-center justify-between gap-2 sm:gap-4 pointer-events-none"
+      className="no-print fixed bottom-3 left-3 z-40 flex items-center pointer-events-none"
     >
-      {/* Bottom-Left: Large + Tạo mới */}
+      {/* Bottom-Left: Compact + Tạo mới */}
       <div className="relative shrink-0 pointer-events-auto">
         <button
           type="button"
           data-testid="hud-bottom-create-btn"
           onClick={() => setCreateOpen((v) => !v)}
-          className="inline-flex items-center gap-1.5 min-h-[46px] px-4 sm:px-5 py-2 rounded-2xl hud-btn-blue3d text-xs sm:text-sm font-extrabold cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 rounded-2xl hud-btn-blue3d text-xs sm:text-sm font-extrabold cursor-pointer whitespace-nowrap"
         >
           <Plus className="w-4 h-4 shrink-0" />
           <span>Tạo mới</span>
@@ -1598,90 +1698,6 @@ export const HudBottomActionBar: React.FC<HudBottomActionBarProps> = ({
           </div>
         )}
       </div>
-
-      {/* Bottom-Center: Dark Task Bar (ONLY #1 Priority Pending Task) */}
-      <div className="relative flex-1 max-w-2xl mx-auto min-w-0 pointer-events-auto">
-        {topTask ? (
-          <div
-            onClick={() => onExecuteTask(topTask)}
-            className="bg-slate-900/90 backdrop-blur-md text-white rounded-2xl border border-slate-700/80 shadow-2xl px-3.5 py-2 flex items-center justify-between gap-2.5 cursor-pointer hover:bg-slate-900 transition-colors"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-rose-300/60 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-extrabold text-white truncate">
-                  {topTask.title}
-                </p>
-                <p className="text-[11px] font-medium text-amber-300 truncate">
-                  {topTask.subtitle}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {priorityTasks.length > 1 && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setDrawerOpen((v) => !v);
-                  }}
-                  className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-[10px] font-extrabold text-white cursor-pointer whitespace-nowrap"
-                >
-                  +{priorityTasks.length - 1} việc
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onExecuteTask(topTask);
-                }}
-                className="px-3 py-1.5 rounded-xl hud-btn-blue3d text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-              >
-                Xử lý ngay
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="bg-slate-900/85 backdrop-blur-md text-emerald-300 rounded-2xl border border-slate-700/80 shadow-xl px-4 py-2.5 flex items-center justify-center gap-2 text-xs font-bold">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span className="truncate">Không có đầu việc ưu tiên tồn đọng</span>
-          </div>
-        )}
-
-        {drawerOpen && priorityTasks.length > 1 && (
-          <div className="absolute bottom-full left-0 right-0 mb-2 max-h-64 overflow-y-auto rounded-2xl bg-[#f1f5f9] border-2 border-[#cbd5e1] shadow-2xl p-2.5 space-y-2 z-50">
-            {priorityTasks.map((t) => (
-              <div
-                key={t.id}
-                onClick={() => {
-                  setDrawerOpen(false);
-                  onExecuteTask(t);
-                }}
-                className="rounded-xl bg-white border border-[#cbd5e1] px-3 py-2 flex items-center justify-between gap-2 cursor-pointer hover:border-blue-400"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-extrabold text-slate-900 truncate">
-                    {t.title}
-                  </p>
-                  <p className="text-[11px] text-rose-700 font-semibold truncate">
-                    {t.subtitle}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="shrink-0 px-3 py-1 rounded-lg hud-btn-blue3d text-[11px] font-extrabold cursor-pointer"
-                >
-                  Mở
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Desktop Right Spacer for Visual Balance (No bottom-right button on home project list) */}
-      <div className="hidden md:block w-[112px] shrink-0" aria-hidden="true" />
     </div>
   );
 };

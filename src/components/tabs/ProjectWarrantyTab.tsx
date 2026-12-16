@@ -602,11 +602,6 @@ export const ProjectWarrantyTab: React.FC<ProjectWarrantyTabProps> = ({
                 ? 'Theo dõi & Yêu cầu Bảo hành Công trình'
                 : 'Quản lý Phiếu Bảo hành & Phân công Giám sát hiện trường'}
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {isPartner
-                ? 'Gửi yêu cầu xử lý sự cố bảo hành kèm ảnh hiện trạng, theo dõi ảnh sửa chữa và xác nhận hoàn thành trực tiếp cùng Nikkoh.'
-                : 'Quy trình 2 bước: Lập phiếu kèm ảnh hiện trạng lỗi & giao Giám sát → Giám sát xử lý, tải ảnh nghiệm thu & cập nhật chi phí sửa chữa (tự động đồng bộ KT-02).'}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

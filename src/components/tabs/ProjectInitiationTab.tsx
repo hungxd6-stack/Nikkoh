@@ -353,9 +353,6 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
                 <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
                   Hồ sơ Đăng ký Thi công, Giấy phép &amp; Bảo hiểm
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Theo dõi thủ tục Ban Quản Lý tòa nhà, giấy phép thi công và bảo hiểm công trình.
-                </p>
               </div>
             </div>
 
@@ -657,9 +654,6 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
                   <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
                     Đặt cọc Thi công cho Tòa nhà / Ban Quản Lý
                   </h3>
-                  <p className="text-xs text-slate-500">
-                    Theo dõi số tiền ký quỹ thi công, ngày nộp và hạn hoàn cọc sau nghiệm thu.
-                  </p>
                 </div>
               </div>
 

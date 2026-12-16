@@ -14,6 +14,10 @@ import {
 } from 'lucide-react';
 import { CurrencyInput } from '../CurrencyInput';
 import {
+  ExcelStyleFilterBar,
+  type PaymentStatusFilterValue,
+} from '../ExcelStyleFilterBar';
+import {
   ExpenseItem,
   FieldPoProposal,
   HdgktgContractData,
@@ -323,10 +327,6 @@ interface ProjectPurchaseOrdersTabProps {
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
-  onPmConfirmOtherExpenseDntt?: (
-    projectId: string,
-    expenseId: string
-  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onFinalizeOtherExpense?: (
     projectId: string,
     expenseId: string,
@@ -485,7 +485,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onAccountantCheckTh3Docs,
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
-  onPmConfirmOtherExpenseDntt,
   onFinalizeOtherExpense,
   onRequestPoMissingInfo,
   onSubmitPoSupplement,
@@ -600,6 +599,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   };
 
   const [activeFilter, setActiveFilter] = useState<PoUnifiedFilterId>('ALL');
+  const [paymentStatusFilter, setPaymentStatusFilter] =
+    useState<PaymentStatusFilterValue>('ALL');
   const [onlyMyActions, setOnlyMyActions] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -883,9 +884,23 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
       onlyMyActions ? 'ALL' : activeFilter,
       searchQuery
     );
-    if (!onlyMyActions) return base;
-    return base.filter((r) => getRowMyActionReasons(r).length > 0);
-  }, [allRows, roleGroup, activeFilter, searchQuery, onlyMyActions, myPoActionItems]);
+    const statusFiltered =
+      paymentStatusFilter === 'ALL'
+        ? base
+        : base.filter((r) =>
+            paymentStatusFilter === 'PAID' ? Boolean(r.isPaid) : !r.isPaid
+          );
+    if (!onlyMyActions) return statusFiltered;
+    return statusFiltered.filter((r) => getRowMyActionReasons(r).length > 0);
+  }, [
+    allRows,
+    roleGroup,
+    activeFilter,
+    paymentStatusFilter,
+    searchQuery,
+    onlyMyActions,
+    myPoActionItems,
+  ]);
 
   const filterTabs = useMemo(() => {
     if (roleGroup === 'ACCOUNTANT') {
@@ -1817,81 +1832,29 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
 
       {/* Main Unified Container: Cool-Slate HUD Surface + Rounded Status Tabs + Crisp List */}
       <div className="hud-surface-cool overflow-hidden">
-        {/* Filter Bar & Search Input */}
-        <div className="px-4 py-3 border-b border-slate-300/80 bg-[#e9eff6]/80 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {myPoActionItems.length > 0 && (
-              <button
-                type="button"
-                data-testid="po-filter-my-actions"
-                onClick={() => {
-                  setOnlyMyActions((prev) => {
-                    const next = !prev;
-                    if (next) setActiveFilter('ALL');
-                    return next;
-                  });
-                }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer ${
-                  onlyMyActions
-                    ? 'hud-btn-rose'
-                    : 'hud-btn-neutral text-rose-700 border-rose-300'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full bg-rose-500 ring-1 ring-white shrink-0" />
-                <span>Việc của tôi ({myPoActionItems.length})</span>
-              </button>
-            )}
-            {filterTabs.map((tab) => {
-              const isActive = !onlyMyActions && activeFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`po-filter-${tab.id}`}
-                  onClick={() => {
-                    setOnlyMyActions(false);
-                    setActiveFilter(tab.id);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive
-                      ? 'hud-btn-blue3d'
-                      : 'hud-btn-neutral text-slate-700'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {tab.hasRedDot && (
-                    <span
-                      aria-hidden="true"
-                      className="w-2 h-2 rounded-full bg-rose-500 ring-1 ring-white shrink-0"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              data-testid="po-unified-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm đối tác, nội dung hoặc số PO..."
-              className="w-full pl-9 pr-8 py-1.5 rounded-xl border border-slate-300 bg-white focus:border-blue-500 focus:outline-none text-xs text-slate-800 placeholder:text-slate-400 shadow-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Xóa tìm kiếm"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+        {/* Single-Row Excel-Style Filter Bar & Quick Search */}
+        <ExcelStyleFilterBar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchPlaceholder="Tìm đối tác, nội dung hoặc số PO..."
+          searchTestId="po-unified-search-input"
+          partnerOptions={filterTabs.map((t) => ({
+            id: t.id,
+            label: t.label,
+            hasRedDot: t.hasRedDot,
+          }))}
+          selectedPartnerId={activeFilter}
+          onSelectPartnerId={(id) => setActiveFilter(id as PoUnifiedFilterId)}
+          paymentStatus={paymentStatusFilter}
+          onSelectPaymentStatus={setPaymentStatusFilter}
+          onlyMyActions={onlyMyActions}
+          myActionsCount={myPoActionItems.length}
+          onToggleOnlyMyActions={(next) => {
+            setOnlyMyActions(next);
+            if (next) setActiveFilter('ALL');
+          }}
+          testIdPrefix="po-excel-filter"
+        />
 
         {/* Empty State */}
         {filteredRows.length === 0 ? (
@@ -3386,7 +3349,6 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             return onSaveOtherExpenseDntt(pid, eid, dntt, unc);
           }}
           onTh3CheckDocs={onAccountantCheckTh3Docs}
-          onPmConfirmDntt={onPmConfirmOtherExpenseDntt}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
         />

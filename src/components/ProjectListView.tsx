@@ -414,91 +414,43 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
                     </div>
                   </div>
 
-                  {totalCardActions > 0 && (
+                  {myQuestTasks.length > 0 && (
                     <div
-                      data-testid={`project-card-my-actions-box-${p.id}`}
-                      className="rounded-xl border border-rose-200 bg-rose-50/45 p-3 space-y-2"
+                      data-testid={`project-card-quest-box-${p.id}`}
+                      className="rounded-xl border border-rose-200 bg-rose-50/45 p-2.5 space-y-1.5"
                     >
-                      <p className="text-[11px] font-extrabold text-rose-800">
-                        🔴 Việc của tôi cần xử lý ({totalCardActions})
-                      </p>
-                      <div className="space-y-2">
-                        {myQuestTasks.map((qt) => (
-                          <div
-                            key={qt.id}
-                            className="rounded-xl bg-white border border-rose-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-[11px] font-bold text-slate-900 truncate">
-                                {qt.title}
-                              </p>
-                              <p className="text-[11px] font-semibold text-rose-700">
-                                {qt.reason}
-                              </p>
-                            </div>
-                            {qt.kind === 'DIRECTOR_CLAIM' ? (
-                              <button
-                                type="button"
-                                onClick={() => onClaimProjectAsGdda(p.id)}
-                                className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                              >
-                                Nhận dự án ngay
-                              </button>
-                            ) : qt.role ? (
-                              <button
-                                type="button"
-                                onClick={() => onClaimQuestSlot(p.id, qt.role!)}
-                                className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                              >
-                                Nhận nhiệm vụ ngay
-                              </button>
-                            ) : null}
+                      {myQuestTasks.map((qt) => (
+                        <div
+                          key={qt.id}
+                          className="rounded-xl bg-white border border-rose-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold text-slate-900 truncate">
+                              {qt.title}
+                            </p>
+                            <p className="text-[11px] font-semibold text-rose-700">
+                              {qt.reason}
+                            </p>
                           </div>
-                        ))}
-                        {myActions.slice(0, 2).map((act) => (
-                          <div
-                            key={act.id}
-                            className="rounded-xl bg-white border border-rose-200/80 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-[11px] font-bold text-slate-900 truncate">
-                                {act.title}
-                              </p>
-                              <p className="text-[11px] font-semibold text-rose-700">
-                                {act.reason}
-                              </p>
-                              {act.locationPath && (
-                                <p className="text-[10px] text-slate-500 mt-0.5 leading-snug">
-                                  📍 {act.locationPath}
-                                </p>
-                              )}
-                            </div>
+                          {qt.kind === 'DIRECTOR_CLAIM' ? (
                             <button
                               type="button"
-                              data-testid={`project-card-jump-action-${act.id}`}
-                              onClick={() => {
-                                if (onOpenProjectAction) {
-                                  onOpenProjectAction(p.id, act);
-                                } else {
-                                  onOpenProject(p.id);
-                                }
-                              }}
+                              onClick={() => onClaimProjectAsGdda(p.id)}
                               className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
                             >
-                              👉 Đi tới vị trí xử lý ngay
+                              Nhận dự án ngay
                             </button>
-                          </div>
-                        ))}
-                        {myActions.length > 2 && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenProject(p.id)}
-                            className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
-                          >
-                            + Xem thêm {myActions.length - 2} việc khác →
-                          </button>
-                        )}
-                      </div>
+                          ) : qt.role ? (
+                            <button
+                              type="button"
+                              onClick={() => onClaimQuestSlot(p.id, qt.role!)}
+                              className="shrink-0 px-3 py-1.5 rounded-xl hud-btn-rose text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              Nhận nhiệm vụ ngay
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
                   )}
 
