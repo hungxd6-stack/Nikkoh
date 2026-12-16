@@ -713,12 +713,15 @@ function mergeUniqueTemplates(list: ProjectDocumentTemplate[]): ProjectDocumentT
 
 const PARTNER_KNOWLEDGE_STORAGE_KEY = 'nikkoh_partner_knowledge_base_v1';
 
-export const DEFAULT_NIKKOH_LEGAL_INFO = {
-  companyName: 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM',
+export const DEFAULT_NIKKOH_LEGAL_INFO: PartnerLegalInfo = {
+  companyName: 'Công ty Cổ phần Xây dựng và Thương mại Nikkoh',
+  companyNameEn: 'NIKKOH CONSTRUCTION AND TRADING JSC',
   taxCode: '',
   address: '',
+  addressEn: '',
   representative: '',
   title: 'Giám đốc',
+  titleEn: 'Director',
   bankAccount: '',
   bankName: '',
 };
@@ -915,6 +918,7 @@ export function upsertPartnerProfileFromContractExtraction(params: {
   signatories?: Array<{
     fullName: string;
     title?: string;
+    titleEn?: string;
     phone?: string;
     email?: string;
     scopes?: PartnerSignatoryScope[];
@@ -940,13 +944,19 @@ export function upsertPartnerProfileFromContractExtraction(params: {
       params.partnerLegal?.companyName || params.partnerName,
       existing?.partnerLegal?.companyName || resolvedName
     ),
+    companyNameEn: pickBest(
+      params.partnerLegal?.companyNameEn,
+      existing?.partnerLegal?.companyNameEn
+    ),
     taxCode: pickBest(params.partnerLegal?.taxCode, existing?.partnerLegal?.taxCode),
     address: pickBest(params.partnerLegal?.address, existing?.partnerLegal?.address),
+    addressEn: pickBest(params.partnerLegal?.addressEn, existing?.partnerLegal?.addressEn),
     representative: pickBest(
       params.partnerLegal?.representative,
       existing?.partnerLegal?.representative
     ),
     title: pickBest(params.partnerLegal?.title, existing?.partnerLegal?.title),
+    titleEn: pickBest(params.partnerLegal?.titleEn, existing?.partnerLegal?.titleEn),
     bankAccount: pickBest(params.partnerLegal?.bankAccount, existing?.partnerLegal?.bankAccount),
     bankName: pickBest(params.partnerLegal?.bankName, existing?.partnerLegal?.bankName),
     phone: pickBest(params.partnerLegal?.phone, existing?.partnerLegal?.phone),
@@ -958,8 +968,13 @@ export function upsertPartnerProfileFromContractExtraction(params: {
       params.nikkohLegal?.companyName,
       existing?.nikkohLegal?.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName
     ),
+    companyNameEn: pickBest(
+      params.nikkohLegal?.companyNameEn,
+      existing?.nikkohLegal?.companyNameEn || DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn
+    ),
     taxCode: pickBest(params.nikkohLegal?.taxCode, existing?.nikkohLegal?.taxCode),
     address: pickBest(params.nikkohLegal?.address, existing?.nikkohLegal?.address),
+    addressEn: pickBest(params.nikkohLegal?.addressEn, existing?.nikkohLegal?.addressEn),
     representative: pickBest(
       params.nikkohLegal?.representative,
       existing?.nikkohLegal?.representative
@@ -967,6 +982,10 @@ export function upsertPartnerProfileFromContractExtraction(params: {
     title: pickBest(
       params.nikkohLegal?.title,
       existing?.nikkohLegal?.title || DEFAULT_NIKKOH_LEGAL_INFO.title
+    ),
+    titleEn: pickBest(
+      params.nikkohLegal?.titleEn,
+      existing?.nikkohLegal?.titleEn || DEFAULT_NIKKOH_LEGAL_INFO.titleEn
     ),
     bankAccount: pickBest(params.nikkohLegal?.bankAccount, existing?.nikkohLegal?.bankAccount),
     bankName: pickBest(params.nikkohLegal?.bankName, existing?.nikkohLegal?.bankName),
@@ -992,6 +1011,7 @@ export function upsertPartnerProfileFromContractExtraction(params: {
       mergedSignatories[idx] = {
         ...cur,
         title: pickBest(inc.title, cur.title),
+        titleEn: pickBest(inc.titleEn, cur.titleEn) || undefined,
         phone: pickBest(inc.phone, cur.phone),
         email: pickBest(inc.email, cur.email),
         scopes: Array.from(new Set([...(cur.scopes ?? []), ...validScopes])),
@@ -1002,6 +1022,7 @@ export function upsertPartnerProfileFromContractExtraction(params: {
         id: `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         fullName: cleanName,
         title: (inc.title || '').trim() || 'Đại diện CĐT',
+        titleEn: (inc.titleEn || '').trim() || undefined,
         phone: (inc.phone || '').trim() || undefined,
         email: (inc.email || '').trim() || undefined,
         scopes: validScopes,

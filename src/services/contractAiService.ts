@@ -14,19 +14,23 @@ import {
   WinningQuotationData,
 } from '../types/nikkoh';
 import {
+  arrayBufferToBase64Fast,
+  deleteGeminiUploadedFile,
   extractDocumentTextFast,
   extractDocxTextWithJsZip,
   extractLegacyDocRawText,
-  extractPdfTextFromArrayBuffer,
   extractRtfRawText,
   GEMINI_VISION_MODELS,
+  type GeminiRestPart,
   MISSING_GEMINI_KEY_MESSAGE,
   parseGeminiJsonText,
   resolveGeminiApiKey,
   SCANNED_PDF_TIMEOUT_MS,
+  uploadFileToGemini,
 } from '../utils/aiDocumentParser';
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import {
+  DEFAULT_NIKKOH_LEGAL_INFO,
   findPartnerKnowledgeProfileByName,
   numberToVietnameseCurrencyWords,
 } from '../utils/contractWorkflow';
@@ -36,11 +40,12 @@ import {
 } from '../utils/formatPreservingExport';
 
 export {
+  deleteGeminiUploadedFile,
   extractDocumentTextFast,
   extractDocxTextWithJsZip,
   extractLegacyDocRawText,
-  extractPdfTextFromArrayBuffer,
   extractRtfRawText,
+  uploadFileToGemini,
 } from '../utils/aiDocumentParser';
 
 export {
@@ -69,22 +74,24 @@ export async function extractDocxRawText(arrayBuffer: ArrayBuffer): Promise<stri
   return extractDocxTextWithJsZip(arrayBuffer);
 }
 
-async function fileToAiInput(file: File): Promise<{
+interface AiDocumentInput {
   filePayload?: { mimeType: string; data: string };
+  rawFile?: File;
+  useGeminiFileApi?: boolean;
   documentText?: string;
   isScannedPdf?: boolean;
-}> {
+}
+
+async function fileToAiInput(file: File): Promise<AiDocumentInput> {
   const fast = await extractDocumentTextFast(file);
   return {
     filePayload: fast.filePayload,
+    rawFile: fast.rawFile,
+    useGeminiFileApi: fast.useGeminiFileApi,
     documentText: fast.documentText,
     isScannedPdf: fast.isScannedPdf,
   };
 }
-
-type GeminiRestPart =
-  | { text: string }
-  | { inlineData: { mimeType: string; data: string } };
 
 const FAST_BOQ_AI_MODELS = [
   'gemini-2.5-flash-lite',
@@ -173,9 +180,9 @@ Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng được cung cấp và p
 4. unfavorableClauses: ⚠️ các điều khoản BẤT LỢI cho Nikkoh (phạt chậm tiến độ quá cao >8% hoặc không trần, thanh toán kéo dài quá lâu, giữ bảo hành >5% hoặc >12 tháng, đơn phương chấm dứt/tạm dừng bất lợi, rủi ro thuế/phát sinh không rõ ràng). Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".
 5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT" (Chủ đầu tư).
 6. workCategory: thể loại hạng mục công việc ngắn gọn (VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời").
-7. partnerLegal: thông tin pháp nhân Bên A (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email).
-8. nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) nếu có trong hợp đồng.
-9. signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"]).
+7. partnerLegal: thông tin pháp nhân Bên A SONG NGỮ (companyName tiếng Việt, companyNameEn tiếng Anh nếu có trong HĐ song ngữ, taxCode, address tiếng Việt, addressEn tiếng Anh nếu có, representative, title chức vụ tiếng Việt, titleEn chức vụ tiếng Anh nếu có, bankAccount, bankName, phone, email).
+8. nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong hợp đồng.
+9. signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title tiếng Việt, titleEn chức vụ tiếng Anh nếu có, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"]).
 10. summary: tóm tắt tổng quan mức độ an toàn của hợp đồng (2-3 câu).
 Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
       responseSchema: {
@@ -191,10 +198,13 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
               phone: { type: 'STRING' },
@@ -205,10 +215,13 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
             },
@@ -220,6 +233,7 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
               properties: {
                 fullName: { type: 'STRING' },
                 title: { type: 'STRING' },
+                titleEn: { type: 'STRING' },
                 phone: { type: 'STRING' },
                 email: { type: 'STRING' },
                 scopes: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -234,16 +248,16 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
 
   if (task === 'CONTRACT_EXTRACT_TERMS') {
     return {
-      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh) ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân Bên A để tự động cập nhật Danh bạ CĐT / Tổng thầu:
+      prompt: `Bạn là kế toán trưởng dự án Nikkoh Việt Nam. Hãy đọc bản Hợp đồng CĐT đã ký và trích xuất chính xác thông tin thanh toán theo ĐÚNG 3 KỊCH BẢN THỰC TẾ (TUYỆT ĐỐI KHÔNG tự bịa tên biểu mẫu của Nikkoh) ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân SONG NGỮ (Việt & Anh nếu là Hợp đồng song ngữ) để tự động cập nhật Danh bạ CĐT / Tổng thầu:
 1. Xác định paymentScenario:
    - "SETTLEMENT_100_ONLY": Nếu Hợp đồng quy định thanh toán 100% sau khi hoàn thành/nghiệm thu (KHÔNG có tạm ứng / thanh toán đợt giữa chừng). Khi đó: advance1Percent = 0, payment2Percent = 0, settlementPercent = 100, requiredStage2Forms = [].
    - "EXPLICIT_DOCS": Nếu Hợp đồng ghi RÕ TÊN từng loại giấy tờ hồ sơ thanh toán/tạm ứng/quyết toán cho từng đợt (VD: Đợt 1: Đề nghị tạm ứng; Đợt 2: BB nghiệm thu khối lượng + Đề nghị thanh toán). Khi đó liệt kê CHÍNH XÁC tên từng giấy tờ ghi trong Hợp đồng vào requiredStage2Forms (stageKey: "ADVANCE_1" | "PAYMENT_2") và requiredStage3Forms.
    - "UNSPECIFIED_DOCS": Nếu Hợp đồng có chia đợt tạm ứng / thanh toán / quyết toán NHƯNG không liệt kê chi tiết tên từng biểu mẫu giấy tờ. Khi đó trả về requiredStage2Forms = [] và requiredStage3Forms = [] để Kế toán tự thêm đầu mục giấy tờ.
 2. Trích xuất các trường:
 - contractNumber, signedDate (YYYY-MM-DD), partnerType ("CLIENT" hoặc "GENERAL_CONTRACTOR"), workCategory (thể loại hạng mục công việc ngắn gọn, VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời")
-- clientName, clientTaxCode, clientAddress, clientRepresentative, clientRepTitle, clientBankAccount, clientBankName, clientPhone, clientEmail
-- nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) nếu có trong hợp đồng
-- signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"])
+- clientName (Tiếng Việt), clientNameEn (Tiếng Anh nếu có), clientTaxCode, clientAddress (Tiếng Việt), clientAddressEn (Tiếng Anh nếu có), clientRepresentative, clientRepTitle (Chức vụ Tiếng Việt), clientRepTitleEn (Chức vụ Tiếng Anh nếu có), clientBankAccount, clientBankName, clientPhone, clientEmail
+- nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong hợp đồng
+- signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title tiếng Việt, titleEn tiếng Anh nếu có, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"])
 - contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
 - expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
@@ -257,10 +271,13 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
           contractNumber: { type: 'STRING' },
           signedDate: { type: 'STRING' },
           clientName: { type: 'STRING' },
+          clientNameEn: { type: 'STRING' },
           clientTaxCode: { type: 'STRING' },
           clientAddress: { type: 'STRING' },
+          clientAddressEn: { type: 'STRING' },
           clientRepresentative: { type: 'STRING' },
           clientRepTitle: { type: 'STRING' },
+          clientRepTitleEn: { type: 'STRING' },
           clientBankAccount: { type: 'STRING' },
           clientBankName: { type: 'STRING' },
           clientPhone: { type: 'STRING' },
@@ -269,10 +286,13 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
             },
@@ -284,6 +304,7 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
               properties: {
                 fullName: { type: 'STRING' },
                 title: { type: 'STRING' },
+                titleEn: { type: 'STRING' },
                 phone: { type: 'STRING' },
                 email: { type: 'STRING' },
                 scopes: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -327,19 +348,22 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   if (task === 'FORM_AUTO_FILL_AND_CHECK') {
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
-      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư / Tổng thầu.
-Hãy thực hiện ĐỒNG THỜI 3 việc căn cứ tuyệt đối vào Dữ liệu gốc Hợp đồng, Bảng BOQ trúng thầu, Nhân sự có quyền ký và Thông báo thay đổi mới nhất từ CĐT dưới đây:
+      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam. Kế toán vừa tải lên một file Form mẫu của Chủ đầu tư / Tổng thầu (có thể là biểu mẫu Tiếng Việt hoặc Song ngữ Anh - Việt).
+Hãy thực hiện ĐỒNG THỜI 3 việc căn cứ tuyệt đối vào Dữ liệu gốc Hợp đồng, Pháp nhân Song ngữ (Việt & Anh), Bảng BOQ trúng thầu, Nhân sự có quyền ký và Thông báo thay đổi mới nhất từ CĐT dưới đây:
 ${baselineJson}
 
 QUY TẮC BẮT BUỘC:
 - Nếu có "latestClientChangeNotices", ưu tiên TUYỆT ĐỐI thông tin mới nhất trong thông báo thay đổi từ CĐT (địa chỉ, MST, STK, người đại diện, người ký, quy định biểu mẫu) làm chuẩn mới nhất.
-- Khi điền Biên bản nghiệm thu / Xác nhận khối lượng / Bàn giao, tự động điền đúng Họ tên & Chức vụ người có thẩm quyền ký từ "authorizedSignatories".
+- QUY TẮC ĐIỀN BIỂU MẪU SONG NGỮ ANH – VIỆT (BẮT BUỘC):
+  * Ở các phần/cột Tiếng Việt: điền CHÍNH XÁC Tên Tiếng Việt ("clientName", "nikkohLegal.companyName"), Địa chỉ Tiếng Việt ("clientAddress", "nikkohLegal.address"), Chức vụ Tiếng Việt ("clientRepTitle", "nikkohLegal.title", "authorizedSignatories[].title").
+  * Ở các phần/cột Tiếng Anh (English section / column): điền CHÍNH XÁC Tên Tiếng Anh ("clientNameEn", "nikkohLegal.companyNameEn"), Địa chỉ Tiếng Anh ("clientAddressEn", "nikkohLegal.addressEn"), Chức vụ Tiếng Anh ("clientRepTitleEn", "nikkohLegal.titleEn", "authorizedSignatories[].titleEn").
+- Khi điền Biên bản nghiệm thu / Xác nhận khối lượng / Bàn giao, tự động điền đúng Họ tên & Chức vụ (Việt / Anh tương ứng) của người có thẩm quyền ký từ "authorizedSignatories".
 - Khi điền Hợp đồng / Phụ lục / Nghiệm thu / Quyết toán, giữ chuẩn đơn giá & khối lượng từ "boqBaseline" và tổng giá trị từ "settlementAddenda" / "effectiveSettlementValueVND".
 
 3 nhiệm vụ trả về JSON:
-1. "filledContent": Nội dung form đã điền đầy đủ, chính xác (Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Người ký nghiệm thu/đại diện, Giá trị HĐ, Phụ lục phát sinh, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ tiếng Việt chuẩn).
+1. "filledContent": Nội dung form đã điền đầy đủ, chính xác 100% cả phần Tiếng Việt và Tiếng Anh nếu là form song ngữ (Tên CĐT, MST, Địa chỉ, Số HĐ, Ngày ký, Tên dự án, Người ký nghiệm thu/đại diện, Giá trị HĐ, Phụ lục phát sinh, Giá trị quyết toán, Tỷ lệ %, Số tiền đợt bằng số & bằng chữ).
 2. "replacements": Danh sách cặp { oldText, newText } trong đó "oldText" là ĐÚNG NGUYÊN VĂN chuỗi gốc trong file mẫu để hệ thống ghi đè trực tiếp vào XML của file Word/Excel gốc giữ nguyên 100% định dạng.
-3. Kiểm tra lỗi trên bản đã điền (spellingErrors, formatErrors, mismatchErrors). ĐẶC BIỆT: nếu có bảng khối lượng / nghiệm thu / thanh toán / quyết toán mà đơn giá hoặc khối lượng lệch so với "boqBaseline", hoặc dùng thông tin cũ trái với "latestClientChangeNotices", bắt buộc báo rõ trong mismatchErrors! Nếu sạch 0 lỗi: passed = true, totalErrors = 0.`,
+3. Kiểm tra lỗi trên bản đã điền (spellingErrors, formatErrors, mismatchErrors). ĐẶC BIỆT: nếu có bảng khối lượng / nghiệm thu / thanh toán / quyết toán mà đơn giá hoặc khối lượng lệch so với "boqBaseline", hoặc dùng thông tin cũ trái với "latestClientChangeNotices", hoặc điền nhầm tiếng Việt vào ô tiếng Anh (và ngược lại), bắt buộc báo rõ trong mismatchErrors! Nếu sạch 0 lỗi: passed = true, totalErrors = 0.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -369,14 +393,14 @@ QUY TẮC BẮT BUỘC:
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
       prompt: `Bạn là hệ thống kiểm tra chứng từ thanh quyết toán Nikkoh Việt Nam.
-Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây với Dữ liệu gốc Hợp đồng đã ký, Bảng Báo giá trúng thầu (BOQ), Phụ lục phát sinh (KT-02), Nhân sự được quyền ký phía CĐT và Thông báo thay đổi mới nhất từ CĐT:
+Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây (bao gồm cả biểu mẫu Tiếng Việt lẫn Song ngữ Anh – Việt) với Dữ liệu gốc Hợp đồng đã ký, Pháp nhân Song ngữ (Việt & Anh), Bảng Báo giá trúng thầu (BOQ), Phụ lục phát sinh (KT-02), Nhân sự được quyền ký phía CĐT và Thông báo thay đổi mới nhất từ CĐT:
 ${baselineJson}
 
 Kiểm tra kỹ 3 nhóm lỗi:
-1. spellingErrors: lỗi chính tả tiếng Việt, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
 2. formatErrors: lỗi trình bày, thiếu ngày lập / quốc hiệu / căn cứ / chữ ký hoặc sai cấu trúc.
 3. mismatchErrors:
-   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư, MST, STK, địa chỉ, người đại diện / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices" (Thông báo thay đổi mới nhất từ CĐT luôn là chuẩn cao nhất).
+   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư (Tiếng Việt & Tiếng Anh), tên Nikkoh (Tiếng Việt & Tiếng Anh), MST, STK, địa chỉ (Việt & Anh), người đại diện / chức vụ (Việt & Anh) / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices" (Thông báo thay đổi mới nhất từ CĐT luôn là chuẩn cao nhất).
    - Sai lệch ĐƠN GIÁ hoặc KHỐI LƯỢNG từng hạng mục trên Biên bản nghiệm thu khối lượng / Đề nghị thanh toán / Biên bản quyết toán so với "boqBaseline" (Báo giá trúng thầu & Phụ lục HĐ).
    - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán, hoặc thiếu/lệch Phụ lục phát sinh so với "settlementAddenda" & "effectiveSettlementValueVND".
 Đồng thời trích xuất toàn văn sạch vào trường "extractedText" (nếu đầu vào là file PDF/Ảnh).
@@ -450,10 +474,10 @@ Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: tr
 Kế toán vừa tải lên MỘT tài liệu riêng lẻ cho đối tác (Chủ đầu tư / Tổng thầu) kèm thông tin phân loại:
 ${metaJson}
 
-Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác:
-1. partnerLegal: các thông tin pháp nhân Chủ đầu tư / Tổng thầu xuất hiện hoặc ĐƯỢC CẬP NHẬT MỚI trong tệp (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email). Trường nào không xuất hiện trong tệp thì để chuỗi rỗng "".
-2. nikkohLegal: thông tin pháp nhân Nikkoh nếu có trong tệp.
-3. signatories: danh sách nhân sự quản lý dự án phía CĐT / Tổng thầu có thẩm quyền ký nghiệm thu, xác nhận khối lượng, bàn giao hoặc hợp đồng xuất hiện trong tệp (fullName, title, phone, email, scopes gồm các giá trị trong: "ACCEPTANCE" | "VOLUME" | "HANDOVER" | "CONTRACT", note).
+Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác (ưu tiên bóc tách đầy đủ cả Tiếng Việt & Tiếng Anh nếu là tài liệu song ngữ):
+1. partnerLegal: các thông tin pháp nhân Chủ đầu tư / Tổng thầu xuất hiện hoặc ĐƯỢC CẬP NHẬT MỚI trong tệp (companyName tiếng Việt, companyNameEn tiếng Anh, taxCode, address tiếng Việt, addressEn tiếng Anh, representative, title chức vụ tiếng Việt, titleEn chức vụ tiếng Anh, bankAccount, bankName, phone, email). Trường nào không xuất hiện trong tệp thì để chuỗi rỗng "".
+2. nikkohLegal: thông tin pháp nhân Nikkoh SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong tệp.
+3. signatories: danh sách nhân sự quản lý dự án phía CĐT / Tổng thầu có thẩm quyền ký nghiệm thu, xác nhận khối lượng, bàn giao hoặc hợp đồng xuất hiện trong tệp (fullName, title tiếng Việt, titleEn chức vụ tiếng Anh nếu có, phone, email, scopes gồm các giá trị trong: "ACCEPTANCE" | "VOLUME" | "HANDOVER" | "CONTRACT", note).
 4. effectiveDate: ngày hiệu lực của thông báo / văn bản (YYYY-MM-DD nếu có, không có để "").
 5. summary: nếu là Thông báo thay đổi thông tin từ CĐT (CHANGE_NOTICE), tóm tắt ngắn gọn, súc tích và CHÍNH XÁC mọi điểm thay đổi (VD: đổi STK, đổi địa chỉ, đổi người ký nghiệm thu, đổi quy trình thanh toán...) để làm cơ sở đối chiếu mới nhất cho AI. Nếu là form mẫu, tóm tắt 1-2 câu về mục đích và cấu trúc mẫu.`,
       responseSchema: {
@@ -463,10 +487,13 @@ Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác:
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
               phone: { type: 'STRING' },
@@ -477,10 +504,13 @@ Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác:
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
             },
@@ -492,6 +522,7 @@ Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác:
               properties: {
                 fullName: { type: 'STRING' },
                 title: { type: 'STRING' },
+                titleEn: { type: 'STRING' },
                 phone: { type: 'STRING' },
                 email: { type: 'STRING' },
                 scopes: { type: 'ARRAY', items: { type: 'STRING' } },
@@ -510,9 +541,9 @@ Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác:
     return {
       prompt: `Bạn là chuyên gia phân tích hồ sơ đấu thầu & hợp đồng xây dựng của Nikkoh Việt Nam.
 Giám đốc/Kế toán vừa tải lên bộ hồ sơ hoàn chỉnh của các dự án cũ thực hiện với Chủ đầu tư / Tổng thầu để AI học và lưu vào Kho Tri Thức Đối Tác.
-Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩn xác:
-1. partnerLegal: thông tin pháp nhân Chủ đầu tư / Tổng thầu (companyName, taxCode, address, representative, title, bankAccount, bankName, phone, email).
-2. nikkohLegal: thông tin pháp nhân chuẩn Công ty Cổ phần Nikkoh Việt Nam xuất hiện trong hồ sơ (companyName, taxCode, address, representative, title, bankAccount, bankName).
+Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩn xác (bao gồm cả Tiếng Việt và Tiếng Anh nếu là tài liệu song ngữ):
+1. partnerLegal: thông tin pháp nhân Chủ đầu tư / Tổng thầu (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName, phone, email).
+2. nikkohLegal: thông tin pháp nhân chuẩn Công ty Cổ phần Xây dựng và Thương mại Nikkoh xuất hiện trong hồ sơ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName).
 3. fileClassifications: phân loại từng tệp đã tải lên (fileName, title ngắn gọn dễ hiểu, category thuộc một trong: "CHANGE_NOTICE" | "CONTRACT" | "QUOTATION" | "ADVANCE_REQUEST" | "ACCEPTANCE_70" | "VOLUME_ACCEPTANCE" | "PAYMENT_REQUEST" | "HANDOVER" | "SETTLEMENT" | "OTHER", phase thuộc "STAGE_2" | "STAGE_3" | "BOTH").
 4. learnedSummary: tóm tắt 2-3 câu về đặc thù bộ hồ sơ và lưu ý format của đối tác này.`,
       responseSchema: {
@@ -522,10 +553,13 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
               phone: { type: 'STRING' },
@@ -536,10 +570,13 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
             type: 'OBJECT',
             properties: {
               companyName: { type: 'STRING' },
+              companyNameEn: { type: 'STRING' },
               taxCode: { type: 'STRING' },
               address: { type: 'STRING' },
+              addressEn: { type: 'STRING' },
               representative: { type: 'STRING' },
               title: { type: 'STRING' },
+              titleEn: { type: 'STRING' },
               bankAccount: { type: 'STRING' },
               bankName: { type: 'STRING' },
             },
@@ -613,6 +650,8 @@ function safeParseJsonObject(rawText: string): Record<string, unknown> | null {
 async function callAnalyzeDocumentApi<T>(payload: {
   task: AiDocumentTask;
   filePayload?: { mimeType: string; data: string };
+  rawFile?: File | Blob;
+  useGeminiFileApi?: boolean;
   documentText?: string;
   fileName?: string;
   contractBaseline?: Record<string, unknown>;
@@ -628,10 +667,12 @@ async function callAnalyzeDocumentApi<T>(payload: {
     };
   }
 
+  const wantsFileApi = Boolean(payload.useGeminiFileApi && payload.rawFile);
   const cleanFileData = payload.filePayload?.data
     ? payload.filePayload.data.replace(/^data:[^;]+;base64,/i, '').trim()
     : '';
   const hasBinaryFile =
+    !wantsFileApi &&
     Boolean(payload.filePayload?.mimeType) &&
     /^(image\/(jpeg|jpg|png|webp|gif|heic|heif)|application\/pdf)$/i.test(
       payload.filePayload!.mimeType.trim()
@@ -643,7 +684,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
     return {
       ok: false,
       error:
-        'Tệp PDF/Ảnh vượt quá dung lượng cho phép (>15MB). Vui lòng nén nhỏ hoặc tách trang trước khi gửi AI phân tích.',
+        'Tệp Ảnh vượt quá dung lượng cho phép (>15MB). Vui lòng nén nhỏ trước khi gửi AI phân tích.',
     };
   }
 
@@ -652,7 +693,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
       ? payload.documentText.trim().slice(0, 120000)
       : '';
 
-  if (!hasBinaryFile && cleanText.length < 3) {
+  if (!wantsFileApi && !hasBinaryFile && cleanText.length < 3) {
     return {
       ok: false,
       error: 'Vui lòng cung cấp tệp (Ảnh, PDF, Word, Excel) hoặc nội dung văn bản hợp lệ.',
@@ -660,7 +701,42 @@ async function callAnalyzeDocumentApi<T>(payload: {
   }
 
   const parts: GeminiRestPart[] = [];
-  if (hasBinaryFile && payload.filePayload) {
+  let uploadedGeminiFileName = '';
+
+  if (wantsFileApi && payload.rawFile) {
+    const uploaded = await uploadFileToGemini(payload.rawFile, apiKey);
+    if (uploaded.ok && uploaded.file) {
+      uploadedGeminiFileName = uploaded.file.name;
+      parts.push({
+        text: `Tệp chứng từ đính kèm (${payload.fileName || 'document.pdf'}):`,
+      });
+      parts.push({
+        fileData: {
+          mimeType: uploaded.file.mimeType,
+          fileUri: uploaded.file.uri,
+        },
+      });
+    } else if (payload.rawFile.size <= 12 * 1024 * 1024) {
+      // Fallback sang inlineData Base64 nếu Google File API tạm thời gián đoạn và tệp <= 12MB
+      const buf = await payload.rawFile.arrayBuffer();
+      parts.push({
+        text: `Tệp chứng từ đính kèm (${payload.fileName || 'document.pdf'}):`,
+      });
+      parts.push({
+        inlineData: {
+          mimeType: payload.rawFile.type || 'application/pdf',
+          data: arrayBufferToBase64Fast(buf),
+        },
+      });
+    } else {
+      return {
+        ok: false,
+        error:
+          uploaded.error ||
+          'Không thể tải tệp PDF lên Google Gemini File API. Vui lòng thử lại.',
+      };
+    }
+  } else if (hasBinaryFile && payload.filePayload) {
     parts.push({
       text: `Tệp chứng từ đính kèm (${payload.fileName || 'document'}):`,
     });
@@ -671,6 +747,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
       },
     });
   }
+
   if (cleanText) {
     parts.push({
       text: `Nội dung văn bản / bảng tính (${payload.fileName || 'text'}):\n${cleanText}`,
@@ -688,6 +765,7 @@ async function callAnalyzeDocumentApi<T>(payload: {
   );
   const isBinaryPdf =
     Boolean(payload.isScannedPdf) ||
+    wantsFileApi ||
     (hasBinaryFile && payload.filePayload?.mimeType.trim().toLowerCase() === 'application/pdf');
   const totalBudgetMs =
     payload.timeoutMs ?? (isBinaryPdf ? SCANNED_PDF_TIMEOUT_MS : DEFAULT_AI_TIMEOUT_MS);
@@ -695,165 +773,172 @@ async function callAnalyzeDocumentApi<T>(payload: {
   const startedAtMs = Date.now();
   let lastError = 'Không thể kết nối Google Gemini API lúc này. Vui lòng thử lại sau.';
 
-  for (let modelIdx = 0; modelIdx < modelList.length; modelIdx++) {
-    const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-    if (remainingMs <= 1500) {
-      return {
-        ok: false,
-        error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc dùng tệp PDF/Excel rõ nét hơn.`,
-      };
-    }
-
-    const modelName = modelList[modelIdx];
-    const hasNextModel = modelIdx < modelList.length - 1;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-      apiKey
-    )}`;
-
-    const generationConfig: Record<string, unknown> = {
-      responseMimeType: 'application/json',
-      responseSchema,
-      temperature: 0.1,
-    };
-    // Tắt suy nghĩ sâu (thinkingBudget: 0) trên gemini-2.5-flash-lite & gemini-2.5-flash để phản hồi siêu nhanh 2-5 giây
-    if (/^gemini-2\.5-flash/i.test(modelName)) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
-
-    const maxAttempts = payload.fastMode ? 1 : 2;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const attemptRemainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-      if (attemptRemainingMs <= 1000) {
+  try {
+    for (let modelIdx = 0; modelIdx < modelList.length; modelIdx++) {
+      const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
+      if (remainingMs <= 1500) {
         return {
           ok: false,
-          error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc kiểm tra kết nối mạng.`,
+          error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc dùng tệp PDF/Excel rõ nét hơn.`,
         };
       }
 
-      const controller = new AbortController();
-      const timerId = setTimeout(() => controller.abort(), attemptRemainingMs);
+      const modelName = modelList[modelIdx];
+      const hasNextModel = modelIdx < modelList.length - 1;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`;
 
-      try {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts }],
-            generationConfig,
-          }),
-        });
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        responseSchema,
+        temperature: 0.1,
+      };
+      // Tắt suy nghĩ sâu (thinkingBudget: 0) trên gemini-2.5-flash-lite & gemini-2.5-flash để phản hồi siêu nhanh 2-5 giây
+      if (/^gemini-2\.5-flash/i.test(modelName)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
 
-        const rawText = await res.text();
-        const jsonBody = safeParseJsonObject(rawText) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
-          error?: { code?: number; message?: string; status?: string };
-        } | null;
+      const maxAttempts = payload.fastMode ? 1 : 2;
 
-        if (!res.ok) {
-          const apiMsg =
-            jsonBody?.error?.message ||
-            (rawText.trim() ? rawText.trim().slice(0, 180) : `HTTP ${res.status}`);
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const attemptRemainingMs = totalBudgetMs - (Date.now() - startedAtMs);
+        if (attemptRemainingMs <= 1000) {
+          return {
+            ok: false,
+            error: `Quá thời gian xử lý AI (${totalBudgetSec} giây). Vui lòng thử lại hoặc kiểm tra kết nối mạng.`,
+          };
+        }
 
-          if (
-            res.status === 403 ||
-            /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)
-          ) {
-            return {
-              ok: false,
-              error:
-                'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trong Vercel Settings.',
-            };
-          }
+        const controller = new AbortController();
+        const timerId = setTimeout(() => controller.abort(), attemptRemainingMs);
 
-          if (
-            res.status === 413 ||
-            /payload size|too large|exceeds the maximum/i.test(apiMsg)
-          ) {
-            return {
-              ok: false,
-              error:
-                'Tệp gửi lên quá dung lượng cho phép của Gemini API. Vui lòng nén nhỏ file PDF/Ảnh rồi thử lại.',
-            };
-          }
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts }],
+              generationConfig,
+            }),
+          });
 
-          if (
-            res.status === 404 ||
-            /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
-          ) {
-            lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
+          const rawText = await res.text();
+          const jsonBody = safeParseJsonObject(rawText) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string }> };
+            }>;
+            error?: { code?: number; message?: string; status?: string };
+          } | null;
+
+          if (!res.ok) {
+            const apiMsg =
+              jsonBody?.error?.message ||
+              (rawText.trim() ? rawText.trim().slice(0, 180) : `HTTP ${res.status}`);
+
+            if (
+              res.status === 403 ||
+              /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)
+            ) {
+              return {
+                ok: false,
+                error:
+                  'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trong Vercel Settings.',
+              };
+            }
+
+            if (
+              res.status === 413 ||
+              /payload size|too large|exceeds the maximum/i.test(apiMsg)
+            ) {
+              return {
+                ok: false,
+                error:
+                  'Tệp gửi lên quá dung lượng cho phép của Gemini API. Vui lòng nén nhỏ file PDF/Ảnh rồi thử lại.',
+              };
+            }
+
+            if (
+              res.status === 404 ||
+              /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
+            ) {
+              lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
+              if (hasNextModel) break;
+              return { ok: false, error: lastError };
+            }
+
+            if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {
+              lastError =
+                'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây hoặc nhập tay.';
+              if (hasNextModel) break;
+              if (attempt < maxAttempts) {
+                await new Promise((r) => setTimeout(r, 700 * attempt));
+                continue;
+              }
+              return { ok: false, error: lastError };
+            }
+
+            lastError = `Lỗi Gemini AI (${modelName} - HTTP ${res.status}): ${apiMsg}`;
             if (hasNextModel) break;
-            return { ok: false, error: lastError };
-          }
-
-          if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {
-            lastError =
-              'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây hoặc nhập tay.';
-            if (hasNextModel) break;
-            if (attempt < maxAttempts) {
+            if (res.status >= 500 && attempt < maxAttempts) {
               await new Promise((r) => setTimeout(r, 700 * attempt));
               continue;
             }
             return { ok: false, error: lastError };
           }
 
-          lastError = `Lỗi Gemini AI (${modelName} - HTTP ${res.status}): ${apiMsg}`;
+          if (!jsonBody) {
+            lastError = `Phản hồi từ Gemini (${modelName}) không phải định dạng JSON hợp lệ.`;
+            if (hasNextModel) break;
+            return { ok: false, error: lastError };
+          }
+
+          const modelOutputText = (jsonBody.candidates?.[0]?.content?.parts ?? [])
+            .map((p) => (typeof p.text === 'string' ? p.text : ''))
+            .join('')
+            .trim();
+
+          const parsedData = parseGeminiJsonText(modelOutputText);
+          if (Object.keys(parsedData).length === 0) {
+            lastError = `AI (${modelName}) chưa trích xuất được dữ liệu cấu trúc từ tệp này. Vui lòng thử lại hoặc kiểm tra độ rõ nét của file.`;
+            if (hasNextModel) break;
+            return { ok: false, error: lastError };
+          }
+
+          return { ok: true, data: parsedData as T };
+        } catch (err) {
+          const isAbort =
+            err instanceof Error &&
+            (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
+          if (isAbort) {
+            return {
+              ok: false,
+              error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Dữ liệu hiện có được giữ nguyên — vui lòng thử lại.`,
+            };
+          }
+          lastError =
+            err instanceof Error
+              ? `Lỗi kết nối Gemini AI (${modelName}): ${err.message}`
+              : 'Không thể kết nối Google Gemini API.';
           if (hasNextModel) break;
-          if (res.status >= 500 && attempt < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 700 * attempt));
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 600));
             continue;
           }
-          return { ok: false, error: lastError };
+        } finally {
+          clearTimeout(timerId);
         }
-
-        if (!jsonBody) {
-          lastError = `Phản hồi từ Gemini (${modelName}) không phải định dạng JSON hợp lệ.`;
-          if (hasNextModel) break;
-          return { ok: false, error: lastError };
-        }
-
-        const modelOutputText = (jsonBody.candidates?.[0]?.content?.parts ?? [])
-          .map((p) => (typeof p.text === 'string' ? p.text : ''))
-          .join('')
-          .trim();
-
-        const parsedData = parseGeminiJsonText(modelOutputText);
-        if (Object.keys(parsedData).length === 0) {
-          lastError = `AI (${modelName}) chưa trích xuất được dữ liệu cấu trúc từ tệp này. Vui lòng thử lại hoặc kiểm tra độ rõ nét của file.`;
-          if (hasNextModel) break;
-          return { ok: false, error: lastError };
-        }
-
-        return { ok: true, data: parsedData as T };
-      } catch (err) {
-        const isAbort =
-          err instanceof Error &&
-          (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
-        if (isAbort) {
-          return {
-            ok: false,
-            error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Dữ liệu hiện có được giữ nguyên — vui lòng thử lại.`,
-          };
-        }
-        lastError =
-          err instanceof Error
-            ? `Lỗi kết nối Gemini AI (${modelName}): ${err.message}`
-            : 'Không thể kết nối Google Gemini API.';
-        if (hasNextModel) break;
-        if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 600));
-          continue;
-        }
-      } finally {
-        clearTimeout(timerId);
       }
     }
-  }
 
-  return { ok: false, error: lastError };
+    return { ok: false, error: lastError };
+  } finally {
+    // Dọn dẹp file tạm trên Google Gemini File API ngay sau khi trích xuất xong
+    if (uploadedGeminiFileName) {
+      void deleteGeminiUploadedFile(uploadedGeminiFileName, apiKey);
+    }
+  }
 }
 
 export interface ReceiptOcrResult {
@@ -943,7 +1028,7 @@ export async function auditContractDraftWithAi(params: {
   draftText?: string;
   fileUrl?: string;
 }): Promise<{ ok: boolean; data?: ContractDraftAuditReport; error?: string }> {
-  let input: { filePayload?: { mimeType: string; data: string }; documentText?: string } = {};
+  let input: AiDocumentInput = {};
   let fileName = 'Du-thao-hop-dong.txt';
   if (params.file) {
     input = await fileToAiInput(params.file);
@@ -978,10 +1063,13 @@ export async function auditContractDraftWithAi(params: {
     const r = obj as Record<string, unknown>;
     const legal: PartnerLegalInfo = {
       companyName: cleanStr(r.companyName),
+      companyNameEn: cleanStr(r.companyNameEn),
       taxCode: cleanStr(r.taxCode),
       address: cleanStr(r.address),
+      addressEn: cleanStr(r.addressEn),
       representative: cleanStr(r.representative),
       title: cleanStr(r.title),
+      titleEn: cleanStr(r.titleEn),
       bankAccount: cleanStr(r.bankAccount),
       bankName: cleanStr(r.bankName),
       phone: cleanStr(r.phone),
@@ -1005,6 +1093,7 @@ export async function auditContractDraftWithAi(params: {
           return {
             fullName: cleanStr(r.fullName) || '',
             title: cleanStr(r.title) || 'Đại diện CĐT',
+            titleEn: cleanStr(r.titleEn),
             phone: cleanStr(r.phone),
             email: cleanStr(r.email),
             scopes: parseScopes(r.scopes),
@@ -1061,10 +1150,13 @@ export interface ExtractedContractTermsResult {
   contractNumber?: string;
   signedDate?: string;
   clientName?: string;
+  clientNameEn?: string;
   clientTaxCode?: string;
   clientAddress?: string;
+  clientAddressEn?: string;
   clientRepresentative?: string;
   clientRepTitle?: string;
+  clientRepTitleEn?: string;
   clientBankAccount?: string;
   clientBankName?: string;
   clientPhone?: string;
@@ -1073,6 +1165,7 @@ export interface ExtractedContractTermsResult {
   signatories?: Array<{
     fullName: string;
     title: string;
+    titleEn?: string;
     phone?: string;
     email?: string;
     scopes: PartnerSignatoryScope[];
@@ -1167,6 +1260,7 @@ export async function extractSignedContractTermsWithAi(
           return {
             fullName: str(r.fullName) || '',
             title: str(r.title) || 'Đại diện CĐT',
+            titleEn: str(r.titleEn),
             phone: str(r.phone),
             email: str(r.email),
             scopes: scopes.length > 0 ? scopes : (['ACCEPTANCE', 'VOLUME', 'HANDOVER'] as PartnerSignatoryScope[]),
@@ -1182,10 +1276,13 @@ export async function extractSignedContractTermsWithAi(
   const nikkohLegal: PartnerLegalInfo | undefined = rawNikkoh
     ? {
         companyName: str(rawNikkoh.companyName),
+        companyNameEn: str(rawNikkoh.companyNameEn),
         taxCode: str(rawNikkoh.taxCode),
         address: str(rawNikkoh.address),
+        addressEn: str(rawNikkoh.addressEn),
         representative: str(rawNikkoh.representative),
         title: str(rawNikkoh.title),
+        titleEn: str(rawNikkoh.titleEn),
         bankAccount: str(rawNikkoh.bankAccount),
         bankName: str(rawNikkoh.bankName),
       }
@@ -1203,10 +1300,13 @@ export async function extractSignedContractTermsWithAi(
       contractNumber: str(res.data.contractNumber),
       signedDate: str(res.data.signedDate),
       clientName: str(res.data.clientName),
+      clientNameEn: str(res.data.clientNameEn),
       clientTaxCode: str(res.data.clientTaxCode),
       clientAddress: str(res.data.clientAddress),
+      clientAddressEn: str(res.data.clientAddressEn),
       clientRepresentative: str(res.data.clientRepresentative),
       clientRepTitle: str(res.data.clientRepTitle),
+      clientRepTitleEn: str(res.data.clientRepTitleEn),
       clientBankAccount: str(res.data.clientBankAccount),
       clientBankName: str(res.data.clientBankName),
       clientPhone: str(res.data.clientPhone),
@@ -1271,6 +1371,7 @@ function buildContractBaseline(
   const authorizedSignatories = (partnerProfile?.signatories ?? []).map((s) => ({
     fullName: s.fullName,
     title: s.title,
+    titleEn: s.titleEn || '',
     phone: s.phone || '',
     email: s.email || '',
     scopes: s.scopes,
@@ -1284,19 +1385,34 @@ function buildContractBaseline(
       summary: n.summary,
     }));
 
+  const effectiveNikkohLegal: PartnerLegalInfo = {
+    ...DEFAULT_NIKKOH_LEGAL_INFO,
+    ...(partnerProfile?.nikkohLegal ?? {}),
+    companyName:
+      partnerProfile?.nikkohLegal?.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName,
+    companyNameEn:
+      partnerProfile?.nikkohLegal?.companyNameEn || DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn,
+    title: partnerProfile?.nikkohLegal?.title || DEFAULT_NIKKOH_LEGAL_INFO.title,
+    titleEn: partnerProfile?.nikkohLegal?.titleEn || DEFAULT_NIKKOH_LEGAL_INFO.titleEn,
+  };
+
   return {
     projectCode: project.code,
     projectName: project.name,
     location: project.location,
     clientName: partnerProfile?.partnerLegal?.companyName || project.client,
+    clientNameEn: partnerProfile?.partnerLegal?.companyNameEn || '',
     clientTaxCode: partnerProfile?.partnerLegal?.taxCode || cm?.clientTaxCode || '',
     clientAddress:
       partnerProfile?.partnerLegal?.address || cm?.clientAddress || project.location || '',
+    clientAddressEn: partnerProfile?.partnerLegal?.addressEn || '',
     clientRepresentative:
       partnerProfile?.partnerLegal?.representative || cm?.clientRepresentative || '',
+    clientRepTitle: partnerProfile?.partnerLegal?.title || '',
+    clientRepTitleEn: partnerProfile?.partnerLegal?.titleEn || '',
     clientBankAccount: partnerProfile?.partnerLegal?.bankAccount || cm?.clientBankAccount || '',
     clientBankName: partnerProfile?.partnerLegal?.bankName || cm?.clientBankName || '',
-    nikkohLegal: partnerProfile?.nikkohLegal ?? undefined,
+    nikkohLegal: effectiveNikkohLegal,
     authorizedSignatories,
     latestClientChangeNotices,
     contractNumber:
@@ -1350,7 +1466,7 @@ export async function crossCheckStageFormWithAi(
   }
 ): Promise<{ ok: boolean; data?: FormCrossCheckResult; error?: string }> {
   const contractBaseline = buildContractBaseline(project, form);
-  let inputPayload: { filePayload?: { mimeType: string; data: string }; documentText?: string };
+  let inputPayload: AiDocumentInput;
   let fileName = `${form.title}.txt`;
 
   if (form.file) {
@@ -1411,7 +1527,7 @@ export async function autoFillAndCheckClientFormWithAi(
   }
 ): Promise<{ ok: boolean; data?: FormAutoFillAndCheckResult; error?: string }> {
   const contractBaseline = buildContractBaseline(project, params);
-  let inputPayload: { filePayload?: { mimeType: string; data: string }; documentText?: string };
+  let inputPayload: AiDocumentInput;
   let fileName = `${params.title}.docx`;
 
   if (params.file) {
@@ -1787,10 +1903,13 @@ export async function analyzePartnerSingleDocumentWithAi(params: {
     const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     return {
       companyName: s(o.companyName),
+      companyNameEn: s(o.companyNameEn),
       taxCode: s(o.taxCode),
       address: s(o.address),
+      addressEn: s(o.addressEn),
       representative: s(o.representative),
       title: s(o.title),
+      titleEn: s(o.titleEn),
       bankAccount: s(o.bankAccount),
       bankName: s(o.bankName),
       phone: s(o.phone),
@@ -1813,6 +1932,7 @@ export async function analyzePartnerSingleDocumentWithAi(params: {
         id: `sig-ai-${Date.now()}-${idx}`,
         fullName,
         title: typeof x.title === 'string' ? x.title.trim() : '',
+        titleEn: typeof x.titleEn === 'string' && x.titleEn.trim() ? x.titleEn.trim() : undefined,
         phone: typeof x.phone === 'string' && x.phone.trim() ? x.phone.trim() : undefined,
         email: typeof x.email === 'string' && x.email.trim() ? x.email.trim() : undefined,
         scopes: scopes.length > 0 ? scopes : (['ACCEPTANCE', 'VOLUME'] as PartnerSignatoryScope[]),
@@ -1887,7 +2007,7 @@ export async function learnPartnerKnowledgePackWithAi(params: {
       ok: true,
       data: {
         partnerLegal: { companyName: params.partnerName },
-        nikkohLegal: { companyName: 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM' },
+        nikkohLegal: { ...DEFAULT_NIKKOH_LEGAL_INFO },
         fileClassifications: params.fileTexts.map((f) => {
           const inferred = inferCategoryFromFileName(f.fileName);
           return {
@@ -1910,10 +2030,13 @@ export async function learnPartnerKnowledgePackWithAi(params: {
     const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     return {
       companyName: s(o.companyName),
+      companyNameEn: s(o.companyNameEn),
       taxCode: s(o.taxCode),
       address: s(o.address),
+      addressEn: s(o.addressEn),
       representative: s(o.representative),
       title: s(o.title),
+      titleEn: s(o.titleEn),
       bankAccount: s(o.bankAccount),
       bankName: s(o.bankName),
       phone: s(o.phone),
@@ -1961,7 +2084,10 @@ export async function learnPartnerKnowledgePackWithAi(params: {
   if (!partnerLegal.companyName) partnerLegal.companyName = params.partnerName;
 
   const nikkohLegal = pickLegal(res.data.nikkohLegal);
-  if (!nikkohLegal.companyName) nikkohLegal.companyName = 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM';
+  if (!nikkohLegal.companyName) nikkohLegal.companyName = DEFAULT_NIKKOH_LEGAL_INFO.companyName;
+  if (!nikkohLegal.companyNameEn) nikkohLegal.companyNameEn = DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn;
+  if (!nikkohLegal.title) nikkohLegal.title = DEFAULT_NIKKOH_LEGAL_INFO.title;
+  if (!nikkohLegal.titleEn) nikkohLegal.titleEn = DEFAULT_NIKKOH_LEGAL_INFO.titleEn;
 
   return {
     ok: true,

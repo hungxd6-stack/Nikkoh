@@ -32,13 +32,21 @@ export interface InlineDocumentPayload {
   data: string;
 }
 
+export interface GeminiUploadedFileRef {
+  name: string;
+  uri: string;
+  mimeType: string;
+  state?: string;
+}
+
 export interface FastDocumentExtractResult {
   documentText?: string;
   filePayload?: InlineDocumentPayload;
+  rawFile?: File;
+  useGeminiFileApi?: boolean;
   isScannedPdf?: boolean;
   extractedBy:
-    | 'pdf-text'
-    | 'pdf-scan-binary'
+    | 'pdf-file-api'
     | 'excel'
     | 'docx'
     | 'rtf'
@@ -359,9 +367,163 @@ export function parseGeminiJsonText(rawText: string): Record<string, unknown> {
   }
 }
 
-type GeminiRestPart =
+export type GeminiRestPart =
   | { text: string }
-  | { inlineData: { mimeType: string; data: string } };
+  | { inlineData: { mimeType: string; data: string } }
+  | { fileData: { mimeType: string; fileUri: string } };
+
+/**
+ * Tải trực tiếp file PDF / ảnh / tài liệu nhị phân lên Google Gemini File API
+ * (POST https://generativelanguage.googleapis.com/upload/v1beta/files) với giao thức raw (< 1 giây).
+ * Hoạt động 100% ổn định trên Vercel và trình duyệt — không phụ thuộc pdfjs-dist Worker.
+ */
+export async function uploadFileToGemini(
+  file: File | Blob,
+  apiKey: string,
+  timeoutMs = 45000
+): Promise<{ ok: boolean; file?: GeminiUploadedFileRef; error?: string }> {
+  if (!apiKey.trim()) {
+    return { ok: false, error: MISSING_GEMINI_KEY_MESSAGE };
+  }
+
+  const inferredName = typeof File !== 'undefined' && file instanceof File ? file.name : '';
+  const mimeType =
+    (file.type || '').trim() ||
+    (inferredName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/pdf');
+
+  const uploadUrl = `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${encodeURIComponent(
+    apiKey
+  )}`;
+
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(uploadUrl, {
+      method: 'POST',
+      headers: {
+        'X-Goog-Upload-Protocol': 'raw',
+        'Content-Type': mimeType,
+      },
+      body: file,
+      signal: controller.signal,
+    });
+
+    const json = (await res.json().catch(() => null)) as {
+      file?: { name?: string; uri?: string; mimeType?: string; state?: string };
+      name?: string;
+      uri?: string;
+      mimeType?: string;
+      state?: string;
+      error?: { message?: string };
+    } | null;
+
+    if (!res.ok) {
+      const apiMsg = json?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(apiMsg)) {
+        return {
+          ok: false,
+          error:
+            'Khóa VITE_GEMINI_API_KEY không hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trên Vercel Settings.',
+        };
+      }
+      return {
+        ok: false,
+        error: `Lỗi tải file lên Google Gemini File API (HTTP ${res.status}): ${apiMsg}`,
+      };
+    }
+
+    const meta = json?.file ?? json;
+    const fileUri = typeof meta?.uri === 'string' ? meta.uri.trim() : '';
+    const fileName = typeof meta?.name === 'string' ? meta.name.trim() : '';
+    const resolvedMime =
+      typeof meta?.mimeType === 'string' && meta.mimeType.trim()
+        ? meta.mimeType.trim()
+        : mimeType;
+    let state = typeof meta?.state === 'string' ? meta.state.trim().toUpperCase() : 'ACTIVE';
+
+    if (!fileUri) {
+      return {
+        ok: false,
+        error: 'Google Gemini File API không trả về fileUri hợp lệ.',
+      };
+    }
+
+    // Nếu Google đang xử lý file PDF lớn (state === PROCESSING), chờ ngắn cho đến khi ACTIVE
+    if (state === 'PROCESSING' && fileName) {
+      const statusUrl = `https://generativelanguage.googleapis.com/v1beta/${fileName.replace(
+        /^\/+/,
+        ''
+      )}?key=${encodeURIComponent(apiKey)}`;
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        try {
+          const checkRes = await fetch(statusUrl, { method: 'GET' });
+          if (!checkRes.ok) break;
+          const checkJson = (await checkRes.json().catch(() => null)) as {
+            state?: string;
+            file?: { state?: string };
+          } | null;
+          state = String(checkJson?.file?.state ?? checkJson?.state ?? 'ACTIVE').toUpperCase();
+          if (state === 'ACTIVE' || state === 'FAILED') break;
+        } catch {
+          break;
+        }
+      }
+      if (state === 'FAILED') {
+        return {
+          ok: false,
+          error: 'Google Gemini File API không thể xử lý tệp PDF này. Vui lòng kiểm tra file không bị hỏng hoặc đặt mật khẩu.',
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      file: {
+        name: fileName,
+        uri: fileUri,
+        mimeType: resolvedMime,
+        state,
+      },
+    };
+  } catch (err) {
+    const isAbort =
+      err instanceof Error &&
+      (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
+    return {
+      ok: false,
+      error: isAbort
+        ? 'Hết thời gian tải file lên Google Gemini File API. Vui lòng kiểm tra kết nối mạng và thử lại.'
+        : err instanceof Error
+        ? `Không thể tải file lên Google Gemini File API: ${err.message}`
+        : 'Không thể tải file lên Google Gemini File API.',
+    };
+  } finally {
+    clearTimeout(timerId);
+  }
+}
+
+/**
+ * Xóa file tạm vừa tải lên Google Gemini File API ngay sau khi trích xuất xong để dọn bộ nhớ đám mây.
+ */
+export async function deleteGeminiUploadedFile(
+  fileName: string,
+  apiKey: string
+): Promise<void> {
+  const cleanName = (fileName || '').trim().replace(/^\/+/, '');
+  if (!cleanName || !apiKey.trim()) return;
+  try {
+    await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/${cleanName}?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      { method: 'DELETE' }
+    );
+  } catch {
+    // Best-effort cleanup: không làm gián đoạn luồng chính
+  }
+}
 
 async function callGeminiVisionDirectRest(params: {
   apiKey: string;
@@ -703,7 +865,7 @@ const IGNORED_EXCEL_SHEET_REGEX =
 const PRIORITY_EXCEL_SHEET_REGEX =
   /nikkoh|t[oổ]ng\s*h[oợ]p|summary|b[aá]o\s*gi[aá]|quotation|boq|quy[eế]t\s*to[aá]n|settlement|ti[eế]n\s*[đd][oộ]|schedule|kh[oố]i\s*l[uư][oợ]ng|d[uự]\s*to[aá]n|h[oợ]p\s*[đd][oồ]ng/i;
 
-function arrayBufferToBase64Fast(buf: ArrayBuffer): string {
+export function arrayBufferToBase64Fast(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   let binary = '';
   const chunkSize = 0x8000;
@@ -1147,134 +1309,6 @@ export function extractLegacyDocRawText(arrayBuffer: ArrayBuffer): string {
   return combined.slice(0, 140000);
 }
 
-interface PdfPositionedItem {
-  str: string;
-  x: number;
-  y: number;
-  width: number;
-}
-
-/**
- * Dùng pdfjs-dist đọc toàn bộ chữ từ mọi trang PDF theo đúng thứ tự hàng/cột
- * ngay tại trình duyệt trong < 0.5 giây.
- */
-export async function extractPdfTextFromArrayBuffer(buf: ArrayBuffer): Promise<string> {
-  if (typeof window === 'undefined') return '';
-  const pdfjsLib = await import('pdfjs-dist');
-  const version = pdfjsLib.version || '5.4.449';
-
-  const workerCdns = [
-    `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/build/pdf.worker.min.mjs`,
-    `https://unpkg.com/pdfjs-dist@${version}/build/pdf.worker.min.mjs`,
-  ];
-
-  let pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null = null;
-  let activeLoadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
-  let lastErr: unknown;
-
-  for (const workerUrl of workerCdns) {
-    try {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
-      const loadingTask = pdfjsLib.getDocument({
-        data: new Uint8Array(buf.slice(0)),
-        useSystemFonts: true,
-      });
-      pdfDoc = await loadingTask.promise;
-      activeLoadingTask = loadingTask;
-      break;
-    } catch (err) {
-      lastErr = err;
-    }
-  }
-
-  if (!pdfDoc) {
-    if (lastErr) {
-      console.warn('[extractPdfTextFromArrayBuffer] Fallback sang PDF binary:', lastErr);
-    }
-    return '';
-  }
-
-  try {
-    const pageBlocks: string[] = [];
-    const totalPages = Math.min(pdfDoc.numPages, 60);
-
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
-      const page = await pdfDoc.getPage(pageNum);
-      const textContent = await page.getTextContent();
-
-      const positioned: PdfPositionedItem[] = [];
-      for (const rawItem of textContent.items) {
-        if (!('str' in rawItem)) continue;
-        const str = typeof rawItem.str === 'string' ? rawItem.str : '';
-        if (!str.trim()) continue;
-        const transform = Array.isArray(rawItem.transform) ? rawItem.transform : [1, 0, 0, 1, 0, 0];
-        positioned.push({
-          str,
-          x: Number(transform[4]) || 0,
-          y: Number(transform[5]) || 0,
-          width: Number(rawItem.width) || 0,
-        });
-      }
-
-      if (positioned.length === 0) continue;
-
-      // Sắp xếp từ trên xuống dưới (Y giảm dần), sau đó trái sang phải (X tăng dần)
-      positioned.sort((a, b) => {
-        if (Math.abs(a.y - b.y) > 3.5) return b.y - a.y;
-        return a.x - b.x;
-      });
-
-      const rows: PdfPositionedItem[][] = [];
-      for (const item of positioned) {
-        const lastRow = rows[rows.length - 1];
-        if (!lastRow || Math.abs(lastRow[0].y - item.y) > 3.5) {
-          rows.push([item]);
-        } else {
-          lastRow.push(item);
-        }
-      }
-
-      const rowLines: string[] = [];
-      for (const row of rows) {
-        row.sort((a, b) => a.x - b.x);
-        let line = '';
-        let prevEnd = -Infinity;
-        for (const item of row) {
-          const text = item.str.replace(/\s+/g, ' ').trim();
-          if (!text) continue;
-          if (!line) {
-            line = text;
-          } else {
-            const gap = item.x - prevEnd;
-            if (gap > 14) {
-              line += ` | ${text}`;
-            } else if (gap > 1.5 || (!line.endsWith(' ') && !text.startsWith(' '))) {
-              line += ` ${text}`;
-            } else {
-              line += text;
-            }
-          }
-          prevEnd = item.x + Math.max(item.width, text.length * 4);
-        }
-        if (line.trim()) rowLines.push(line.trim());
-      }
-
-      if (rowLines.length > 0) {
-        pageBlocks.push(`--- Trang ${pageNum}/${pdfDoc.numPages} ---\n${rowLines.join('\n')}`);
-      }
-    }
-
-    return pageBlocks.join('\n\n').trim().slice(0, 140000);
-  } finally {
-    try {
-      await pdfDoc.cleanup();
-      if (activeLoadingTask) await activeLoadingTask.destroy();
-    } catch {
-      // ignore cleanup error
-    }
-  }
-}
-
 function isSpreadsheetFileName(nameOrUrl: string): boolean {
   const clean = (nameOrUrl || '').split('?')[0].split('#')[0].toLowerCase();
   return clean.endsWith('.xlsx') || clean.endsWith('.xls') || clean.endsWith('.csv');
@@ -1357,11 +1391,11 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
 }
 
 /**
- * Bộ tiền xử lý văn bản đa định dạng siêu tốc ngay trên trình duyệt (< 0.5 giây):
- * - PDF (.pdf): trích xuất chữ bằng pdfjs-dist (> 80 ký tự -> gửi text sạch 2-3s; <= 80 ký tự -> PDF scan Base64 timeout 120s).
+ * Bộ tiền xử lý văn bản đa định dạng siêu tốc ngay trên trình duyệt:
+ * - PDF (.pdf): gửi thẳng file nhị phân qua Google Gemini File API (upload/v1beta/files -> fileData) — 0 lỗi Worker trên Vercel.
  * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn & sheet tham khảo, lấy tối đa 3 sheet hợp lệ, bỏ dòng trống thừa.
  * - Word (.docx bằng JSZip, .rtf giải mã Unicode tiếng Việt, .doc trích xuất UTF-16LE/Windows-1258).
- * - Ảnh (.png, .jpg, .jpeg, .webp): chuyển Base64 gửi thẳng Gemini Vision.
+ * - Ảnh (.png, .jpg, .jpeg, .webp): gửi trực tiếp Gemini Vision (Base64 hoặc File API nếu ảnh lớn > 4MB).
  */
 export async function extractDocumentTextFast(file: File): Promise<FastDocumentExtractResult> {
   const lower = (file.name || '').toLowerCase();
@@ -1372,9 +1406,17 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
     mime.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lower)
   ) {
+    if (file.size > 4 * 1024 * 1024) {
+      return {
+        rawFile: file,
+        useGeminiFileApi: true,
+        extractedBy: 'image',
+      };
+    }
     const payload = await imageSourceToBase64(file);
     return {
       filePayload: payload ?? undefined,
+      rawFile: file,
       extractedBy: 'image',
     };
   }
@@ -1441,28 +1483,13 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
     };
   }
 
-  // 6. PDF (.pdf): dùng pdfjs-dist đọc text trước, chỉ gửi Base64 nếu là PDF scan ảnh (<= 80 ký tự)
+  // 6. PDF (.pdf): gửi trực tiếp file nhị phân qua Google Gemini File API (upload/v1beta/files)
   if (lower.endsWith('.pdf') || mime === 'application/pdf') {
-    const buf = await file.arrayBuffer();
-    try {
-      const pdfText = await extractPdfTextFromArrayBuffer(buf);
-      if (pdfText.trim().length > 80) {
-        return {
-          documentText: pdfText.trim(),
-          isScannedPdf: false,
-          extractedBy: 'pdf-text',
-        };
-      }
-    } catch {
-      // Fallback sang chế độ PDF scan Base64
-    }
     return {
-      filePayload: {
-        mimeType: 'application/pdf',
-        data: arrayBufferToBase64Fast(buf),
-      },
+      rawFile: file,
+      useGeminiFileApi: true,
       isScannedPdf: true,
-      extractedBy: 'pdf-scan-binary',
+      extractedBy: 'pdf-file-api',
     };
   }
 
@@ -1475,9 +1502,9 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
 }
 
 /**
- * Đọc Báo giá tự động (PDF / Ảnh chụp / Excel .xls/.xlsx / Word .docx/.rtf/.doc / URL Supabase Storage / Base64)
- * bằng tiền xử lý siêu tốc trên trình duyệt + Gemini (`gemini-2.5-flash-lite`, dự phòng `gemini-2.5-flash`).
- * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel.
+ * Đọc Báo giá tự động (PDF qua Google Gemini File API / Ảnh chụp / Excel .xls/.xlsx / Word .docx/.rtf/.doc / URL Supabase Storage / Base64)
+ * bằng Gemini (`gemini-2.5-flash-lite`, dự phòng `gemini-2.5-flash`).
+ * Hoạt động ổn định 100% trên cả Google AI Studio lẫn Vercel — không phụ thuộc pdfjs-dist.
  */
 export async function parseQuotationWithGeminiVision(
   source: File | string,
@@ -1490,15 +1517,19 @@ export async function parseQuotationWithGeminiVision(
         : source.name || optionalFileName || 'bao-gia';
 
     let filePayload: InlineDocumentPayload | null = null;
+    let rawFileForGemini: File | Blob | null = null;
     let spreadsheetText = '';
-    let isScannedPdf = false;
+    let isPdfInput = false;
 
     if (typeof File !== 'undefined' && source instanceof File) {
       const fast = await extractDocumentTextFast(source);
       spreadsheetText = fast.documentText || '';
       filePayload = fast.filePayload ?? null;
-      isScannedPdf = Boolean(fast.isScannedPdf);
-      if (!spreadsheetText.trim() && !filePayload) {
+      if (fast.useGeminiFileApi && fast.rawFile) {
+        rawFileForGemini = fast.rawFile;
+      }
+      isPdfInput = Boolean(fast.isScannedPdf || fast.extractedBy === 'pdf-file-api');
+      if (!spreadsheetText.trim() && !filePayload && !rawFileForGemini) {
         return {
           ok: false,
           error: 'Tệp báo giá trống hoặc không đọc được dữ liệu. Vui lòng kiểm tra lại tệp.',
@@ -1536,23 +1567,15 @@ export async function parseQuotationWithGeminiVision(
           error: 'Không thể tải tệp PDF báo giá từ kho lưu trữ để đọc AI.',
         };
       }
-      const buf = await res.arrayBuffer();
-      const pdfText = await extractPdfTextFromArrayBuffer(buf).catch(() => '');
-      if (pdfText.trim().length > 80) {
-        spreadsheetText = pdfText.trim();
-      } else {
-        filePayload = {
-          mimeType: 'application/pdf',
-          data: arrayBufferToBase64Fast(buf),
-        };
-        isScannedPdf = true;
-      }
+      const blob = await res.blob();
+      rawFileForGemini = new Blob([blob], { type: 'application/pdf' });
+      isPdfInput = true;
     } else {
       const fallbackMime = fileName.toLowerCase().endsWith('.pdf')
         ? 'application/pdf'
         : 'image/jpeg';
       filePayload = await imageSourceToBase64(source, fallbackMime);
-      isScannedPdf = fallbackMime === 'application/pdf';
+      isPdfInput = fallbackMime === 'application/pdf';
       if (!filePayload) {
         return {
           ok: false,
@@ -1562,30 +1585,10 @@ export async function parseQuotationWithGeminiVision(
       }
     }
 
-    const requestBody: Record<string, unknown> = spreadsheetText
-      ? { fileName, spreadsheetText }
-      : { fileName, filePayload };
-
-    // Bước 1: Ưu tiên gọi backend API (/api/extract-quotation trên AI Studio hoặc Vercel Serverless)
-    const backend = await tryBackendExtractEndpoint(
-      '/api/extract-quotation',
-      requestBody
-    );
-
     let rawData: Record<string, unknown> | undefined;
 
-    if (backend.handled) {
-      if (!backend.ok || !backend.data) {
-        return {
-          ok: false,
-          error:
-            backend.error ||
-            'AI chưa thể đọc file báo giá này. Bạn vẫn có thể giữ file đính kèm và nhập tay các trường bên dưới.',
-        };
-      }
-      rawData = backend.data;
-    } else {
-      // Bước 2: Fallback trực tiếp sang Gemini Vision với VITE_GEMINI_API_KEY
+    // Với PDF / file lớn dùng trực tiếp Google Gemini File API (upload/v1beta/files -> fileData -> DELETE)
+    if (rawFileForGemini) {
       const apiKey = resolveGeminiApiKey();
       if (!apiKey) {
         return {
@@ -1594,34 +1597,122 @@ export async function parseQuotationWithGeminiVision(
         };
       }
 
-      const parts: GeminiRestPart[] = [];
-      if (filePayload) {
-        parts.push({ text: `Tệp báo giá đính kèm (${fileName}):` });
-        parts.push({ inlineData: filePayload });
-      }
-      if (spreadsheetText) {
-        parts.push({
-          text: `Nội dung tài liệu báo giá (${fileName}):\n${spreadsheetText}`,
+      let uploadedFileName = '';
+      try {
+        const uploaded = await uploadFileToGemini(rawFileForGemini, apiKey);
+        const parts: GeminiRestPart[] = [];
+
+        if (uploaded.ok && uploaded.file) {
+          uploadedFileName = uploaded.file.name;
+          parts.push({ text: `Tệp báo giá đính kèm (${fileName}):` });
+          parts.push({
+            fileData: {
+              mimeType: uploaded.file.mimeType,
+              fileUri: uploaded.file.uri,
+            },
+          });
+        } else {
+          // Fallback inlineData nếu File API gặp lỗi mạng tạm thời và file <= 12MB
+          if (rawFileForGemini.size <= 12 * 1024 * 1024) {
+            const buf = await rawFileForGemini.arrayBuffer();
+            parts.push({ text: `Tệp báo giá đính kèm (${fileName}):` });
+            parts.push({
+              inlineData: {
+                mimeType: rawFileForGemini.type || 'application/pdf',
+                data: arrayBufferToBase64Fast(buf),
+              },
+            });
+          } else {
+            return {
+              ok: false,
+              error: uploaded.error || 'Không thể tải tệp PDF lên Google Gemini File API.',
+            };
+          }
+        }
+
+        parts.push({ text: QUOTATION_VISION_PROMPT });
+
+        const direct = await callGeminiVisionDirectRest({
+          apiKey,
+          parts,
+          responseSchema: QUOTATION_REST_RESPONSE_SCHEMA,
+          timeoutMs: isPdfInput ? SCANNED_PDF_TIMEOUT_MS : DIRECT_VISION_TIMEOUT_MS,
         });
-      }
-      parts.push({ text: QUOTATION_VISION_PROMPT });
 
-      const direct = await callGeminiVisionDirectRest({
-        apiKey,
-        parts,
-        responseSchema: QUOTATION_REST_RESPONSE_SCHEMA,
-        timeoutMs: isScannedPdf ? SCANNED_PDF_TIMEOUT_MS : DIRECT_VISION_TIMEOUT_MS,
-      });
-
-      if (!direct.ok || !direct.data) {
-        return {
-          ok: false,
-          error:
-            direct.error ||
-            'AI chưa thể đọc file báo giá này. Bạn vẫn có thể giữ file đính kèm và nhập tay các trường bên dưới.',
-        };
+        if (!direct.ok || !direct.data) {
+          return {
+            ok: false,
+            error:
+              direct.error ||
+              'AI chưa thể đọc file báo giá này. Bạn vẫn có thể giữ file đính kèm và nhập tay các trường bên dưới.',
+          };
+        }
+        rawData = direct.data;
+      } finally {
+        if (uploadedFileName) {
+          void deleteGeminiUploadedFile(uploadedFileName, apiKey);
+        }
       }
-      rawData = direct.data;
+    } else {
+      const requestBody: Record<string, unknown> = spreadsheetText
+        ? { fileName, spreadsheetText }
+        : { fileName, filePayload };
+
+      // Bước 1: Ưu tiên gọi backend API (/api/extract-quotation trên AI Studio hoặc Vercel Serverless)
+      const backend = await tryBackendExtractEndpoint(
+        '/api/extract-quotation',
+        requestBody
+      );
+
+      if (backend.handled) {
+        if (!backend.ok || !backend.data) {
+          return {
+            ok: false,
+            error:
+              backend.error ||
+              'AI chưa thể đọc file báo giá này. Bạn vẫn có thể giữ file đính kèm và nhập tay các trường bên dưới.',
+          };
+        }
+        rawData = backend.data;
+      } else {
+        // Bước 2: Fallback trực tiếp sang Gemini Vision với VITE_GEMINI_API_KEY
+        const apiKey = resolveGeminiApiKey();
+        if (!apiKey) {
+          return {
+            ok: false,
+            error: MISSING_GEMINI_KEY_MESSAGE,
+          };
+        }
+
+        const parts: GeminiRestPart[] = [];
+        if (filePayload) {
+          parts.push({ text: `Tệp báo giá đính kèm (${fileName}):` });
+          parts.push({ inlineData: filePayload });
+        }
+        if (spreadsheetText) {
+          parts.push({
+            text: `Nội dung tài liệu báo giá (${fileName}):\n${spreadsheetText}`,
+          });
+        }
+        parts.push({ text: QUOTATION_VISION_PROMPT });
+
+        const direct = await callGeminiVisionDirectRest({
+          apiKey,
+          parts,
+          responseSchema: QUOTATION_REST_RESPONSE_SCHEMA,
+          timeoutMs: isPdfInput ? SCANNED_PDF_TIMEOUT_MS : DIRECT_VISION_TIMEOUT_MS,
+        });
+
+        if (!direct.ok || !direct.data) {
+          return {
+            ok: false,
+            error:
+              direct.error ||
+              'AI chưa thể đọc file báo giá này. Bạn vẫn có thể giữ file đính kèm và nhập tay các trường bên dưới.',
+          };
+        }
+        rawData = direct.data;
+      }
     }
 
     const sanitized = sanitizeExtractedQuotationData(rawData);

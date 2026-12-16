@@ -1132,6 +1132,7 @@ export interface ContractDraftAuditReport {
     signatories?: Array<{
       fullName: string;
       title: string;
+      titleEn?: string;
       phone?: string;
       email?: string;
       scopes?: PartnerSignatoryScope[];
@@ -1303,6 +1304,7 @@ export interface PartnerSignatoryPerson {
   id: string;
   fullName: string;
   title: string;
+  titleEn?: string;
   phone?: string;
   email?: string;
   scopes: PartnerSignatoryScope[];
@@ -1323,10 +1325,13 @@ export interface PartnerChangeNotice {
 
 export interface PartnerLegalInfo {
   companyName?: string;
+  companyNameEn?: string;
   taxCode?: string;
   address?: string;
+  addressEn?: string;
   representative?: string;
   title?: string;
+  titleEn?: string;
   bankAccount?: string;
   bankName?: string;
   phone?: string;

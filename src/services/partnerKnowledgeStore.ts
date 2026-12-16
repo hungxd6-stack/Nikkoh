@@ -147,8 +147,10 @@ export function fromPartnerKnowledgeRow(
       email: row.email || '',
     },
     nikkohLegal: {
-      companyName: 'CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM',
+      companyName: 'Công ty Cổ phần Xây dựng và Thương mại Nikkoh',
+      companyNameEn: 'NIKKOH CONSTRUCTION AND TRADING JSC',
       title: 'Giám đốc',
+      titleEn: 'Director',
     },
     signatories: [],
     changeNotices: [],
