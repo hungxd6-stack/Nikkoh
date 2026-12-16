@@ -55,6 +55,27 @@ export function isExternalPartner(user?: Pick<UserAccount, 'role'> | null): bool
   return Boolean(user) && isExternalClientRole(user?.role);
 }
 
+/** Kiểm tra tài khoản có phải là nhân sự nội bộ Nikkoh đang hoạt động hay không (loại bỏ tuyệt đối CĐT / Thiết kế CĐT / Tư vấn / Đối tác ngoài). */
+export function isInternalNikkohStaff(
+  user?: Pick<UserAccount, 'role' | 'status' | 'partnerCompany'> | null
+): boolean {
+  if (!user) return false;
+  if (user.status !== 'ACTIVE') return false;
+  if (isExternalClientRole(user.role)) return false;
+  const roleStr = String(user.role || '').toUpperCase();
+  if (roleStr === 'CLIENT' || roleStr === 'PARTNER' || roleStr.startsWith('CLIENT_')) {
+    return false;
+  }
+  if (user.partnerCompany && user.partnerCompany.trim().length > 0) {
+    return false;
+  }
+  return true;
+}
+
+export function getInternalNikkohStaff(users: UserAccount[]): UserAccount[] {
+  return (users ?? []).filter((u) => isInternalNikkohStaff(u));
+}
+
 export function canManageProjectPartners(user: UserAccount, project: Project): boolean {
   if (!user || isExternalClientRole(user.role)) return false;
   if (user.role === 'SUPER_ADMIN') return true;

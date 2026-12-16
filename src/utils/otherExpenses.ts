@@ -259,15 +259,26 @@ export function recomputeDnttTotals(items: OtherExpenseDnttLineItem[]): {
 export function buildDefaultDnttForExpense(
   project: Project,
   expense: ExpenseItem,
-  actor: Pick<UserAccount, 'id' | 'name'>,
+  actor: Pick<UserAccount, 'id' | 'name'> & { role?: RoleId },
   users: UserAccount[],
   existingDntt?: OtherExpenseDnttData,
   nowIso = new Date().toISOString()
 ): OtherExpenseDnttData {
   if (existingDntt) {
     const rec = recomputeDnttTotals(existingDntt.items);
+    const creatorUser = existingDntt.createdById
+      ? users.find((u) => u.id === existingDntt.createdById)
+      : undefined;
+    const creatorIsSuperAdmin =
+      creatorUser?.role === 'SUPER_ADMIN' ||
+      users.some(
+        (u) =>
+          u.role === 'SUPER_ADMIN' &&
+          u.name.trim().toLowerCase() === (existingDntt.createdByName || '').trim().toLowerCase()
+      );
     return {
       ...existingDntt,
+      ...(creatorIsSuperAdmin ? { createdById: undefined, createdByName: '' } : {}),
       items: rec.items,
       totalPreTax: rec.totalPreTax,
       totalTax: rec.totalTax,
@@ -299,6 +310,7 @@ export function buildDefaultDnttForExpense(
     },
   ];
   const totals = recomputeDnttTotals(initialItems);
+  const isAccountantActor = actor.role === 'ACCOUNTANT';
 
   return {
     requestNumber: generateOtherExpenseDnttNumber(project, project.expenses, todayStr),
@@ -307,19 +319,22 @@ export function buildDefaultDnttForExpense(
     dnttProjectCode,
     dnttProjectName,
     recipientName: expense.recipientName?.trim() || matchedUser?.name || expense.enteredBy,
-    bankAccountNumber: expense.bankAccountNumber?.trim() || '',
-    bankName: expense.bankName?.trim() || '',
+    bankAccountNumber:
+      expense.bankAccountNumber?.trim() || matchedUser?.bankAccountNumber?.trim() || '',
+    bankName: expense.bankName?.trim() || matchedUser?.bankName?.trim() || '',
     flowType,
     paymentStatusActual: flowType === 'COMPANY_PREPAID' ? 'PREPAID' : 'UNPAID',
-    prepaidDate: expense.companyPrepaidDate || (flowType === 'COMPANY_PREPAID' ? expense.date : undefined),
+    prepaidDate:
+      expense.companyPrepaidDate || (flowType === 'COMPANY_PREPAID' ? expense.date : undefined),
     prepaidVoucherNumber: expense.companyPrepaidVoucher || undefined,
     items: totals.items,
     totalPreTax: totals.totalPreTax,
     totalTax: totals.totalTax,
     totalAmount: totals.totalAmount,
     note: expense.note || '',
-    createdById: actor.id,
-    createdByName: actor.name,
+    // CHỈ Kế toán (ACCOUNTANT) mới được ghi tên vào cột KẾ TOÁN LẬP PHIẾU; xem chỉ đọc bằng SUPER_ADMIN tuyệt đối để trống
+    createdById: isAccountantActor ? actor.id : undefined,
+    createdByName: isAccountantActor ? actor.name : '',
     updatedAt: nowIso,
   };
 }
@@ -416,11 +431,16 @@ export function createThreeFlowExpenseItem(
     uncAttachments: [],
     ...(isExpenseAdmin &&
     (payload.flowType === 'NEW_ADVANCE' || payload.flowType === 'COMPANY_PREPAID')
-      ? {
-          leaderReviewedById: actor.id,
-          leaderReviewedByName: actor.name,
-          leaderReviewedAt: nowIso,
-        }
+      ? actor.role === 'SUPER_ADMIN'
+        ? {
+            directorDnttApprovedById: actor.id,
+            directorDnttApprovedByName: actor.name,
+            directorDnttApprovedAt: nowIso,
+          }
+        : {
+            docCheckedByName: actor.name,
+            docCheckedAt: nowIso,
+          }
       : {}),
   };
 
@@ -442,6 +462,24 @@ export function leaderReviewOtherExpense(
     };
   }
 
+  const roleApprovalPatch =
+    actor.role === 'SUPER_ADMIN'
+      ? {
+          directorDnttApprovedById: actor.id,
+          directorDnttApprovedByName: actor.name,
+          directorDnttApprovedAt: nowIso,
+        }
+      : actor.role === 'PROJECT_DIRECTOR' || actor.role === 'PM'
+      ? {
+          leaderReviewedById: actor.id,
+          leaderReviewedByName: actor.name,
+          leaderReviewedAt: nowIso,
+        }
+      : {
+          docCheckedByName: actor.name,
+          docCheckedAt: nowIso,
+        };
+
   // Legacy expense without flowType
   if (!expense.workflowStatus) {
     if (decision === 'REJECT') {
@@ -451,9 +489,7 @@ export function leaderReviewOtherExpense(
           ...expense,
           approvalStatus: 'Từ chối',
           rejectionReason: rejectionReason.trim() || undefined,
-          leaderReviewedById: actor.id,
-          leaderReviewedByName: actor.name,
-          leaderReviewedAt: nowIso,
+          ...roleApprovalPatch,
         },
       };
     }
@@ -462,9 +498,7 @@ export function leaderReviewOtherExpense(
       expense: {
         ...expense,
         approvalStatus: 'Đã duyệt',
-        leaderReviewedById: actor.id,
-        leaderReviewedByName: actor.name,
-        leaderReviewedAt: nowIso,
+        ...roleApprovalPatch,
       },
     };
   }
@@ -487,9 +521,7 @@ export function leaderReviewOtherExpense(
         approvalStatus: 'Từ chối',
         workflowStatus: 'REJECTED',
         rejectionReason: rejectionReason.trim(),
-        leaderReviewedById: actor.id,
-        leaderReviewedByName: actor.name,
-        leaderReviewedAt: nowIso,
+        ...roleApprovalPatch,
       },
     };
   }
@@ -505,9 +537,7 @@ export function leaderReviewOtherExpense(
       ...expense,
       approvalStatus: 'Chờ duyệt', // Only becomes 'Đã duyệt' after Accountant confirms final step!
       workflowStatus: nextStatus,
-      leaderReviewedById: actor.id,
-      leaderReviewedByName: actor.name,
-      leaderReviewedAt: nowIso,
+      ...roleApprovalPatch,
     },
   };
 }
@@ -586,12 +616,18 @@ export function accountantCheckTh3Docs(
       ? Math.round((nextDntt.totalTax / syncedPreTax) * 10000) / 100
       : 0;
 
+  const isAccountantActor = actor.role === 'ACCOUNTANT';
+  const accountantCreatorId =
+    nextDntt.createdById || (isAccountantActor ? actor.id : undefined);
+  const accountantCreatorName =
+    nextDntt.createdByName || (isAccountantActor ? actor.name : '');
+
   return {
     ok: true,
     dntt: {
       ...nextDntt,
-      createdById: nextDntt.createdById || actor.id,
-      createdByName: nextDntt.createdByName || actor.name,
+      createdById: accountantCreatorId,
+      createdByName: accountantCreatorName,
       updatedAt: nowIso,
     },
     expense: {
@@ -605,13 +641,12 @@ export function accountantCheckTh3Docs(
       approvalStatus: 'Chờ duyệt',
       workflowStatus: 'PENDING_DIRECTOR_DNTT_APPROVAL',
       docReturnReason: undefined,
-      docCheckedByName: actor.name,
-      docCheckedAt: nowIso,
+      ...(isAccountantActor ? { docCheckedByName: actor.name, docCheckedAt: nowIso } : {}),
       uncAttachments: payload.uncAttachments ?? expense.uncAttachments,
       dntt: {
         ...nextDntt,
-        createdById: nextDntt.createdById || actor.id,
-        createdByName: nextDntt.createdByName || actor.name,
+        createdById: accountantCreatorId,
+        createdByName: accountantCreatorName,
         updatedAt: nowIso,
       },
     },
@@ -758,6 +793,7 @@ export function saveOtherExpenseDnttDraft(
     return { ok: false, error: 'Tổng cộng trên Phiếu ĐNTT phải lớn hơn 0 VNĐ.' };
   }
 
+  const isAccountantActor = actor.role === 'ACCOUNTANT';
   const savedDntt: OtherExpenseDnttData = {
     ...dnttInput,
     requestNumber: dnttInput.requestNumber.trim(),
@@ -771,8 +807,8 @@ export function saveOtherExpenseDnttDraft(
     totalPreTax: recomputed.totalPreTax,
     totalTax: recomputed.totalTax,
     totalAmount: recomputed.totalAmount,
-    createdById: dnttInput.createdById || actor.id,
-    createdByName: dnttInput.createdByName || actor.name,
+    createdById: dnttInput.createdById || (isAccountantActor ? actor.id : undefined),
+    createdByName: dnttInput.createdByName || (isAccountantActor ? actor.name : ''),
     updatedAt: nowIso,
   };
 
@@ -852,10 +888,17 @@ export function accountantFinalizeOtherExpense(
     payload.dntt ?? expense.dntt,
     nowIso
   );
+  const isAccountantActor = actor.role === 'ACCOUNTANT';
   const finalDntt: OtherExpenseDnttData = {
     ...baseDntt,
-    paidByAccountantName: actor.name,
-    paidByAccountantAt: payload.completedDate || nowIso.slice(0, 10),
+    ...(isAccountantActor
+      ? {
+          createdById: baseDntt.createdById || actor.id,
+          createdByName: baseDntt.createdByName || actor.name,
+          paidByAccountantName: actor.name,
+          paidByAccountantAt: payload.completedDate || nowIso.slice(0, 10),
+        }
+      : {}),
     prepaidVoucherNumber:
       payload.voucherNo?.trim() || baseDntt.prepaidVoucherNumber || undefined,
     updatedAt: nowIso,
@@ -880,9 +923,17 @@ export function accountantFinalizeOtherExpense(
     bankAccountNumber: finalDntt.bankAccountNumber,
     bankName: finalDntt.bankName,
     uncAttachments: nextUncs,
-    accountantCompletedById: actor.id,
-    accountantCompletedByName: actor.name,
-    accountantCompletedAt: nowIso,
+    ...(isAccountantActor
+      ? {
+          accountantCompletedById: actor.id,
+          accountantCompletedByName: actor.name,
+          accountantCompletedAt: nowIso,
+        }
+      : {
+          directorDnttApprovedById: expense.directorDnttApprovedById || actor.id,
+          directorDnttApprovedByName: expense.directorDnttApprovedByName || actor.name,
+          directorDnttApprovedAt: expense.directorDnttApprovedAt || nowIso,
+        }),
     dntt: finalDntt,
   };
 

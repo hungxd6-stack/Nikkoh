@@ -101,7 +101,7 @@ const FAST_BOQ_AI_MODELS = [
   'gemini-3-flash-preview',
 ] as const;
 const CONTRACT_AI_MODELS = [...GEMINI_VISION_MODELS] as const;
-const DEFAULT_AI_TIMEOUT_MS = 65000;
+const DEFAULT_AI_TIMEOUT_MS = 120000;
 
 const ISSUE_ITEM_REST_SCHEMA = {
   type: 'OBJECT',
@@ -172,19 +172,34 @@ function buildTaskPromptAndSchema(
   }
 
   if (task === 'CONTRACT_AUDIT') {
+    const preparedBy =
+      contractBaseline && contractBaseline.preparedBy === 'NIKKOH' ? 'NIKKOH' : 'CLIENT';
+    const hasBaseline = Boolean(contractBaseline && Object.keys(contractBaseline).length > 1);
+    const baselineBlock = hasBaseline
+      ? `\nDữ liệu dự án & Báo giá trúng thầu đối chiếu (ưu tiên kiểm tra khớp 100%):\n${JSON.stringify(
+          contractBaseline,
+          null,
+          2
+        )}\n`
+      : '';
+    const clauseInstruction =
+      preparedBy === 'NIKKOH'
+        ? `4. unfavorableClauses: ⚠️ các thiếu sót điều khoản chuẩn bảo vệ quyền lợi Nikkoh (VD: thiếu mốc tạm ứng/thanh toán rõ ràng, thiếu điều kiện nghiệm thu & phạt chậm thanh toán, thiếu giới hạn bảo hành, thiếu điều khoản phát sinh/bất khả kháng hoặc thiếu chỗ ký tá đóng dấu). Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".`
+        : `4. unfavorableClauses: ⚠️ các điều khoản BẤT LỢI cho Nikkoh (phạt chậm tiến độ quá cao >8% hoặc không trần, thanh toán kéo dài quá lâu, giữ bảo hành >5% hoặc >12 tháng, đơn phương chấm dứt/tạm dừng bất lợi, rủi ro thuế/phát sinh không rõ ràng) và thiếu sót bảo vệ Nikkoh. Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".`;
     return {
-      prompt: `Bạn là chuyên gia pháp lý & kiểm soát hợp đồng xây dựng bảo vệ quyền lợi nhà thầu Công ty Cổ phần Nikkoh Việt Nam (Bên B).
-Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng được cung cấp và phân loại thành ĐÚNG 4 nhóm lỗi rõ ràng bằng tiếng Việt, ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân Bên A (Chủ đầu tư / Tổng thầu) để lưu vào Danh bạ Đối tác:
-1. spellingErrors: lỗi chính tả, đánh máy, sai tên riêng / chức danh / đơn vị tiền tệ.
-2. formatErrors: lỗi format, đánh số điều khoản bị nhảy số/trùng lặp, tham chiếu điều khoản sai, trình bày thiếu nhất quán.
-3. mismatchErrors: thông tin không khớp nhau trong cùng hợp đồng (VD: số tiền bằng số và bằng chữ không khớp, tổng % các đợt thanh toán khác 100%, sai số tài khoản/MST/tên công ty giữa các trang).
-4. unfavorableClauses: ⚠️ các điều khoản BẤT LỢI cho Nikkoh (phạt chậm tiến độ quá cao >8% hoặc không trần, thanh toán kéo dài quá lâu, giữ bảo hành >5% hoặc >12 tháng, đơn phương chấm dứt/tạm dừng bất lợi, rủi ro thuế/phát sinh không rõ ràng). Ghi rõ riskLevel: "HIGH" | "MEDIUM" | "LOW".
+      prompt: `Bạn là chuyên gia pháp lý & kiểm soát chất lượng tài liệu trước khi in bản cứng của Công ty Cổ phần Nikkoh Việt Nam (Bên B).
+Nguồn dự thảo: ${preparedBy === 'NIKKOH' ? 'DO NIKKOH CHUẨN BỊ (Kiểm tra chất lượng trước khi in & gửi CĐT)' : 'DO CHỦ ĐẦU TƯ / TỔNG THẦU CHUẨN BỊ (Kiểm tra chất lượng & rà soát rủi ro điều khoản bất lợi)'}.${baselineBlock}
+Hãy rà soát KỸ LƯỠNG dự thảo Hợp đồng theo ĐỦ 4 TIÊU CHÍ KIỂM TRA TRƯỚC KHI IN BẢN CỨNG và phân loại rõ ràng bằng tiếng Việt, ĐỒNG THỜI trích xuất đầy đủ thông tin pháp nhân Bên A để lưu vào Danh bạ Đối tác:
+1. spellingErrors: (Tiêu chí 1 — Chính tả & Câu chữ) lỗi chính tả tiếng Việt/tiếng Anh, câu chữ lủng củng, đánh máy sai, sai tên riêng / chức danh / đơn vị tiền tệ, còn sót placeholder trống như "...", "[...]", "{{...}}".
+2. formatErrors: (Tiêu chí 2 — Format, Trình bày & Ký tá) lỗi format, đánh số điều khoản bị nhảy số/trùng lặp, tham chiếu điều khoản sai, trình bày thiếu nhất quán, thiếu quốc hiệu / ngày ký / đầy đủ khu vực đại diện ký tên & đóng dấu 2 bên.
+3. mismatchErrors: (Tiêu chí 3 — Công thức & Số liệu khớp Báo giá trúng thầu / Pháp nhân) thông tin không khớp nhau trong cùng hợp đồng hoặc lệch so với dữ liệu dự án / Báo giá trúng thầu (VD: số tiền bằng số và bằng chữ không khớp, cộng tổng / VAT sai công thức, tổng % các đợt thanh toán khác 100%, sai số tài khoản/MST/tên công ty giữa các trang hoặc lệch giá trúng thầu).
+${clauseInstruction}
 5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT" (Chủ đầu tư).
 6. workCategory: thể loại hạng mục công việc ngắn gọn (VD: "Thi công Fit-out tổng thể", "Cải tạo / Thay sàn", "Thi công M&E", "Cung cấp nội thất rời").
 7. partnerLegal: thông tin pháp nhân Bên A SONG NGỮ (companyName tiếng Việt, companyNameEn tiếng Anh nếu có trong HĐ song ngữ, taxCode, address tiếng Việt, addressEn tiếng Anh nếu có, representative, title chức vụ tiếng Việt, titleEn chức vụ tiếng Anh nếu có, bankAccount, bankName, phone, email).
 8. nikkohLegal: thông tin pháp nhân Bên B (Nikkoh) SONG NGỮ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName) nếu có trong hợp đồng.
 9. signatories: danh sách nhân sự quản lý / người có thẩm quyền ký phía Bên A xuất hiện trong hợp đồng (fullName, title tiếng Việt, titleEn chức vụ tiếng Anh nếu có, phone, email, scopes trong ["ACCEPTANCE","VOLUME","HANDOVER","CONTRACT"]).
-10. summary: tóm tắt tổng quan mức độ an toàn của hợp đồng (2-3 câu).
+10. summary: tóm tắt tổng quan mức độ đạt chuẩn trước khi in bản cứng của hợp đồng (2-3 câu).
 Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
       responseSchema: {
         type: 'OBJECT',
@@ -397,15 +412,15 @@ QUY TẮC BẮT BUỘC:
 Hãy đối chiếu 100% nội dung tệp / biểu mẫu dưới đây (bao gồm cả biểu mẫu Tiếng Việt lẫn Song ngữ Anh – Việt) với Dữ liệu gốc Hợp đồng đã ký, Pháp nhân Song ngữ (Việt & Anh), Bảng Báo giá trúng thầu (BOQ), Phụ lục phát sinh (KT-02), Nhân sự được quyền ký phía CĐT và Thông báo thay đổi mới nhất từ CĐT:
 ${baselineJson}
 
-Kiểm tra kỹ 3 nhóm lỗi:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
-2. formatErrors: lỗi trình bày, thiếu ngày lập / quốc hiệu / căn cứ / chữ ký hoặc sai cấu trúc.
-3. mismatchErrors:
+Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG và gom vào 3 nhóm lỗi:
+1. spellingErrors (Chính tả & Câu chữ): lỗi chính tả tiếng Việt/tiếng Anh, câu chữ lủng củng, lỗi đánh máy, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
+2. formatErrors (Format, Trình bày & Thông tin ký tá): lỗi trình bày, nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
+3. mismatchErrors (Công thức & Số liệu khớp HĐ / Báo giá):
    - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư (Tiếng Việt & Tiếng Anh), tên Nikkoh (Tiếng Việt & Tiếng Anh), MST, STK, địa chỉ (Việt & Anh), người đại diện / chức vụ (Việt & Anh) / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices" (Thông báo thay đổi mới nhất từ CĐT luôn là chuẩn cao nhất).
-   - Sai lệch ĐƠN GIÁ hoặc KHỐI LƯỢNG từng hạng mục trên Biên bản nghiệm thu khối lượng / Đề nghị thanh toán / Biên bản quyết toán so với "boqBaseline" (Báo giá trúng thầu & Phụ lục HĐ).
+   - Sai lệch ĐƠN GIÁ, KHỐI LƯỢNG hoặc phép nhân/cộng công thức (KL × Đơn giá = Thành tiền, Tổng trước thuế + VAT = Tổng cộng) từng hạng mục trên Biên bản nghiệm thu khối lượng / Đề nghị thanh toán / Biên bản quyết toán so với "boqBaseline" (Báo giá trúng thầu & Phụ lục HĐ).
    - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ, tỷ lệ % đợt thanh toán, hoặc thiếu/lệch Phụ lục phát sinh so với "settlementAddenda" & "effectiveSettlementValueVND".
 Đồng thời trích xuất toàn văn sạch vào trường "extractedText" (nếu đầu vào là file PDF/Ảnh).
-Nếu KHÔNG có bất kỳ lỗi nào trên cả 3 nhóm, trả về passed: true và totalErrors: 0. Nếu có >= 1 lỗi, trả về passed: false và totalErrors = tổng số lỗi.`,
+Nếu KHÔNG có bất kỳ lỗi nào trên cả 4 tiêu chí, trả về passed: true và totalErrors: 0. Nếu có >= 1 lỗi, trả về passed: false và totalErrors = tổng số lỗi.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -1055,6 +1070,8 @@ export async function auditContractDraftWithAi(params: {
   file?: File;
   draftText?: string;
   fileUrl?: string;
+  preparedBy?: 'NIKKOH' | 'CLIENT';
+  project?: Project;
 }): Promise<{ ok: boolean; data?: ContractDraftAuditReport; error?: string }> {
   let input: AiDocumentInput = {};
   let fileName = 'Du-thao-hop-dong.txt';
@@ -1067,10 +1084,26 @@ export async function auditContractDraftWithAi(params: {
     return { ok: false, error: 'Vui lòng tải file Hợp đồng hoặc dán nội dung dự thảo.' };
   }
 
+  const contractBaseline: Record<string, unknown> = params.project
+    ? {
+        ...buildContractBaseline(params.project, {
+          title: `Dự thảo Hợp đồng — ${params.project.name}`,
+          stageLabel: '01. Chuẩn bị Hợp đồng',
+          amount:
+            params.project.contractManagement?.winningQuotation?.totalAfterVat ||
+            params.project.contractManagement?.winningQuotation?.winningBidValue ||
+            params.project.contractValue,
+          percent: 100,
+        }),
+        preparedBy: params.preparedBy ?? 'CLIENT',
+      }
+    : { preparedBy: params.preparedBy ?? 'CLIENT' };
+
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'CONTRACT_AUDIT',
     ...input,
     fileName,
+    contractBaseline,
   });
   if (!res.ok || !res.data) return { ok: false, error: res.error };
 
@@ -2152,7 +2185,7 @@ export async function extractSubcontractorQuotationWithAi(
     ...input,
     fileName: file.name,
     fastMode: true,
-    timeoutMs: 55000,
+    timeoutMs: DEFAULT_AI_TIMEOUT_MS,
   });
 
   if (!res.ok || !res.data) {

@@ -867,7 +867,7 @@ export function completePaymentRequest(
 
 export function accountantApprovePaymentRequestForPrint(
   existingRequests: PaymentRequest[],
-  actor: Pick<UserAccount, 'id' | 'name'>,
+  actor: Pick<UserAccount, 'id' | 'name'> & { role?: UserAccount['role'] },
   requestId: string,
   nowIso = new Date().toISOString()
 ): PaymentRequestMutationResult {
@@ -875,14 +875,17 @@ export function accountantApprovePaymentRequestForPrint(
   if (!existing) {
     return { ok: false, error: 'Không tìm thấy phiếu Đề nghị thanh toán (ĐNTT).' };
   }
+  const isAccountantActor = actor.role === 'ACCOUNTANT';
   const updated: PaymentRequest = {
     ...existing,
     status: existing.status === 'DRAFT' ? 'COMPLETED' : existing.status,
     completedAt: existing.completedAt || nowIso,
     accountantSentAt: existing.accountantSentAt || existing.completedAt || nowIso,
     accountantApprovedForPrint: true,
-    accountantApprovedAt: nowIso,
-    accountantApprovedByName: actor.name,
+    accountantApprovedAt: existing.accountantApprovedAt || nowIso,
+    accountantApprovedByName: isAccountantActor
+      ? actor.name
+      : existing.accountantApprovedByName,
     returnedReason: undefined,
     postCompletionEditedFields: [],
     poSyncedFields: [],

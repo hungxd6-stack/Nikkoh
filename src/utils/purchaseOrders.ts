@@ -1309,21 +1309,26 @@ export function upsertPurchaseOrder(
           (payload.proposalOrigin === 'DRAFT_FROM_PROPOSAL' &&
             payload.poStage !== 'PO' &&
             !payload.poIssuedByPurchasing);
+        const isPurchasingOrAcctIssuer =
+          actor.role === 'PURCHASING' || actor.role === 'ACCOUNTANT';
         const isDirectIssuedPo =
           !isProposalDraft &&
           (payload.poStage === 'PO' ||
             payload.poIssuedByPurchasing === true ||
-            actor.role === 'PURCHASING' ||
-            actor.role === 'ACCOUNTANT' ||
-            actor.role === 'SUPER_ADMIN');
+            isPurchasingOrAcctIssuer);
         return {
           poStage: (payload.poStage ?? (isDirectIssuedPo ? 'PO' : 'PR')) as 'PR' | 'PO',
           poIssuedByPurchasing: payload.poIssuedByPurchasing ?? isDirectIssuedPo,
           poIssuedAt: isDirectIssuedPo ? payload.poIssuedAt ?? nowIso : undefined,
-          poIssuedById: isDirectIssuedPo ? payload.poIssuedById ?? actor.id : undefined,
-          poIssuedByName: isDirectIssuedPo ? payload.poIssuedByName ?? actor.name : undefined,
+          poIssuedById: isDirectIssuedPo
+            ? payload.poIssuedById ?? (isPurchasingOrAcctIssuer ? actor.id : undefined)
+            : undefined,
+          poIssuedByName: isDirectIssuedPo
+            ? payload.poIssuedByName ?? (isPurchasingOrAcctIssuer ? actor.name : undefined)
+            : undefined,
           poIssuedBySignatureUrl: isDirectIssuedPo
-            ? payload.poIssuedBySignatureUrl ?? actor.signatureUrl
+            ? payload.poIssuedBySignatureUrl ??
+              (isPurchasingOrAcctIssuer ? actor.signatureUrl : undefined)
             : undefined,
           purchasingChecklistConfirmedAt: payload.purchasingChecklistConfirmedAt,
         };

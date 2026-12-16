@@ -76,6 +76,7 @@ import {
   sanitizeBonusShareItems,
   sanitizeProjectTeamAndBonus,
 } from './utils/projectTeamSanitizer';
+import { sanitizeAllProjectDocuments } from './utils/documentSignatureSanitizer';
 import {
   applyMaterialApprovalDecision,
   resolveSampleDecision,
@@ -550,8 +551,15 @@ export default function App() {
       for (const n of hydrated.notifications) {
         seenNotifIdsRef.current.add(n.id);
       }
+
+      // Tự động rà soát & làm sạch toàn bộ chữ ký chứng từ lịch sử (PO, ĐNTT, Hoàn ứng, Chi phí khác)
+      // trên TẤT CẢ dự án (kể cả COMPLETED) và đồng bộ ngược lại Supabase một lần duy nhất
+      const sigAudit = sanitizeAllProjectDocuments(hydrated.projects, nextUsers);
+      const cleanedInitialProjects = sigAudit.projects;
+
       setState({
         ...hydrated,
+        projects: cleanedInitialProjects,
         users: nextUsers,
         notifications: dedupedInitialNotifs,
       });
@@ -559,6 +567,20 @@ export default function App() {
         setCurrentUserId(restoredUser.id);
       }
       setIsHydrating(false);
+
+      if (sigAudit.changedProjects.length > 0) {
+        void (async () => {
+          for (const item of sigAudit.changedProjects) {
+            await updateDuAnDirect(item.project);
+            for (const expId of item.changedExpenseIds) {
+              const cleanExp = item.project.expenses.find((e) => e.id === expId);
+              if (cleanExp) {
+                await upsertChiPhiExpenseDirect(item.project.id, cleanExp);
+              }
+            }
+          }
+        })();
+      }
     })();
 
     const unsubscribe = subscribeToNikkohRealtime({

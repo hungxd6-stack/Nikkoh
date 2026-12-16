@@ -9,6 +9,7 @@ import { getRoleLabel } from './formatters';
 import {
   canConfirmPaymentRequestPaid,
   isAccountantPoDelegated,
+  isExternalClientRole,
 } from './permissions';
 
 export type PoApprovalTier = 'REQUESTER' | 'PM' | 'DIRECTOR';
@@ -306,13 +307,33 @@ export function resolveSignatureImageUrl(
  *   3. Người gửi đề xuất `DRAFT_FROM_PROPOSAL` nếu là PM / GĐDA
  *   4. PM phụ trách dự án (`project.leadPmId`) hoặc GĐDA (`project.directorId`)
  */
+export function isSuperAdminIdentity(
+  userId?: string,
+  userName?: string,
+  users: UserAccount[] = []
+): boolean {
+  if (userId) {
+    const byId = users.find((u) => u.id === userId);
+    if (byId) return byId.role === 'SUPER_ADMIN';
+  }
+  const norm = normalizeMatchName(userName);
+  if (!norm) return false;
+  const superAdmins = users.filter((u) => u.role === 'SUPER_ADMIN');
+  if (superAdmins.some((u) => normalizeMatchName(u.name) === norm)) return true;
+  if (superAdmins.length === 0 && norm === 'nguyen duy hung') return true;
+  return false;
+}
+
 export function resolveAutoPmApprovalStamp(
   project: Project,
   po: PurchaseOrder | undefined,
   users: UserAccount[] = [],
   fallbackNowIso = new Date().toISOString()
 ): DocumentSignatureStamp | undefined {
-  if (po?.pmApproval) {
+  if (
+    po?.pmApproval &&
+    !isSuperAdminIdentity(po.pmApproval.userId, po.pmApproval.userName, users)
+  ) {
     const liveSig = resolveSignatureImageUrl(po.pmApproval, users);
     return liveSig && liveSig !== po.pmApproval.signatureUrl
       ? { ...po.pmApproval, signatureUrl: liveSig }
@@ -327,7 +348,11 @@ export function resolveAutoPmApprovalStamp(
           fp.linkedPoId === po.id
       )
     : undefined;
-  if (linkedProposal && (linkedProposal.pmApproved || linkedProposal.pmReviewedById)) {
+  if (
+    linkedProposal &&
+    (linkedProposal.pmApproved || linkedProposal.pmReviewedById) &&
+    !isSuperAdminIdentity(linkedProposal.pmReviewedById, linkedProposal.pmReviewedByName, users)
+  ) {
     const matchedPm = linkedProposal.pmReviewedById
       ? users.find((u) => u.id === linkedProposal.pmReviewedById)
       : undefined;
@@ -352,10 +377,22 @@ export function resolveAutoPmApprovalStamp(
     }
   }
 
-  // 4. Default to project's assigned Lead PM (or GĐDA if no PM assigned)
-  const leadPm =
-    (project.leadPmId ? users.find((u) => u.id === project.leadPmId) : undefined) ||
-    (project.directorId ? users.find((u) => u.id === project.directorId) : undefined);
+  // 4. Default to project's assigned Lead PM or PROJECT_DIRECTOR (TUYỆT ĐỐI KHÔNG lấy SUPER_ADMIN)
+  const leadPmCandidate = project.leadPmId
+    ? users.find((u) => u.id === project.leadPmId && u.role !== 'SUPER_ADMIN')
+    : undefined;
+  const projDirCandidate = project.directorId
+    ? users.find(
+        (u) =>
+          u.id === project.directorId &&
+          (u.role === 'PROJECT_DIRECTOR' || u.role === 'PM')
+      )
+    : undefined;
+  const teamPmCandidate = (project.teamMemberIds ?? [])
+    .map((id) => users.find((u) => u.id === id))
+    .find((u): u is UserAccount => Boolean(u && (u.role === 'PM' || u.role === 'PROJECT_DIRECTOR')));
+
+  const leadPm = leadPmCandidate || projDirCandidate || teamPmCandidate;
   if (leadPm) {
     return buildSignatureStamp(leadPm, po?.createdAt || fallbackNowIso, users);
   }
@@ -379,6 +416,9 @@ export function applyPoTierApproval(
 ): PurchaseOrder {
   const stamp = buildSignatureStamp(actor, nowIso, users);
   if (tier === 'REQUESTER') {
+    if (actor.role === 'SUPER_ADMIN') {
+      return po;
+    }
     return {
       ...po,
       requesterSignature: stamp,
@@ -387,6 +427,9 @@ export function applyPoTierApproval(
     };
   }
   if (tier === 'PM') {
+    if (actor.role === 'SUPER_ADMIN') {
+      return po;
+    }
     return {
       ...po,
       status: po.status === 'DRAFT' ? 'COMPLETED' : po.status,
@@ -394,6 +437,9 @@ export function applyPoTierApproval(
       pmApproval: stamp,
       updatedAt: nowIso,
     };
+  }
+  if (actor.role !== 'SUPER_ADMIN') {
+    return po;
   }
   return {
     ...po,
@@ -421,6 +467,7 @@ export function applyDnttTierApproval(
 ): PaymentRequest {
   const stamp = buildSignatureStamp(actor, nowIso, users);
   if (tier === 'REQUESTER') {
+    if (actor.role === 'SUPER_ADMIN') return req;
     return {
       ...req,
       requesterSignature: stamp,
@@ -428,6 +475,7 @@ export function applyDnttTierApproval(
     };
   }
   if (tier === 'ACCOUNTANT') {
+    if (actor.role !== 'ACCOUNTANT') return req;
     return {
       ...req,
       status: req.status === 'DRAFT' ? 'COMPLETED' : req.status,
@@ -443,6 +491,7 @@ export function applyDnttTierApproval(
     };
   }
   if (tier === 'TECHNICAL') {
+    if (actor.role === 'SUPER_ADMIN') return req;
     return {
       ...req,
       status: req.status === 'DRAFT' ? 'COMPLETED' : req.status,
@@ -451,6 +500,7 @@ export function applyDnttTierApproval(
       updatedAt: nowIso,
     };
   }
+  if (actor.role !== 'SUPER_ADMIN') return req;
   return {
     ...req,
     status: req.status === 'PAID' ? 'PAID' : 'APPROVED_WAITING_PAYMENT',
@@ -515,9 +565,13 @@ export function resolvePoFooterSignatures(
   const isSubmittedOrPaid = isSubmitted || hasAnyPaid;
   const isRevised = (po.revision ?? 0) > 0;
 
-  // 1. Người lập PO / Requester (BẮT BUỘC hiển thị tên & chữ ký Purchasing / Kế toán được ủy quyền, KHÔNG lặp lại tên PM/Giám sát)
-  const isNonPurchasingFieldRole = (role?: UserAccount['role']): boolean =>
-    role === 'PM' || role === 'SITE_SUPERVISOR' || role === 'PROJECT_DIRECTOR';
+  // 1. Người lập PO / Requester (BẮT BUỘC CHỈ hiển thị Purchasing / Kế toán được ủy quyền — TUYỆT ĐỐI KHÔNG cho phép SUPER_ADMIN hay PM/Giám sát)
+  const isInvalidPoIssuerRole = (role?: UserAccount['role']): boolean =>
+    role === 'SUPER_ADMIN' ||
+    role === 'PM' ||
+    role === 'SITE_SUPERVISOR' ||
+    role === 'PROJECT_DIRECTOR' ||
+    isExternalClientRole(role);
 
   const fallbackPurchasing = findActiveUserByRoleWithSignature(users, 'PURCHASING');
 
@@ -528,38 +582,50 @@ export function resolvePoFooterSignatures(
         (u) => normalizeMatchName(u.name) === normalizeMatchName(po.requesterSignature?.userName)
       )
     : undefined;
+  const reqSigIsSuperAdmin = isSuperAdminIdentity(
+    po.requesterSignature?.userId,
+    po.requesterSignature?.userName,
+    users
+  );
   const reqSigIsValidIssuer =
-    Boolean(po.requesterSignature) && !isNonPurchasingFieldRole(reqSigUser?.role);
+    Boolean(po.requesterSignature) &&
+    !reqSigIsSuperAdmin &&
+    !isInvalidPoIssuerRole(reqSigUser?.role);
 
   const issuedByUser = po.poIssuedById
     ? users.find((u) => u.id === po.poIssuedById)
     : po.poIssuedByName
     ? users.find((u) => normalizeMatchName(u.name) === normalizeMatchName(po.poIssuedByName))
     : undefined;
+  const issuedByIsSuperAdmin = isSuperAdminIdentity(po.poIssuedById, po.poIssuedByName, users);
   const issuedByIsValidIssuer =
     Boolean(po.poIssuedById || po.poIssuedByName) &&
-    !isNonPurchasingFieldRole(issuedByUser?.role);
+    !issuedByIsSuperAdmin &&
+    !isInvalidPoIssuerRole(issuedByUser?.role);
 
   const createdByUser = po.createdById
     ? users.find((u) => u.id === po.createdById)
     : undefined;
+  const createdByIsSuperAdmin = isSuperAdminIdentity(po.createdById, po.createdByName, users);
   const createdByIsPurchasing =
-    po.createdByRole === 'PURCHASING' ||
-    createdByUser?.role === 'PURCHASING' ||
-    (Boolean(project.allowAccountantPoDelegation) &&
-      (po.createdByRole === 'ACCOUNTANT' || createdByUser?.role === 'ACCOUNTANT'));
-
-  const matchedRequester =
-    (reqSigIsValidIssuer ? reqSigUser : undefined) ||
-    (issuedByIsValidIssuer ? issuedByUser : undefined) ||
-    (createdByIsPurchasing ? createdByUser : undefined) ||
-    fallbackPurchasing;
+    !createdByIsSuperAdmin &&
+    (po.createdByRole === 'PURCHASING' ||
+      createdByUser?.role === 'PURCHASING' ||
+      (Boolean(project.allowAccountantPoDelegation) &&
+        (po.createdByRole === 'ACCOUNTANT' || createdByUser?.role === 'ACCOUNTANT')));
 
   const isIssuedOrSubmittedByPurchasing =
     Boolean(po.poIssuedByPurchasing) ||
     po.poStage === 'PO' ||
     reqSigIsValidIssuer ||
-    isSubmittedOrPaid;
+    isSubmittedOrPaid ||
+    Boolean(po.directorApproval);
+
+  const matchedRequester =
+    (reqSigIsValidIssuer ? reqSigUser : undefined) ||
+    (issuedByIsValidIssuer ? issuedByUser : undefined) ||
+    (createdByIsPurchasing ? createdByUser : undefined) ||
+    (isIssuedOrSubmittedByPurchasing ? fallbackPurchasing : undefined);
 
   const requesterSigUrl = isIssuedOrSubmittedByPurchasing
     ? (reqSigIsValidIssuer
@@ -576,17 +642,21 @@ export function resolvePoFooterSignatures(
     (reqSigIsValidIssuer ? po.requesterSignature?.userName : undefined) ||
     (issuedByIsValidIssuer ? po.poIssuedByName || issuedByUser?.name : undefined) ||
     (createdByIsPurchasing ? createdByUser?.name || po.createdByName : undefined) ||
-    matchedRequester?.name ||
-    fallbackPurchasing?.name ||
+    (isIssuedOrSubmittedByPurchasing
+      ? matchedRequester?.name || fallbackPurchasing?.name
+      : undefined) ||
     '';
 
-  // 2. Giám đốc dự án / Project manager (Luôn lấy PM phụ trách dự án + chữ ký PM từ đề xuất / hồ sơ)
-  const pmStamp =
-    po.pmApproval || resolveAutoPmApprovalStamp(project, po, users);
+  // 2. Giám đốc dự án / Project manager (CHỈ lấy PM phụ trách dự án / GĐDA — TUYỆT ĐỐI KHÔNG lấy SUPER_ADMIN)
+  const validStoredPmApproval =
+    po.pmApproval && !isSuperAdminIdentity(po.pmApproval.userId, po.pmApproval.userName, users)
+      ? po.pmApproval
+      : undefined;
+  const pmStamp = validStoredPmApproval || resolveAutoPmApprovalStamp(project, po, users);
   const pmSigUrl = resolveSignatureImageUrl(pmStamp, users);
   const pmName = pmStamp?.userName || '';
 
-  // 3. Giám đốc / Director
+  // 3. Giám đốc / Director (CHỈ hiển thị tên & chữ ký khi Giám đốc thực sự đã duyệt hoặc PO cũ đã thanh toán 100%)
   const targetDirName = normalizeMatchName(po.directorApproval?.userName);
   const matchedDirector =
     (po.directorApproval?.userId
@@ -597,16 +667,15 @@ export function resolvePoFooterSignatures(
       : undefined) ||
     findActiveUserByRoleWithSignature(users, 'SUPER_ADMIN');
 
-  // Nếu PO đã duyệt tường minh (`po.directorApproval`) hoặc là PO cũ (Rev.00) đã thanh toán 100%, hiển thị chữ ký & dấu APPROVED.
-  // Nếu PO vừa điều chỉnh giá trị (`Rev.01`, `Rev.02`) mà chưa có `po.directorApproval` mới, tạm ẩn dấu APPROVED để Giám đốc duyệt lại.
   const showDirectorApprovedStamp =
     Boolean(po.directorApproval) || (isFullyPaid && !isRevised);
 
-  const dirSigUrl =
-    resolveSignatureImageUrl(po.directorApproval, users) ||
-    (showDirectorApprovedStamp ? matchedDirector?.signatureUrl : undefined);
-  const dirName =
-    po.directorApproval?.userName || matchedDirector?.name || 'Nguyễn Duy Hưng';
+  const dirSigUrl = showDirectorApprovedStamp
+    ? resolveSignatureImageUrl(po.directorApproval, users) || matchedDirector?.signatureUrl
+    : undefined;
+  const dirName = showDirectorApprovedStamp
+    ? po.directorApproval?.userName || matchedDirector?.name || 'Nguyễn Duy Hưng'
+    : '';
   const directorApprovedDate =
     po.directorApproval?.signedAt ||
     (po.installments ?? []).find((i) => i.isPaid && i.paidDate)?.paidDate ||
@@ -639,72 +708,113 @@ export interface DnttFooterSignaturesResult {
 
 /**
  * Tự động đồng bộ & phân giải đầy đủ chữ ký 3 cột (NGƯỜI ĐỀ NGHỊ | PHÒNG KẾ TOÁN | GIÁM ĐỐC)
- * cho cả phiếu ĐNTT mới lẫn các phiếu ĐÃ THANH TOÁN cũ trên Supabase chưa kịp lưu snapshot chữ ký.
+ * khóa cứng theo đúng Vai trò: TUYỆT ĐỐI không cho SUPER_ADMIN xuất hiện ở cột Người đề nghị hay Phòng Kế toán.
  */
 export function resolveDnttFooterSignatures(
   paymentRequest: PaymentRequest,
   users: UserAccount[] = []
 ): DnttFooterSignaturesResult {
   const isPaid = paymentRequest.status === 'PAID';
+  const isDirectorApproved = Boolean(paymentRequest.directorApproval) || isPaid;
   const isPurchasingSigned = isDnttPurchasingSigned(paymentRequest);
-  const isAccountantSigned = isDnttAccountantSigned(paymentRequest);
+  const validAcctApproval =
+    paymentRequest.accountantApproval &&
+    !isSuperAdminIdentity(
+      paymentRequest.accountantApproval.userId,
+      paymentRequest.accountantApproval.userName,
+      users
+    )
+      ? paymentRequest.accountantApproval
+      : undefined;
+  const isAccountantSigned =
+    Boolean(validAcctApproval) ||
+    (Boolean(paymentRequest.accountantApprovedByName) &&
+      !isSuperAdminIdentity(undefined, paymentRequest.accountantApprovedByName, users)) ||
+    isPaid;
 
-  // 1. NGƯỜI ĐỀ NGHỊ (Purchasing / Người lập ĐNTT)
+  // 1. NGƯỜI ĐỀ NGHỊ (Purchasing / Người lập ĐNTT — TUYỆT ĐỐI KHÔNG hiển thị SUPER_ADMIN)
+  const validReqSig =
+    paymentRequest.requesterSignature &&
+    !isSuperAdminIdentity(
+      paymentRequest.requesterSignature.userId,
+      paymentRequest.requesterSignature.userName,
+      users
+    )
+      ? paymentRequest.requesterSignature
+      : undefined;
+  const validCompletedByName =
+    paymentRequest.completedByName &&
+    !isSuperAdminIdentity(paymentRequest.completedById, paymentRequest.completedByName, users)
+      ? paymentRequest.completedByName
+      : undefined;
+  const validCreatedByName =
+    paymentRequest.createdByName &&
+    !isSuperAdminIdentity(paymentRequest.createdById, paymentRequest.createdByName, users)
+      ? paymentRequest.createdByName
+      : undefined;
+
   const targetReqName = normalizeMatchName(
-    paymentRequest.requesterSignature?.userName ||
-      paymentRequest.completedByName ||
-      paymentRequest.createdByName
+    validReqSig?.userName || validCompletedByName || validCreatedByName
   );
   const matchedRequester =
-    (paymentRequest.requesterSignature?.userId
-      ? users.find((u) => u.id === paymentRequest.requesterSignature!.userId)
+    (validReqSig?.userId
+      ? users.find((u) => u.id === validReqSig.userId && u.role !== 'SUPER_ADMIN')
       : undefined) ||
     (paymentRequest.completedById
-      ? users.find((u) => u.id === paymentRequest.completedById)
+      ? users.find((u) => u.id === paymentRequest.completedById && u.role !== 'SUPER_ADMIN')
       : undefined) ||
     (paymentRequest.createdById
-      ? users.find((u) => u.id === paymentRequest.createdById)
+      ? users.find((u) => u.id === paymentRequest.createdById && u.role !== 'SUPER_ADMIN')
       : undefined) ||
     (targetReqName
-      ? users.find((u) => normalizeMatchName(u.name) === targetReqName)
+      ? users.find((u) => normalizeMatchName(u.name) === targetReqName && u.role !== 'SUPER_ADMIN')
       : undefined) ||
-    (isPurchasingSigned || isPaid
+    (isPurchasingSigned || isPaid || isDirectorApproved
       ? findActiveUserByRoleWithSignature(users, 'PURCHASING')
       : undefined);
 
   const fallbackPurchasing =
-    isPurchasingSigned || isPaid
+    isPurchasingSigned || isPaid || isDirectorApproved
       ? findActiveUserByRoleWithSignature(users, 'PURCHASING')
       : undefined;
 
   const requesterSigUrl =
-    resolveSignatureImageUrl(paymentRequest.requesterSignature, users) ||
-    (isPurchasingSigned || isPaid
+    resolveSignatureImageUrl(validReqSig, users) ||
+    (isPurchasingSigned || isPaid || isDirectorApproved
       ? matchedRequester?.signatureUrl || fallbackPurchasing?.signatureUrl
       : undefined);
   const requesterName =
-    paymentRequest.requesterSignature?.userName ||
-    paymentRequest.completedByName ||
-    paymentRequest.createdByName ||
+    validReqSig?.userName ||
+    validCompletedByName ||
+    validCreatedByName ||
     matchedRequester?.name ||
     fallbackPurchasing?.name ||
     '';
 
-  // 2. PHÒNG KẾ TOÁN (Khi Kế toán đã ký xác nhận ĐNTT hoặc phiếu đã PAID)
+  // 2. PHÒNG KẾ TOÁN (CHỈ hiển thị Kế toán ACCOUNTANT — TUYỆT ĐỐI KHÔNG hiển thị SUPER_ADMIN)
+  const validAcctApprovedName =
+    paymentRequest.accountantApprovedByName &&
+    !isSuperAdminIdentity(undefined, paymentRequest.accountantApprovedByName, users)
+      ? paymentRequest.accountantApprovedByName
+      : undefined;
+  const validPaidByName =
+    paymentRequest.paidByName &&
+    !isSuperAdminIdentity(paymentRequest.paidById, paymentRequest.paidByName, users)
+      ? paymentRequest.paidByName
+      : undefined;
+
   const targetAcctName = normalizeMatchName(
-    paymentRequest.accountantApproval?.userName ||
-      paymentRequest.paidByName ||
-      paymentRequest.accountantApprovedByName
+    validAcctApproval?.userName || validPaidByName || validAcctApprovedName
   );
   const matchedAcct =
-    (paymentRequest.accountantApproval?.userId
-      ? users.find((u) => u.id === paymentRequest.accountantApproval!.userId)
+    (validAcctApproval?.userId
+      ? users.find((u) => u.id === validAcctApproval.userId && u.role === 'ACCOUNTANT')
       : undefined) ||
     (paymentRequest.paidById
-      ? users.find((u) => u.id === paymentRequest.paidById)
+      ? users.find((u) => u.id === paymentRequest.paidById && u.role === 'ACCOUNTANT')
       : undefined) ||
     (targetAcctName
-      ? users.find((u) => normalizeMatchName(u.name) === targetAcctName)
+      ? users.find((u) => normalizeMatchName(u.name) === targetAcctName && u.role === 'ACCOUNTANT')
       : undefined) ||
     (isAccountantSigned || isPaid
       ? findActiveUserByRoleWithSignature(users, 'ACCOUNTANT')
@@ -716,20 +826,20 @@ export function resolveDnttFooterSignatures(
       : undefined;
 
   const acctSigUrl =
-    resolveSignatureImageUrl(paymentRequest.accountantApproval, users) ||
+    resolveSignatureImageUrl(validAcctApproval, users) ||
     (isAccountantSigned || isPaid
       ? matchedAcct?.signatureUrl || fallbackAccountant?.signatureUrl
       : undefined);
-  const acctName =
-    paymentRequest.accountantApproval?.userName ||
-    paymentRequest.accountantApprovedByName ||
-    paymentRequest.paidByName ||
-    (isAccountantSigned || isPaid
-      ? matchedAcct?.name || fallbackAccountant?.name
-      : '') ||
-    '';
+  const acctName = isAccountantSigned || isPaid
+    ? validAcctApproval?.userName ||
+      validAcctApprovedName ||
+      validPaidByName ||
+      matchedAcct?.name ||
+      fallbackAccountant?.name ||
+      ''
+    : '';
 
-  // 3. GIÁM ĐỐC (Khi Giám đốc đã ký duyệt tường minh hoặc chứng từ cũ đã PAID)
+  // 3. GIÁM ĐỐC (CHỈ hiển thị khi Giám đốc đã ký duyệt tường minh hoặc chứng từ cũ đã PAID)
   const targetDirName = normalizeMatchName(paymentRequest.directorApproval?.userName);
   const matchedDirector =
     (paymentRequest.directorApproval?.userId
@@ -740,14 +850,16 @@ export function resolveDnttFooterSignatures(
       : undefined) ||
     findActiveUserByRoleWithSignature(users, 'SUPER_ADMIN');
 
-  const showDirectorApprovedStamp = Boolean(paymentRequest.directorApproval) || isPaid;
-  const dirSigUrl =
-    resolveSignatureImageUrl(paymentRequest.directorApproval, users) ||
-    (showDirectorApprovedStamp ? matchedDirector?.signatureUrl : undefined);
-  const dirName =
-    paymentRequest.directorApproval?.userName ||
-    matchedDirector?.name ||
-    'Nguyễn Duy Hưng';
+  const showDirectorApprovedStamp = isDirectorApproved;
+  const dirSigUrl = showDirectorApprovedStamp
+    ? resolveSignatureImageUrl(paymentRequest.directorApproval, users) ||
+      matchedDirector?.signatureUrl
+    : undefined;
+  const dirName = showDirectorApprovedStamp
+    ? paymentRequest.directorApproval?.userName ||
+      matchedDirector?.name ||
+      'Nguyễn Duy Hưng'
+    : '';
   const directorApprovedDate =
     paymentRequest.directorApproval?.signedAt ||
     paymentRequest.paidAt ||

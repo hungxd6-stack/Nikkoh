@@ -21,7 +21,7 @@ export const GEMINI_VISION_MODELS = [
   'gemini-3-flash-preview',
 ] as const;
 
-const DIRECT_VISION_TIMEOUT_MS = 65000;
+const DIRECT_VISION_TIMEOUT_MS = 120000;
 export const SCANNED_PDF_TIMEOUT_MS = 120000;
 
 export const MISSING_GEMINI_KEY_MESSAGE =
@@ -380,7 +380,7 @@ export type GeminiRestPart =
 export async function uploadFileToGemini(
   file: File | Blob,
   apiKey: string,
-  timeoutMs = 45000
+  timeoutMs = 60000
 ): Promise<{ ok: boolean; file?: GeminiUploadedFileRef; error?: string }> {
   if (!apiKey.trim()) {
     return { ok: false, error: MISSING_GEMINI_KEY_MESSAGE };
