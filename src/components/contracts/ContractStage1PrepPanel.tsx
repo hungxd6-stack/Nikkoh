@@ -1093,10 +1093,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         partnerType: d.partnerType,
         partnerLegal: {
           companyName: d.clientName || project.client,
+          companyNameEn: d.clientNameEn,
           taxCode: d.clientTaxCode,
           address: d.clientAddress,
+          addressEn: d.clientAddressEn,
           representative: d.clientRepresentative,
           title: d.clientRepTitle,
+          titleEn: d.clientRepTitleEn,
           bankAccount: d.clientBankAccount,
           bankName: d.clientBankName,
           phone: d.clientPhone,

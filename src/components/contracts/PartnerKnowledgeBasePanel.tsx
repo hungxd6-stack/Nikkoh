@@ -88,12 +88,14 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
       const hay = [
         p.partnerName,
         p.partnerLegal?.companyName,
+        p.partnerLegal?.companyNameEn,
         p.partnerLegal?.taxCode,
         p.partnerLegal?.representative,
         p.partnerLegal?.address,
+        p.partnerLegal?.addressEn,
         p.partnerLegal?.phone,
         p.partnerLegal?.email,
-        ...(p.signatories ?? []).map((s) => s.fullName),
+        ...(p.signatories ?? []).map((s) => `${s.fullName} ${s.title} ${s.titleEn || ''}`),
         ...(p.templates ?? []).map((t) => `${t.title} ${t.workCategory || ''}`),
       ]
         .filter(Boolean)
@@ -231,9 +233,16 @@ export const PartnerKnowledgeBasePanel: React.FC<PartnerKnowledgeBasePanelProps>
                     )}
                   </div>
 
-                  <h3 className="text-base font-extrabold text-slate-900 group-hover:text-indigo-700 transition-colors leading-snug line-clamp-2">
-                    {profile.partnerName}
-                  </h3>
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900 group-hover:text-indigo-700 transition-colors leading-snug line-clamp-2">
+                      {profile.partnerName}
+                    </h3>
+                    {profile.partnerLegal?.companyNameEn && (
+                      <div className="text-xs font-semibold text-slate-500 mt-0.5 truncate">
+                        {profile.partnerLegal.companyNameEn}
+                      </div>
+                    )}
+                  </div>
 
                   <div className="space-y-1 text-xs text-slate-600">
                     {profile.partnerLegal?.representative && (

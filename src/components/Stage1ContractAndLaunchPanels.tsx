@@ -780,10 +780,13 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
           partnerType: ext.partnerType,
           partnerLegal: {
             companyName: ext.clientName || project.client,
+            companyNameEn: ext.clientNameEn,
             taxCode: ext.clientTaxCode,
             address: ext.clientAddress,
+            addressEn: ext.clientAddressEn,
             representative: ext.clientRepresentative,
             title: ext.clientRepTitle,
+            titleEn: ext.clientRepTitleEn,
             bankAccount: ext.clientBankAccount,
             bankName: ext.clientBankName,
             phone: ext.clientPhone,

@@ -128,8 +128,17 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
   const [partnerLegal, setPartnerLegal] = useState<PartnerLegalInfo>(
     initialProfile?.partnerLegal || { companyName: defaultPartnerName }
   );
-  const [nikkohLegal, setNikkohLegal] = useState<PartnerLegalInfo>(
-    initialProfile?.nikkohLegal || { ...DEFAULT_NIKKOH_LEGAL_INFO }
+  const buildInitialNikkohLegal = (src?: PartnerLegalInfo): PartnerLegalInfo => ({
+    ...DEFAULT_NIKKOH_LEGAL_INFO,
+    ...(src ?? {}),
+    companyName: src?.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName,
+    companyNameEn: src?.companyNameEn || DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn,
+    title: src?.title || DEFAULT_NIKKOH_LEGAL_INFO.title,
+    titleEn: src?.titleEn || DEFAULT_NIKKOH_LEGAL_INFO.titleEn,
+  });
+
+  const [nikkohLegal, setNikkohLegal] = useState<PartnerLegalInfo>(() =>
+    buildInitialNikkohLegal(initialProfile?.nikkohLegal)
   );
   const [showNikkohLegal, setShowNikkohLegal] = useState(false);
 
@@ -148,6 +157,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
   const [editingSigId, setEditingSigId] = useState<string | null>(null);
   const [sigName, setSigName] = useState('');
   const [sigTitle, setSigTitle] = useState('');
+  const [sigTitleEn, setSigTitleEn] = useState('');
   const [sigPhone, setSigPhone] = useState('');
   const [sigEmail, setSigEmail] = useState('');
   const [sigScopes, setSigScopes] = useState<PartnerSignatoryScope[]>([
@@ -177,7 +187,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     setPartnerName(initialProfile?.partnerName || defaultPartnerName);
     setPartnerType(initialProfile?.partnerType || 'CLIENT');
     setPartnerLegal(initialProfile?.partnerLegal || { companyName: defaultPartnerName });
-    setNikkohLegal(initialProfile?.nikkohLegal || { ...DEFAULT_NIKKOH_LEGAL_INFO });
+    setNikkohLegal(buildInitialNikkohLegal(initialProfile?.nikkohLegal));
     setSignatories(initialProfile?.signatories ?? []);
     setChangeNotices(initialProfile?.changeNotices ?? []);
     setTemplates(initialProfile?.templates ?? []);
@@ -205,6 +215,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     setEditingSigId(null);
     setSigName('');
     setSigTitle('');
+    setSigTitleEn('');
     setSigPhone('');
     setSigEmail('');
     setSigScopes(['ACCEPTANCE', 'VOLUME', 'HANDOVER']);
@@ -216,6 +227,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     setEditingSigId(sig.id);
     setSigName(sig.fullName);
     setSigTitle(sig.title);
+    setSigTitleEn(sig.titleEn || '');
     setSigPhone(sig.phone || '');
     setSigEmail(sig.email || '');
     setSigScopes(sig.scopes.length > 0 ? sig.scopes : ['ACCEPTANCE']);
@@ -232,6 +244,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
       id: editingSigId || `sig-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       fullName: sigName.trim(),
       title: sigTitle.trim() || 'Quản lý dự án CĐT',
+      titleEn: sigTitleEn.trim() || undefined,
       phone: sigPhone.trim() || undefined,
       email: sigEmail.trim() || undefined,
       scopes: sigScopes.length > 0 ? sigScopes : ['ACCEPTANCE'],
@@ -318,10 +331,13 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
           };
           nextLegal = {
             companyName: mergeField(extL.companyName, nextLegal.companyName),
+            companyNameEn: mergeField(extL.companyNameEn, nextLegal.companyNameEn),
             taxCode: mergeField(extL.taxCode, nextLegal.taxCode),
             address: mergeField(extL.address, nextLegal.address),
+            addressEn: mergeField(extL.addressEn, nextLegal.addressEn),
             representative: mergeField(extL.representative, nextLegal.representative),
             title: mergeField(extL.title, nextLegal.title),
+            titleEn: mergeField(extL.titleEn, nextLegal.titleEn),
             bankAccount: mergeField(extL.bankAccount, nextLegal.bankAccount),
             bankName: mergeField(extL.bankName, nextLegal.bankName),
             phone: mergeField(extL.phone, nextLegal.phone),
@@ -333,10 +349,14 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
         if (extN) {
           nextNikkoh = {
             companyName: nextNikkoh.companyName || extN.companyName || DEFAULT_NIKKOH_LEGAL_INFO.companyName,
+            companyNameEn:
+              nextNikkoh.companyNameEn || extN.companyNameEn || DEFAULT_NIKKOH_LEGAL_INFO.companyNameEn,
             taxCode: nextNikkoh.taxCode || extN.taxCode,
             address: nextNikkoh.address || extN.address,
+            addressEn: nextNikkoh.addressEn || extN.addressEn,
             representative: nextNikkoh.representative || extN.representative,
             title: nextNikkoh.title || extN.title || DEFAULT_NIKKOH_LEGAL_INFO.title,
+            titleEn: nextNikkoh.titleEn || extN.titleEn || DEFAULT_NIKKOH_LEGAL_INFO.titleEn,
             bankAccount: nextNikkoh.bankAccount || extN.bankAccount,
             bankName: nextNikkoh.bankName || extN.bankName,
           };
@@ -564,9 +584,10 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="sm:col-span-2">
+              {/* Cặp Tên Công ty Song Ngữ Việt - Anh */}
+              <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Tên đầy đủ Chủ đầu tư / Tổng thầu *
+                  Tên Tiếng Việt *
                 </label>
                 <input
                   type="text"
@@ -576,8 +597,54 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                     setPartnerName(val);
                     setPartnerLegal((prev) => ({ ...prev, companyName: val }));
                   }}
-                  placeholder="VD: CÔNG TY TNHH MTV STARKITCHEN VIỆT NAM"
+                  placeholder="VD: Đại học RMIT Việt Nam"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-indigo-700 mb-1">
+                  Tên Tiếng Anh (English Name)
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.companyNameEn || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, companyNameEn: e.target.value }))
+                  }
+                  placeholder="VD: RMIT University Vietnam"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              {/* Cặp Địa chỉ Trụ sở Song Ngữ Việt - Anh */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Địa chỉ Tiếng Việt
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.address || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, address: e.target.value }))
+                  }
+                  placeholder="Địa chỉ xuất hóa đơn / ghi trên Hợp đồng"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-indigo-700 mb-1">
+                  Địa chỉ Tiếng Anh (English Address)
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.addressEn || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, addressEn: e.target.value }))
+                  }
+                  placeholder="VD: 702 Nguyen Van Linh, District 7, HCMC, Vietnam"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
@@ -598,7 +665,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Người đại diện pháp luật
+                  Người đại diện pháp luật (Họ tên)
                 </label>
                 <input
                   type="text"
@@ -611,9 +678,10 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                 />
               </div>
 
+              {/* Cặp Chức vụ Người đại diện Song Ngữ Việt - Anh */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Chức vụ người đại diện
+                  Chức vụ Tiếng Việt
                 </label>
                 <input
                   type="text"
@@ -621,7 +689,22 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                   onChange={(e) =>
                     setPartnerLegal((prev) => ({ ...prev, title: e.target.value }))
                   }
-                  placeholder="VD: Tổng Giám đốc / Giám đốc"
+                  placeholder="VD: Tổng Giám đốc / Giám đốc cơ sở"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-indigo-700 mb-1">
+                  Chức vụ Tiếng Anh (English Title)
+                </label>
+                <input
+                  type="text"
+                  value={partnerLegal.titleEn || ''}
+                  onChange={(e) =>
+                    setPartnerLegal((prev) => ({ ...prev, titleEn: e.target.value }))
+                  }
+                  placeholder="VD: General Director / Campus Director"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
@@ -685,31 +768,16 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                  Địa chỉ trụ sở đăng ký
-                </label>
-                <input
-                  type="text"
-                  value={partnerLegal.address || ''}
-                  onChange={(e) =>
-                    setPartnerLegal((prev) => ({ ...prev, address: e.target.value }))
-                  }
-                  placeholder="Địa chỉ xuất hóa đơn / ghi trên Hợp đồng"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
             </div>
 
-            {/* Pháp nhân Nikkoh chuẩn áp dụng với đối tác này (thu gọn mặc định cho gọn) */}
+            {/* Pháp nhân Nikkoh chuẩn áp dụng với đối tác này (Song ngữ Việt - Anh) */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 overflow-hidden">
               <button
                 type="button"
                 onClick={() => setShowNikkohLegal((v) => !v)}
                 className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-slate-700 hover:bg-slate-100/70 transition-colors cursor-pointer"
               >
-                <span>Thông tin pháp nhân Nikkoh chuẩn áp dụng với đối tác này</span>
+                <span>Thông tin pháp nhân Nikkoh chuẩn áp dụng với đối tác này (Việt / Anh)</span>
                 {showNikkohLegal ? (
                   <ChevronUp className="w-4 h-4 text-slate-500" />
                 ) : (
@@ -717,10 +785,10 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                 )}
               </button>
               {showNikkohLegal && (
-                <div className="px-3.5 pb-3.5 pt-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-slate-200/70">
-                  <div className="sm:col-span-2">
+                <div className="px-3.5 pb-3.5 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-slate-200/70">
+                  <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                      Tên công ty Nikkoh
+                      Tên Tiếng Việt (Nikkoh)
                     </label>
                     <input
                       type="text"
@@ -728,6 +796,49 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                       onChange={(e) =>
                         setNikkohLegal((prev) => ({ ...prev, companyName: e.target.value }))
                       }
+                      placeholder="Công ty Cổ phần Xây dựng và Thương mại Nikkoh"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-indigo-700 mb-0.5">
+                      Tên Tiếng Anh (English Name)
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.companyNameEn || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, companyNameEn: e.target.value }))
+                      }
+                      placeholder="NIKKOH CONSTRUCTION AND TRADING JSC"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Địa chỉ Tiếng Việt (Nikkoh)
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.address || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, address: e.target.value }))
+                      }
+                      placeholder="Địa chỉ trụ sở Nikkoh (Tiếng Việt)"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-indigo-700 mb-0.5">
+                      Địa chỉ Tiếng Anh (English Address)
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.addressEn || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, addressEn: e.target.value }))
+                      }
+                      placeholder="Nikkoh office address in English"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -746,7 +857,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                      Người đại diện Nikkoh &amp; Chức vụ
+                      Người đại diện Nikkoh (Họ tên)
                     </label>
                     <input
                       type="text"
@@ -755,6 +866,34 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                         setNikkohLegal((prev) => ({ ...prev, representative: e.target.value }))
                       }
                       placeholder="Họ tên Giám đốc"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
+                      Chức vụ Tiếng Việt
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.title || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, title: e.target.value }))
+                      }
+                      placeholder="Giám đốc"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-indigo-700 mb-0.5">
+                      Chức vụ Tiếng Anh (English Title)
+                    </label>
+                    <input
+                      type="text"
+                      value={nikkohLegal.titleEn || ''}
+                      onChange={(e) =>
+                        setNikkohLegal((prev) => ({ ...prev, titleEn: e.target.value }))
+                      }
+                      placeholder="Director"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -780,19 +919,6 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                       value={nikkohLegal.bankName || ''}
                       onChange={(e) =>
                         setNikkohLegal((prev) => ({ ...prev, bankName: e.target.value }))
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-bold text-slate-500 mb-0.5">
-                      Địa chỉ Nikkoh
-                    </label>
-                    <input
-                      type="text"
-                      value={nikkohLegal.address || ''}
-                      onChange={(e) =>
-                        setNikkohLegal((prev) => ({ ...prev, address: e.target.value }))
                       }
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                     />
@@ -824,7 +950,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
             {showSignatoryForm && (
               <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
                       Họ và tên *
                     </label>
@@ -838,13 +964,25 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      Chức vụ
+                      Chức vụ Tiếng Việt
                     </label>
                     <input
                       type="text"
                       value={sigTitle}
                       onChange={(e) => setSigTitle(e.target.value)}
-                      placeholder="VD: Quản lý dự án (PM) / Giám sát CĐT"
+                      placeholder="VD: Quản lý dự án / Giám sát CĐT"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-indigo-700 mb-1">
+                      Chức vụ Tiếng Anh (English Position)
+                    </label>
+                    <input
+                      type="text"
+                      value={sigTitleEn}
+                      onChange={(e) => setSigTitleEn(e.target.value)}
+                      placeholder="VD: Project Manager / Site Supervisor"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -920,7 +1058,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
 
             {signatories.length === 0 ? (
               <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-3 text-xs text-slate-500">
-                Chưa có nhân sự ký phía đối tác. Nhấn <strong>+ Thêm người ký</strong> để AI tự động điền đúng tên &amp; chức vụ trên Biên bản nghiệm thu, Khối lượng và Bàn giao.
+                Chưa có nhân sự ký phía đối tác. Nhấn <strong>+ Thêm người ký</strong> để AI tự động điền đúng tên &amp; chức vụ (Việt / Anh) trên Biên bản nghiệm thu, Khối lượng và Bàn giao.
               </div>
             ) : (
               <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -933,7 +1071,10 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                         <span className="font-extrabold text-slate-900">{sig.fullName}</span>
-                        <span className="text-slate-500">· {sig.title}</span>
+                        <span className="text-slate-500">
+                          · {sig.title}
+                          {sig.titleEn ? ` / ${sig.titleEn}` : ''}
+                        </span>
                       </div>
                       <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-0.5 pl-5">
                         {sig.phone && <span>SĐT: {sig.phone}</span>}
