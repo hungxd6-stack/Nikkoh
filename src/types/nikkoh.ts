@@ -875,7 +875,11 @@ export interface ClientPaymentTerms {
   actualOriginalContractValue?: number;
   /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) đã gồm VAT */
   settlementAddenda?: ClientSettlementAddendum[];
-  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT) = (2) + tổng (3). Tự động đồng bộ */
+  /** Giảm giá / Chiết khấu quyết toán (VNĐ, số dương — sẽ được trừ khi tính Tổng Quyết toán cuối cùng) */
+  settlementDiscountAmount?: number;
+  /** True khi Kế toán nhập tay trực tiếp Tổng Giá trị Quyết toán cuối cùng (GRAND TOTAL) */
+  manualSettlementOverride?: boolean;
+  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT) = (2) + tổng (3) - Giảm giá (hoặc giá trị chốt tay của Kế toán) */
   actualSettlementValue?: number;
   /** Số Phụ lục Hợp đồng CĐT (trường tương thích ngược) */
   settlementAddendumNumber?: string;

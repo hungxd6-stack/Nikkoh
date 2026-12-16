@@ -222,6 +222,16 @@ export function applyProjectInfoBudgetUpdate(
         ? []
         : project.clientPaymentTracking?.settlementDeductions;
 
+  const rawDiscount =
+    updates.clientPaymentTerms?.settlementDiscountAmount ??
+    project.clientPaymentTerms?.settlementDiscountAmount;
+  const cleanedDiscount =
+    typeof rawDiscount === 'number' && Number.isFinite(rawDiscount) && rawDiscount > 0
+      ? Math.round(rawDiscount)
+      : undefined;
+  const rawManualOverride =
+    updates.clientPaymentTerms?.manualSettlementOverride ??
+    project.clientPaymentTerms?.manualSettlementOverride;
   const rawActualSettlement =
     updates.clientPaymentTerms?.actualSettlementValue ?? updates.actualSettlementValue;
   const fallbackBreakdown = computeClientSettlementBreakdown(
@@ -229,6 +239,8 @@ export function applyProjectInfoBudgetUpdate(
     {
       actualOriginalContractValue: cleanedActualOriginal,
       settlementAddenda: cleanedAddenda,
+      settlementDiscountAmount: cleanedDiscount,
+      manualSettlementOverride: Boolean(rawManualOverride),
       actualSettlementValue: rawActualSettlement,
     },
     legacyDeductionsForBreakdown
@@ -275,6 +287,8 @@ export function applyProjectInfoBudgetUpdate(
           updates.clientPaymentTerms.expectedSettlementDate?.trim() || undefined,
         actualOriginalContractValue: persistedActualOriginal,
         settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
+        settlementDiscountAmount: cleanedDiscount,
+        manualSettlementOverride: fallbackBreakdown.manualSettlementOverride ? true : undefined,
         actualSettlementValue: cleanedActualSettlement,
         settlementAddendumNumber: cleanedAddendumNumber,
         clientVatRatePercent: cleanedClientVatRate,
@@ -291,6 +305,8 @@ export function applyProjectInfoBudgetUpdate(
           expectedSettlementDate: project.clientPaymentTerms?.expectedSettlementDate,
           actualOriginalContractValue: persistedActualOriginal,
           settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
+          settlementDiscountAmount: cleanedDiscount,
+          manualSettlementOverride: fallbackBreakdown.manualSettlementOverride ? true : undefined,
           actualSettlementValue: cleanedActualSettlement,
           settlementAddendumNumber: cleanedAddendumNumber,
           clientVatRatePercent: cleanedClientVatRate,

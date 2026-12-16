@@ -126,10 +126,18 @@ export function normalizeClientPaymentTerms(
       ? Math.round(raw.actualOriginalContractValue)
       : undefined;
   const settlementAddenda = sanitizeSettlementAddenda(raw?.settlementAddenda);
+  const settlementDiscountAmount =
+    typeof raw?.settlementDiscountAmount === 'number' &&
+    Number.isFinite(raw.settlementDiscountAmount) &&
+    raw.settlementDiscountAmount > 0
+      ? Math.round(raw.settlementDiscountAmount)
+      : undefined;
+  const manualSettlementOverride = raw?.manualSettlementOverride ? true : undefined;
   const actualSettlementValue =
     typeof raw?.actualSettlementValue === 'number' &&
     Number.isFinite(raw.actualSettlementValue) &&
-    raw.actualSettlementValue > 0
+    raw.actualSettlementValue >= 0 &&
+    (raw.actualSettlementValue > 0 || manualSettlementOverride)
       ? Math.round(raw.actualSettlementValue)
       : undefined;
   const rawClientVat = raw?.clientVatRatePercent ?? project?.clientVatRatePercent;
@@ -149,6 +157,8 @@ export function normalizeClientPaymentTerms(
     expectedSettlementDate: raw?.expectedSettlementDate?.trim() || undefined,
     actualOriginalContractValue,
     settlementAddenda: settlementAddenda.length > 0 ? settlementAddenda : undefined,
+    settlementDiscountAmount,
+    manualSettlementOverride,
     actualSettlementValue,
     settlementAddendumNumber: raw?.settlementAddendumNumber?.trim() || undefined,
     clientVatRatePercent,
@@ -316,9 +326,13 @@ export interface ClientPaymentScheduleSummary {
   settlementAddenda: ClientSettlementAddendum[];
   /** Tổng giá trị các Phụ lục Hợp đồng (3) */
   totalAddendaAmount: number;
-  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) */
+  /** Giảm giá / Chiết khấu quyết toán (VNĐ, số dương >= 0) */
+  discountAmount: number;
+  /** True nếu Kế toán nhập tay trực tiếp Tổng Quyết toán cuối cùng */
+  manualSettlementOverride: boolean;
+  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) - Giảm giá (hoặc số chốt tay của Kế toán) */
   effectiveContractValue: number;
-  /** True khi có điều chỉnh Nghiệm thu HĐ gốc khác (1) hoặc có Phụ lục phát sinh (3) */
+  /** True khi có điều chỉnh Nghiệm thu HĐ gốc khác (1), có Phụ lục phát sinh (3), có Giảm giá, hoặc chốt tay */
   hasActualSettlementOverride: boolean;
   /** Tổng chênh lệch Tăng (+) / Giảm (-) giữa (4) Quyết toán CĐT cuối cùng và (1) HĐ gốc */
   settlementVariance: number;
@@ -375,6 +389,8 @@ export function calculateClientPaymentSchedule(
   const originalContractVariance = breakdown.originalContractVariance;
   const settlementAddenda = breakdown.settlementAddenda;
   const totalAddendaAmount = breakdown.totalAddendaAmount;
+  const discountAmount = breakdown.discountAmount;
+  const manualSettlementOverride = breakdown.manualSettlementOverride;
   const effectiveContractValue = breakdown.finalSettlementValue;
   const hasActualSettlementOverride = breakdown.hasSettlementAdjustment;
   const settlementVariance = breakdown.totalVariance;
@@ -546,6 +562,8 @@ export function calculateClientPaymentSchedule(
     originalContractVariance,
     settlementAddenda,
     totalAddendaAmount,
+    discountAmount,
+    manualSettlementOverride,
     effectiveContractValue,
     hasActualSettlementOverride,
     settlementVariance,
@@ -639,7 +657,16 @@ export function canEditClientPaymentTerms(
   return false;
 }
 
-export const canEditClientSettlementAndAddenda = canEditClientPaymentTerms;
+export function canEditClientSettlementValues(
+  user: Pick<UserAccount, 'id' | 'role'>,
+  project: Pick<Project, 'stage' | 'settlementCompletedDate' | 'clientPaymentTracking'>
+): boolean {
+  if (user.role === 'SUPER_ADMIN') return true;
+  if (isClientSettlementLocked(project)) return false;
+  return user.role === 'ACCOUNTANT';
+}
+
+export const canEditClientSettlementAndAddenda = canEditClientSettlementValues;
 
 export interface ClientSettlementHandoverReminder {
   progressPercent: number;
@@ -730,7 +757,12 @@ export function applyUpdateClientPaymentTerms(
       ? normalizeWarrantyDurationMonths(payload.warrantyDurationMonths)
       : normalizeWarrantyDurationMonths(project.warrantyDurationMonths);
 
-  const rawActualOriginal = payload.terms.actualOriginalContractValue;
+  const existingTerms = normalizeClientPaymentTerms(project);
+  const canEditSettlement = canEditClientSettlementValues(actor, project);
+
+  const rawActualOriginal = canEditSettlement
+    ? payload.terms.actualOriginalContractValue
+    : existingTerms.actualOriginalContractValue;
   const cleanedActualOriginal =
     typeof rawActualOriginal === 'number' &&
     Number.isFinite(rawActualOriginal) &&
@@ -739,15 +771,33 @@ export function applyUpdateClientPaymentTerms(
       : undefined;
 
   const existingTracking = normalizeClientPaymentTracking(project);
-  const callerPassedAddenda = payload.terms.settlementAddenda !== undefined;
-  const callerPassedLegacyDeductions = payload.settlementDeductions !== undefined;
+  const callerPassedAddenda = canEditSettlement && payload.terms.settlementAddenda !== undefined;
+  const callerPassedLegacyDeductions =
+    canEditSettlement && payload.settlementDeductions !== undefined;
 
-  const cleanedAddenda = sanitizeSettlementAddenda(payload.terms.settlementAddenda);
+  const cleanedAddenda = canEditSettlement
+    ? sanitizeSettlementAddenda(payload.terms.settlementAddenda)
+    : sanitizeSettlementAddenda(existingTerms.settlementAddenda);
   const nextDeductions = callerPassedLegacyDeductions
     ? sanitizeSettlementDeductions(payload.settlementDeductions)
     : callerPassedAddenda
       ? []
       : existingTracking.settlementDeductions ?? [];
+
+  const rawDiscount = canEditSettlement
+    ? payload.terms.settlementDiscountAmount
+    : existingTerms.settlementDiscountAmount;
+  const cleanedDiscount =
+    typeof rawDiscount === 'number' && Number.isFinite(rawDiscount) && rawDiscount > 0
+      ? Math.round(rawDiscount)
+      : undefined;
+
+  const rawManualOverride = canEditSettlement
+    ? Boolean(payload.terms.manualSettlementOverride)
+    : Boolean(existingTerms.manualSettlementOverride);
+  const rawActualSettlement = canEditSettlement
+    ? payload.terms.actualSettlementValue
+    : existingTerms.actualSettlementValue;
 
   const originalContractVal = getOriginalContractValue(project);
   const computedBreakdown = computeClientSettlementBreakdown(
@@ -755,7 +805,9 @@ export function applyUpdateClientPaymentTerms(
     {
       actualOriginalContractValue: cleanedActualOriginal,
       settlementAddenda: cleanedAddenda,
-      actualSettlementValue: payload.terms.actualSettlementValue,
+      settlementDiscountAmount: cleanedDiscount,
+      manualSettlementOverride: rawManualOverride,
+      actualSettlementValue: rawActualSettlement,
     },
     nextDeductions
   );
@@ -794,8 +846,12 @@ export function applyUpdateClientPaymentTerms(
     expectedSettlementDate: payload.terms.expectedSettlementDate?.trim() || undefined,
     actualOriginalContractValue: persistedActualOriginal,
     settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
+    settlementDiscountAmount: cleanedDiscount,
+    manualSettlementOverride: computedBreakdown.manualSettlementOverride ? true : undefined,
     actualSettlementValue: cleanedActualSettlement,
-    settlementAddendumNumber: payload.terms.settlementAddendumNumber?.trim() || undefined,
+    settlementAddendumNumber: canEditSettlement
+      ? payload.terms.settlementAddendumNumber?.trim() || undefined
+      : existingTerms.settlementAddendumNumber,
     clientVatRatePercent: cleanedClientVatRate,
   };
 

@@ -80,17 +80,12 @@ export function canEditStageForm(
   return false;
 }
 
-/** PM / GĐDA / Giám đốc / Kế toán được tải Bảng giá trị quyết toán (GĐ 3) */
+/** Chỉ Kế toán (ACCOUNTANT) và Giám đốc (SUPER_ADMIN) được tải Bảng giá trị quyết toán & nhập số liệu quyết toán */
 export function canUploadSettlementSheet(
   user: Pick<UserAccount, 'role'> | null | undefined
 ): boolean {
   if (!user) return false;
-  return (
-    user.role === 'SUPER_ADMIN' ||
-    user.role === 'ACCOUNTANT' ||
-    user.role === 'PROJECT_DIRECTOR' ||
-    user.role === 'PM'
-  );
+  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
 }
 
 // ============================================================================

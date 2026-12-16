@@ -2408,11 +2408,15 @@ export default function App() {
         }
       : undefined;
 
+    // Đóng & xác nhận hoàn thành dự án CHỈ cập nhật trạng thái hoàn thành/bàn giao,
+    // TUYỆT ĐỐI không tự tính nhảy, nhân thêm VAT hay ghi đè Giá trị Quyết toán / Phát sinh.
     const completedBase: Project = {
       ...existing,
       stage: 'COMPLETED',
       handoverAccepted: true,
       completedDate: existing.completedDate || todayStr,
+      clientPaymentTerms: existing.clientPaymentTerms,
+      contractVariations: existing.contractVariations,
       ...(closureException ? { closureException } : {}),
     };
     const compiledSettlement = buildProjectBonusSettlement(
@@ -2783,7 +2787,33 @@ export default function App() {
       };
     }
 
-    const rawUpdated = applyProjectInfoBudgetUpdate(target, updates);
+    const canChangeSettlement =
+      currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT';
+    const safeUpdates: ProjectInfoBudgetUpdate = canChangeSettlement
+      ? updates
+      : {
+          ...updates,
+          actualSettlementValue: target.clientPaymentTerms?.actualSettlementValue,
+          settlementAddendumNumber: target.clientPaymentTerms?.settlementAddendumNumber,
+          settlementDeductions: undefined,
+          clientPaymentTerms: updates.clientPaymentTerms
+            ? {
+                ...updates.clientPaymentTerms,
+                actualOriginalContractValue:
+                  target.clientPaymentTerms?.actualOriginalContractValue,
+                settlementAddenda: target.clientPaymentTerms?.settlementAddenda,
+                settlementDiscountAmount:
+                  target.clientPaymentTerms?.settlementDiscountAmount,
+                manualSettlementOverride:
+                  target.clientPaymentTerms?.manualSettlementOverride,
+                actualSettlementValue: target.clientPaymentTerms?.actualSettlementValue,
+                settlementAddendumNumber:
+                  target.clientPaymentTerms?.settlementAddendumNumber,
+              }
+            : undefined,
+        };
+
+    const rawUpdated = applyProjectInfoBudgetUpdate(target, safeUpdates);
     const updatedProject: Project = {
       ...rawUpdated,
       kt02Entries: syncContractorsToKt02Entries(
@@ -7987,6 +8017,15 @@ export default function App() {
     projectId: string,
     variation: ContractVariation
   ): Promise<{ ok: boolean; error?: string }> => {
+    if (
+      !currentUser ||
+      (currentUser.role !== 'ACCOUNTANT' && currentUser.role !== 'SUPER_ADMIN')
+    ) {
+      return {
+        ok: false,
+        error: 'Chỉ Kế toán hoặc Giám đốc mới có quyền cập nhật Giá trị Phát sinh & Quyết toán.',
+      };
+    }
     const res = await upsertChiPhiVariationDirect(projectId, variation);
     if (!res.ok) {
       return res;

@@ -186,9 +186,15 @@ export function sanitizeSettlementAddenda(
   if (!Array.isArray(items) || items.length === 0) return [];
   return items
     .map((item, idx) => {
-      const amount = Number.isFinite(Number(item.amount)) ? Math.round(Number(item.amount)) : 0;
+      const rawAmount = Number.isFinite(Number(item.amount)) ? Math.round(Number(item.amount)) : 0;
       const adjustmentType: 'INCREASE' | 'DECREASE' =
-        item.adjustmentType === 'DECREASE' || amount < 0 ? 'DECREASE' : 'INCREASE';
+        item.adjustmentType === 'DECREASE' || rawAmount < 0 ? 'DECREASE' : 'INCREASE';
+      const amount =
+        rawAmount === 0
+          ? 0
+          : adjustmentType === 'DECREASE'
+            ? -Math.abs(rawAmount)
+            : Math.abs(rawAmount);
       return {
         id: item.id?.trim() || `csa-${idx + 1}`,
         addendumNumber: (item.addendumNumber ?? '').trim(),
@@ -266,11 +272,15 @@ export interface ClientSettlementBreakdown {
   settlementAddenda: ClientSettlementAddendum[];
   /** Tổng giá trị các Phụ lục Hợp đồng (3) */
   totalAddendaAmount: number;
-  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) */
+  /** Giảm giá / Chiết khấu quyết toán (VNĐ, số dương >= 0) */
+  discountAmount: number;
+  /** True nếu Kế toán gõ tay chốt cứng Tổng Giá trị Quyết toán cuối cùng */
+  manualSettlementOverride: boolean;
+  /** (4) Tổng Giá trị Quyết toán CĐT cuối cùng = (2) + (3) - Giảm giá (hoặc số chốt tay của Kế toán) */
   finalSettlementValue: number;
   /** Tổng chênh lệch (4) - (1) */
   totalVariance: number;
-  /** True nếu có điều chỉnh nghiệm thu (2) khác (1) hoặc có Phụ lục (3) */
+  /** True nếu có điều chỉnh nghiệm thu (2) khác (1), có Phụ lục (3), có Giảm giá, hoặc chốt tay Quyết toán */
   hasSettlementAdjustment: boolean;
 }
 
@@ -278,7 +288,11 @@ export function computeClientSettlementBreakdown(
   originalContractValueRaw: number,
   terms?: Pick<
     ClientPaymentTerms,
-    'actualOriginalContractValue' | 'settlementAddenda' | 'actualSettlementValue'
+    | 'actualOriginalContractValue'
+    | 'settlementAddenda'
+    | 'settlementDiscountAmount'
+    | 'manualSettlementOverride'
+    | 'actualSettlementValue'
   > | null,
   legacyDeductions?: ClientSettlementDeduction[] | null
 ): ClientSettlementBreakdown {
@@ -287,6 +301,10 @@ export function computeClientSettlementBreakdown(
   const totalAddendaAmount = settlementAddenda.reduce(
     (sum, item) => sum + Math.round(item.amount || 0),
     0
+  );
+  const discountAmount = Math.max(
+    0,
+    Math.round(Number(terms?.settlementDiscountAmount) || 0)
   );
 
   let actualOriginalContractValue = originalContractValue;
@@ -297,7 +315,9 @@ export function computeClientSettlementBreakdown(
   ) {
     actualOriginalContractValue = Math.round(terms.actualOriginalContractValue);
   } else if (
+    !terms?.manualSettlementOverride &&
     sanitizeSettlementAddenda(terms?.settlementAddenda).length === 0 &&
+    discountAmount === 0 &&
     typeof terms?.actualSettlementValue === 'number' &&
     Number.isFinite(terms.actualSettlementValue) &&
     terms.actualSettlementValue > 0
@@ -306,11 +326,27 @@ export function computeClientSettlementBreakdown(
     actualOriginalContractValue = Math.round(terms.actualSettlementValue);
   }
 
-  const finalSettlementValue = Math.max(0, actualOriginalContractValue + totalAddendaAmount);
+  const computedFormulaFinal = Math.max(
+    0,
+    actualOriginalContractValue + totalAddendaAmount - discountAmount
+  );
+  const manualSettlementOverride = Boolean(
+    terms?.manualSettlementOverride &&
+      typeof terms?.actualSettlementValue === 'number' &&
+      Number.isFinite(terms.actualSettlementValue) &&
+      terms.actualSettlementValue >= 0
+  );
+  const finalSettlementValue = manualSettlementOverride
+    ? Math.max(0, Math.round(terms!.actualSettlementValue!))
+    : computedFormulaFinal;
+
   const originalContractVariance = actualOriginalContractValue - originalContractValue;
   const totalVariance = finalSettlementValue - originalContractValue;
   const hasSettlementAdjustment =
-    actualOriginalContractValue !== originalContractValue || settlementAddenda.length > 0;
+    actualOriginalContractValue !== originalContractValue ||
+    settlementAddenda.length > 0 ||
+    discountAmount > 0 ||
+    manualSettlementOverride;
 
   return {
     originalContractValue,
@@ -318,6 +354,8 @@ export function computeClientSettlementBreakdown(
     originalContractVariance,
     settlementAddenda,
     totalAddendaAmount,
+    discountAmount,
+    manualSettlementOverride,
     finalSettlementValue,
     totalVariance,
     hasSettlementAdjustment,
