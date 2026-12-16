@@ -128,6 +128,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       project.contractManagement?.winningQuotation ?? null
     );
   const [isParsingWinningQuote, setIsParsingWinningQuote] = useState(false);
+  const [winningQuoteProgressText, setWinningQuoteProgressText] = useState('');
   const [isParsingSubQuotes, setIsParsingSubQuotes] = useState(false);
   const [subQuoteProgressText, setSubQuoteProgressText] = useState('');
   const [aiQuoteFeedback, setAiQuoteFeedback] = useState<{
@@ -395,9 +396,12 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
 
   const handleUploadWinningQuotation = async (file: File) => {
     setIsParsingWinningQuote(true);
+    setWinningQuoteProgressText('Đang chuẩn bị phân tích báo giá...');
     setAiQuoteFeedback(null);
     try {
-      const res = await extractWinningQuotationWithAi(file);
+      const res = await extractWinningQuotationWithAi(file, (p) =>
+        setWinningQuoteProgressText(p.message)
+      );
       if (!res.ok || !res.data) {
         setAiQuoteFeedback({
           type: 'err',
@@ -441,6 +445,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       });
     } finally {
       setIsParsingWinningQuote(false);
+      setWinningQuoteProgressText('');
     }
   };
 
@@ -458,7 +463,9 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         setSubQuoteProgressText(
           `Đang đọc báo giá thầu phụ ${i + 1}/${files.length}: ${f.name}...`
         );
-        const res = await extractSubcontractorQuotationWithAi(f);
+        const res = await extractSubcontractorQuotationWithAi(f, (p) =>
+          setSubQuoteProgressText(`File ${i + 1}/${files.length}: ${p.message}`)
+        );
         if (res.ok && res.data) {
           const d = res.data;
           addedRows.push({
@@ -894,7 +901,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                     )}
                     <span>
                       {isParsingWinningQuote
-                        ? 'Đang đọc Báo giá Trúng thầu...'
+                        ? winningQuoteProgressText || 'Đang đọc Báo giá Trúng thầu...'
                         : '📄 Upload Báo giá Trúng thầu (CĐT)'}
                     </span>
                   </button>

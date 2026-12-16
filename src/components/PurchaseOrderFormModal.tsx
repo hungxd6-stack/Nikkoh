@@ -576,6 +576,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
   );
   const refAttachmentFileRef = useRef<File | null>(null);
   const [isScanningQuotation, setIsScanningQuotation] = useState(false);
+  const [quotationOcrProgressText, setQuotationOcrProgressText] = useState('');
   const [quotationOcrNotice, setQuotationOcrNotice] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -1213,9 +1214,12 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
     const displayName =
       overrideFile?.name || refAttachmentFileRef.current?.name || refAttachmentName;
     setIsScanningQuotation(true);
+    setQuotationOcrProgressText('Đang chuẩn bị phân tích báo giá...');
     setQuotationOcrNotice(null);
     try {
-      const res = await extractQuotationFromFile(source, displayName);
+      const res = await extractQuotationFromFile(source, displayName, (p) =>
+        setQuotationOcrProgressText(p.message)
+      );
       if (!res.ok || !res.data) {
         setQuotationOcrNotice({
           type: 'error',
@@ -1349,6 +1353,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
       });
     } finally {
       setIsScanningQuotation(false);
+      setQuotationOcrProgressText('');
     }
   };
 
@@ -2040,7 +2045,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     </span>
                     <input
                       type="file"
-                      accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.csv"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.csv,.docx,.doc,.rtf"
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
@@ -2064,7 +2069,7 @@ export const PurchaseOrderFormModal: React.FC<PurchaseOrderFormModalProps> = ({
                     {isScanningQuotation ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>AI đang đọc báo giá...</span>
+                        <span>{quotationOcrProgressText || 'AI đang đọc báo giá...'}</span>
                       </>
                     ) : (
                       <>

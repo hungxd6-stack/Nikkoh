@@ -213,6 +213,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
     null
   );
   const [scanningRowKey, setScanningRowKey] = useState<string | null>(null);
+  const [receiptProgressText, setReceiptProgressText] = useState('');
   const [busyAdvanceId, setBusyAdvanceId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
@@ -380,8 +381,11 @@ export const SiteAdvanceSettlementPanel: React.FC<
         'immediate'
       );
 
-      // AI đọc nhanh Ngày / Nội dung / Số tiền từ ảnh hóa đơn (nếu hỗ trợ)
-      const aiRes = await extractReceiptWithAi(file);
+      // AI đọc nhanh Ngày / Nội dung / Số tiền từ ảnh/PDF hóa đơn
+      setReceiptProgressText('Đang đọc hóa đơn...');
+      const aiRes = await extractReceiptWithAi(file, (p) =>
+        setReceiptProgressText(p.message)
+      );
       if (aiRes.ok && aiRes.data) {
         const extracted = aiRes.data;
         updateSettlementExpenseItems(
@@ -415,6 +419,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
       }
     } finally {
       setScanningRowKey(null);
+      setReceiptProgressText('');
     }
   };
 
@@ -1684,7 +1689,9 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                                 {isScanning ? (
                                                   <>
                                                     <Loader2 className="w-3 h-3 animate-spin" />
-                                                    Đang đọc AI...
+                                                    <span className="truncate max-w-[140px]">
+                                                      {receiptProgressText || 'Đang đọc AI...'}
+                                                    </span>
                                                   </>
                                                 ) : (
                                                   <>
@@ -1694,7 +1701,7 @@ export const SiteAdvanceSettlementPanel: React.FC<
                                                 )}
                                                 <input
                                                   type="file"
-                                                  accept="image/*,.pdf"
+                                                  accept="image/*,.pdf,.docx,.doc,.xlsx,.xls"
                                                   disabled={isScanning}
                                                   onChange={(e) =>
                                                     void handleUploadExpenseRowReceipt(

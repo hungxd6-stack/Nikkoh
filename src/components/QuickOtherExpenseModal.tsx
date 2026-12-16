@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Receipt, RotateCcw, Upload, X } from 'lucide-react';
+import { Loader2, Receipt, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
 import {
   ExpenseCategory,
   OtherExpenseAttachment,
@@ -10,6 +10,7 @@ import {
 } from '../types/nikkoh';
 import { CreateThreeFlowExpensePayload } from '../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../services/storageService';
+import { extractReceiptWithAi } from '../services/contractAiService';
 import {
   buildProjectDraftKey,
   clearProjectFormDraft,
@@ -87,6 +88,8 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
     savedDraft?.attachments ?? []
   );
   const [uploading, setUploading] = useState(false);
+  const [aiScanText, setAiScanText] = useState('');
+  const [aiScanNotice, setAiScanNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -140,6 +143,8 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
+    setAiScanText('Đang tải hóa đơn/chứng từ...');
+    setAiScanNotice('');
     setErrorMsg('');
     try {
       const uploaded = await uploadFileToNikkohStorage(file, 'expenses', project.id);
@@ -158,10 +163,27 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
           kind: 'RECEIPT',
         },
       ]);
+
+      setAiScanText('AI đang đọc hóa đơn VAT / biên lai...');
+      const aiRes = await extractReceiptWithAi(file, (p) => setAiScanText(p.message));
+      if (aiRes.ok && aiRes.data) {
+        const ext = aiRes.data;
+        if (!description.trim() && ext.description) {
+          setDescription(ext.description);
+        }
+        if (preTaxAmount <= 0 && ext.amount > 0) {
+          setPreTaxAmount(ext.amount);
+        }
+        if (ext.date && date === todayIso) {
+          setDate(ext.date);
+        }
+        setAiScanNotice(`✨ AI đã đọc nhanh chứng từ "${file.name}" và hỗ trợ điền thông tin còn trống.`);
+      }
     } catch {
       setErrorMsg('Không tải được ảnh hóa đơn/chứng từ. Vui lòng thử lại.');
     } finally {
       setUploading(false);
+      setAiScanText('');
       e.target.value = '';
     }
   };
@@ -361,11 +383,16 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
             />
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{uploading ? 'Đang tải...' : 'Đính kèm hóa đơn / ảnh'}</span>
+                {uploading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>{uploading ? aiScanText || 'Đang tải...' : 'Đính kèm hóa đơn / ảnh (AI tự đọc)'}</span>
                 <input
                   type="file"
-                  accept="image/*,.pdf"
+                  accept="image/*,.pdf,.docx,.doc,.xlsx,.xls"
+                  disabled={uploading}
                   onChange={(e) => void handleUploadReceipt(e)}
                   className="hidden"
                 />
@@ -379,6 +406,12 @@ export const QuickOtherExpenseModal: React.FC<QuickOtherExpenseModalProps> = ({
                 </span>
               ))}
             </div>
+            {aiScanNotice && (
+              <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-medium text-indigo-900">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                <span>{aiScanNotice}</span>
+              </div>
+            )}
           </div>
         </div>
 

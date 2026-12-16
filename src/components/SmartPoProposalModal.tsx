@@ -151,6 +151,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
   const quoteFileRef = useRef<File | null>(null);
   const [isUploadingQuote, setIsUploadingQuote] = useState(false);
   const [isRunningQuoteOcr, setIsRunningQuoteOcr] = useState(false);
+  const [quoteOcrProgressText, setQuoteOcrProgressText] = useState('');
   const [quoteOcrNotice, setQuoteOcrNotice] = useState<{
     type: 'success' | 'warning' | 'error';
     text: string;
@@ -484,10 +485,14 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
     displayName?: string
   ) => {
     setIsRunningQuoteOcr(true);
+    setQuoteOcrProgressText('Đang chuẩn bị phân tích báo giá...');
     setQuoteOcrNotice(null);
     try {
-      const ocr = await extractQuotationFromFile(source, displayName);
+      const ocr = await extractQuotationFromFile(source, displayName, (p) =>
+        setQuoteOcrProgressText(p.message)
+      );
       setIsRunningQuoteOcr(false);
+      setQuoteOcrProgressText('');
 
       if (!ocr.ok || !ocr.data) {
         setQuoteOcrNotice({
@@ -556,6 +561,7 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
       });
     } catch (err) {
       setIsRunningQuoteOcr(false);
+      setQuoteOcrProgressText('');
       setQuoteOcrNotice({
         type: 'error',
         text: err instanceof Error ? err.message : 'Lỗi xử lý file báo giá.',
@@ -933,13 +939,13 @@ export const SmartPoProposalModal: React.FC<SmartPoProposalModalProps> = ({
                 {isUploadingQuote
                   ? 'Đang tải file...'
                   : isRunningQuoteOcr
-                  ? 'AI đang đọc báo giá...'
+                  ? quoteOcrProgressText || 'AI đang đọc báo giá...'
                   : quotationFileName
                   ? 'Đổi file báo giá'
                   : 'Chọn file & AI đọc ngay'}
                 <input
                   type="file"
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.docx,.doc,.rtf"
                   className="hidden"
                   disabled={isUploadingQuote || isRunningQuoteOcr}
                   onChange={(e) => {

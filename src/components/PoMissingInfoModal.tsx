@@ -256,6 +256,7 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
   const quoteFileRef = useRef<File | null>(null);
   const [scanningCccd, setScanningCccd] = useState(false);
   const [scanningQuote, setScanningQuote] = useState(false);
+  const [quoteProgressText, setQuoteProgressText] = useState('');
   const [aiNotice, setAiNotice] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -329,11 +330,13 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
       overrideFile ?? quoteFileRef.current ?? (quoteUrl || undefined);
     if (!source) return;
     setScanningQuote(true);
+    setQuoteProgressText('Đang chuẩn bị phân tích báo giá...');
     setAiNotice(null);
     try {
       const res = await extractQuotationFromFile(
         source,
-        overrideFile?.name || quoteFileRef.current?.name || quoteName
+        overrideFile?.name || quoteFileRef.current?.name || quoteName,
+        (p) => setQuoteProgressText(p.message)
       );
       if (!res.ok || !res.data) {
         setAiNotice({
@@ -362,6 +365,7 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
       });
     } finally {
       setScanningQuote(false);
+      setQuoteProgressText('');
     }
   };
 
@@ -763,7 +767,7 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
                 {quoteName ? `Đã chọn: ${quoteName} (Đổi file)` : 'Tải lên PDF / Ảnh / Excel'}
                 <input
                   type="file"
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv"
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.docx,.doc,.rtf"
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
@@ -784,7 +788,11 @@ export const InlinePoSupplementPanel: React.FC<InlinePoSupplementPanelProps> = (
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
                 )}
-                <span>✨ AI Đọc Báo giá (Tự động điền)</span>
+                <span>
+                  {scanningQuote
+                    ? quoteProgressText || 'Đang đọc báo giá...'
+                    : '✨ AI Đọc Báo giá (Tự động điền)'}
+                </span>
               </button>
             </div>
           </div>

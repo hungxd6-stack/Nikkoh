@@ -91,6 +91,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
 
   const [launchNote, setLaunchNote] = useState('');
   const [busyAi, setBusyAi] = useState(false);
+  const [scheduleAiProgressText, setScheduleAiProgressText] = useState('');
   const [busySave, setBusySave] = useState(false);
   const [busyLaunch, setBusyLaunch] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -100,6 +101,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
   const handleUploadScheduleFile = async (file?: File | null) => {
     if (!file) return;
     setBusyAi(true);
+    setScheduleAiProgressText('Đang tải file tiến độ lên hệ thống...');
     setFeedback(null);
     try {
       const up = await uploadFileToNikkohStorage(file, 'preliminary-schedules', project.id);
@@ -107,7 +109,9 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
         setFeedback({ type: 'err', text: up.error || 'Không thể tải file Tiến độ sơ bộ.' });
         return;
       }
-      const aiRes = await extractPreliminaryScheduleWithAi(file);
+      const aiRes = await extractPreliminaryScheduleWithAi(file, (p) =>
+        setScheduleAiProgressText(p.message)
+      );
       if (!aiRes.ok || !aiRes.data) {
         setDraft((prev) => ({
           ...prev,
@@ -148,6 +152,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
       });
     } finally {
       setBusyAi(false);
+      setScheduleAiProgressText('');
     }
   };
 
@@ -298,7 +303,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
                 {busyAi ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    AI đang trích xuất...
+                    {scheduleAiProgressText || 'AI đang trích xuất...'}
                   </>
                 ) : (
                   <>
@@ -308,7 +313,7 @@ export const Stage1PreliminaryScheduleAndLaunchPanel: React.FC<Stage1SchedulePro
                 )}
                 <input
                   type="file"
-                  accept=".xlsx,.xls,.csv,.pdf,image/*"
+                  accept=".xlsx,.xls,.csv,.pdf,.docx,.doc,image/*"
                   disabled={busyAi}
                   onChange={(e) => void handleUploadScheduleFile(e.target.files?.[0])}
                   className="hidden"
@@ -510,7 +515,9 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [draftPasteText, setDraftPasteText] = useState('');
   const [busyAudit, setBusyAudit] = useState(false);
+  const [auditProgressText, setAuditProgressText] = useState('');
   const [busyCompleteSign, setBusyCompleteSign] = useState(false);
+  const [signedProgressText, setSignedProgressText] = useState('');
   const [busyMeta, setBusyMeta] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -610,12 +617,14 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
   const handleAuditDraftFile = async (file?: File | null) => {
     if (!file) return;
     setBusyAudit(true);
+    setAuditProgressText('Đang tải dự thảo lên hệ thống...');
     setFeedback(null);
     try {
       const up = await uploadFileToNikkohStorage(file, 'contract-drafts', project.id);
       const aiRes = await auditContractDraftWithAi({
         file,
         fileUrl: up.ok ? up.publicUrl : undefined,
+        onProgress: (p) => setAuditProgressText(p.message),
       });
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({ type: 'err', text: aiRes.error || 'AI không thể rà soát dự thảo Hợp đồng.' });
@@ -644,6 +653,7 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
       });
     } finally {
       setBusyAudit(false);
+      setAuditProgressText('');
     }
   };
 
@@ -762,6 +772,7 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
   const handleCompleteSignedContract = async (file?: File | null) => {
     if (!file) return;
     setBusyCompleteSign(true);
+    setSignedProgressText('Đang tải hợp đồng đã ký lên hệ thống...');
     setFeedback(null);
     try {
       const up = await uploadFileToNikkohStorage(file, 'signed-contracts', project.id);
@@ -770,7 +781,9 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
         return;
       }
 
-      const aiRes = await extractSignedContractTermsWithAi(file);
+      const aiRes = await extractSignedContractTermsWithAi(file, project, (p) =>
+        setSignedProgressText(p.message)
+      );
       const ext = aiRes.ok ? aiRes.data : undefined;
 
       if (ext) {
@@ -1218,7 +1231,7 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
                       {busyAudit ? (
                         <>
                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          AI đang rà soát...
+                          {auditProgressText || 'AI đang rà soát...'}
                         </>
                       ) : (
                         <>
@@ -1228,7 +1241,7 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
                       )}
                       <input
                         type="file"
-                        accept=".docx,.pdf,.txt,image/*"
+                        accept=".docx,.doc,.rtf,.pdf,.txt,image/*"
                         disabled={busyAudit}
                         onChange={(e) => {
                           void handleAuditDraftFile(e.target.files?.[0]);
@@ -1623,7 +1636,7 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
             {busyCompleteSign ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                AI đang đọc &amp; phân tích điều khoản...
+                {signedProgressText || 'AI đang đọc & phân tích điều khoản...'}
               </>
             ) : (
               <>
@@ -1635,7 +1648,7 @@ export const Stage1ContractAiAndTemplatesPanel: React.FC<Stage1ContractAiProps> 
             )}
             <input
               type="file"
-              accept=".pdf,.docx,image/*"
+              accept=".pdf,.docx,.doc,.rtf,image/*"
               disabled={busyCompleteSign}
               onChange={(e) => {
                 void handleCompleteSignedContract(e.target.files?.[0]);

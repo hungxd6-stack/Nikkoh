@@ -173,6 +173,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
   const [docWorkCategory, setDocWorkCategory] = useState('Thi công Fit-out tổng thể');
   const [docTitle, setDocTitle] = useState('');
   const [busyUploadingDoc, setBusyUploadingDoc] = useState(false);
+  const [aiProgressText, setAiProgressText] = useState('');
   const [isDraggingDoc, setIsDraggingDoc] = useState(false);
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -278,6 +279,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
     }
 
     setBusyUploadingDoc(true);
+    setAiProgressText('');
     setFeedback(null);
     try {
       const catMeta =
@@ -313,6 +315,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
         docTitle: finalTitle,
         partnerName: effectiveName,
         partnerType,
+        onProgress: (p) => setAiProgressText(p.message),
       });
 
       const now = new Date().toISOString();
@@ -1235,7 +1238,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                     {busyUploadingDoc ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        🤖 AI đang tự động rà soát &amp; đối chiếu với Hợp đồng chính và Báo giá...
+                        {aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'}
                       </>
                     ) : (
                       <>

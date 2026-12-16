@@ -23,6 +23,7 @@ import {
   Square,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   ClientPaymentTerms,
@@ -76,10 +77,13 @@ import {
   analyzePartnerSingleDocumentWithAi,
   auditContractDraftWithAi,
   auditReportToInlineIssues,
-  extractSignedContractTermsWithAi,
   extractTemplateTextFromFile,
   extractWinningQuotationWithAi,
 } from '../../services/contractAiService';
+import {
+  createImmediateSignedContractPatch,
+  handleSignedContractUpload,
+} from '../../utils/signedContractHandler';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { CurrencyInput } from '../CurrencyInput';
@@ -190,6 +194,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   const [busyDraftTemplate, setBusyDraftTemplate] = useState(false);
   const [busyAuditDraft, setBusyAuditDraft] = useState(false);
   const [busySignedUpload, setBusySignedUpload] = useState(false);
+  const [aiProgressText, setAiProgressText] = useState('');
+  const [signedFileNameLocal, setSignedFileNameLocal] = useState<string>(cm.signedFileName || '');
+  const [signedFileUrlLocal, setSignedFileUrlLocal] = useState<string | undefined>(cm.signedFileUrl);
+  const [signedUploadedAtLocal, setSignedUploadedAtLocal] = useState<string | undefined>(
+    cm.signedUploadedAt
+  );
+  const [signedUploadError, setSignedUploadError] = useState<string | null>(null);
   const [busySavingMeta, setBusySavingMeta] = useState(false);
   const [isDraggingDraftFile, setIsDraggingDraftFile] = useState(false);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -204,6 +215,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     summary?: string;
   } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const latestCmRef = useRef<ProjectContractManagement>(cm);
+  latestCmRef.current = cm;
+  const lastSignedFileRef = useRef<File | null>(null);
 
   const quotationInputRef = useRef<HTMLInputElement | null>(null);
   const draftTemplateInputRef = useRef<HTMLInputElement | null>(null);
@@ -240,15 +255,29 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, cm.winningQuotation?.uploadedAt, project.contractValue]);
 
+  useEffect(() => {
+    lastSignedFileRef.current = null;
+    setSignedUploadError(null);
+  }, [project.id]);
+
+  useEffect(() => {
+    setSignedFileNameLocal(cm.signedFileName || '');
+    setSignedFileUrlLocal(cm.signedFileUrl);
+    setSignedUploadedAtLocal(cm.signedUploadedAt);
+  }, [project.id, cm.signedFileName, cm.signedFileUrl, cm.signedUploadedAt]);
+
   const persistCm = async (patch: Partial<ProjectContractManagement>, okMsg?: string) => {
+    const prevCm = latestCmRef.current;
     const nextCm: ProjectContractManagement = {
-      ...cm,
+      ...prevCm,
       ...patch,
       updatedAt: new Date().toISOString(),
       updatedByName: currentUser.name,
     };
+    latestCmRef.current = nextCm;
     const res = await onSaveContractManagement(project.id, nextCm);
     if (!res.ok) {
+      latestCmRef.current = prevCm;
       setFeedback({ type: 'err', text: res.error || 'Không thể lưu dữ liệu Hợp đồng.' });
       return false;
     }
@@ -297,9 +326,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     });
   };
 
-  // 2. Upload Báo giá trúng thầu -> Tiền xử lý siêu tốc tại trình duyệt + AI đọc nhanh 2-4s (gemini-2.5-flash-lite), giữ nguyên giá trị cũ trong lúc đọc & lưu ngầm ngay lên Supabase
+  // 2. Upload Báo giá trúng thầu -> Bộ xử lý trung tâm AI đọc nhanh & hỗ trợ tới 50MB
   const handleUploadWinningQuotation = async (file: File) => {
     setBusyQuotation(true);
+    setAiProgressText('');
     setFeedback(null);
     try {
       // Chạy song song upload lưu trữ và AI đọc để không tốn thêm thời gian chờ
@@ -308,7 +338,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           ok: false,
           publicUrl: undefined as string | undefined,
         })),
-        extractWinningQuotationWithAi(file),
+        extractWinningQuotationWithAi(file, (p) => setAiProgressText(p.message)),
       ]);
 
       const fileUrl =
@@ -544,6 +574,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         fileUrl,
         preparedBy: prepSteps.draftPreparedBy ?? 'NIKKOH',
         project,
+        onProgress: (p) => setAiProgressText(p.message),
       });
 
       if (!aiRes.ok || !aiRes.data) {
@@ -908,6 +939,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   // 4. AI tự động quét Dự thảo Hợp đồng ngay khi upload & tự mở Popup Form chuẩn nếu có điểm cần rà soát
   const handleAuditClientContractDraft = async (file: File) => {
     setBusyAuditDraft(true);
+    setAiProgressText('');
     setFeedback(null);
     const activePreparedBy = prepSteps.draftPreparedBy ?? 'NIKKOH';
     try {
@@ -934,6 +966,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         fileUrl,
         preparedBy: activePreparedBy,
         project,
+        onProgress: (p) => setAiProgressText(p.message),
       });
       if (!res.ok || !res.data) {
         setFeedback({ type: 'err', text: res.error || 'AI chưa kiểm tra được dự thảo Hợp đồng.' });
@@ -1097,174 +1130,105 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     }
   };
 
-  // 5. Upload Bản Hợp đồng đã ký -> AI trích xuất điều khoản, đề xuất hồ sơ 3 giai đoạn & tự mở Popup nếu phát hiện sai lệch
+  // 5. Upload Bản Hợp đồng đã ký -> ủy quyền sang module src/utils/signedContractHandler.ts
   const handleUploadSignedContract = async (file: File) => {
+    lastSignedFileRef.current = file;
+    const immediate = createImmediateSignedContractPatch(file);
+
+    setSignedFileNameLocal(immediate.signedContractFileName);
+    setSignedUploadedAtLocal(immediate.signedContractUploadedAt);
+    setSignedFileUrlLocal(undefined);
+    setSignedUploadError(null);
     setBusySignedUpload(true);
+    setAiProgressText('⏳ AI đang đọc Hợp đồng đã ký & trích xuất điều khoản thanh toán...');
     setFeedback(null);
+
     try {
-      const signedFormat = detectOfficeFormat(file.name, file.type);
-      let signedOriginalBase64: string | undefined;
-      if (signedFormat) {
-        const buf = await file.arrayBuffer();
-        cacheOriginalFileBuffer(`signed-contract-${project.id}`, buf);
-        if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
-          signedOriginalBase64 = arrayBufferToBase64(buf);
-        }
-      }
+      const result = await handleSignedContractUpload({
+        file,
+        project,
+        currentCm: latestCmRef.current,
+        actorName: currentUser.name,
+        scopeOfWork,
+        fallbackFields: {
+          contractNumber,
+          signedDate,
+          clientTaxCode,
+          clientAddress,
+          clientRepresentative,
+          clientBankAccount,
+          clientBankName,
+        },
+        onImmediatePersist: (patch) => persistCm(patch),
+        onStorageUrlReady: (url) => {
+          setSignedFileUrlLocal(url);
+        },
+        onUpdateClientPaymentTerms,
+        onProgress: (msg) => setAiProgressText(msg),
+      });
 
-      let signedFileUrl: string | undefined;
-      try {
-        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
-        if (up.ok && up.publicUrl) signedFileUrl = up.publicUrl;
-      } catch {
-        // Tiếp tục chạy AI
-      }
-
-      const [rawSignedText, aiRes] = await Promise.all([
-        extractTemplateTextFromFile(file),
-        extractSignedContractTermsWithAi(file, project),
-      ]);
-      if (!aiRes.ok || !aiRes.data) {
-        setFeedback({
-          type: 'err',
-          text: aiRes.error || 'AI chưa trích xuất được điều khoản từ Hợp đồng đã ký.',
-        });
+      if (!result.ok || !result.finalPatch) {
+        const errMsg =
+          result.error || 'AI chưa trích xuất được điều khoản từ Hợp đồng đã ký.';
+        setSignedUploadError(errMsg);
+        setFeedback({ type: 'err', text: errMsg });
         return;
       }
 
-      const d = aiRes.data;
-      const now = new Date().toISOString();
-      const verbatimSignedText =
-        rawSignedText && !rawSignedText.startsWith('[Vui lòng')
-          ? rawSignedText
-          : d.extractedText || rawSignedText;
-
-      // Đồng bộ tỷ lệ đợt thanh toán & ngày dự kiến
-      const currentTerms = normalizeClientPaymentTerms(project);
-      const nextTerms: ClientPaymentTerms = {
-        ...currentTerms,
-        advance1Percent: d.advance1Percent ?? currentTerms.advance1Percent,
-        payment2Percent: d.payment2Percent ?? currentTerms.payment2Percent,
-        expectedAdvance1Date: d.expectedAdvance1Date || currentTerms.expectedAdvance1Date,
-        expectedPayment2Date: d.expectedPayment2Date || currentTerms.expectedPayment2Date,
-        expectedSettlementDate: d.expectedSettlementDate || currentTerms.expectedSettlementDate,
-      };
-      if (onUpdateClientPaymentTerms) {
-        await onUpdateClientPaymentTerms(project.id, {
-          terms: nextTerms,
-          warrantyRetentionPercent: d.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
-        });
+      if (result.fields?.contractNumber) setContractNumber(result.fields.contractNumber);
+      if (result.fields?.signedDate) setSignedDate(result.fields.signedDate);
+      if (result.fields?.clientTaxCode) setClientTaxCode(result.fields.clientTaxCode);
+      if (result.fields?.clientAddress) setClientAddress(result.fields.clientAddress);
+      if (result.fields?.clientRepresentative) {
+        setClientRepresentative(result.fields.clientRepresentative);
       }
+      if (result.fields?.clientBankAccount) {
+        setClientBankAccount(result.fields.clientBankAccount);
+      }
+      if (result.fields?.clientBankName) setClientBankName(result.fields.clientBankName);
 
-      // Đề xuất danh sách Form thanh toán tự động cho TẤT CẢ 3 giai đoạn (gắn sẵn mẫu từ Kho CĐT nếu có)
-      const { mergedForms, proposedCount, matchedWarehouseCount } =
-        buildProposedStageFormsFromContractTerms({
-          project: { ...project, clientPaymentTerms: nextTerms },
-          existingForms: cm.stageForms,
-          clientTemplates: cm.templates,
-          terms: d,
-          actorName: currentUser.name,
-        });
+      await persistCm(result.finalPatch, result.successMessage);
 
-      if (d.contractNumber) setContractNumber(d.contractNumber);
-      if (d.signedDate) setSignedDate(d.signedDate);
-      if (d.clientTaxCode) setClientTaxCode(d.clientTaxCode);
-      if (d.clientAddress) setClientAddress(d.clientAddress);
-      if (d.clientRepresentative) setClientRepresentative(d.clientRepresentative);
-      if (d.clientBankAccount) setClientBankAccount(d.clientBankAccount);
-      if (d.clientBankName) setClientBankName(d.clientBankName);
-
-      // Tự động lưu / gộp thông tin pháp nhân CĐT & Tổng thầu + Mẫu HĐ theo thể loại công việc lên Supabase
-      const upsertedPartner = upsertPartnerProfileFromContractExtraction({
-        fallbackPartnerName: project.client,
-        partnerName: d.clientName,
-        partnerType: d.partnerType,
-        partnerLegal: {
-          companyName: d.clientName || project.client,
-          companyNameEn: d.clientNameEn,
-          taxCode: d.clientTaxCode,
-          address: d.clientAddress,
-          addressEn: d.clientAddressEn,
-          representative: d.clientRepresentative,
-          title: d.clientRepTitle,
-          titleEn: d.clientRepTitleEn,
-          bankAccount: d.clientBankAccount,
-          bankName: d.clientBankName,
-          phone: d.clientPhone,
-          email: d.clientEmail,
-        },
-        nikkohLegal: d.nikkohLegal,
-        signatories: d.signatories,
-        templateToAttach: {
-          id: `tpl-signed-${Date.now()}`,
-          owner: 'CLIENT',
-          phase: 'BOTH',
-          category: 'CONTRACT',
-          workCategory: d.workCategory || scopeOfWork.trim() || 'Thi công Fit-out tổng thể',
-          title: `Hợp đồng đã ký${d.contractNumber ? ` (${d.contractNumber})` : ''} — ${file.name.replace(/\.[^.]+$/, '')}`,
-          clientName: d.clientName || project.client,
-          fileName: file.name,
-          fileUrl: signedFileUrl,
-          originalFileBase64: signedOriginalBase64,
-          originalFileMimeType: file.type || undefined,
-          originalFileFormat: signedFormat ?? undefined,
-          content: verbatimSignedText,
-          placeholders: extractTemplatePlaceholders(verbatimSignedText),
-          uploadedByName: currentUser.name,
-          uploadedAt: now,
-        },
-        actorName: currentUser.name,
-      });
-      const partnerSyncSuffix = upsertedPartner
-        ? ` Đã tự động cập nhật hồ sơ "${upsertedPartner.partnerName}" vào Danh bạ CĐT.`
-        : '';
-
-      await persistCm(
-        {
-          status: 'SIGNED',
-          contractNumber: d.contractNumber || contractNumber || undefined,
-          signedDate: d.signedDate || signedDate || todayStr,
-          signedFileUrl,
-          signedFileName: file.name,
-          clientTaxCode: d.clientTaxCode || clientTaxCode || undefined,
-          clientAddress: d.clientAddress || clientAddress || undefined,
-          clientRepresentative: d.clientRepresentative || clientRepresentative || undefined,
-          clientBankAccount: d.clientBankAccount || clientBankAccount || undefined,
-          clientBankName: d.clientBankName || clientBankName || undefined,
-          paymentScenario: d.paymentScenario,
-          extractedPaymentSummary: d.summary,
-          stageForms: mergedForms,
-          prepSteps: {
-            ...prepSteps,
-            negotiated: true,
-            drafted: true,
-            submittedForSign: true,
-            signed: true,
-            signedAt: now,
-          },
-        },
-        d.paymentScenario === 'SETTLEMENT_100_ONLY'
-          ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển ${proposedCount} đề xuất hồ sơ sang Ô 03 Kết thúc!${partnerSyncSuffix}`
-          : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedCount} đầu mục hồ sơ cho các đợt (${matchedWarehouseCount} khớp sẵn kho CĐT)!${partnerSyncSuffix}`
-      );
-
-      if (d.discrepancies && d.discrepancies.length > 0) {
-        setSignedReviewModalData({
-          fileName: file.name,
-          fileUrl: signedFileUrl,
-          originalFileBase64: signedOriginalBase64,
-          originalFileMimeType: file.type || undefined,
-          originalFileFormat: signedFormat ?? undefined,
-          content: verbatimSignedText,
-          issues: d.discrepancies,
-          summary: d.summary,
-        });
+      if (result.reviewModalData) {
+        setSignedReviewModalData(result.reviewModalData);
         setReviewModalOpen(true);
       }
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể xử lý tệp Hợp đồng đã ký. Vui lòng kiểm tra kết nối mạng hoặc cấu hình API AI.';
+      setSignedUploadError(msg);
+      setFeedback({ type: 'err', text: msg });
     } finally {
       setBusySignedUpload(false);
+      setAiProgressText('');
       if (signedContractInputRef.current) signedContractInputRef.current.value = '';
     }
+  };
+
+  const handleDeleteSignedContract = async () => {
+    if (busySignedUpload) return;
+    lastSignedFileRef.current = null;
+    setSignedFileNameLocal('');
+    setSignedFileUrlLocal(undefined);
+    setSignedUploadedAtLocal(undefined);
+    setSignedUploadError(null);
+    const curSteps = latestCmRef.current.prepSteps ?? {};
+    await persistCm(
+      {
+        signedFileName: undefined,
+        signedFileUrl: undefined,
+        signedUploadedAt: undefined,
+        status: 'DRAFTING',
+        prepSteps: {
+          ...curSteps,
+          signed: false,
+          signedAt: undefined,
+        },
+      },
+      'Đã xóa tệp Hợp đồng đã ký.'
+    );
   };
 
   // 6. Lưu thông tin HĐ & tự động cập nhật sang toàn bộ biểu mẫu thanh toán các đợt
@@ -1369,7 +1333,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          {feedback.type === 'ok' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+          )}
           <span>{feedback.text}</span>
         </div>
       )}
@@ -1493,7 +1461,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
               {busyAuditDraft
-                ? '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
+                ? aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
                 : prepSteps.draftPreparedBy === 'CLIENT'
                 ? '📤 Upload Dự thảo HĐ CĐT (AI tự quét rủi ro)'
                 : '📤 Upload Dự thảo HĐ Nikkoh (AI tự quét chuẩn)'}
@@ -1622,7 +1590,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 >
                   {busyQuotation ? (
                     <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" /> AI đang đọc bản điều chỉnh...
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" />{' '}
+                      {aiProgressText || 'AI đang đọc bản điều chỉnh...'}
                     </>
                   ) : (
                     <>
@@ -2217,37 +2186,162 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             )}
           </div>
 
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs text-emerald-950 min-w-0 font-extrabold truncate">
-              {cm.signedFileName ? `Bản đã ký: ${cm.signedFileName}` : 'Chưa tải bản Hợp đồng đã ký'}
-            </div>
-            <input
-              ref={signedContractInputRef}
-              type="file"
-              accept=".pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleUploadSignedContract(f);
-              }}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={busySignedUpload}
-              onClick={() => signedContractInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer"
-            >
-              {busySignedUpload ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> 🤖 AI đang tự động rà soát &amp; đối chiếu với Hợp đồng chính và Báo giá...
-                </>
-              ) : (
-                <>
-                  <FileSignature className="w-3.5 h-3.5" /> Upload HĐ đã ký
-                </>
-              )}
-            </button>
-          </div>
+          {(() => {
+            const displaySignedFileName = signedFileNameLocal || cm.signedFileName;
+            const displaySignedFileUrl = signedFileUrlLocal ?? cm.signedFileUrl;
+            const displaySignedUploadedAt = signedUploadedAtLocal || cm.signedUploadedAt;
+
+            return (
+              <>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    {displaySignedFileName ? (
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 text-xs text-emerald-950 font-extrabold min-w-0">
+                          <span aria-hidden="true">📄</span>
+                          {displaySignedFileUrl ? (
+                            <a
+                              href={displaySignedFileUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="truncate underline decoration-emerald-400 hover:text-emerald-700"
+                              title={displaySignedFileName}
+                            >
+                              {displaySignedFileName}
+                            </a>
+                          ) : (
+                            <span className="truncate" title={displaySignedFileName}>
+                              {displaySignedFileName}
+                            </span>
+                          )}
+                        </div>
+                        {displaySignedUploadedAt && (
+                          <div className="text-[10px] text-emerald-700 font-semibold">
+                            Đã tải lên lúc {formatDateVN(displaySignedUploadedAt.slice(0, 10))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-xs text-slate-600 font-semibold">
+                        Chưa tải bản Hợp đồng đã ký
+                      </div>
+                    )}
+                  </div>
+
+                  <input
+                    ref={signedContractInputRef}
+                    type="file"
+                    accept=".pdf,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleUploadSignedContract(f);
+                    }}
+                    className="hidden"
+                  />
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {displaySignedFileName ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busySignedUpload}
+                          onClick={() => signedContractInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer"
+                        >
+                          {busySignedUpload ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
+                          Thay file
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busySignedUpload}
+                          onClick={() => void handleDeleteSignedContract()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 disabled:opacity-60 text-rose-700 text-xs font-bold cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Xóa
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busySignedUpload}
+                        onClick={() => signedContractInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer"
+                      >
+                        {busySignedUpload ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileSignature className="w-3.5 h-3.5" />
+                        )}
+                        Upload HĐ đã ký
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {busySignedUpload && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 flex items-start gap-2 text-xs text-indigo-900">
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0 mt-0.5 text-indigo-600" />
+                    <div className="min-w-0">
+                      <div className="font-extrabold">
+                        ⏳ AI đang đọc Hợp đồng đã ký &amp; trích xuất điều khoản thanh toán...
+                      </div>
+                      {aiProgressText &&
+                        aiProgressText !==
+                          '⏳ AI đang đọc Hợp đồng đã ký & trích xuất điều khoản thanh toán...' && (
+                          <div className="text-[11px] text-indigo-700 mt-0.5 break-words">
+                            {aiProgressText}
+                          </div>
+                        )}
+                    </div>
+                  </div>
+                )}
+
+                {!busySignedUpload && signedUploadError && (
+                  <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 flex items-start justify-between gap-2 text-xs text-rose-800">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-rose-900">
+                          Không đọc được điều khoản từ Hợp đồng đã ký
+                        </div>
+                        <div className="text-[11px] text-rose-800 mt-0.5 break-words">
+                          {signedUploadError}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {lastSignedFileRef.current && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (lastSignedFileRef.current) {
+                              void handleUploadSignedContract(lastSignedFileRef.current);
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Thử AI đọc lại
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSignedUploadError(null)}
+                        aria-label="Đóng thông báo lỗi"
+                        className="p-1 rounded-lg text-rose-600 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {/* Thông tin pháp lý cốt lõi đồng bộ sang toàn bộ biểu mẫu */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

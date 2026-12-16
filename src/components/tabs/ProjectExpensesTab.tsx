@@ -11,12 +11,14 @@ import {
   FileSpreadsheet,
   FileText,
   History,
+  Loader2,
   Lock,
   Pencil,
   Plus,
   RotateCcw,
   Search,
   Send,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -98,6 +100,7 @@ import {
   getOtherExpenseStatusBadge,
 } from '../../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
+import { extractReceiptWithAi } from '../../services/contractAiService';
 import {
   evaluateExpensesTabAlerts,
   evaluateRoleScopedTabActionItems,
@@ -668,6 +671,8 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const [otherExpNote, setOtherExpNote] = useState('');
   const [otherExpAttachments, setOtherExpAttachments] = useState<OtherExpenseAttachment[]>([]);
   const [uploadingOtherExpReceipt, setUploadingOtherExpReceipt] = useState(false);
+  const [otherExpAiProgressText, setOtherExpAiProgressText] = useState('');
+  const [otherExpAiNotice, setOtherExpAiNotice] = useState<string | null>(null);
   const [savingOtherExp, setSavingOtherExp] = useState(false);
   const [otherExpFormError, setOtherExpFormError] = useState<string | null>(null);
   const [editingTaxExpId, setEditingTaxExpId] = useState<string | null>(null);
@@ -1297,12 +1302,16 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const handleOtherExpenseReceiptUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setUploadingOtherExpReceipt(true);
+    setOtherExpAiProgressText('Đang tải hóa đơn / chứng từ...');
+    setOtherExpAiNotice(null);
     setOtherExpFormError(null);
+    const fileArr = Array.from(files);
     const uploaded: OtherExpenseAttachment[] = [];
-    for (const file of Array.from(files)) {
+    for (const file of fileArr) {
       const res = await uploadFileToNikkohStorage(file, 'expenses', project.id);
       if (!res.ok || !res.publicUrl) {
         setUploadingOtherExpReceipt(false);
+        setOtherExpAiProgressText('');
         const msg = res.error || `Không thể tải lên chứng từ ${file.name}.`;
         setOtherExpFormError(msg);
         setFeedback({ type: 'err', text: msg });
@@ -1317,8 +1326,39 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
         uploadedByName: currentUser.name,
       });
     }
-    setUploadingOtherExpReceipt(false);
     setOtherExpAttachments((prev) => [...prev, ...uploaded]);
+
+    // Tự động đọc chứng từ / hóa đơn VAT đầu tiên vừa tải để gợi ý thông tin còn trống
+    const firstScanFile = fileArr[0];
+    if (firstScanFile) {
+      try {
+        setOtherExpAiProgressText('AI đang đọc hóa đơn VAT / biên lai...');
+        const aiRes = await extractReceiptWithAi(firstScanFile, (p) =>
+          setOtherExpAiProgressText(p.message)
+        );
+        if (aiRes.ok && aiRes.data) {
+          const ext = aiRes.data;
+          if (!otherExpDesc.trim() && ext.description) {
+            setOtherExpDesc(ext.description);
+          }
+          if (otherExpPreTax <= 0 && ext.amount > 0) {
+            setOtherExpPreTax(ext.amount);
+          }
+          const todayIso = new Date().toISOString().slice(0, 10);
+          if (ext.date && otherExpDate === todayIso) {
+            setOtherExpDate(ext.date);
+          }
+          setOtherExpAiNotice(
+            `✨ AI đã đọc nhanh chứng từ "${firstScanFile.name}" và hỗ trợ điền các mục còn trống.`
+          );
+        }
+      } catch {
+        // Bỏ qua lỗi OCR phụ trợ, file chứng từ vẫn đã được lưu thành công
+      }
+    }
+
+    setUploadingOtherExpReceipt(false);
+    setOtherExpAiProgressText('');
   };
 
   const handleOpenTaxFeeQuickAdd = (exp: ExpenseItem, expAfterTax: number) => {
@@ -3562,21 +3602,45 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                   </p>
                 </div>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingOtherExpReceipt ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
                   <span>
                     {uploadingOtherExpReceipt
-                      ? 'Đang tải chứng từ...'
-                      : '+ Tải lên hóa đơn / chứng từ'}
+                      ? otherExpAiProgressText || 'Đang tải & AI đọc chứng từ...'
+                      : '+ Tải lên hóa đơn / chứng từ (AI tự đọc)'}
                   </span>
                   <input
                     type="file"
                     multiple
-                    accept="image/*,.pdf"
-                    onChange={(e) => void handleOtherExpenseReceiptUpload(e.target.files)}
+                    accept="image/*,.pdf,.docx,.doc,.xlsx,.xls"
+                    disabled={uploadingOtherExpReceipt}
+                    onChange={(e) => {
+                      void handleOtherExpenseReceiptUpload(e.target.files);
+                      e.target.value = '';
+                    }}
                     className="hidden"
                   />
                 </label>
               </div>
+
+              {otherExpAiNotice && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-medium text-indigo-900">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    {otherExpAiNotice}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOtherExpAiNotice(null)}
+                    className="text-indigo-700 hover:text-indigo-950 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
 
               {otherExpAttachments.length > 0 && (
                 <div className="flex flex-wrap gap-2 pt-1">

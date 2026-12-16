@@ -188,6 +188,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     editingProposal?.quotationUrl ?? ''
   );
   const [isScanningQuote, setIsScanningQuote] = useState(false);
+  const [quoteOcrProgressText, setQuoteOcrProgressText] = useState('');
   const [quoteOcrNotice, setQuoteOcrNotice] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -442,13 +443,16 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
     quoteFileRef.current = file;
     setQuoteFileName(file.name);
     setIsScanningQuote(true);
+    setQuoteOcrProgressText('Đang chuẩn bị phân tích báo giá...');
     setQuoteOcrNotice(null);
     try {
       const [uploadRes, res] = await Promise.all([
         uploadFileToNikkohStorage(file, 'field-proposals', project.id).catch(
           () => ({ ok: false as const, publicUrl: '' })
         ),
-        extractQuotationFromFile(file, file.name),
+        extractQuotationFromFile(file, file.name, (p) =>
+          setQuoteOcrProgressText(p.message)
+        ),
       ]);
       if (uploadRes.ok && uploadRes.publicUrl) {
         setQuoteFileUrl(uploadRes.publicUrl);
@@ -500,6 +504,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
       });
     } finally {
       setIsScanningQuote(false);
+      setQuoteOcrProgressText('');
     }
   };
 
@@ -853,7 +858,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                   <span>{quoteFileName ? 'Đổi file báo giá' : 'Chọn file báo giá'}</span>
                   <input
                     type="file"
-                    accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.csv"
+                    accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.csv,.docx,.doc,.rtf"
                     className="hidden"
                     disabled={isScanningQuote}
                     onChange={(e) => {
@@ -874,7 +879,7 @@ export const FieldPoProposalModal: React.FC<FieldPoProposalModalProps> = ({
                     {isScanningQuote ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>AI đang đọc...</span>
+                        <span>{quoteOcrProgressText || 'AI đang đọc...'}</span>
                       </>
                     ) : (
                       <>

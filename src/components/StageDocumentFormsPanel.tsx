@@ -186,6 +186,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
   const [busyAi, setBusyAi] = useState(false);
   const [busySettlementUpload, setBusySettlementUpload] = useState(false);
+  const [aiProgressText, setAiProgressText] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Popup Form chuẩn & Track-Changes tự động bật khi AI phát hiện vị trí cần xử lý
@@ -514,6 +515,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     const effectivePercent = targetFormOverride ? targetForm.percent ?? 0 : draftPercent;
 
     setBusyAi(true);
+    setAiProgressText('');
     setFeedback(null);
     try {
       const officeFormat = detectOfficeFormat(file.name, file.type);
@@ -556,6 +558,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         stageLabel: targetForm.stageLabel,
         amount: effectiveAmount,
         percent: effectivePercent,
+        onProgress: (p) => setAiProgressText(p.message),
       });
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
@@ -868,6 +871,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const handleUploadSettlementSheet = async (file?: File | null) => {
     if (!file) return;
     setBusySettlementUpload(true);
+    setAiProgressText('');
     setFeedback(null);
     try {
       const uploadRes = await uploadFileToNikkohStorage(file, 'settlement-sheets', project.id);
@@ -879,7 +883,9 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         return;
       }
 
-      const aiRes = await extractSettlementSheetWithAi(file, project);
+      const aiRes = await extractSettlementSheetWithAi(file, project, (p) =>
+        setAiProgressText(p.message)
+      );
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
@@ -1157,7 +1163,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 {busySettlementUpload ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    🤖 AI đang tự động rà soát &amp; đối chiếu với Hợp đồng chính và Báo giá...
+                    {aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'}
                   </>
                 ) : (
                   <>
@@ -1735,7 +1741,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         )}
                         <span>
                           {busyAi
-                            ? '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
+                            ? aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
                             : '📤 Tải Form Mẫu CĐT (Word / Excel / PDF / Ảnh)'}
                         </span>
                       </div>

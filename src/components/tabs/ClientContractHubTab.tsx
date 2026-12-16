@@ -121,11 +121,15 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
     [kbRefreshTick, project.client, cm.clientTaxCode]
   );
 
-  // Mặc định mở đúng Ô giai đoạn hiện tại của dự án
+  // Mặc định mở đúng Ô giai đoạn hiện tại khi chuyển dự án (không tự nhảy tab khi user đang thao tác ở Ô 01)
   const [selectedTile, setSelectedTile] = useState<ContractHubTileId>(metrics.activeStageId);
+  const lastProjectIdRef = React.useRef<string>(project.id);
 
   useEffect(() => {
-    setSelectedTile(metrics.activeStageId);
+    if (lastProjectIdRef.current !== project.id) {
+      lastProjectIdRef.current = project.id;
+      setSelectedTile(metrics.activeStageId);
+    }
   }, [project.id, metrics.activeStageId]);
 
   const handlePartnerModalSaved = async (savedProfile: PartnerKnowledgeProfile) => {
