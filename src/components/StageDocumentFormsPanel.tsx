@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   ClientPaymentTerms,
+  ClientSettlementAddendum,
   DocumentTextReplacement,
   Project,
   ProjectContractManagement,
@@ -74,8 +75,8 @@ import {
 } from '../utils/formatPreservingExport';
 import {
   autoFillAndCheckClientFormWithAi,
-  extractSettlementSheetWithAi,
   extractTemplateTextFromFile,
+  parseSettlementReport,
 } from '../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
@@ -183,6 +184,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const [draftAmount, setDraftAmount] = useState<number>(0);
   const [draftPercent, setDraftPercent] = useState<number>(0);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+
+  // Fallback nhập tay trực tiếp Giá trị Quyết toán & Phát sinh (chỉ Kế toán / Giám đốc)
+  const [showManualSettlementEditor, setShowManualSettlementEditor] = useState<boolean>(false);
+  const [manualBaseSettled, setManualBaseSettled] = useState<number>(0);
+  const [manualDiscount, setManualDiscount] = useState<number>(0);
+  const [manualGrandTotal, setManualGrandTotal] = useState<number>(0);
+  const [manualUseGrandTotalOverride, setManualUseGrandTotalOverride] = useState<boolean>(false);
+  const [manualAddendaRows, setManualAddendaRows] = useState<ClientSettlementAddendum[]>([]);
+  const [savingManualSettlement, setSavingManualSettlement] = useState<boolean>(false);
 
   // Inline editing state cho từng vị trí highlight
   const [editingIssueId, setEditingIssueId] = useState<string | null>(null);
@@ -953,8 +963,133 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     });
   };
 
+  const syncStage3DnttAfterSettlementUpdate = async (
+    nextTerms: ClientPaymentTerms,
+    computedFinal: number,
+    cmExtra?: Partial<ProjectContractManagement>
+  ): Promise<number> => {
+    if (onUpdateClientPaymentTerms) {
+      await onUpdateClientPaymentTerms(project.id, { terms: nextTerms });
+    }
+
+    const updatedProjectSnapshot: Project = {
+      ...project,
+      clientPaymentTerms: nextTerms,
+    };
+    const finalBreakdown = computeFinalSettlementDnttBreakdown(
+      updatedProjectSnapshot,
+      computedFinal
+    );
+    const payableForSettlement = finalBreakdown.netFinalPayable;
+
+    const updatedForms = cm.stageForms.map((f) => {
+      if (f.phase !== 'STAGE_3') return f;
+      const shouldRewriteDntt =
+        isDnttFormTitle(f.title) && Boolean(f.content && f.content.trim().length > 0);
+      if (shouldRewriteDntt) {
+        const rewritten = buildDnttReuseReplacementsAndContent({
+          sourceContent: f.content,
+          sourceStageKey: f.stageKey,
+          sourceAmount: f.amount ?? 0,
+          sourcePercent: f.percent,
+          targetStageKey: f.stageKey,
+          targetStageLabel: f.stageLabel,
+          targetAmount: payableForSettlement,
+          targetPercent: f.percent,
+          existingReplacements: f.textReplacements,
+        });
+        return {
+          ...f,
+          amount: payableForSettlement,
+          content: rewritten.content,
+          baselineContent: rewritten.content,
+          textReplacements: rewritten.textReplacements,
+          updatedAt: new Date().toISOString(),
+          updatedByName: currentUser.name,
+        };
+      }
+      return {
+        ...f,
+        amount: payableForSettlement,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      };
+    });
+
+    await persistForms(updatedForms, cmExtra);
+
+    if (activeForm && activeForm.phase === 'STAGE_3') {
+      setDraftAmount(payableForSettlement);
+    }
+
+    return payableForSettlement;
+  };
+
+  const openManualSettlementEditor = () => {
+    const baseVal = schedule.actualOriginalContractValue;
+    const discVal = schedule.discountAmount;
+    const addendaCopy = schedule.settlementAddenda.map((a) => ({ ...a }));
+    setManualBaseSettled(baseVal);
+    setManualDiscount(discVal);
+    setManualAddendaRows(addendaCopy);
+    setManualGrandTotal(schedule.effectiveContractValue);
+    setManualUseGrandTotalOverride(Boolean(schedule.manualSettlementOverride));
+    setShowManualSettlementEditor(true);
+  };
+
+  const handleSaveManualSettlement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canUploadSettlement || savingManualSettlement) return;
+    setSavingManualSettlement(true);
+    setFeedback(null);
+    try {
+      const baseTerms = normalizeClientPaymentTerms(project);
+      const cleanBase = Math.max(0, Math.round(manualBaseSettled || 0));
+      const cleanDiscount = Math.max(0, Math.round(manualDiscount || 0));
+      const cleanedAddenda: ClientSettlementAddendum[] = manualAddendaRows
+        .filter((row) => Math.round(row.amount || 0) !== 0 || (row.description || row.addendumNumber).trim())
+        .map((row, idx): ClientSettlementAddendum => {
+          const isDec = row.adjustmentType === 'DECREASE' || row.amount < 0;
+          const absVal = Math.abs(Math.round(row.amount || 0));
+          return {
+            ...row,
+            addendumNumber: row.addendumNumber?.trim() || `PS-${String(idx + 1).padStart(2, '0')}`,
+            description: row.description?.trim() || undefined,
+            adjustmentType: isDec ? 'DECREASE' : 'INCREASE',
+            amount: isDec ? -absVal : absVal,
+            date: row.date || todayStr,
+          };
+        })
+        .filter((row) => row.amount !== 0);
+
+      const totalVar = cleanedAddenda.reduce((s, a) => s + a.amount, 0);
+      const formulaFinal = Math.max(0, cleanBase + totalVar - cleanDiscount);
+      const finalVal = manualUseGrandTotalOverride
+        ? Math.max(0, Math.round(manualGrandTotal || 0))
+        : formulaFinal;
+
+      const nextTerms: ClientPaymentTerms = {
+        ...baseTerms,
+        actualOriginalContractValue: cleanBase,
+        settlementAddenda: cleanedAddenda,
+        settlementDiscountAmount: cleanDiscount > 0 ? cleanDiscount : undefined,
+        actualSettlementValue: finalVal,
+        manualSettlementOverride: manualUseGrandTotalOverride || undefined,
+      };
+
+      const payable = await syncStage3DnttAfterSettlementUpdate(nextTerms, finalVal);
+      setShowManualSettlementEditor(false);
+      setFeedback({
+        type: 'ok',
+        text: `Đã lưu số liệu Quyết toán (${formatVND(finalVal)}) và đồng bộ Đợt Quyết toán (${formatVND(payable)}).`,
+      });
+    } finally {
+      setSavingManualSettlement(false);
+    }
+  };
+
   const handleUploadSettlementSheet = async (file?: File | null) => {
-    if (!file) return;
+    if (!file || !canUploadSettlement) return;
     setBusySettlementUpload(true);
     setAiProgressText('');
     setFeedback(null);
@@ -968,109 +1103,60 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         return;
       }
 
-      const aiRes = await extractSettlementSheetWithAi(file, project, (p) =>
+      const aiRes = await parseSettlementReport(file, project, (p) =>
         setAiProgressText(p.message)
       );
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
-          text: aiRes.error || 'AI không thể đọc Bảng giá trị quyết toán.',
+          text:
+            aiRes.error ||
+            'AI không thể đọc Bảng giá trị quyết toán. Bạn có thể bấm "Nhập tay" để điền trực tiếp.',
         });
         return;
       }
 
       const extracted = aiRes.data;
       const baseTerms = normalizeClientPaymentTerms(project);
-      const nextAddenda =
-        extracted.addenda.length > 0
-          ? extracted.addenda.map((a, idx) => ({
-              id: `pl-ai-${Date.now()}-${idx}`,
-              addendumNumber: a.addendumNumber,
-              description: a.description,
-              adjustmentType: a.adjustmentType,
-              amount: a.amount,
-              signedDate: todayStr,
-            }))
-          : baseTerms.settlementAddenda ?? [];
+      const nextAddenda: ClientSettlementAddendum[] = extracted.variations.map((v, idx) => ({
+        id: `pl-ai-${Date.now()}-${idx}`,
+        addendumNumber: v.code || `PS-${String(idx + 1).padStart(2, '0')}`,
+        description: v.description,
+        adjustmentType: v.adjustmentType,
+        amount: v.adjustmentType === 'DECREASE' ? -Math.abs(v.amount) : Math.abs(v.amount),
+        date: todayStr,
+      }));
 
+      const contractBaseSettled =
+        extracted.contractBaseSettled > 0
+          ? extracted.contractBaseSettled
+          : baseTerms.actualOriginalContractValue ?? project.contractValue;
+      const discountAmount = Math.max(0, Math.round(extracted.discountAmount || 0));
+      const variationsNet = nextAddenda.reduce((s, a) => s + a.amount, 0);
+      const formulaTotal = Math.max(0, contractBaseSettled + variationsNet - discountAmount);
       const computedFinal =
-        extracted.finalSettlementValue > 0
-          ? extracted.finalSettlementValue
-          : (extracted.actualOriginalContractValue || project.contractValue) +
-            nextAddenda.reduce(
-              (s, a) => s + (a.adjustmentType === 'DECREASE' ? -a.amount : a.amount),
-              0
-            );
+        extracted.grandTotalSettlement > 0 ? extracted.grandTotalSettlement : formulaTotal;
+      const needsManualOverride = Math.abs(computedFinal - formulaTotal) > 1;
 
       const nextTerms: ClientPaymentTerms = {
         ...baseTerms,
-        actualOriginalContractValue:
-          extracted.actualOriginalContractValue > 0
-            ? extracted.actualOriginalContractValue
-            : baseTerms.actualOriginalContractValue ?? project.contractValue,
+        actualOriginalContractValue: contractBaseSettled,
         settlementAddenda: nextAddenda,
+        settlementDiscountAmount: discountAmount > 0 ? discountAmount : undefined,
         actualSettlementValue: computedFinal,
+        manualSettlementOverride: needsManualOverride || undefined,
       };
 
-      if (onUpdateClientPaymentTerms) {
-        await onUpdateClientPaymentTerms(project.id, { terms: nextTerms });
-      }
-
-      const updatedProjectSnapshot: Project = {
-        ...project,
-        clientPaymentTerms: nextTerms,
-      };
-      // Công thức chính xác ĐNTT Đợt cuối: Giá trị Quyết toán − Đã TT các đợt trước − Giữ lại bảo hành (nếu > 0%)
-      const finalBreakdown = computeFinalSettlementDnttBreakdown(
-        updatedProjectSnapshot,
-        computedFinal
-      );
-      const payableForSettlement = finalBreakdown.netFinalPayable;
-
-      const updatedForms = cm.stageForms.map((f) => {
-        if (f.phase !== 'STAGE_3') return f;
-        const shouldRewriteDntt =
-          isDnttFormTitle(f.title) && Boolean(f.content && f.content.trim().length > 0);
-        if (shouldRewriteDntt) {
-          const rewritten = buildDnttReuseReplacementsAndContent({
-            sourceContent: f.content,
-            sourceStageKey: f.stageKey,
-            sourceAmount: f.amount ?? 0,
-            sourcePercent: f.percent,
-            targetStageKey: f.stageKey,
-            targetStageLabel: f.stageLabel,
-            targetAmount: payableForSettlement,
-            targetPercent: f.percent,
-            existingReplacements: f.textReplacements,
-          });
-          return {
-            ...f,
-            amount: payableForSettlement,
-            content: rewritten.content,
-            baselineContent: rewritten.content,
-            textReplacements: rewritten.textReplacements,
-            updatedAt: new Date().toISOString(),
-            updatedByName: currentUser.name,
-          };
+      const payableForSettlement = await syncStage3DnttAfterSettlementUpdate(
+        nextTerms,
+        computedFinal,
+        {
+          settlementSheetUrl: uploadRes.publicUrl,
+          settlementSheetName: uploadRes.fileName || file.name,
+          settlementSheetExtractedAt: new Date().toISOString(),
+          settlementSheetSummary: extracted.summary,
         }
-        return {
-          ...f,
-          amount: payableForSettlement,
-          updatedAt: new Date().toISOString(),
-          updatedByName: currentUser.name,
-        };
-      });
-
-      await persistForms(updatedForms, {
-        settlementSheetUrl: uploadRes.publicUrl,
-        settlementSheetName: uploadRes.fileName || file.name,
-        settlementSheetExtractedAt: new Date().toISOString(),
-        settlementSheetSummary: extracted.summary,
-      });
-
-      if (activeForm && activeForm.phase === 'STAGE_3') {
-        setDraftAmount(payableForSettlement);
-      }
+      );
 
       const settlementIssues = extracted.discrepancies ?? [];
       if (settlementIssues.length > 0) {
@@ -1079,18 +1165,21 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           [
             `BẢNG GIÁ TRỊ QUYẾT TOÁN — ${project.name}`,
             `File nguồn: ${uploadRes.fileName || file.name}`,
-            `Giá trị HĐ gốc: ${formatVND(nextTerms.actualOriginalContractValue ?? project.contractValue)}`,
+            `Giá trị nghiệm thu HĐ gốc: ${formatVND(contractBaseSettled)}`,
             ...nextAddenda.map(
               (ad) =>
-                `Phụ lục ${ad.addendumNumber} (${ad.description || 'Điều chỉnh'}): ${
-                  ad.adjustmentType === 'DECREASE' ? '-' : '+'
+                `${ad.addendumNumber} (${ad.description || 'Phát sinh'}): ${
+                  ad.amount < 0 ? '-' : '+'
                 }${formatVND(Math.abs(ad.amount))}`
             ),
-            `Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
+            discountAmount > 0 ? `Giảm giá / Chiết khấu QT: -${formatVND(discountAmount)}` : null,
+            `Tổng Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
             `Còn lại phải thanh toán: ${formatVND(payableForSettlement)}`,
             '',
             extracted.summary,
-          ].join('\n');
+          ]
+            .filter((line): line is string => line !== null)
+            .join('\n');
 
         setSettlementReviewData({
           fileName: uploadRes.fileName || file.name,
@@ -1109,10 +1198,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           settlementIssues.length > 0
             ? `AI đã đọc Bảng Quyết toán (${formatVND(
                 computedFinal
-              )}) & phát hiện ${settlementIssues.length} điểm lệch cần đối chiếu — đã mở Popup Form chuẩn để rà soát.`
-            : `AI đã đọc Bảng giá trị Quyết toán (${formatVND(
+              )}) & phát hiện ${settlementIssues.length} điểm lệch cần đối chiếu — đã mở Popup rà soát.`
+            : `AI đã đọc Bảng Quyết toán (${formatVND(
                 computedFinal
-              )}) và đồng bộ 2 chiều sang HĐ & Thu CĐT · KT-02 · Quỹ thưởng (0 lỗi đối chiếu).`,
+              )}) và đồng bộ sang HĐ & Thu CĐT · Đợt Quyết toán (0 lỗi đối chiếu).`,
       });
     } finally {
       setBusySettlementUpload(false);
@@ -1241,14 +1330,14 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         </div>
       )}
 
-      {/* GIAI ĐOẠN 3: TẢI BẢNG GIÁ TRỊ QUYẾT TOÁN & ĐỒNG BỘ PHỤ LỤC TỪ KT-02 */}
+      {/* GIAI ĐOẠN 3: BẢNG ĐỐI CHIẾU GIÁ TRỊ QUYẾT TOÁN (UPLOAD AI HOẶC NHẬP TAY — CHỈ KẾ TOÁN / GIÁM ĐỐC) */}
       {phase === 'STAGE_3' && (
         <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1 min-w-0 flex-1">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <FileSpreadsheet className="w-4 h-4 text-indigo-600 shrink-0" />
-                <span>Bảng giá trị Quyết toán &amp; Phụ lục HĐ (Đồng bộ tự động KT-02)</span>
+                <span>Bảng Đối chiếu Giá trị Quyết toán &amp; Phát sinh</span>
               </div>
               {cm.settlementSheetUrl && (
                 <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1267,67 +1356,310 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 </div>
               )}
             </div>
-            {canUploadSettlement && (
-              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0 transition-colors">
-                {busySettlementUpload ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    {aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'}
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    Tải Bảng Quyết Toán (Tự động AI quét)
-                  </>
-                )}
-                <input
-                  type="file"
-                  accept=".xlsx,.xls,.csv,.pdf,image/*"
-                  disabled={busySettlementUpload}
-                  onChange={(e) => {
-                    void handleUploadSettlementSheet(e.target.files?.[0]);
-                    e.target.value = '';
-                  }}
-                  className="hidden"
-                />
-              </label>
+            {canUploadSettlement ? (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer transition-colors">
+                  {busySettlementUpload ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {aiProgressText || 'Đang đọc File Quyết toán BOQ...'}
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-3.5 h-3.5" />
+                      📤 Upload File Quyết toán (AI tự đọc)
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv,.pdf,image/*"
+                    disabled={busySettlementUpload}
+                    onChange={(e) => {
+                      void handleUploadSettlementSheet(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    showManualSettlementEditor
+                      ? setShowManualSettlementEditor(false)
+                      : openManualSettlementEditor()
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-900 text-xs font-semibold cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{showManualSettlementEditor ? 'Đóng nhập tay' : 'Nhập tay'}</span>
+                </button>
+              </div>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                <Lock className="w-3.5 h-3.5" />
+                <span>Chỉ Kế toán / Giám đốc cập nhật</span>
+              </span>
             )}
           </div>
 
-          {/* Đồng bộ trực tiếp Phụ lục tăng/giảm & Giá trị Quyết toán từ KT-02 */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5 border-t border-slate-100 text-xs">
+          {/* Tóm tắt 4 chỉ số Quyết toán */}
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 ${
+              schedule.discountAmount > 0 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+            } gap-2.5 pt-2.5 border-t border-slate-100 text-xs`}
+          >
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
-              <div className="text-[10px] font-bold uppercase text-slate-500">HĐ gốc / Nghiệm thu</div>
+              <div className="text-[10px] font-bold uppercase text-slate-500">
+                Nghiệm thu HĐ gốc
+              </div>
               <div className="font-extrabold text-slate-900 font-mono-tabular mt-0.5">
-                {formatVND(project.clientPaymentTerms?.actualOriginalContractValue ?? project.contractValue)}
+                {formatVND(schedule.actualOriginalContractValue)}
               </div>
             </div>
             <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-500">
-                Phụ lục HĐ ({(project.clientPaymentTerms?.settlementAddenda ?? []).length} PL)
+                Phát sinh / Phụ lục ({schedule.settlementAddenda.length})
               </div>
-              <div className="font-extrabold text-indigo-700 font-mono-tabular mt-0.5">
-                {(() => {
-                  const netAdd = (project.clientPaymentTerms?.settlementAddenda ?? []).reduce(
-                    (sum, a) => sum + (a.adjustmentType === 'DECREASE' ? -Math.abs(a.amount) : Math.abs(a.amount)),
-                    0
-                  );
-                  return `${netAdd >= 0 ? '+' : ''}${formatVND(netAdd)}`;
-                })()}
+              <div
+                className={`font-extrabold font-mono-tabular mt-0.5 ${
+                  schedule.totalAddendaAmount >= 0 ? 'text-indigo-700' : 'text-rose-700'
+                }`}
+              >
+                {schedule.totalAddendaAmount >= 0 ? '+' : ''}
+                {formatVND(schedule.totalAddendaAmount)}
               </div>
             </div>
+            {schedule.discountAmount > 0 && (
+              <div className="rounded-lg bg-rose-50/70 border border-rose-200 px-3 py-2">
+                <div className="text-[10px] font-bold uppercase text-rose-700">
+                  Giảm giá QT (Discount)
+                </div>
+                <div className="font-extrabold text-rose-800 font-mono-tabular mt-0.5">
+                  -{formatVND(schedule.discountAmount)}
+                </div>
+              </div>
+            )}
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
-              <div className="text-[10px] font-bold uppercase text-emerald-700">Giá trị Quyết toán chốt</div>
+              <div className="text-[10px] font-bold uppercase text-emerald-700">
+                Tổng Quyết toán cuối cùng
+              </div>
               <div className="font-extrabold text-emerald-900 font-mono-tabular mt-0.5">
                 {formatVND(schedule.effectiveContractValue)}
               </div>
             </div>
           </div>
 
-          {(project.clientPaymentTerms?.settlementAddenda ?? []).length > 0 && (
+          {/* Form Nhập tay trực tiếp (Fallback cho Kế toán / Giám đốc) */}
+          {canUploadSettlement && showManualSettlementEditor && (
+            <form
+              onSubmit={(e) => void handleSaveManualSettlement(e)}
+              className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3 text-xs"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Nghiệm thu HĐ gốc (VNĐ)
+                  </label>
+                  <CurrencyInput
+                    value={manualBaseSettled}
+                    onChangeValue={(val) => {
+                      setManualBaseSettled(val);
+                      setManualUseGrandTotalOverride(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Giảm giá / Chiết khấu QT (VNĐ)
+                  </label>
+                  <CurrencyInput
+                    value={manualDiscount}
+                    onChangeValue={(val) => {
+                      setManualDiscount(val);
+                      setManualUseGrandTotalOverride(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-bold text-rose-700"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-bold text-indigo-900">
+                      Tổng Quyết toán chốt (VNĐ)
+                    </label>
+                    {manualUseGrandTotalOverride && (
+                      <button
+                        type="button"
+                        onClick={() => setManualUseGrandTotalOverride(false)}
+                        className="text-[10px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        Tự tính
+                      </button>
+                    )}
+                  </div>
+                  <CurrencyInput
+                    value={
+                      manualUseGrandTotalOverride
+                        ? manualGrandTotal
+                        : Math.max(
+                            0,
+                            manualBaseSettled +
+                              manualAddendaRows.reduce(
+                                (s, r) =>
+                                  s +
+                                  (r.adjustmentType === 'DECREASE' || r.amount < 0
+                                    ? -Math.abs(r.amount || 0)
+                                    : Math.abs(r.amount || 0)),
+                                0
+                              ) -
+                              manualDiscount
+                          )
+                    }
+                    onChangeValue={(val) => {
+                      setManualGrandTotal(val);
+                      setManualUseGrandTotalOverride(true);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white font-mono-tabular font-extrabold text-indigo-950"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-800">
+                    Các khoản phát sinh / Phụ lục ({manualAddendaRows.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualUseGrandTotalOverride(false);
+                      setManualAddendaRows((prev) => [
+                        ...prev,
+                        {
+                          id: `pl-man-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                          addendumNumber: `PS-${String(prev.length + 1).padStart(2, '0')}`,
+                          description: '',
+                          adjustmentType: 'INCREASE',
+                          amount: 0,
+                        },
+                      ]);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Thêm phát sinh</span>
+                  </button>
+                </div>
+
+                {manualAddendaRows.map((row) => {
+                  const isDec = row.adjustmentType === 'DECREASE' || row.amount < 0;
+                  return (
+                    <div
+                      key={row.id}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white border border-slate-200 rounded-lg p-2"
+                    >
+                      <input
+                        type="text"
+                        value={row.description ?? row.addendumNumber}
+                        onChange={(e) =>
+                          setManualAddendaRows((prev) =>
+                            prev.map((item) =>
+                              item.id === row.id
+                                ? { ...item, description: e.target.value }
+                                : item
+                            )
+                          )
+                        }
+                        placeholder="Tên hạng mục phát sinh (VD: Làm hậu tủ, Đèn bảng hiệu...)"
+                        className="sm:col-span-6 px-2.5 py-1.5 rounded border border-slate-300 text-xs"
+                      />
+                      <select
+                        value={isDec ? 'DECREASE' : 'INCREASE'}
+                        onChange={(e) => {
+                          const nextType = e.target.value === 'DECREASE' ? 'DECREASE' : 'INCREASE';
+                          setManualUseGrandTotalOverride(false);
+                          setManualAddendaRows((prev) =>
+                            prev.map((item) =>
+                              item.id === row.id
+                                ? {
+                                    ...item,
+                                    adjustmentType: nextType,
+                                    amount:
+                                      nextType === 'DECREASE'
+                                        ? -Math.abs(item.amount || 0)
+                                        : Math.abs(item.amount || 0),
+                                  }
+                                : item
+                            )
+                          );
+                        }}
+                        className="sm:col-span-2 px-2 py-1.5 rounded border border-slate-300 text-xs font-semibold"
+                      >
+                        <option value="INCREASE">+ Tăng</option>
+                        <option value="DECREASE">- Giảm</option>
+                      </select>
+                      <div className="sm:col-span-3">
+                        <CurrencyInput
+                          value={Math.abs(row.amount || 0)}
+                          onChangeValue={(val) => {
+                            setManualUseGrandTotalOverride(false);
+                            setManualAddendaRows((prev) =>
+                              prev.map((item) =>
+                                item.id === row.id
+                                  ? {
+                                      ...item,
+                                      amount: isDec ? -Math.abs(val) : Math.abs(val),
+                                    }
+                                  : item
+                              )
+                            );
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-tabular font-bold text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManualUseGrandTotalOverride(false);
+                            setManualAddendaRows((prev) =>
+                              prev.filter((item) => item.id !== row.id)
+                            );
+                          }}
+                          className="p-1.5 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                          title="Xóa"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-indigo-200/70">
+                <button
+                  type="button"
+                  onClick={() => setShowManualSettlementEditor(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingManualSettlement}
+                  className="px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {savingManualSettlement ? 'Đang lưu...' : 'Lưu Quyết toán & Đồng bộ'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {schedule.settlementAddenda.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-1">
-              {(project.clientPaymentTerms?.settlementAddenda ?? []).map((ad) => {
-                const isDec = ad.adjustmentType === 'DECREASE';
+              {schedule.settlementAddenda.map((ad) => {
+                const isDec = ad.adjustmentType === 'DECREASE' || ad.amount < 0;
                 return (
                   <span
                     key={ad.id}
@@ -1337,8 +1669,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         : 'bg-indigo-50 border-indigo-200 text-indigo-800'
                     }`}
                   >
-                    <span>{ad.addendumNumber}</span>
-                    {ad.description && <span className="font-normal opacity-80">· {ad.description}</span>}
+                    <span>{ad.description || ad.addendumNumber}</span>
+                    {ad.description && ad.addendumNumber && (
+                      <span className="font-normal opacity-75">({ad.addendumNumber})</span>
+                    )}
                     <span className="font-mono-tabular">
                       ({isDec ? '-' : '+'}
                       {formatVND(Math.abs(ad.amount))})

@@ -8,6 +8,7 @@ import {
   ChevronUp,
   FileSpreadsheet,
   History,
+  Loader2,
   Lock,
   Pencil,
   Plus,
@@ -16,6 +17,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -30,6 +32,7 @@ import {
   calculateClientPaymentSchedule,
   canConfirmClientPayment,
   canEditClientPaymentTerms,
+  canEditClientSettlementValues,
   canRevokeClientPayment,
   ConfirmClientPaymentStagePayload,
   evaluateClientSettlementHandoverReminder,
@@ -40,6 +43,7 @@ import {
   UpdateClientPaymentTermsPayload,
   validateClientPaymentTerms,
 } from '../utils/clientPayments';
+import { parseSettlementReport } from '../services/contractAiService';
 import { ConfirmWarrantyRecoveryPayload } from '../utils/warranty';
 import { formatDateVN, formatVND } from '../utils/formatters';
 import { ContractPaymentTermsFields } from './ContractPaymentTermsFields';
@@ -87,12 +91,15 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
   const canRevoke = canRevokeClientPayment(currentUser);
   const isSettlementLocked = isClientSettlementLocked(project);
   const canEditTerms = canEditClientPaymentTerms(currentUser, project);
+  const canEditSettlement = canEditClientSettlementValues(currentUser, project);
   const isAccountant = currentUser.role === 'ACCOUNTANT';
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
 
   const [isCollapsed, setIsCollapsed] = useState(defaultCollapsed);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showRevocationHistory, setShowRevocationHistory] = useState(false);
+  const [uploadingSettlementFile, setUploadingSettlementFile] = useState(false);
+  const [settlementUploadProgress, setSettlementUploadProgress] = useState('');
 
   // Confirm / Edit Payment Modal (Anti-Misclick & Backup SUPER_ADMIN Confirmation Guard)
   const [confirmStage, setConfirmStage] = useState<ClientPaymentStageKey | null>(null);
@@ -304,6 +311,93 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
       text: 'Đã cập nhật giá trị Quyết toán CĐT, Phụ lục Hợp đồng và điều khoản thanh toán thành công.',
     });
     setShowTermsModal(false);
+  };
+
+  const handleUploadSettlementReportFile = async (file?: File | null) => {
+    if (!file || !canEditSettlement || !onUpdateClientPaymentTerms || uploadingSettlementFile) {
+      return;
+    }
+    setUploadingSettlementFile(true);
+    setSettlementUploadProgress('Đang đọc File Quyết toán BOQ...');
+    setFeedback(null);
+    try {
+      const parsedRes = await parseSettlementReport(file, project, (p) =>
+        setSettlementUploadProgress(p.message)
+      );
+      if (!parsedRes.ok || !parsedRes.data) {
+        setFeedback({
+          type: 'err',
+          text:
+            parsedRes.error ||
+            'Không thể đọc tự động File Quyết toán. Bạn có thể bấm "Nhập tay" để điền trực tiếp.',
+        });
+        return;
+      }
+
+      const data = parsedRes.data;
+      const nowIso = new Date().toISOString();
+      const todayDate = nowIso.slice(0, 10);
+
+      const nextAddenda: ClientSettlementAddendum[] = data.variations.map((v, idx) => ({
+        id: `csa-ai-${Date.now()}-${idx}`,
+        addendumNumber: v.code || `PS-${String(idx + 1).padStart(2, '0')}`,
+        description: v.description,
+        adjustmentType: v.adjustmentType,
+        amount: v.adjustmentType === 'DECREASE' ? -Math.abs(v.amount) : Math.abs(v.amount),
+        date: todayDate,
+        createdById: currentUser.id,
+        createdByName: currentUser.name,
+        createdAt: nowIso,
+      }));
+
+      const contractBaseSettled =
+        data.contractBaseSettled > 0 ? data.contractBaseSettled : schedule.originalContractValue;
+      const discountAmount = Math.max(0, Math.round(data.discountAmount || 0));
+      const variationsNet = nextAddenda.reduce((s, a) => s + a.amount, 0);
+      const formulaTotal = Math.max(0, contractBaseSettled + variationsNet - discountAmount);
+      const grandTotal =
+        data.grandTotalSettlement > 0 ? data.grandTotalSettlement : formulaTotal;
+      const needsManualOverride = Math.abs(grandTotal - formulaTotal) > 1;
+
+      const nextTerms: ClientPaymentTerms = {
+        ...schedule.terms,
+        actualOriginalContractValue: contractBaseSettled,
+        settlementAddenda: nextAddenda,
+        settlementDiscountAmount: discountAmount > 0 ? discountAmount : undefined,
+        actualSettlementValue: grandTotal,
+        manualSettlementOverride: needsManualOverride || undefined,
+      };
+
+      const saveRes = await onUpdateClientPaymentTerms(project.id, {
+        terms: nextTerms,
+        warrantyDurationMonths: schedule.warrantyDurationMonths,
+        warrantyRetentionPercent: schedule.warrantyRetentionPercent,
+        settlementDeductions: [],
+      });
+      if (saveRes && !saveRes.ok) {
+        setFeedback({
+          type: 'err',
+          text: saveRes.error || 'Không thể lưu số liệu Quyết toán lên hệ thống.',
+        });
+        return;
+      }
+
+      setFeedback({
+        type: 'ok',
+        text: `AI đã đọc "${file.name}": HĐ gốc NT ${formatVND(contractBaseSettled)}${
+          nextAddenda.length > 0
+            ? ` · Phát sinh (${nextAddenda.length} mục) ${
+                variationsNet >= 0 ? '+' : ''
+              }${formatVND(variationsNet)}`
+            : ''
+        }${
+          discountAmount > 0 ? ` · Giảm giá -${formatVND(discountAmount)}` : ''
+        } → Tổng Quyết toán chốt: ${formatVND(grandTotal)} (đã đồng bộ Đợt Quyết toán).`,
+      });
+    } finally {
+      setUploadingSettlementFile(false);
+      setSettlementUploadProgress('');
+    }
   };
 
   const resetAddendumComposer = () => {
@@ -618,13 +712,13 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               </p>
             </div>
           </div>
-          {canEditTerms && onUpdateClientPaymentTerms && (
+          {canEditSettlement && onUpdateClientPaymentTerms && (
             <button
               type="button"
               onClick={openTermsModal}
               className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold whitespace-nowrap cursor-pointer shrink-0"
             >
-              Rà soát Quyết toán &amp; Phụ lục
+              Nhập / Upload Quyết toán
             </button>
           )}
         </div>
@@ -660,165 +754,210 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         </div>
       )}
 
-      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (4 thành phần — Đã gồm VAT) */}
-      {(schedule.hasActualSettlementOverride ||
-        schedule.settlementAddenda.length > 0 ||
-        schedule.totalSettlementDeductions > 0 ||
-        Boolean(schedule.settlementAddendumNumber)) && (
-        <div
-          data-testid="client-settlement-reconciliation-strip"
-          className="rounded-xl border border-indigo-200 bg-indigo-50/45 p-3.5 space-y-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
-              <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
-              <span>Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)</span>
-              {schedule.settlementAddendumNumber && schedule.settlementAddenda.length === 0 && (
-                <span className="font-mono-tabular font-semibold text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded text-[11px]">
-                  {schedule.settlementAddendumNumber}
-                </span>
-              )}
-            </div>
-            {canEditTerms && onUpdateClientPaymentTerms && (
+      {/* Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Mặc định bằng HĐ gốc cho đến khi Kế toán upload/nhập) */}
+      <div
+        data-testid="client-settlement-reconciliation-strip"
+        className="rounded-xl border border-indigo-200 bg-indigo-50/45 p-3.5 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-indigo-950">
+            <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
+            <span>Bảng Đối chiếu Giá trị Quyết toán CĐT (Đã gồm VAT)</span>
+            {schedule.settlementAddendumNumber && schedule.settlementAddenda.length === 0 && (
+              <span className="font-mono-tabular font-semibold text-indigo-800 bg-white border border-indigo-200 px-2 py-0.5 rounded text-[11px]">
+                {schedule.settlementAddendumNumber}
+              </span>
+            )}
+          </div>
+          {canEditSettlement && onUpdateClientPaymentTerms ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer transition-colors">
+                {uploadingSettlementFile ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{settlementUploadProgress || 'AI đang đọc BOQ...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>📤 Upload File Quyết toán (AI tự đọc)</span>
+                  </>
+                )}
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv,.pdf,image/*"
+                  disabled={uploadingSettlementFile}
+                  onChange={(e) => {
+                    void handleUploadSettlementReportFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
               <button
                 type="button"
                 onClick={openTermsModal}
-                className="text-[11px] font-semibold text-indigo-800 hover:text-slate-900 underline cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-900 text-[11px] font-semibold cursor-pointer"
               >
-                Điều chỉnh quyết toán &amp; Phụ lục HĐ
+                <Pencil className="w-3 h-3" />
+                <span>Nhập tay / Sửa</span>
               </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-            {/* (1) Giá trị Hợp đồng gốc đã ký */}
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
-              <p className="text-[11px] text-slate-500 font-medium">
-                (1) Giá trị Hợp đồng gốc đã ký
-              </p>
-              <p className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5">
-                {formatVND(schedule.originalContractValue)}
-              </p>
-              <p className="text-[10px] text-slate-400 mt-0.5">
-                Căn cứ tính Lần 1 &amp; Lần 2
-              </p>
             </div>
-
-            {/* (2) Giá trị Nghiệm thu thực tế HĐ gốc */}
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
-              <p className="text-[11px] text-slate-500 font-medium">
-                (2) Nghiệm thu thực tế HĐ gốc
-              </p>
-              <p
-                data-testid="reconciliation-actual-original"
-                className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5"
-              >
-                {formatVND(schedule.actualOriginalContractValue)}
-              </p>
-              <p
-                className={`text-[10px] font-mono-tabular mt-0.5 ${
-                  schedule.originalContractVariance > 0
-                    ? 'text-emerald-700 font-semibold'
-                    : schedule.originalContractVariance < 0
-                    ? 'text-rose-700 font-semibold'
-                    : 'text-slate-400'
-                }`}
-              >
-                {schedule.originalContractVariance > 0
-                  ? `Tăng +${formatVND(schedule.originalContractVariance)}`
-                  : schedule.originalContractVariance < 0
-                  ? `Giảm -${formatVND(Math.abs(schedule.originalContractVariance))}`
-                  : 'Bằng HĐ gốc (0 ₫)'}
-              </p>
-            </div>
-
-            {/* (3) Phụ lục Hợp đồng phát sinh */}
-            <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
-              <p className="text-[11px] text-slate-500 font-medium">
-                (3) Phụ lục HĐ phát sinh ({schedule.settlementAddenda.length})
-              </p>
-              <p
-                data-testid="reconciliation-total-addenda"
-                className={`text-sm font-bold font-mono-tabular mt-0.5 ${
-                  schedule.totalAddendaAmount > 0
-                    ? 'text-emerald-700'
-                    : schedule.totalAddendaAmount < 0
-                    ? 'text-rose-700'
-                    : 'text-slate-700'
-                }`}
-              >
-                {schedule.totalAddendaAmount > 0 ? '+' : ''}
-                {formatVND(schedule.totalAddendaAmount)}
-              </p>
-              <p className="text-[10px] text-slate-400 mt-0.5 truncate">
-                {schedule.settlementAddenda.length > 0
-                  ? schedule.settlementAddenda.map((a) => a.addendumNumber || 'PLHĐ').join(', ')
-                  : 'Chưa có phụ lục phát sinh'}
-              </p>
-            </div>
-
-            {/* (4) Tổng Giá trị Quyết toán CĐT cuối cùng */}
-            <div className="rounded-lg border border-indigo-300 bg-white px-3 py-2">
-              <p className="text-[11px] text-indigo-800 font-semibold">
-                (4) Tổng Quyết toán CĐT cuối cùng
-              </p>
-              <p
-                data-testid="reconciliation-final-settlement"
-                className="text-sm font-extrabold font-mono-tabular text-indigo-950 mt-0.5"
-              >
-                {formatVND(schedule.effectiveContractValue)}
-              </p>
-              <p
-                className={`text-[10px] font-mono-tabular mt-0.5 ${
-                  schedule.settlementVariance > 0
-                    ? 'text-emerald-700 font-semibold'
-                    : schedule.settlementVariance < 0
-                    ? 'text-rose-700 font-semibold'
-                    : 'text-slate-500'
-                }`}
-              >
-                = (2) + (3)
-                {schedule.settlementVariance !== 0
-                  ? ` (${schedule.settlementVariance > 0 ? '+' : '-'}${formatVND(
-                      Math.abs(schedule.settlementVariance)
-                    )})`
-                  : ''}
-              </p>
-            </div>
-          </div>
-
-          {/* Chi tiết từng Phụ lục Hợp đồng phát sinh (nếu có) */}
-          {schedule.settlementAddenda.length > 0 && (
-            <div className="rounded-lg border border-indigo-200/70 bg-white divide-y divide-slate-100 text-xs">
-              {schedule.settlementAddenda.map((addendum, idx) => (
-                <div
-                  key={addendum.id}
-                  className="px-3 py-1.5 flex items-center justify-between gap-2"
-                >
-                  <span className="font-medium text-slate-800 truncate">
-                    PL #{idx + 1}:{' '}
-                    <strong className="text-slate-900">
-                      {addendum.addendumNumber || `Phụ lục Hợp đồng ${idx + 1}`}
-                    </strong>
-                  </span>
-                  <span
-                    className={`font-mono-tabular font-bold whitespace-nowrap ${
-                      addendum.amount > 0
-                        ? 'text-emerald-700'
-                        : addendum.amount < 0
-                        ? 'text-rose-700'
-                        : 'text-slate-600'
-                    }`}
-                  >
-                    {addendum.amount > 0 ? '+' : ''}
-                    {formatVND(addendum.amount)}
-                  </span>
-                </div>
-              ))}
-            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+              <Lock className="w-3 h-3" />
+              <span>Chỉ Kế toán / Giám đốc cập nhật</span>
+            </span>
           )}
         </div>
-      )}
+
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            schedule.discountAmount > 0 ? 'lg:grid-cols-5' : 'lg:grid-cols-4'
+          } gap-2.5 text-xs`}
+        >
+          {/* (1) Giá trị Hợp đồng gốc đã ký */}
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <p className="text-[11px] text-slate-500 font-medium">(1) HĐ gốc đã ký</p>
+            <p className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5">
+              {formatVND(schedule.originalContractValue)}
+            </p>
+            <p className="text-[10px] text-slate-400 mt-0.5">Căn cứ tính Lần 1 &amp; Lần 2</p>
+          </div>
+
+          {/* (2) Giá trị Nghiệm thu thực tế HĐ gốc */}
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <p className="text-[11px] text-slate-500 font-medium">(2) Nghiệm thu HĐ gốc</p>
+            <p
+              data-testid="reconciliation-actual-original"
+              className="text-sm font-bold font-mono-tabular text-slate-900 mt-0.5"
+            >
+              {formatVND(schedule.actualOriginalContractValue)}
+            </p>
+            <p
+              className={`text-[10px] font-mono-tabular mt-0.5 ${
+                schedule.originalContractVariance > 0
+                  ? 'text-emerald-700 font-semibold'
+                  : schedule.originalContractVariance < 0
+                  ? 'text-rose-700 font-semibold'
+                  : 'text-slate-400'
+              }`}
+            >
+              {schedule.originalContractVariance > 0
+                ? `Tăng +${formatVND(schedule.originalContractVariance)}`
+                : schedule.originalContractVariance < 0
+                ? `Giảm -${formatVND(Math.abs(schedule.originalContractVariance))}`
+                : 'Bằng HĐ gốc'}
+            </p>
+          </div>
+
+          {/* (3) Các khoản phát sinh / Phụ lục HĐ */}
+          <div className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <p className="text-[11px] text-slate-500 font-medium">
+              (3) Phát sinh / Phụ lục ({schedule.settlementAddenda.length})
+            </p>
+            <p
+              data-testid="reconciliation-total-addenda"
+              className={`text-sm font-bold font-mono-tabular mt-0.5 ${
+                schedule.totalAddendaAmount > 0
+                  ? 'text-emerald-700'
+                  : schedule.totalAddendaAmount < 0
+                  ? 'text-rose-700'
+                  : 'text-slate-700'
+              }`}
+            >
+              {schedule.totalAddendaAmount > 0 ? '+' : ''}
+              {formatVND(schedule.totalAddendaAmount)}
+            </p>
+            <p className="text-[10px] text-slate-400 mt-0.5 truncate">
+              {schedule.settlementAddenda.length > 0
+                ? schedule.settlementAddenda
+                    .map((a) => a.description || a.addendumNumber || 'Phát sinh')
+                    .join(', ')
+                : 'Chưa có phát sinh'}
+            </p>
+          </div>
+
+          {/* Giảm giá / Chiết khấu quyết toán (khi > 0) */}
+          {schedule.discountAmount > 0 && (
+            <div className="rounded-lg border border-rose-200 bg-white px-3 py-2">
+              <p className="text-[11px] text-rose-700 font-medium">Giảm giá QT (Discount)</p>
+              <p
+                data-testid="reconciliation-discount-amount"
+                className="text-sm font-bold font-mono-tabular text-rose-700 mt-0.5"
+              >
+                -{formatVND(schedule.discountAmount)}
+              </p>
+              <p className="text-[10px] text-slate-400 mt-0.5">Chiết khấu khi quyết toán</p>
+            </div>
+          )}
+
+          {/* (4) Tổng Giá trị Quyết toán CĐT cuối cùng */}
+          <div className="rounded-lg border border-indigo-300 bg-white px-3 py-2">
+            <p className="text-[11px] text-indigo-800 font-semibold">
+              (4) Tổng Quyết toán cuối cùng
+            </p>
+            <p
+              data-testid="reconciliation-final-settlement"
+              className="text-sm font-extrabold font-mono-tabular text-indigo-950 mt-0.5"
+            >
+              {formatVND(schedule.effectiveContractValue)}
+            </p>
+            <p
+              className={`text-[10px] font-mono-tabular mt-0.5 ${
+                schedule.settlementVariance > 0
+                  ? 'text-emerald-700 font-semibold'
+                  : schedule.settlementVariance < 0
+                  ? 'text-rose-700 font-semibold'
+                  : 'text-slate-500'
+              }`}
+            >
+              {schedule.manualSettlementOverride
+                ? 'Chốt theo file / Kế toán nhập'
+                : `= (2) + (3)${schedule.discountAmount > 0 ? ' − GG' : ''}`}
+              {schedule.settlementVariance !== 0
+                ? ` (${schedule.settlementVariance > 0 ? '+' : '-'}${formatVND(
+                    Math.abs(schedule.settlementVariance)
+                  )})`
+                : ''}
+            </p>
+          </div>
+        </div>
+
+        {/* Chi tiết từng khoản phát sinh / Phụ lục (nếu có) */}
+        {schedule.settlementAddenda.length > 0 && (
+          <div className="rounded-lg border border-indigo-200/70 bg-white divide-y divide-slate-100 text-xs">
+            {schedule.settlementAddenda.map((addendum, idx) => (
+              <div
+                key={addendum.id}
+                className="px-3 py-1.5 flex items-center justify-between gap-2"
+              >
+                <span className="font-medium text-slate-800 truncate">
+                  #{idx + 1}:{' '}
+                  <strong className="text-slate-900">
+                    {addendum.description || addendum.addendumNumber || `Phát sinh ${idx + 1}`}
+                  </strong>
+                  {addendum.description && addendum.addendumNumber && (
+                    <span className="text-slate-400 ml-1">({addendum.addendumNumber})</span>
+                  )}
+                </span>
+                <span
+                  className={`font-mono-tabular font-bold whitespace-nowrap ${
+                    addendum.amount > 0
+                      ? 'text-emerald-700'
+                      : addendum.amount < 0
+                      ? 'text-rose-700'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {addendum.amount > 0 ? '+' : ''}
+                  {formatVND(addendum.amount)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Desktop 4-Row Table */}
       <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
@@ -1237,9 +1376,9 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
         </div>
       </div>
 
-      {/* Danh sách Phụ lục Hợp đồng (Tăng / Giảm) — thay thế hoàn toàn mục Khấu trừ / Bù trừ cũ */}
+      {/* Danh sách Phụ lục / Phát sinh Hợp đồng (Chỉ Kế toán & Giám đốc cập nhật) */}
       {(schedule.settlementAddenda.length > 0 ||
-        (canEditTerms && onUpdateClientPaymentTerms) ||
+        (canEditSettlement && onUpdateClientPaymentTerms) ||
         isSettlementLocked) && (
         <div
           data-testid="client-settlement-addenda-section"
@@ -1250,7 +1389,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="font-bold text-slate-900">
-                    Danh sách Phụ lục Hợp đồng (Tăng / Giảm) ({schedule.settlementAddenda.length})
+                    Danh sách Phụ lục / Hạng mục Phát sinh ({schedule.settlementAddenda.length})
                   </p>
                   {isSettlementLocked && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-200/80 text-slate-700 text-[10px] font-semibold">
@@ -1269,7 +1408,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                     schedule.totalAddendaAmount >= 0 ? 'text-emerald-700' : 'text-rose-700'
                   }`}
                 >
-                  Tổng điều chỉnh Phụ lục:{' '}
+                  Tổng phát sinh:{' '}
                   {schedule.totalAddendaAmount > 0 ? '+' : ''}
                   {formatVND(schedule.totalAddendaAmount)}
                 </span>
@@ -1288,7 +1427,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-slate-900">
-                            {item.addendumNumber || 'Phụ lục HĐ'}
+                            {item.addendumNumber || 'Phát sinh'}
                           </span>
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
@@ -1315,15 +1454,15 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                           {isDecrease ? '-' : '+'}
                           {formatVND(absVal)}
                         </span>
-                        {canEditTerms && onUpdateClientPaymentTerms && (
+                        {canEditSettlement && onUpdateClientPaymentTerms && (
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               data-testid={`edit-addendum-btn-${item.id}`}
                               onClick={() => openEditAddendumForm(item)}
                               className="p-1.5 rounded text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 cursor-pointer"
-                              title="Sửa Phụ lục Hợp đồng"
-                              aria-label={`Sửa Phụ lục ${item.addendumNumber || item.description || ''}`}
+                              title="Sửa khoản phát sinh / Phụ lục"
+                              aria-label={`Sửa ${item.addendumNumber || item.description || ''}`}
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -1333,8 +1472,8 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                               disabled={isSavingAddendum}
                               onClick={() => void handleRemoveInlineAddendum(item.id)}
                               className="p-1.5 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
-                              title="Xóa Phụ lục Hợp đồng"
-                              aria-label={`Xóa Phụ lục ${item.addendumNumber || item.description || ''}`}
+                              title="Xóa khoản phát sinh / Phụ lục"
+                              aria-label={`Xóa ${item.addendumNumber || item.description || ''}`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1348,7 +1487,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             </div>
           )}
 
-          {canEditTerms && onUpdateClientPaymentTerms ? (
+          {canEditSettlement && onUpdateClientPaymentTerms ? (
             !showAddendumForm ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
@@ -1358,10 +1497,10 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50 hover:border-indigo-400 text-indigo-900 text-xs font-semibold cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 text-indigo-700" />
-                  <span>Thêm Phụ lục Hợp đồng (Tăng / Giảm)</span>
+                  <span>Thêm khoản phát sinh / Phụ lục HĐ</span>
                 </button>
                 <span className="text-[11px] text-slate-500">
-                  Quyền cập nhật: Kế toán, PM, GĐDA &amp; Giám đốc (tự động khóa khi tất toán CĐT)
+                  Quyền cập nhật: Kế toán &amp; Giám đốc (tự động khóa khi tất toán CĐT)
                 </span>
               </div>
             ) : (
@@ -1947,6 +2086,7 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                   warrantyRetentionPercent={draftWarrantyRetentionPct}
                   referenceHandoverDate={project.completedDate || project.endDate}
                   showSettlementReconciliation={true}
+                  canEditSettlement={canEditSettlement}
                   settlementDeductions={draftDeductions}
                   onChangeSettlementDeductions={setDraftDeductions}
                   priorCollectedStages={{

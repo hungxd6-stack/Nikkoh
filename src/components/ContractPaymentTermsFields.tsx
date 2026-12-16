@@ -5,6 +5,7 @@ import {
   Calendar,
   CheckCircle2,
   FileSpreadsheet,
+  Lock,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -35,6 +36,8 @@ interface ContractPaymentTermsFieldsProps {
   referenceHandoverDate?: string;
   /** Hiển thị Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (4 thành phần) */
   showSettlementReconciliation?: boolean;
+  /** Chỉ Kế toán (ACCOUNTANT) / Giám đốc (SUPER_ADMIN) được chỉnh sửa Giá trị Quyết toán & Phát sinh */
+  canEditSettlement?: boolean;
   /** Danh sách các khoản khấu trừ / bù trừ hợp đồng khi quyết toán */
   settlementDeductions?: ClientSettlementDeduction[];
   onChangeSettlementDeductions?: (next: ClientSettlementDeduction[]) => void;
@@ -76,6 +79,7 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
   warrantyRetentionPercent,
   referenceHandoverDate,
   showSettlementReconciliation = false,
+  canEditSettlement = true,
   settlementDeductions = [],
   onChangeSettlementDeductions,
   onChangeTerms,
@@ -131,50 +135,107 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
 
   const emitSettlementUpdate = (
     nextActualOriginal: number | undefined,
-    nextAddenda: ClientSettlementAddendum[]
+    nextAddenda: ClientSettlementAddendum[],
+    nextDiscount: number = breakdown.discountAmount,
+    manualGrandTotal?: { enabled: boolean; value?: number }
   ) => {
+    const cleanDiscount = Math.max(0, Math.round(Number(nextDiscount) || 0));
+    const useManualOverride =
+      manualGrandTotal !== undefined
+        ? manualGrandTotal.enabled
+        : Boolean(terms.manualSettlementOverride);
+    const manualVal =
+      manualGrandTotal !== undefined
+        ? manualGrandTotal.value
+        : terms.actualSettlementValue;
+
     const nextBreakdown = computeClientSettlementBreakdown(originalContractValue, {
       actualOriginalContractValue: nextActualOriginal,
       settlementAddenda: nextAddenda,
+      settlementDiscountAmount: cleanDiscount > 0 ? cleanDiscount : undefined,
+      manualSettlementOverride: useManualOverride || undefined,
+      actualSettlementValue: useManualOverride ? manualVal : undefined,
     });
     onChangeTerms({
       ...terms,
       actualOriginalContractValue: nextActualOriginal,
       settlementAddenda: nextAddenda,
-      actualSettlementValue: nextBreakdown.hasSettlementAdjustment
-        ? nextBreakdown.finalSettlementValue
-        : undefined,
+      settlementDiscountAmount: cleanDiscount > 0 ? cleanDiscount : undefined,
+      manualSettlementOverride: useManualOverride || undefined,
+      actualSettlementValue:
+        useManualOverride || nextBreakdown.hasSettlementAdjustment
+          ? nextBreakdown.finalSettlementValue
+          : undefined,
     });
   };
 
   const handleActualOriginalChange = (val: number) => {
+    if (!canEditSettlement) return;
     const cleaned = Math.max(0, Math.round(Number(val) || 0));
     const nextActualOriginal =
-      cleaned === originalContractValue && rawAddendaList.length === 0 ? undefined : cleaned;
-    emitSettlementUpdate(nextActualOriginal, rawAddendaList);
+      cleaned === originalContractValue &&
+      rawAddendaList.length === 0 &&
+      breakdown.discountAmount === 0 &&
+      !terms.manualSettlementOverride
+        ? undefined
+        : cleaned;
+    emitSettlementUpdate(nextActualOriginal, rawAddendaList, breakdown.discountAmount, {
+      enabled: false,
+    });
+  };
+
+  const handleDiscountChange = (val: number) => {
+    if (!canEditSettlement) return;
+    const cleaned = Math.max(0, Math.round(Number(val) || 0));
+    emitSettlementUpdate(terms.actualOriginalContractValue, rawAddendaList, cleaned, {
+      enabled: false,
+    });
+  };
+
+  const handleManualFinalSettlementChange = (val: number) => {
+    if (!canEditSettlement) return;
+    const cleaned = Math.max(0, Math.round(Number(val) || 0));
+    emitSettlementUpdate(terms.actualOriginalContractValue, rawAddendaList, breakdown.discountAmount, {
+      enabled: true,
+      value: cleaned,
+    });
+  };
+
+  const handleClearManualFinalOverride = () => {
+    if (!canEditSettlement) return;
+    emitSettlementUpdate(terms.actualOriginalContractValue, rawAddendaList, breakdown.discountAmount, {
+      enabled: false,
+    });
   };
 
   const handleAddAddendumRow = () => {
+    if (!canEditSettlement) return;
     const newRow: ClientSettlementAddendum = {
       id: `csa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       addendumNumber: '',
       amount: 0,
     };
     const nextAddenda = [...rawAddendaList, newRow];
-    emitSettlementUpdate(terms.actualOriginalContractValue, nextAddenda);
+    emitSettlementUpdate(terms.actualOriginalContractValue, nextAddenda, breakdown.discountAmount, {
+      enabled: false,
+    });
   };
 
   const handleUpdateAddendumRow = (
     id: string,
     patch: Partial<ClientSettlementAddendum>
   ) => {
+    if (!canEditSettlement) return;
     const nextAddenda = rawAddendaList.map((row) =>
       row.id === id ? { ...row, ...patch } : row
     );
-    emitSettlementUpdate(terms.actualOriginalContractValue, nextAddenda);
+    emitSettlementUpdate(terms.actualOriginalContractValue, nextAddenda, breakdown.discountAmount, {
+      enabled: false,
+    });
   };
 
   const handleRemoveAddendumRow = (id: string) => {
+    if (!canEditSettlement) return;
     setAddendumAmountDrafts((prev) => {
       if (!(id in prev)) return prev;
       const copy = { ...prev };
@@ -184,18 +245,24 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
     const nextAddenda = rawAddendaList.filter((row) => row.id !== id);
     const nextActualOriginal =
       nextAddenda.length === 0 &&
-      terms.actualOriginalContractValue === originalContractValue
+      terms.actualOriginalContractValue === originalContractValue &&
+      breakdown.discountAmount === 0
         ? undefined
         : terms.actualOriginalContractValue;
-    emitSettlementUpdate(nextActualOriginal, nextAddenda);
+    emitSettlementUpdate(nextActualOriginal, nextAddenda, breakdown.discountAmount, {
+      enabled: false,
+    });
   };
 
   const handleResetSettlement = () => {
+    if (!canEditSettlement) return;
     setAddendumAmountDrafts({});
     onChangeTerms({
       ...terms,
       actualOriginalContractValue: undefined,
       settlementAddenda: [],
+      settlementDiscountAmount: undefined,
+      manualSettlementOverride: undefined,
       actualSettlementValue: undefined,
       settlementAddendumNumber: undefined,
     });
@@ -351,34 +418,39 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <FileSpreadsheet className="w-4 h-4 text-indigo-700 shrink-0" />
-              <div>
-                <p className="text-xs font-bold text-slate-900">
-                  Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  (4) Tổng Quyết toán = (2) Nghiệm thu thực tế HĐ gốc + (3) Các Phụ lục HĐ phát sinh — tự động đồng bộ Lợi nhuận, Quỹ thưởng Team &amp; Đợt Quyết toán.
-                </p>
-              </div>
+              <p className="text-xs font-bold text-slate-900">
+                Bảng Đối chiếu Giá trị Quyết toán CĐT cuối cùng (Đã gồm VAT)
+              </p>
             </div>
-            {(breakdown.hasSettlementAdjustment || rawAddendaList.length > 0) && (
-              <button
-                type="button"
-                onClick={handleResetSettlement}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Đặt lại theo HĐ gốc</span>
-              </button>
+            {!canEditSettlement ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-[11px] font-semibold">
+                <Lock className="w-3 h-3" />
+                <span>Chỉ Kế toán / Giám đốc được nhập Quyết toán &amp; Phát sinh</span>
+              </span>
+            ) : (
+              (breakdown.hasSettlementAdjustment ||
+                rawAddendaList.length > 0 ||
+                breakdown.discountAmount > 0 ||
+                breakdown.manualSettlementOverride) && (
+                <button
+                  type="button"
+                  onClick={handleResetSettlement}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Đặt lại theo HĐ gốc</span>
+                </button>
+              )
             )}
           </div>
 
-          {/* Row A: (1) HĐ gốc đã ký | (2) Nghiệm thu thực tế HĐ gốc | (4) Tổng Giá trị Quyết toán cuối cùng */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Row A: (1) HĐ gốc | (2) Nghiệm thu HĐ gốc | Giảm giá | (4) Tổng Quyết toán cuối cùng */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* (1) Giá trị Hợp đồng gốc đã ký */}
             <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 flex flex-col justify-between">
               <div>
                 <span className="text-[11px] font-bold text-slate-700">
-                  (1) Giá trị Hợp đồng gốc đã ký
+                  (1) HĐ gốc đã ký
                 </span>
                 <p
                   data-testid={`${idPrefix}-original-contract-value`}
@@ -387,8 +459,8 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                   {formatVND(originalContractValue)}
                 </p>
               </div>
-              <p className="text-[11px] text-slate-500 mt-2">
-                Căn cứ duy nhất để tính số tiền <strong>Tạm ứng lần 1</strong> và <strong>Thanh toán lần 2</strong>.
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Căn cứ tính Tạm ứng 1 &amp; TT 2
               </p>
             </div>
 
@@ -399,15 +471,21 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                   htmlFor={`${idPrefix}-actual-original-contract-value`}
                   className="block text-[11px] font-bold text-slate-800 mb-1"
                 >
-                  (2) Nghiệm thu thực tế khối lượng HĐ gốc (VNĐ)
+                  (2) Nghiệm thu HĐ gốc (VNĐ)
                 </label>
-                <CurrencyInput
-                  id={`${idPrefix}-actual-original-contract-value`}
-                  data-testid={`${idPrefix}-actual-original-contract-value`}
-                  value={breakdown.actualOriginalContractValue}
-                  onChangeValue={handleActualOriginalChange}
-                  className="w-full px-2.5 py-1.5 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                />
+                {canEditSettlement ? (
+                  <CurrencyInput
+                    id={`${idPrefix}-actual-original-contract-value`}
+                    data-testid={`${idPrefix}-actual-original-contract-value`}
+                    value={breakdown.actualOriginalContractValue}
+                    onChangeValue={handleActualOriginalChange}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                ) : (
+                  <p className="text-sm font-extrabold font-mono-tabular text-slate-900 mt-1">
+                    {formatVND(breakdown.actualOriginalContractValue)}
+                  </p>
+                )}
               </div>
               <p
                 data-testid={`${idPrefix}-original-variance`}
@@ -415,39 +493,93 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
               >
                 {breakdown.originalContractVariance > 0 ? (
                   <span className="text-emerald-700 font-semibold">
-                    Tăng so với HĐ gốc: +{formatVND(breakdown.originalContractVariance)}
+                    +{formatVND(breakdown.originalContractVariance)} vs HĐ gốc
                   </span>
                 ) : breakdown.originalContractVariance < 0 ? (
                   <span className="text-rose-700 font-semibold">
-                    Giảm so với HĐ gốc: -{formatVND(Math.abs(breakdown.originalContractVariance))}
+                    -{formatVND(Math.abs(breakdown.originalContractVariance))} vs HĐ gốc
                   </span>
                 ) : (
-                  <span className="text-slate-500">
-                    Tăng/Giảm so với HĐ gốc: 0 ₫ (Bằng HĐ gốc)
-                  </span>
+                  <span className="text-slate-500">Bằng HĐ gốc</span>
                 )}
               </p>
             </div>
 
-            {/* (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Tự động tính) */}
+            {/* Giảm giá / Chiết khấu quyết toán */}
+            <div className="rounded-lg border border-slate-200 bg-white p-3 flex flex-col justify-between">
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-settlement-discount-amount`}
+                  className="block text-[11px] font-bold text-slate-800 mb-1"
+                >
+                  Giảm giá / Chiết khấu QT (VNĐ)
+                </label>
+                {canEditSettlement ? (
+                  <CurrencyInput
+                    id={`${idPrefix}-settlement-discount-amount`}
+                    data-testid={`${idPrefix}-settlement-discount-amount`}
+                    value={breakdown.discountAmount}
+                    onChangeValue={handleDiscountChange}
+                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 bg-white rounded-lg font-mono-tabular font-bold text-rose-700 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                ) : (
+                  <p className="text-sm font-extrabold font-mono-tabular text-rose-700 mt-1">
+                    {breakdown.discountAmount > 0 ? `-${formatVND(breakdown.discountAmount)}` : '0 ₫'}
+                  </p>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                Trừ vào tổng quyết toán (Discount)
+              </p>
+            </div>
+
+            {/* (4) Tổng Giá trị Quyết toán CĐT cuối cùng (Cho phép nhập tay trực tiếp) */}
             <div className="rounded-lg border border-indigo-300 bg-indigo-50/55 p-3 flex flex-col justify-between">
               <div>
-                <span className="text-[11px] font-bold text-indigo-950">
-                  (4) Tổng Giá trị Quyết toán CĐT cuối cùng
-                </span>
-                <p
-                  data-testid={`${idPrefix}-actual-settlement-value`}
-                  className="text-base font-extrabold font-mono-tabular text-indigo-950 mt-1"
-                >
-                  {formatVND(effectiveContractValue)}
-                </p>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label
+                    htmlFor={`${idPrefix}-actual-settlement-value-input`}
+                    className="text-[11px] font-bold text-indigo-950"
+                  >
+                    (4) Tổng Quyết toán cuối cùng
+                  </label>
+                  {canEditSettlement && breakdown.manualSettlementOverride && (
+                    <button
+                      type="button"
+                      onClick={handleClearManualFinalOverride}
+                      className="text-[10px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                      title="Tính lại tự động theo công thức (2) + (3) - Giảm giá"
+                    >
+                      Tự tính
+                    </button>
+                  )}
+                </div>
+                {canEditSettlement ? (
+                  <CurrencyInput
+                    id={`${idPrefix}-actual-settlement-value-input`}
+                    data-testid={`${idPrefix}-actual-settlement-value`}
+                    value={effectiveContractValue}
+                    onChangeValue={handleManualFinalSettlementChange}
+                    className="w-full px-2.5 py-1.5 text-sm border border-indigo-300 bg-white rounded-lg font-mono-tabular font-extrabold text-indigo-950 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                  />
+                ) : (
+                  <p
+                    data-testid={`${idPrefix}-actual-settlement-value`}
+                    className="text-base font-extrabold font-mono-tabular text-indigo-950 mt-1"
+                  >
+                    {formatVND(effectiveContractValue)}
+                  </p>
+                )}
               </div>
               <div className="text-[11px] font-mono-tabular text-indigo-900/90 mt-1.5 space-y-0.5">
-                <p>
-                  = (2) {formatVND(breakdown.actualOriginalContractValue)}{' '}
-                  {breakdown.totalAddendaAmount >= 0 ? '+' : '−'} (3){' '}
-                  {formatVND(Math.abs(breakdown.totalAddendaAmount))}
-                </p>
+                {breakdown.manualSettlementOverride ? (
+                  <p className="text-indigo-700 font-semibold">Đã nhập tay chốt trực tiếp</p>
+                ) : (
+                  <p>
+                    = (2) {breakdown.totalAddendaAmount >= 0 ? '+' : '−'} PS
+                    {breakdown.discountAmount > 0 ? ' − GG' : ''}
+                  </p>
+                )}
                 {breakdown.totalVariance !== 0 && (
                   <p
                     className={
@@ -456,28 +588,23 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                         : 'text-rose-700 font-semibold'
                     }
                   >
-                    Chênh lệch tổng vs HĐ gốc: {breakdown.totalVariance > 0 ? '+' : '-'}
-                    {formatVND(Math.abs(breakdown.totalVariance))}
+                    {breakdown.totalVariance > 0 ? '+' : '-'}
+                    {formatVND(Math.abs(breakdown.totalVariance))} vs HĐ gốc
                   </p>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Row B: (3) Các Phụ lục Hợp đồng phát sinh tăng / giảm (+ Thêm Phụ lục HĐ) */}
+          {/* Row B: (3) Các khoản phát sinh / Phụ lục Hợp đồng (+ Thêm) */}
           <div
             data-testid={`${idPrefix}-addenda-section`}
             className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 space-y-2"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-bold text-slate-900">
-                  (3) Các Phụ lục Hợp đồng phát sinh tăng / giảm (Đã gồm VAT)
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  Nhập số dương (+) nếu phát sinh tăng hoặc số âm (-) nếu giảm trừ theo Phụ lục HĐ ngoài hợp đồng gốc.
-                </p>
-              </div>
+              <p className="text-xs font-bold text-slate-900">
+                (3) Các khoản phát sinh / Phụ lục HĐ tăng &amp; giảm (VNĐ)
+              </p>
               <div className="flex items-center gap-2">
                 {breakdown.settlementAddenda.length > 0 && (
                   <span
@@ -490,19 +617,21 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                         : 'bg-white border-slate-200 text-slate-700'
                     }`}
                   >
-                    Tổng Phụ lục: {breakdown.totalAddendaAmount > 0 ? '+' : ''}
+                    Tổng phát sinh: {breakdown.totalAddendaAmount > 0 ? '+' : ''}
                     {formatVND(breakdown.totalAddendaAmount)}
                   </span>
                 )}
-                <button
-                  type="button"
-                  data-testid={`${idPrefix}-add-addendum-btn`}
-                  onClick={handleAddAddendumRow}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-xs font-semibold cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm Phụ lục HĐ</span>
-                </button>
+                {canEditSettlement && (
+                  <button
+                    type="button"
+                    data-testid={`${idPrefix}-add-addendum-btn`}
+                    onClick={handleAddAddendumRow}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm khoản phát sinh</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -521,21 +650,24 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                       <div className="sm:col-span-7">
                         <input
                           type="text"
+                          disabled={!canEditSettlement}
                           data-testid={`${idPrefix}-addendum-number-${idx}`}
-                          value={row.addendumNumber}
+                          value={row.description ? `${row.addendumNumber ? `${row.addendumNumber} — ` : ''}${row.description}` : row.addendumNumber}
                           onChange={(e) =>
                             handleUpdateAddendumRow(row.id, {
                               addendumNumber: e.target.value,
+                              description: undefined,
                             })
                           }
-                          placeholder="VD: Appendix 01/PLHĐ/NIKKOH-DREAM GAMES"
-                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                          placeholder="VD: Phát sinh đèn bảng hiệu / Phụ lục 01"
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900 disabled:bg-slate-50 disabled:text-slate-600"
                         />
                       </div>
                       <div className="sm:col-span-4">
                         <input
                           type="text"
                           inputMode="numeric"
+                          disabled={!canEditSettlement}
                           data-testid={`${idPrefix}-addendum-amount-${idx}`}
                           value={rawDraft}
                           onFocus={() =>
@@ -549,21 +681,26 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                             setAddendumAmountDrafts((prev) => ({ ...prev, [row.id]: val }));
                             const trimmed = val.trim();
                             if (trimmed === '' || trimmed === '-' || trimmed === '+') return;
+                            const parsed = parseSignedVndInput(trimmed);
                             handleUpdateAddendumRow(row.id, {
-                              amount: parseSignedVndInput(trimmed),
+                              amount: parsed,
+                              adjustmentType: parsed < 0 ? 'DECREASE' : 'INCREASE',
                             });
                           }}
                           onBlur={(e) => {
                             const parsed = parseSignedVndInput(e.target.value);
-                            handleUpdateAddendumRow(row.id, { amount: parsed });
+                            handleUpdateAddendumRow(row.id, {
+                              amount: parsed,
+                              adjustmentType: parsed < 0 ? 'DECREASE' : 'INCREASE',
+                            });
                             setAddendumAmountDrafts((prev) => {
                               const copy = { ...prev };
                               delete copy[row.id];
                               return copy;
                             });
                           }}
-                          placeholder="Giá trị +/- VNĐ (gồm VAT)"
-                          className={`w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-tabular font-bold focus:outline-none focus:ring-2 focus:ring-slate-900 ${
+                          placeholder="Giá trị +/- VNĐ"
+                          className={`w-full px-2.5 py-1.5 text-xs border rounded-lg font-mono-tabular font-bold focus:outline-none focus:ring-2 focus:ring-slate-900 disabled:bg-slate-50 ${
                             row.amount > 0
                               ? 'border-emerald-300 text-emerald-700 bg-emerald-50/40'
                               : row.amount < 0
@@ -573,15 +710,17 @@ export const ContractPaymentTermsFields: React.FC<ContractPaymentTermsFieldsProp
                         />
                       </div>
                       <div className="sm:col-span-1 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveAddendumRow(row.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                          title="Xóa phụ lục hợp đồng"
-                          aria-label="Xóa phụ lục hợp đồng"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canEditSettlement && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAddendumRow(row.id)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            title="Xóa khoản phát sinh"
+                            aria-label="Xóa khoản phát sinh"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
