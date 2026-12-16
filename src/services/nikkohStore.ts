@@ -2019,48 +2019,10 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
     const acceptanceRecords = nghiemThuRows.map(fromNghiemThuRow);
     const materialRequisitions = yeuCauRows.map(fromYeuCauXuatKhoRow);
 
-    // Tải bảng danh_ba_doi_tac (tương thích ngược: tách riêng dòng CLIENT_CONTRACT_KB sang Kho Đối tác CĐT/Tổng thầu, giữ nguyên 100% Nhà thầu phụ/NCC)
-    let remotePartners: DirectoryPartner[] = [];
-    let hasRemotePartnerTable = false;
-    try {
-      const dbRes = await supabase.from(SUPABASE_TABLES.danhBaDoiTac).select('*');
-      if (!dbRes.error && Array.isArray(dbRes.data)) {
-        hasRemotePartnerTable = true;
-        const allRows = dbRes.data as DanhBaDoiTacRow[];
-        const kbRows = allRows.filter((r) => r.nhom_doi_tac === PARTNER_KB_SUPABASE_GROUP);
-        const subcontractorRows = allRows.filter(
-          (r) => r.nhom_doi_tac !== PARTNER_KB_SUPABASE_GROUP
-        );
-        remotePartners = subcontractorRows.map(fromDanhBaDoiTacRow);
-        if (kbRows.length > 0) {
-          const parsedKb = kbRows
-            .map((r) => fromPartnerKnowledgeRow(r as unknown as PartnerKbSupabaseRow))
-            .filter((x): x is NonNullable<typeof x> => Boolean(x));
-          if (parsedKb.length > 0) {
-            hydratePartnerKnowledgeBaseFromRemote(parsedKb);
-          }
-        }
-      }
-    } catch {
-      // Fallback sang localStorage
-    }
-
-    const basePartners =
-      remotePartners.length > 0 ? remotePartners : loadLocalPartnerDirectory();
+    // Tải Danh bạ Đối tác từ localStorage (nikkoh_client_directory / nikkoh_partner_directory_v1) + trích xuất tự động từ du_an (tránh lỗi 404 bảng danh_ba_doi_tac)
+    const basePartners = loadLocalPartnerDirectory();
     const partnerDirectory = extractPartnersFromProjects(projects, basePartners);
     saveLocalPartnerDirectory(partnerDirectory);
-
-    // Tự động đẩy danh bạ vừa trích xuất từ dự án cũ lên Supabase nếu bảng đã sẵn sàng
-    if (hasRemotePartnerTable && partnerDirectory.length > remotePartners.length) {
-      try {
-        await upsertRows(
-          SUPABASE_TABLES.danhBaDoiTac,
-          partnerDirectory.map((p) => toDanhBaDoiTacRow(p) as unknown as Record<string, unknown>)
-        );
-      } catch {
-        // Bỏ qua lỗi ghi không chặn luồng đọc
-      }
-    }
 
     const notifications = await fetchLatestThongBao(200);
 
@@ -2095,7 +2057,7 @@ export async function syncStateChangesToSupabase(
   prev: NikkohAppState,
   next: NikkohAppState
 ): Promise<void> {
-  // Luôn lưu cache localStorage cho Danh bạ Đối tác để hoạt động cả khi chạy offline / chưa chạy SQL bảng mới
+  // Luôn lưu cache localStorage cho Danh bạ Đối tác (nikkoh_client_directory)
   if (prev.partnerDirectory !== next.partnerDirectory) {
     saveLocalPartnerDirectory(next.partnerDirectory ?? []);
   }
@@ -2149,13 +2111,6 @@ export async function syncStateChangesToSupabase(
       prev.materialRequisitions.map(toYeuCauXuatKhoRow),
       next.materialRequisitions.map(toYeuCauXuatKhoRow)
     ),
-    syncTable(
-      SUPABASE_TABLES.danhBaDoiTac,
-      (prev.partnerDirectory ?? []).map(toDanhBaDoiTacRow),
-      (next.partnerDirectory ?? []).map(toDanhBaDoiTacRow)
-    ).catch(() => {
-      // Bảng danh_ba_doi_tac có thể chưa được tạo trên Supabase cũ -> đã lưu localStorage an toàn
-    }),
   ]);
 }
 

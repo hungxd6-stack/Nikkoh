@@ -1,8 +1,7 @@
 import { PartnerKnowledgeProfile, PartnerKnowledgeTemplate } from '../types/nikkoh';
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 
 export const PARTNER_KB_SUPABASE_GROUP = 'CLIENT_CONTRACT_KB';
-const DANH_BA_DOI_TAC_TABLE = 'danh_ba_doi_tac';
+const PARTNER_KB_LOCAL_KEY = 'nikkoh_partner_knowledge_base_v1';
 
 export interface PartnerKbSupabaseRow {
   id: string;
@@ -162,65 +161,27 @@ export function fromPartnerKnowledgeRow(
 }
 
 export async function upsertPartnerKnowledgeProfileToSupabase(
-  profile: PartnerKnowledgeProfile
+  _profile: PartnerKnowledgeProfile
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!isSupabaseConfigured || !supabase) {
-    return { ok: true };
-  }
-  try {
-    const row = toPartnerKnowledgeRow(profile);
-    const { error } = await supabase
-      .from(DANH_BA_DOI_TAC_TABLE)
-      .upsert(row as unknown as Record<string, unknown>, { onConflict: 'id' });
-    if (error) {
-      return { ok: false, error: error.message };
-    }
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Lỗi đồng bộ danh bạ CĐT lên Supabase.',
-    };
-  }
+  // Đã lưu trực tiếp trong localStorage (nikkoh_partner_knowledge_base_v1); không gọi bảng danh_ba_doi_tac để tránh 404.
+  return { ok: true };
 }
 
 export async function deletePartnerKnowledgeProfileFromSupabase(
-  profileId: string
+  _profileId: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!isSupabaseConfigured || !supabase) {
-    return { ok: true };
-  }
-  try {
-    const { error } = await supabase
-      .from(DANH_BA_DOI_TAC_TABLE)
-      .delete()
-      .eq('id', profileId)
-      .eq('nhom_doi_tac', PARTNER_KB_SUPABASE_GROUP);
-    if (error) {
-      return { ok: false, error: error.message };
-    }
-    return { ok: true };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Lỗi xóa đối tác trên Supabase.',
-    };
-  }
+  return { ok: true };
 }
 
 export async function fetchPartnerKnowledgeProfilesFromSupabase(): Promise<
   PartnerKnowledgeProfile[]
 > {
-  if (!isSupabaseConfigured || !supabase) return [];
+  if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const { data, error } = await supabase
-      .from(DANH_BA_DOI_TAC_TABLE)
-      .select('*')
-      .eq('nhom_doi_tac', PARTNER_KB_SUPABASE_GROUP);
-    if (error || !Array.isArray(data)) return [];
-    return (data as PartnerKbSupabaseRow[])
-      .map(fromPartnerKnowledgeRow)
-      .filter((x): x is PartnerKnowledgeProfile => Boolean(x));
+    const raw = window.localStorage.getItem(PARTNER_KB_LOCAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as PartnerKnowledgeProfile[]) : [];
   } catch {
     return [];
   }

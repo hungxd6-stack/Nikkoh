@@ -86,32 +86,36 @@ export function isStandalonePwaInstalled(): boolean {
  * chuẩn phong cách Zalo (`navigator.setAppBadge` / `navigator.clearAppBadge`).
  */
 export function updateAppIconBadge(count: number): void {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-  const normalized = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0;
-
   try {
-    const nav = navigator as Navigator & {
-      setAppBadge?: (contents?: number) => Promise<void>;
-      clearAppBadge?: () => Promise<void>;
-    };
-    if (normalized > 0 && typeof nav.setAppBadge === 'function') {
-      void nav.setAppBadge(normalized).catch(() => {});
-    } else if (normalized <= 0 && typeof nav.clearAppBadge === 'function') {
-      void nav.clearAppBadge().catch(() => {});
-    }
-  } catch {
-    // Ignore unsupported badge API
-  }
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+    const normalized = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0;
 
-  if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
     try {
-      navigator.serviceWorker.controller.postMessage({
-        type: 'SET_APP_BADGE',
-        count: normalized,
-      });
+      const nav = navigator as Navigator & {
+        setAppBadge?: (contents?: number) => Promise<void>;
+        clearAppBadge?: () => Promise<void>;
+      };
+      if (normalized > 0 && typeof nav.setAppBadge === 'function') {
+        void nav.setAppBadge(normalized).catch(() => {});
+      } else if (normalized <= 0 && typeof nav.clearAppBadge === 'function') {
+        void nav.clearAppBadge().catch(() => {});
+      }
     } catch {
-      // Ignore postMessage failure
+      // Ignore unsupported badge API
     }
+
+    if ('serviceWorker' in navigator && navigator.serviceWorker?.controller) {
+      try {
+        navigator.serviceWorker.controller.postMessage({
+          type: 'SET_APP_BADGE',
+          count: normalized,
+        });
+      } catch {
+        // Ignore postMessage failure
+      }
+    }
+  } catch (err) {
+    console.warn(err);
   }
 }
 
@@ -123,39 +127,44 @@ export async function subscribeUserToPush(
   userId: string,
   role?: RoleId
 ): Promise<MobilePushSubscribeResult> {
-  if (!userId || typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return { ok: false, permission: 'unsupported' };
-  }
+  try {
+    if (!userId || typeof window === 'undefined' || typeof navigator === 'undefined') {
+      return { ok: false, permission: 'unsupported' };
+    }
 
-  if (isIosSafariNonStandalone()) {
-    return {
-      ok: false,
-      permission: getBrowserNotificationPermission(),
-      needsIosHomeScreen: true,
-      error:
-        'Trên iPhone/iPad: Bấm Chia sẻ ⬆️ → Thêm vào Màn hình chính để nhận thông báo như Zalo.',
-    };
-  }
+    if (isIosSafariNonStandalone()) {
+      return {
+        ok: false,
+        permission: getBrowserNotificationPermission(),
+        needsIosHomeScreen: true,
+        error:
+          'Trên iPhone/iPad: Bấm Chia sẻ ⬆️ → Thêm vào Màn hình chính để nhận thông báo như Zalo.',
+      };
+    }
 
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
-    return {
-      ok: false,
-      permission: 'unsupported',
-      error: 'Trình duyệt hiện tại chưa hỗ trợ Web Push.',
-    };
-  }
+    if (
+      typeof Notification === 'undefined' ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator)
+    ) {
+      return {
+        ok: false,
+        permission: 'unsupported',
+        error: 'Trình duyệt hiện tại chưa hỗ trợ Web Push.',
+      };
+    }
 
-  const permission = await requestBrowserNotificationPermission();
-  if (permission !== 'granted') {
-    return {
-      ok: false,
-      permission,
-      error:
-        permission === 'denied'
-          ? 'Bạn đã chặn quyền thông báo trên trình duyệt. Vui lòng mở Cài đặt trang web để cấp lại quyền.'
-          : 'Bạn chưa cấp quyền hiển thị thông báo.',
-    };
-  }
+    const permission = await requestBrowserNotificationPermission();
+    if (permission !== 'granted') {
+      return {
+        ok: false,
+        permission,
+        error:
+          permission === 'denied'
+            ? 'Bạn đã chặn quyền thông báo trên trình duyệt. Vui lòng mở Cài đặt trang web để cấp lại quyền.'
+            : 'Bạn chưa cấp quyền hiển thị thông báo.',
+      };
+    }
 
   try {
     let registration = await navigator.serviceWorker.getRegistration('/');
@@ -228,6 +237,17 @@ export async function subscribeUserToPush(
         err instanceof Error ? err.message : 'Lỗi khi đăng ký dịch vụ thông báo đẩy.',
     };
   }
+  } catch (outerErr) {
+    console.warn(outerErr);
+    return {
+      ok: false,
+      permission: 'unsupported',
+      error:
+        outerErr instanceof Error
+          ? outerErr.message
+          : 'Lỗi khi đăng ký dịch vụ thông báo đẩy.',
+    };
+  }
 }
 
 /**
@@ -236,23 +256,27 @@ export async function subscribeUserToPush(
 export async function sendPushToAssignee(
   payload: PushAssigneePayload
 ): Promise<void> {
-  if (typeof window === 'undefined') return;
-  const userIds = (payload.userIds ?? []).filter(Boolean);
-  const targetRoles = (payload.targetRoles ?? []).filter(Boolean);
-  if (userIds.length === 0 && targetRoles.length === 0) return;
-
-  const dedupKey = `${payload.title}::${payload.body}::${userIds.join(',')}::${targetRoles.join(',')}`;
-  const now = Date.now();
-  const prevTs = recentRemotePushKeys.get(dedupKey) ?? 0;
-  if (now - prevTs < 15_000) return;
-  recentRemotePushKeys.set(dedupKey, now);
-  if (recentRemotePushKeys.size > 150) {
-    for (const [k, ts] of recentRemotePushKeys.entries()) {
-      if (now - ts > 60_000) recentRemotePushKeys.delete(k);
-    }
-  }
-
   try {
+    if (typeof window === 'undefined' || !payload) return;
+    const userIds = Array.isArray(payload.userIds)
+      ? payload.userIds.filter(Boolean)
+      : [];
+    const targetRoles = Array.isArray(payload.targetRoles)
+      ? payload.targetRoles.filter(Boolean)
+      : [];
+    if (userIds.length === 0 && targetRoles.length === 0) return;
+
+    const dedupKey = `${payload.title}::${payload.body}::${userIds.join(',')}::${targetRoles.join(',')}`;
+    const now = Date.now();
+    const prevTs = recentRemotePushKeys.get(dedupKey) ?? 0;
+    if (now - prevTs < 15_000) return;
+    recentRemotePushKeys.set(dedupKey, now);
+    if (recentRemotePushKeys.size > 150) {
+      for (const [k, ts] of recentRemotePushKeys.entries()) {
+        if (now - ts > 60_000) recentRemotePushKeys.delete(k);
+      }
+    }
+
     await fetch('/api/send-push', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

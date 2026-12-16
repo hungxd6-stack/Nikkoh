@@ -474,11 +474,17 @@ export default function App() {
   };
 
   useEffect(() => {
-    const nextMap: Record<string, Project> = {};
-    for (const p of state.projects) {
-      nextMap[p.id] = p;
+    try {
+      const nextMap: Record<string, Project> = {};
+      if (Array.isArray(state?.projects)) {
+        for (const p of state.projects) {
+          if (p && p.id) nextMap[p.id] = p;
+        }
+      }
+      latestProjectsByIdRef.current = nextMap;
+    } catch (err) {
+      console.warn(err);
     }
-    latestProjectsByIdRef.current = nextMap;
   }, [state.projects]);
 
   const refreshLatestProjectsFromSupabase = async (force = false) => {
@@ -507,206 +513,282 @@ export default function App() {
   // Hydrate from Supabase, verify stored 30-day session against nhan_su, and subscribe real-time
   useEffect(() => {
     let active = true;
-    (async () => {
-      const hydrated = await hydrateNikkohState();
-      if (!active) return;
-
-      const stored = readStoredAuthSession();
-      let restoredUser: UserAccount | null = null;
-      let nextUsers = hydrated.users;
-
-      if (stored) {
-        if (isSessionExpired(stored)) {
-          clearStoredAuthSession();
-          setSessionNotice(SESSION_EXPIRED_MESSAGE);
-        } else {
-          const verification = await verifyNhanSuSessionUser(
-            stored.userId,
-            stored.email,
-            hydrated.users
-          );
+    let unsubscribe = () => {};
+    try {
+      void (async () => {
+        try {
+          const hydrated = await hydrateNikkohState();
           if (!active) return;
 
-          if (!verification.ok || !verification.user) {
-            clearStoredAuthSession();
-            setSessionNotice(
-              verification.reason ??
-                'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.'
-            );
-          } else {
-            restoredUser = verification.user;
-            const existsInList = nextUsers.some((u) => u.id === restoredUser!.id);
-            nextUsers = existsInList
-              ? nextUsers.map((u) => (u.id === restoredUser!.id ? restoredUser! : u))
-              : [restoredUser, ...nextUsers];
-            touchStoredAuthSession(restoredUser);
-            lastTouchMsRef.current = Date.now();
-          }
-        }
-      }
+          const safeHydratedUsers = Array.isArray(hydrated?.users) ? hydrated.users : [];
+          const safeHydratedProjects = Array.isArray(hydrated?.projects) ? hydrated.projects : [];
+          const safeHydratedNotifs = Array.isArray(hydrated?.notifications)
+            ? hydrated.notifications
+            : [];
 
-      isRemoteSyncRef.current = true;
-      const { cleaned: dedupedInitialNotifs } = deduplicateNotificationsList(
-        hydrated.notifications,
-        DEFAULT_NOTIF_DEDUP_WINDOW_MS
-      );
-      for (const n of hydrated.notifications) {
-        seenNotifIdsRef.current.add(n.id);
-      }
+          const stored = readStoredAuthSession();
+          let restoredUser: UserAccount | null = null;
+          let nextUsers = safeHydratedUsers;
 
-      // Tự động rà soát & làm sạch toàn bộ chữ ký chứng từ lịch sử (PO, ĐNTT, Hoàn ứng, Chi phí khác)
-      // trên TẤT CẢ dự án (kể cả COMPLETED) và đồng bộ ngược lại Supabase một lần duy nhất
-      const sigAudit = sanitizeAllProjectDocuments(hydrated.projects, nextUsers);
-      const cleanedInitialProjects = sigAudit.projects;
+          if (stored) {
+            if (isSessionExpired(stored)) {
+              clearStoredAuthSession();
+              setSessionNotice(SESSION_EXPIRED_MESSAGE);
+            } else {
+              const verification = await verifyNhanSuSessionUser(
+                stored.userId,
+                stored.email,
+                safeHydratedUsers
+              );
+              if (!active) return;
 
-      setState({
-        ...hydrated,
-        projects: cleanedInitialProjects,
-        users: nextUsers,
-        notifications: dedupedInitialNotifs,
-      });
-      if (restoredUser) {
-        setCurrentUserId(restoredUser.id);
-      }
-      setIsHydrating(false);
-
-      if (sigAudit.changedProjects.length > 0) {
-        void (async () => {
-          for (const item of sigAudit.changedProjects) {
-            await updateDuAnDirect(item.project);
-            for (const expId of item.changedExpenseIds) {
-              const cleanExp = item.project.expenses.find((e) => e.id === expId);
-              if (cleanExp) {
-                await upsertChiPhiExpenseDirect(item.project.id, cleanExp);
+              if (!verification.ok || !verification.user) {
+                clearStoredAuthSession();
+                setSessionNotice(
+                  verification.reason ??
+                    'Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.'
+                );
+              } else {
+                restoredUser = verification.user;
+                const existsInList = nextUsers.some((u) => u.id === restoredUser!.id);
+                nextUsers = existsInList
+                  ? nextUsers.map((u) => (u.id === restoredUser!.id ? restoredUser! : u))
+                  : [restoredUser, ...nextUsers];
+                touchStoredAuthSession(restoredUser);
+                lastTouchMsRef.current = Date.now();
               }
             }
           }
-        })();
-      }
-    })();
 
-    const unsubscribe = subscribeToNikkohRealtime({
-      onRefreshState: (fresh) => {
-        if (!active) return;
-        isRemoteSyncRef.current = true;
-        for (const n of fresh.notifications) {
-          seenNotifIdsRef.current.add(n.id);
-        }
-        setState((prev) => ({
-          ...fresh,
-          notifications: mergeAppNotifications(prev.notifications, fresh.notifications),
-        }));
-      },
-      onThongBaoInsert: (notif) => {
-        if (!active) return;
-        const now = Date.now();
-        const contentKey = buildNotificationContentKey(notif);
-        const lastDispatchedAt = recentNotifDispatchRef.current.get(contentKey) ?? 0;
-        const alreadySeenById = seenNotifIdsRef.current.has(notif.id);
-        const alreadySeenByContent =
-          lastDispatchedAt > 0 && now - lastDispatchedAt <= DEFAULT_NOTIF_DEDUP_WINDOW_MS;
-
-        seenNotifIdsRef.current.add(notif.id);
-        recentNotifDispatchRef.current.set(contentKey, now);
-
-        setState((prev) => {
-          if (prev.notifications.some((n) => n.id === notif.id)) return prev;
-          if (
-            hasMatchingRecentNotification(
-              prev.notifications,
-              notif,
-              DEFAULT_NOTIF_DEDUP_WINDOW_MS
-            )
-          ) {
-            return prev;
+          isRemoteSyncRef.current = true;
+          const { cleaned: dedupedInitialNotifs } = deduplicateNotificationsList(
+            safeHydratedNotifs,
+            DEFAULT_NOTIF_DEDUP_WINDOW_MS
+          );
+          for (const n of safeHydratedNotifs) {
+            if (n?.id) seenNotifIdsRef.current.add(n.id);
           }
-          return {
-            ...prev,
-            notifications: mergeAppNotifications(prev.notifications, [notif]),
-          };
-        });
-        if (
-          !alreadySeenById &&
-          !alreadySeenByContent &&
-          !notif.read &&
-          isNotificationTargetedToUser(notif, currentUserRef.current)
-        ) {
-          setActiveToastNotif(notif);
-          const pushed = triggerDevicePushNotification(notif);
-          if (!pushed) {
-            playNotificationChime();
-            triggerDeviceVibration([200, 100, 200]);
+
+          // Tự động rà soát & làm sạch toàn bộ chữ ký chứng từ lịch sử (PO, ĐNTT, Hoàn ứng, Chi phí khác)
+          // trên TẤT CẢ dự án (kể cả COMPLETED) và đồng bộ ngược lại Supabase một lần duy nhất
+          let cleanedInitialProjects = safeHydratedProjects;
+          let changedProjects: Array<{ project: Project; changedExpenseIds: string[] }> = [];
+          try {
+            const sigAudit = sanitizeAllProjectDocuments(safeHydratedProjects, nextUsers);
+            if (Array.isArray(sigAudit?.projects)) {
+              cleanedInitialProjects = sigAudit.projects;
+            }
+            if (Array.isArray(sigAudit?.changedProjects)) {
+              changedProjects = sigAudit.changedProjects;
+            }
+          } catch (auditErr) {
+            console.warn(auditErr);
           }
-        }
-      },
-      onThongBaoUpdate: (notif) => {
-        if (!active) return;
-        setState((prev) => ({
-          ...prev,
-          notifications: mergeAppNotifications(prev.notifications, [notif]),
-        }));
-      },
-      onChiPhiChange: ({ eventType, newRow, oldRow }) => {
-        if (!active) return;
-        isRemoteSyncRef.current = true;
-        setState((prev) => {
-          const delta = applyChiPhiRealtimeDelta(prev.projects, eventType, newRow, oldRow);
-          let nextNotifications = prev.notifications;
-          if (
-            eventType === 'INSERT' &&
-            delta.wasInserted &&
-            delta.affectedProject &&
-            delta.changedExpense
-          ) {
-            const notifId = buildExpenseNotificationId(delta.changedExpense.id, 'created');
-            const candidateNotif = buildExpenseSyncNotification(
-              delta.affectedProject,
-              delta.changedExpense,
-              prev.users,
-              { id: notifId }
-            );
-            const expDescNorm = (delta.changedExpense.description || '')
-              .trim()
-              .toLowerCase();
-            const nowMs = Date.now();
-            const alreadyNotifiedExpense = prev.notifications.some((n) => {
-              if (n.id === notifId) return true;
-              if (n.projectId !== delta.affectedProject!.id) return false;
-              const ts = Date.parse(n.createdAt || '');
-              if (Number.isFinite(ts) && Math.abs(nowMs - ts) > DEFAULT_NOTIF_DEDUP_WINDOW_MS) {
-                return false;
+
+          setState({
+            ...hydrated,
+            projects: cleanedInitialProjects,
+            users: nextUsers,
+            notifications: Array.isArray(dedupedInitialNotifs) ? dedupedInitialNotifs : [],
+          });
+          if (restoredUser) {
+            setCurrentUserId(restoredUser.id);
+          }
+
+          if (changedProjects.length > 0) {
+            void (async () => {
+              try {
+                for (const item of changedProjects) {
+                  await updateDuAnDirect(item.project);
+                  const expIds = Array.isArray(item.changedExpenseIds)
+                    ? item.changedExpenseIds
+                    : [];
+                  const expenses = Array.isArray(item.project?.expenses)
+                    ? item.project.expenses
+                    : [];
+                  for (const expId of expIds) {
+                    const cleanExp = expenses.find((e) => e.id === expId);
+                    if (cleanExp) {
+                      await upsertChiPhiExpenseDirect(item.project.id, cleanExp);
+                    }
+                  }
+                }
+              } catch (syncErr) {
+                console.warn(syncErr);
               }
-              return (
-                Boolean(expDescNorm) &&
-                (n.message || '').toLowerCase().includes(expDescNorm)
-              );
+            })();
+          }
+        } catch (err) {
+          console.warn(err);
+        } finally {
+          if (active) {
+            setIsHydrating(false);
+          }
+        }
+      })();
+
+      unsubscribe = subscribeToNikkohRealtime({
+        onRefreshState: (fresh) => {
+          try {
+            if (!active || !fresh) return;
+            isRemoteSyncRef.current = true;
+            const freshNotifs = Array.isArray(fresh.notifications) ? fresh.notifications : [];
+            for (const n of freshNotifs) {
+              if (n?.id) seenNotifIdsRef.current.add(n.id);
+            }
+            setState((prev) => ({
+              ...fresh,
+              projects: Array.isArray(fresh.projects) ? fresh.projects : prev.projects,
+              users: Array.isArray(fresh.users) ? fresh.users : prev.users,
+              notifications: mergeAppNotifications(
+                Array.isArray(prev.notifications) ? prev.notifications : [],
+                freshNotifs
+              ),
+            }));
+          } catch (err) {
+            console.warn(err);
+          }
+        },
+        onThongBaoInsert: (notif) => {
+          try {
+            if (!active || !notif) return;
+            const now = Date.now();
+            const contentKey = buildNotificationContentKey(notif);
+            const lastDispatchedAt = recentNotifDispatchRef.current.get(contentKey) ?? 0;
+            const alreadySeenById = seenNotifIdsRef.current.has(notif.id);
+            const alreadySeenByContent =
+              lastDispatchedAt > 0 && now - lastDispatchedAt <= DEFAULT_NOTIF_DEDUP_WINDOW_MS;
+
+            seenNotifIdsRef.current.add(notif.id);
+            recentNotifDispatchRef.current.set(contentKey, now);
+
+            setState((prev) => {
+              const prevNotifs = Array.isArray(prev.notifications) ? prev.notifications : [];
+              if (prevNotifs.some((n) => n.id === notif.id)) return prev;
+              if (
+                hasMatchingRecentNotification(
+                  prevNotifs,
+                  notif,
+                  DEFAULT_NOTIF_DEDUP_WINDOW_MS
+                )
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                notifications: mergeAppNotifications(prevNotifs, [notif]),
+              };
             });
             if (
-              !alreadyNotifiedExpense &&
-              !hasMatchingRecentNotification(
-                prev.notifications,
-                candidateNotif,
-                DEFAULT_NOTIF_DEDUP_WINDOW_MS
-              )
+              !alreadySeenById &&
+              !alreadySeenByContent &&
+              !notif.read &&
+              isNotificationTargetedToUser(notif, currentUserRef.current)
             ) {
-              seenNotifIdsRef.current.add(notifId);
-              nextNotifications = mergeAppNotifications(prev.notifications, [
-                candidateNotif,
-              ]);
+              setActiveToastNotif(notif);
+              const pushed =
+                typeof window !== 'undefined' && typeof Notification !== 'undefined'
+                  ? triggerDevicePushNotification(notif)
+                  : false;
+              if (!pushed) {
+                playNotificationChime();
+                triggerDeviceVibration([200, 100, 200]);
+              }
             }
+          } catch (err) {
+            console.warn(err);
           }
-          return {
-            ...prev,
-            projects: delta.projects,
-            notifications: nextNotifications,
-          };
-        });
-      },
-    });
+        },
+        onThongBaoUpdate: (notif) => {
+          try {
+            if (!active || !notif) return;
+            setState((prev) => ({
+              ...prev,
+              notifications: mergeAppNotifications(
+                Array.isArray(prev.notifications) ? prev.notifications : [],
+                [notif]
+              ),
+            }));
+          } catch (err) {
+            console.warn(err);
+          }
+        },
+        onChiPhiChange: ({ eventType, newRow, oldRow }) => {
+          try {
+            if (!active) return;
+            isRemoteSyncRef.current = true;
+            setState((prev) => {
+              const prevProjects = Array.isArray(prev.projects) ? prev.projects : [];
+              const prevNotifs = Array.isArray(prev.notifications) ? prev.notifications : [];
+              const delta = applyChiPhiRealtimeDelta(prevProjects, eventType, newRow, oldRow);
+              let nextNotifications = prevNotifs;
+              if (
+                eventType === 'INSERT' &&
+                delta.wasInserted &&
+                delta.affectedProject &&
+                delta.changedExpense
+              ) {
+                const notifId = buildExpenseNotificationId(delta.changedExpense.id, 'created');
+                const candidateNotif = buildExpenseSyncNotification(
+                  delta.affectedProject,
+                  delta.changedExpense,
+                  Array.isArray(prev.users) ? prev.users : [],
+                  { id: notifId }
+                );
+                const expDescNorm = (delta.changedExpense.description || '')
+                  .trim()
+                  .toLowerCase();
+                const nowMs = Date.now();
+                const alreadyNotifiedExpense = prevNotifs.some((n) => {
+                  if (n.id === notifId) return true;
+                  if (n.projectId !== delta.affectedProject!.id) return false;
+                  const ts = Date.parse(n.createdAt || '');
+                  if (
+                    Number.isFinite(ts) &&
+                    Math.abs(nowMs - ts) > DEFAULT_NOTIF_DEDUP_WINDOW_MS
+                  ) {
+                    return false;
+                  }
+                  return (
+                    Boolean(expDescNorm) &&
+                    (n.message || '').toLowerCase().includes(expDescNorm)
+                  );
+                });
+                if (
+                  !alreadyNotifiedExpense &&
+                  !hasMatchingRecentNotification(
+                    prevNotifs,
+                    candidateNotif,
+                    DEFAULT_NOTIF_DEDUP_WINDOW_MS
+                  )
+                ) {
+                  seenNotifIdsRef.current.add(notifId);
+                  nextNotifications = mergeAppNotifications(prevNotifs, [candidateNotif]);
+                }
+              }
+              return {
+                ...prev,
+                projects: delta.projects,
+                notifications: nextNotifications,
+              };
+            });
+          } catch (err) {
+            console.warn(err);
+          }
+        },
+      });
+    } catch (err) {
+      console.warn(err);
+      if (active) setIsHydrating(false);
+    }
 
     return () => {
-      active = false;
-      unsubscribe();
+      try {
+        active = false;
+        unsubscribe();
+      } catch (err) {
+        console.warn(err);
+      }
     };
   }, []);
 
@@ -725,34 +807,56 @@ export default function App() {
 
   // Refresh lastActiveAt & pull latest chi_phi / du_an on focus or tab visibility change
   useEffect(() => {
-    if (!currentUser) return;
-    const handleActivity = () => {
-      const now = Date.now();
-      if (now - lastTouchMsRef.current >= 15_000) {
-        lastTouchMsRef.current = now;
-        touchStoredAuthSession(currentUser, now);
-      }
-    };
-    const handleWindowFocus = () => {
-      handleActivity();
-      void refreshLatestProjectsFromSupabase();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        handleActivity();
-        void refreshLatestProjectsFromSupabase();
-      }
-    };
-    window.addEventListener('pointerdown', handleActivity, { passive: true });
-    window.addEventListener('keydown', handleActivity);
-    window.addEventListener('focus', handleWindowFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.removeEventListener('pointerdown', handleActivity);
-      window.removeEventListener('keydown', handleActivity);
-      window.removeEventListener('focus', handleWindowFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
+    try {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+      if (!currentUser) return undefined;
+      const handleActivity = () => {
+        try {
+          const now = Date.now();
+          if (now - lastTouchMsRef.current >= 15_000) {
+            lastTouchMsRef.current = now;
+            touchStoredAuthSession(currentUser, now);
+          }
+        } catch (err) {
+          console.warn(err);
+        }
+      };
+      const handleWindowFocus = () => {
+        try {
+          handleActivity();
+          void refreshLatestProjectsFromSupabase().catch((err) => console.warn(err));
+        } catch (err) {
+          console.warn(err);
+        }
+      };
+      const handleVisibility = () => {
+        try {
+          if (document.visibilityState === 'visible') {
+            handleActivity();
+            void refreshLatestProjectsFromSupabase().catch((err) => console.warn(err));
+          }
+        } catch (err) {
+          console.warn(err);
+        }
+      };
+      window.addEventListener('pointerdown', handleActivity, { passive: true });
+      window.addEventListener('keydown', handleActivity);
+      window.addEventListener('focus', handleWindowFocus);
+      document.addEventListener('visibilitychange', handleVisibility);
+      return () => {
+        try {
+          window.removeEventListener('pointerdown', handleActivity);
+          window.removeEventListener('keydown', handleActivity);
+          window.removeEventListener('focus', handleWindowFocus);
+          document.removeEventListener('visibilitychange', handleVisibility);
+        } catch (err) {
+          console.warn(err);
+        }
+      };
+    } catch (err) {
+      console.warn(err);
+      return undefined;
+    }
   }, [currentUser?.id, currentUser?.email]);
 
   // Helper to update state & push changes to Supabase in real time
@@ -833,187 +937,223 @@ export default function App() {
 
   // If currently logged-in user was archived/deleted remotely, force sign-out and clear session
   useEffect(() => {
-    if (currentUserId && !currentUser) {
-      clearStoredAuthSession();
-      setCurrentUserId(null);
-      setSelectedProjectId(null);
-      setSessionNotice(
-        'Tài khoản đã bị xóa hoặc chuyển trạng thái Nghỉ việc nên phiên đăng nhập đã tự động đóng.'
-      );
+    try {
+      if (currentUserId && !currentUser) {
+        clearStoredAuthSession();
+        setCurrentUserId(null);
+        setSelectedProjectId(null);
+        setSessionNotice(
+          'Tài khoản đã bị xóa hoặc chuyển trạng thái Nghỉ việc nên phiên đăng nhập đã tự động đóng.'
+        );
+      }
+    } catch (err) {
+      console.warn(err);
     }
   }, [currentUserId, currentUser]);
 
   // External Client/Partner strict project isolation & auto-lock guard
   useEffect(() => {
-    if (!currentUser || !isExternalPartner(currentUser)) return;
-    if (currentUser.partnerAccessStage === 'LOCKED_SETTLED') {
-      clearStoredAuthSession();
-      setCurrentUserId(null);
-      setSelectedProjectId(null);
-      setSessionNotice(
-        `Dự án đã hoàn tất quyết toán và tài khoản tạm khóa bảo mật. Khi cần hỗ trợ bảo hành, vui lòng liên hệ Hotline Nikkoh: ${NIKKOH_HOTLINE_DISPLAY}.`
+    try {
+      if (!currentUser || !isExternalPartner(currentUser)) return;
+      if (currentUser.partnerAccessStage === 'LOCKED_SETTLED') {
+        clearStoredAuthSession();
+        setCurrentUserId(null);
+        setSelectedProjectId(null);
+        setSessionNotice(
+          `Dự án đã hoàn tất quyết toán và tài khoản tạm khóa bảo mật. Khi cần hỗ trợ bảo hành, vui lòng liên hệ Hotline Nikkoh: ${NIKKOH_HOTLINE_DISPLAY}.`
+        );
+        return;
+      }
+      const projectsList = Array.isArray(state?.projects) ? state.projects : [];
+      const assignedIds = Array.isArray(currentUser.assignedProjectIds)
+        ? currentUser.assignedProjectIds
+        : [];
+      const assigned = assignedIds.filter((pid) =>
+        projectsList.some((p) => p.id === pid)
       );
-      return;
-    }
-    const assigned = (currentUser.assignedProjectIds ?? []).filter((pid) =>
-      state.projects.some((p) => p.id === pid)
-    );
-    if (assigned.length > 0 && (!selectedProjectId || !assigned.includes(selectedProjectId))) {
-      setSelectedProjectId(assigned[0]);
-    }
-    if (currentUser.partnerAccessStage === 'WARRANTY_ONLY') {
-      setWorkspaceInitialTab('warranty');
+      if (assigned.length > 0 && (!selectedProjectId || !assigned.includes(selectedProjectId))) {
+        setSelectedProjectId(assigned[0]);
+      }
+      if (currentUser.partnerAccessStage === 'WARRANTY_ONLY') {
+        setWorkspaceInitialTab('warranty');
+      }
+    } catch (err) {
+      console.warn(err);
     }
   }, [
     currentUser?.id,
     currentUser?.partnerAccessStage,
-    currentUser?.assignedProjectIds?.join(','),
+    Array.isArray(currentUser?.assignedProjectIds)
+      ? currentUser!.assignedProjectIds.join(',')
+      : '',
     selectedProjectId,
     state.projects,
   ]);
 
   // Automatic 15-day pre-expiry warranty alert -> fires ONCE per project (bell + Web Push + Email) to ACCOUNTANT
   useEffect(() => {
-    if (isHydrating || !currentUser) return;
-    const dueProjects = state.projects.filter((p) => {
-      if (autoWarrantyAlertedIdsRef.current.has(p.id)) return false;
-      return evaluateProjectWarranty(p).shouldDispatchAutoExpiryNotification;
-    });
-    if (dueProjects.length === 0) return;
+    try {
+      if (isHydrating || !currentUser) return;
+      const projectsList = Array.isArray(state?.projects) ? state.projects : [];
+      const usersList = Array.isArray(state?.users) ? state.users : [];
+      const dueProjects = projectsList.filter((p) => {
+        if (!p || !p.id || autoWarrantyAlertedIdsRef.current.has(p.id)) return false;
+        return evaluateProjectWarranty(p).shouldDispatchAutoExpiryNotification;
+      });
+      if (dueProjects.length === 0) return;
 
-    const nowIso = new Date().toISOString();
-    dueProjects.forEach((p) => {
-      autoWarrantyAlertedIdsRef.current.add(p.id);
-      const evalRes = evaluateProjectWarranty(p);
-      const updatedProj: Project = {
-        ...p,
-        warrantyExpiryAlertSentAt: nowIso,
-      };
-      void updateDuAnDirect(updatedProj);
-      setState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((item) =>
-          item.id === p.id ? updatedProj : item
-        ),
-      }));
-      dispatchAppNotification(
-        {
-          id: `n-war-exp-${p.id}`,
-          title: `Cảnh báo sắp hết hạn bảo hành — ${p.code}`,
-          message: evalRes.expiryAlertMessage,
-          type: 'danger',
-          targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
-          projectId: p.id,
-          createdAt: nowIso,
-          read: false,
-        },
-        state.users
-      );
-    });
+      const nowIso = new Date().toISOString();
+      dueProjects.forEach((p) => {
+        autoWarrantyAlertedIdsRef.current.add(p.id);
+        const evalRes = evaluateProjectWarranty(p);
+        const updatedProj: Project = {
+          ...p,
+          warrantyExpiryAlertSentAt: nowIso,
+        };
+        void updateDuAnDirect(updatedProj);
+        setState((prev) => ({
+          ...prev,
+          projects: (Array.isArray(prev.projects) ? prev.projects : []).map((item) =>
+            item.id === p.id ? updatedProj : item
+          ),
+        }));
+        dispatchAppNotification(
+          {
+            id: `n-war-exp-${p.id}`,
+            title: `Cảnh báo sắp hết hạn bảo hành — ${p.code}`,
+            message: evalRes.expiryAlertMessage,
+            type: 'danger',
+            targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+            projectId: p.id,
+            createdAt: nowIso,
+            read: false,
+          },
+          usersList
+        );
+      });
+    } catch (err) {
+      console.warn(err);
+    }
   }, [isHydrating, currentUser?.id, state.projects]);
 
   // Automatic Bank Guarantee expiry alert -> fires once for pre-expiry (<=15d) and once upon expiry (<=0d) to ACCOUNTANT & SUPER_ADMIN
   useEffect(() => {
-    if (isHydrating || !currentUser) return;
-    const dueGuaranteeProjects = state.projects.filter((p) => {
-      const sched = calculateClientPaymentSchedule(p);
-      if (!sched.warrantyRow.shouldDispatchGuaranteeExpiryNotification) return false;
-      const dedupKey = `${p.id}:${sched.warrantyRow.guaranteeStatus}:${sched.warrantyRow.guaranteeEndDate ?? ''}`;
-      return !autoGuaranteeAlertedIdsRef.current.has(dedupKey);
-    });
-    if (dueGuaranteeProjects.length === 0) return;
+    try {
+      if (isHydrating || !currentUser) return;
+      const projectsList = Array.isArray(state?.projects) ? state.projects : [];
+      const usersList = Array.isArray(state?.users) ? state.users : [];
+      const dueGuaranteeProjects = projectsList.filter((p) => {
+        if (!p || !p.id) return false;
+        const sched = calculateClientPaymentSchedule(p);
+        if (!sched?.warrantyRow?.shouldDispatchGuaranteeExpiryNotification) return false;
+        const dedupKey = `${p.id}:${sched.warrantyRow.guaranteeStatus}:${sched.warrantyRow.guaranteeEndDate ?? ''}`;
+        return !autoGuaranteeAlertedIdsRef.current.has(dedupKey);
+      });
+      if (dueGuaranteeProjects.length === 0) return;
 
-    const nowIso = new Date().toISOString();
-    dueGuaranteeProjects.forEach((p) => {
-      const sched = calculateClientPaymentSchedule(p);
-      const dedupKey = `${p.id}:${sched.warrantyRow.guaranteeStatus}:${sched.warrantyRow.guaranteeEndDate ?? ''}`;
-      autoGuaranteeAlertedIdsRef.current.add(dedupKey);
-      const tracking = normalizeClientPaymentTracking(p);
-      const isExpired = sched.warrantyRow.guaranteeStatus === 'EXPIRED';
-      const updatedProj: Project = {
-        ...p,
-        clientPaymentTracking: {
-          ...tracking,
-          ...(isExpired
-            ? { warrantyGuaranteeExpiryAlertSentAt: nowIso }
-            : { warrantyGuaranteePreExpiryAlertSentAt: nowIso }),
-        },
-      };
-      void updateDuAnDirect(updatedProj);
-      setState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((item) =>
-          item.id === p.id ? updatedProj : item
-        ),
-      }));
-      dispatchAppNotification(
-        {
-          id: `${isExpired ? 'n-bg-exp' : 'n-bg-soon'}-${p.id}-${sched.warrantyRow.guaranteeEndDate ?? 'due'}`,
-          title: isExpired
-            ? `Hết hạn Bảo lãnh bảo hành — ${p.code}`
-            : `Sắp hết hạn Bảo lãnh bảo hành — ${p.code}`,
-          message: sched.warrantyRow.guaranteeAlertMessage,
-          type: 'danger',
-          targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
-          projectId: p.id,
-          createdAt: nowIso,
-          read: false,
-        },
-        state.users
-      );
-    });
+      const nowIso = new Date().toISOString();
+      dueGuaranteeProjects.forEach((p) => {
+        const sched = calculateClientPaymentSchedule(p);
+        const dedupKey = `${p.id}:${sched.warrantyRow.guaranteeStatus}:${sched.warrantyRow.guaranteeEndDate ?? ''}`;
+        autoGuaranteeAlertedIdsRef.current.add(dedupKey);
+        const tracking = normalizeClientPaymentTracking(p);
+        const isExpired = sched.warrantyRow.guaranteeStatus === 'EXPIRED';
+        const updatedProj: Project = {
+          ...p,
+          clientPaymentTracking: {
+            ...tracking,
+            ...(isExpired
+              ? { warrantyGuaranteeExpiryAlertSentAt: nowIso }
+              : { warrantyGuaranteePreExpiryAlertSentAt: nowIso }),
+          },
+        };
+        void updateDuAnDirect(updatedProj);
+        setState((prev) => ({
+          ...prev,
+          projects: (Array.isArray(prev.projects) ? prev.projects : []).map((item) =>
+            item.id === p.id ? updatedProj : item
+          ),
+        }));
+        dispatchAppNotification(
+          {
+            id: `${isExpired ? 'n-bg-exp' : 'n-bg-soon'}-${p.id}-${sched.warrantyRow.guaranteeEndDate ?? 'due'}`,
+            title: isExpired
+              ? `Hết hạn Bảo lãnh bảo hành — ${p.code}`
+              : `Sắp hết hạn Bảo lãnh bảo hành — ${p.code}`,
+            message: sched.warrantyRow.guaranteeAlertMessage,
+            type: 'danger',
+            targetRoles: ['ACCOUNTANT', 'SUPER_ADMIN'],
+            projectId: p.id,
+            createdAt: nowIso,
+            read: false,
+          },
+          usersList
+        );
+      });
+    } catch (err) {
+      console.warn(err);
+    }
   }, [isHydrating, currentUser?.id, state.projects]);
 
   // Automatic 100% handover / acceptance -> unpaid Client Settlement reminder to ACCOUNTANT & Project PM
   useEffect(() => {
-    if (isHydrating || !currentUser) return;
-    const dueProjects = state.projects.filter((p) => {
-      const evalRes = evaluateClientSettlementHandoverReminder(p);
-      if (!evalRes.shouldDispatchNotification) return false;
-      return !autoSettlementReminderIdsRef.current.has(p.id);
-    });
-    if (dueProjects.length === 0) return;
+    try {
+      if (isHydrating || !currentUser) return;
+      const projectsList = Array.isArray(state?.projects) ? state.projects : [];
+      const usersList = Array.isArray(state?.users) ? state.users : [];
+      const dueProjects = projectsList.filter((p) => {
+        if (!p || !p.id) return false;
+        const evalRes = evaluateClientSettlementHandoverReminder(p);
+        if (!evalRes?.shouldDispatchNotification) return false;
+        return !autoSettlementReminderIdsRef.current.has(p.id);
+      });
+      if (dueProjects.length === 0) return;
 
-    const nowIso = new Date().toISOString();
-    const accountantIds = state.users
-      .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
-      .map((u) => u.id);
+      const nowIso = new Date().toISOString();
+      const accountantIds = usersList
+        .filter((u) => u.status === 'ACTIVE' && u.role === 'ACCOUNTANT')
+        .map((u) => u.id);
 
-    dueProjects.forEach((p) => {
-      const evalRes = evaluateClientSettlementHandoverReminder(p);
-      autoSettlementReminderIdsRef.current.add(p.id);
-      const tracking = normalizeClientPaymentTracking(p);
-      const updatedProj: Project = {
-        ...p,
-        clientPaymentTracking: {
-          ...tracking,
-          settlementReminderSentAt: nowIso,
-        },
-      };
-      void updateDuAnDirect(updatedProj);
-      setState((prev) => ({
-        ...prev,
-        projects: prev.projects.map((item) => (item.id === p.id ? updatedProj : item)),
-      }));
-      const targetUserIds = Array.from(
-        new Set([...accountantIds, ...(p.leadPmId ? [p.leadPmId] : [])])
-      );
-      dispatchAppNotification(
-        {
-          id: `n-settle-remind-${p.id}`,
-          title: `Nhắc chốt Quyết toán CĐT — ${p.code}`,
-          message: evalRes.message,
-          type: 'warning',
-          targetRoles: ['ACCOUNTANT', 'PM'],
-          targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
-          projectId: p.id,
-          targetTab: 'expenses',
-          createdAt: nowIso,
-          read: false,
-        },
-        state.users
-      );
-    });
+      dueProjects.forEach((p) => {
+        const evalRes = evaluateClientSettlementHandoverReminder(p);
+        autoSettlementReminderIdsRef.current.add(p.id);
+        const tracking = normalizeClientPaymentTracking(p);
+        const updatedProj: Project = {
+          ...p,
+          clientPaymentTracking: {
+            ...tracking,
+            settlementReminderSentAt: nowIso,
+          },
+        };
+        void updateDuAnDirect(updatedProj);
+        setState((prev) => ({
+          ...prev,
+          projects: (Array.isArray(prev.projects) ? prev.projects : []).map((item) =>
+            item.id === p.id ? updatedProj : item
+          ),
+        }));
+        const targetUserIds = Array.from(
+          new Set([...accountantIds, ...(p.leadPmId ? [p.leadPmId] : [])])
+        );
+        dispatchAppNotification(
+          {
+            id: `n-settle-remind-${p.id}`,
+            title: `Nhắc chốt Quyết toán CĐT — ${p.code}`,
+            message: evalRes.message,
+            type: 'warning',
+            targetRoles: ['ACCOUNTANT', 'PM'],
+            targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+            projectId: p.id,
+            targetTab: 'expenses',
+            createdAt: nowIso,
+            read: false,
+          },
+          usersList
+        );
+      });
+    } catch (err) {
+      console.warn(err);
+    }
   }, [isHydrating, currentUser?.id, state.projects]);
 
   const selectedProject =
@@ -1125,63 +1265,132 @@ export default function App() {
 
   // Tự động làm mới đăng ký Web Push (Auto Re-subscribe) khi đăng nhập hoặc quay lại App trên điện thoại
   useEffect(() => {
-    if (!currentUserId) return;
-    void syncWebPushSubscription(currentUserId);
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void syncWebPushSubscription(currentUserId);
+    try {
+      if (
+        !currentUserId ||
+        typeof window === 'undefined' ||
+        typeof document === 'undefined' ||
+        typeof navigator === 'undefined' ||
+        typeof Notification === 'undefined'
+      ) {
+        return undefined;
       }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
+      void syncWebPushSubscription(currentUserId).catch((err) => console.warn(err));
+      const handleVisibilityChange = () => {
+        try {
+          if (document.visibilityState === 'visible') {
+            void syncWebPushSubscription(currentUserId).catch((err) => console.warn(err));
+          }
+        } catch (err) {
+          console.warn(err);
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => {
+        try {
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+        } catch (err) {
+          console.warn(err);
+        }
+      };
+    } catch (err) {
+      console.warn(err);
+      return undefined;
+    }
   }, [currentUserId]);
 
   // Mở đúng dự án & tab khi người dùng chạm thông báo đẩy trên điện thoại
   useEffect(() => {
-    if (!currentUser) return;
-    const applyDeepUrl = (rawUrl: string) => {
-      try {
-        const parsed = new URL(rawUrl, window.location.origin);
-        const pid = parsed.searchParams.get('projectId');
-        const tabParam = parsed.searchParams.get('tab') as DetailTab | null;
-        if (!pid) return;
-        const found = state.projects.find((p) => p.id === pid);
-        if (found && canViewProject(found, currentUser)) {
-          setShowGlobalContractHub(false);
-          setContractHubProjectId(null);
-          setSelectedProjectId(found.id);
-          if (tabParam) {
-            setWorkspaceInitialTab(tabParam);
-          }
-          if (parsed.search) {
-            window.history.replaceState({}, '', window.location.pathname);
-          }
-        }
-      } catch {
-        // Ignore malformed deep link URL
+    try {
+      if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+        return undefined;
       }
-    };
-
-    if (typeof window !== 'undefined' && window.location.search.includes('projectId=')) {
-      applyDeepUrl(window.location.href);
-    }
-
-    if ('serviceWorker' in navigator) {
-      const onSwMessage = (event: MessageEvent) => {
-        const msg = event.data as { type?: string; url?: string } | undefined;
-        if (msg?.type === 'NIKKOH_OPEN_URL' && msg.url) {
-          applyDeepUrl(msg.url);
+      if (!currentUser) return undefined;
+      const projectsList = Array.isArray(state?.projects) ? state.projects : [];
+      const applyDeepUrl = (rawUrl: string) => {
+        try {
+          const parsed = new URL(rawUrl, window.location.origin);
+          const pid = parsed.searchParams.get('projectId');
+          const tabParam = parsed.searchParams.get('tab') as DetailTab | null;
+          if (!pid) return;
+          const found = projectsList.find((p) => p.id === pid);
+          if (found && canViewProject(found, currentUser)) {
+            setShowGlobalContractHub(false);
+            setContractHubProjectId(null);
+            setSelectedProjectId(found.id);
+            if (tabParam) {
+              setWorkspaceInitialTab(tabParam);
+            }
+            if (parsed.search) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }
+        } catch (err) {
+          console.warn(err);
         }
       };
-      navigator.serviceWorker.addEventListener('message', onSwMessage);
-      return () => {
-        navigator.serviceWorker.removeEventListener('message', onSwMessage);
-      };
+
+      if (window.location.search.includes('projectId=')) {
+        applyDeepUrl(window.location.href);
+      }
+
+      if ('serviceWorker' in navigator && navigator.serviceWorker) {
+        const onSwMessage = (event: MessageEvent) => {
+          try {
+            const msg = event?.data as { type?: string; url?: string } | undefined;
+            if (msg?.type === 'NIKKOH_OPEN_URL' && msg.url) {
+              applyDeepUrl(msg.url);
+            }
+          } catch (err) {
+            console.warn(err);
+          }
+        };
+        navigator.serviceWorker.addEventListener('message', onSwMessage);
+        return () => {
+          try {
+            navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+          } catch (err) {
+            console.warn(err);
+          }
+        };
+      }
+      return undefined;
+    } catch (err) {
+      console.warn(err);
+      return undefined;
     }
-    return undefined;
   }, [currentUser?.id, state.projects]);
+
+  let safeGlobalPriorityTasks: GlobalPriorityTask[] = [];
+  if (!isHydrating && currentUser) {
+    try {
+      safeGlobalPriorityTasks = collectGlobalPersonalTasks(
+        Array.isArray(state?.projects) ? state.projects : [],
+        currentUser,
+        Array.isArray(state?.acceptanceRecords) ? state.acceptanceRecords : [],
+        Array.isArray(state?.users) ? state.users : []
+      );
+    } catch (err) {
+      console.warn(err);
+      safeGlobalPriorityTasks = [];
+    }
+  }
+  const safePersonalActionCount = Array.isArray(safeGlobalPriorityTasks)
+    ? safeGlobalPriorityTasks.length
+    : 0;
+
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+      if (isHydrating || !currentUser) {
+        updateAppIconBadge(0);
+        return;
+      }
+      updateAppIconBadge(safePersonalActionCount);
+    } catch (err) {
+      console.warn(err);
+    }
+  }, [isHydrating, currentUser?.id, safePersonalActionCount]);
 
   const handleAdminUpdateUser = (
     userId: string,
@@ -10020,12 +10229,7 @@ export default function App() {
   const pendingBonusPayoutCount = globalAlertBadges.bonusFundsBadge;
   const showBonusPayoutReminderBadge = pendingBonusPayoutCount > 0;
 
-  const globalPriorityTasks = collectGlobalPersonalTasks(
-    state.projects,
-    currentUser,
-    state.acceptanceRecords,
-    state.users
-  );
+  const globalPriorityTasks = safeGlobalPriorityTasks;
   const poActionCount = globalPriorityTasks.filter(
     (t) => t.actionItem?.tab === 'purchaseOrders'
   ).length;
@@ -10038,15 +10242,7 @@ export default function App() {
   const scheduleActionCount = globalPriorityTasks.filter(
     (t) => t.actionItem?.tab === 'schedule'
   ).length;
-  const personalActionCount = globalPriorityTasks.length;
-
-  useEffect(() => {
-    if (!currentUser) {
-      updateAppIconBadge(0);
-      return;
-    }
-    updateAppIconBadge(personalActionCount);
-  }, [currentUser?.id, personalActionCount]);
+  const personalActionCount = safePersonalActionCount;
 
   const handleOpenGlobalPopup = (id: Exclude<GlobalHudPopupId, null>) => {
     if (id === 'quest') {

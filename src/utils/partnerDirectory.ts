@@ -865,12 +865,16 @@ export function syncPartnerFromFieldProposal(
   );
 }
 
+const LEGACY_CLIENT_DIRECTORY_STORAGE_KEY = 'nikkoh_client_directory';
+
 export function loadLocalPartnerDirectory(): DirectoryPartner[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
-    const raw = window.localStorage.getItem(PARTNER_DIRECTORY_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
+    const rawPrimary = window.localStorage.getItem(PARTNER_DIRECTORY_STORAGE_KEY);
+    const rawLegacy = window.localStorage.getItem(LEGACY_CLIENT_DIRECTORY_STORAGE_KEY);
+    const chosen = rawPrimary || rawLegacy;
+    if (!chosen) return [];
+    const parsed = JSON.parse(chosen);
     if (!Array.isArray(parsed)) return [];
     return parsed.map((item) => normalizeDirectoryPartner(item));
   } catch {
@@ -881,7 +885,9 @@ export function loadLocalPartnerDirectory(): DirectoryPartner[] {
 export function saveLocalPartnerDirectory(list: DirectoryPartner[]): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(PARTNER_DIRECTORY_STORAGE_KEY, JSON.stringify(list));
+    const serialized = JSON.stringify(Array.isArray(list) ? list : []);
+    window.localStorage.setItem(PARTNER_DIRECTORY_STORAGE_KEY, serialized);
+    window.localStorage.setItem(LEGACY_CLIENT_DIRECTORY_STORAGE_KEY, serialized);
   } catch {
     // ignore quota errors
   }
