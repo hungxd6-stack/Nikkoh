@@ -1714,7 +1714,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     },
     {
       id: 'stage1_init',
-      shortLabel: 'Khởi tạo',
+      shortLabel: 'Chuẩn bị',
       stageCode: '01',
       icon: Rocket,
       badge: stageBadgeCounts.stage1_init,
@@ -1922,7 +1922,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
 
   const activeStageHeading = (() => {
     if (activeStage === 'client_contract') return 'HĐ & Thu CĐT';
-    if (activeStage === 'stage1_init') return '01. Khởi tạo dự án';
+    if (activeStage === 'stage1_init') return '01. Chuẩn bị dự án';
     if (activeStage === 'stage2_exec') return '02. Thực hiện dự án';
     if (activeStage === 'stage3_close') return '03. Kết thúc dự án';
     return 'Tổng quan dự án';
@@ -1933,10 +1933,10 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       return 'Bảng Quản lý Hợp đồng & Hồ sơ Thanh Quyết Toán CĐT (4 Giai đoạn)';
     }
     if (activeStage === 'stage1_init') {
-      if (stage1SubTab === 'init_schedule') return '01. Khởi tạo · Tiến độ sơ bộ & Lệnh Khởi công';
-      if (stage1SubTab === 'init_permit') return '01. Khởi tạo · Hồ sơ ĐK thi công';
-      if (stage1SubTab === 'init_deposit') return '01. Khởi tạo · Đặt cọc & Tạm ứng';
-      return '01. Khởi tạo · Chuẩn bị mặt bằng';
+      if (stage1SubTab === 'init_schedule') return '01. Chuẩn bị · Tiến độ sơ bộ & Lệnh Khởi công';
+      if (stage1SubTab === 'init_permit') return '01. Chuẩn bị · Hồ sơ ĐK thi công';
+      if (stage1SubTab === 'init_deposit') return '01. Chuẩn bị · Đặt cọc & Tạm ứng';
+      return '01. Chuẩn bị · Chuẩn bị mặt bằng';
     }
     if (activeStage === 'stage2_exec') {
       if (stage2ShowClientCashflow) return '02. Thực hiện · Dòng tiền CĐT & Phụ lục HĐ';

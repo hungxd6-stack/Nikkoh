@@ -245,7 +245,7 @@ export const ProjectInitiationTab: React.FC<ProjectInitiationTabProps> = ({
       };
       const res = await onSaveInitiationData(project.id, payload);
       if (res && !res.ok) {
-        setFeedback({ type: 'err', text: res.error || 'Không thể lưu dữ liệu Khởi tạo.' });
+        setFeedback({ type: 'err', text: res.error || 'Không thể lưu dữ liệu Chuẩn bị.' });
       } else {
         setFeedback({ type: 'ok', text: okMessage });
       }

@@ -221,7 +221,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     setEditingDraftIssueId(null);
     setDraftEditMode(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id]);
+  }, [project.id, cm.winningQuotation?.uploadedAt, project.contractValue]);
 
   const persistCm = async (patch: Partial<ProjectContractManagement>, okMsg?: string) => {
     const nextCm: ProjectContractManagement = {
@@ -341,18 +341,45 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         boqItems: finalBoqItems,
         uploadedAt: new Date().toISOString(),
         uploadedByName: currentUser.name,
+        source: 'CONTRACT_REVISION',
       };
 
       setBoqItems(finalBoqItems);
       if (finalValue > 0) setWinningBidValue(finalValue);
       if (finalScope) setScopeOfWork(finalScope);
 
-      await persistCm(
-        { winningQuotation: nextQuotation },
-        `Đã lưu ngầm dữ liệu BOQ (${finalBoqItems.length} hạng mục · Sau VAT: ${formatVND(
-          finalValue
-        )}) lên Supabase!`
-      );
+      const savedOk = await persistCm({ winningQuotation: nextQuotation });
+      if (savedOk) {
+        let syncedProjectNote = '';
+        if (onUpdateProjectInfo && finalValue > 0 && finalValue !== project.contractValue) {
+          await onUpdateProjectInfo(project.id, {
+            name: project.name,
+            client: project.client,
+            location: project.location,
+            startDate: project.startDate,
+            endDate: project.endDate,
+            contractValue: Math.round(finalValue),
+            estimatedSubcontractorCost: project.estimatedSubcontractorCost,
+            estimatedMaterialCost: project.estimatedMaterialCost,
+            managementCost: project.managementCost,
+            diplomaticCost: project.diplomaticCost,
+            expectedProfitMargin: project.expectedProfitMargin,
+            bonusPoolRate: project.bonusPoolRate,
+            profitThresholdPercent: project.profitThresholdPercent,
+            excessProfitTeamSharePercent: project.excessProfitTeamSharePercent,
+            suppliers: project.suppliers ?? [],
+            budgetMode: project.budgetMode,
+            winningQuotation: nextQuotation,
+          });
+          syncedProjectNote = ' & đã đồng bộ ngược Giá trị trúng thầu về dự án!';
+        }
+        setFeedback({
+          type: 'ok',
+          text: `Đã cập nhật bản Báo giá điều chỉnh (${finalBoqItems.length} hạng mục · Sau VAT: ${formatVND(
+            finalValue
+          )})${syncedProjectNote || ' lên Supabase!'}`,
+        });
+      }
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -1453,20 +1480,30 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         )}
       </div>
 
-      {/* KHỐI 2: Báo giá trúng thầu & Bảng Phụ lục Hợp đồng (BOQ) */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-xs font-extrabold uppercase tracking-wider text-sky-700">
-              Bước 2 · Báo giá Trúng thầu &amp; Bảng Phụ lục Hợp đồng (BOQ)
-            </div>
-            {cm.winningQuotation?.fileName && (
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                {cm.winningQuotation.fileName} · {formatDateVN(cm.winningQuotation.uploadedAt)}
-              </div>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+      {/* KHỐI 2: Dữ liệu Báo giá Trúng thầu (Đồng bộ 1 đầu mối từ Khởi tạo dự án) & Bảng Phụ lục Hợp đồng (BOQ) */}
+      {(() => {
+        const effectiveSubtotal =
+          boqSumTotal > 0
+            ? boqSumTotal
+            : cm.winningQuotation?.subtotal ?? 0;
+        const effectiveAfterVat =
+          winningBidValue > 0
+            ? winningBidValue
+            : cm.winningQuotation?.totalAfterVat ??
+              cm.winningQuotation?.winningBidValue ??
+              project.contractValue ??
+              effectiveSubtotal;
+        const qMeta = cm.winningQuotation;
+        const hasSyncedQuotation = Boolean(
+          qMeta &&
+            (qMeta.fileName ||
+              boqItems.length > 0 ||
+              (qMeta.totalAfterVat ?? qMeta.winningBidValue ?? 0) > 0)
+        );
+        const isRevisedInContractHub = qMeta?.source === 'CONTRACT_REVISION';
+
+        return (
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
             <input
               ref={quotationInputRef}
               type="file"
@@ -1477,78 +1514,78 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               }}
               className="hidden"
             />
-            <button
-              type="button"
-              disabled={busyQuotation}
-              onClick={() => quotationInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
-            >
-              {busyQuotation ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang đọc Báo giá...
-                </>
-              ) : (
-                <>
-                  <FileSpreadsheet className="w-3.5 h-3.5" /> Upload Báo giá trúng thầu
-                </>
-              )}
-            </button>
-          </div>
-        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              Giá trị Trúng thầu (VNĐ)
-            </label>
-            <CurrencyInput
-              value={winningBidValue}
-              onChangeValue={(val) => setWinningBidValue(val)}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-extrabold text-slate-900 font-mono-tabular"
-            />
-          </div>
-          <div className="md:col-span-2">
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">
-              Phạm vi công việc (Scope of Work)
-            </label>
-            <input
-              type="text"
-              value={scopeOfWork}
-              onChange={(e) => setScopeOfWork(e.target.value)}
-              placeholder="VD: Thi công hoàn thiện nội thất, hệ thống MEP và biển hiệu showroom..."
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-            />
-          </div>
-        </div>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-sky-700">
+                  Bước 2 · Báo giá Trúng thầu &amp; Bảng Phụ lục Hợp đồng (BOQ)
+                </div>
+                {qMeta?.fileName && (
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Tệp nguồn: <span className="font-semibold text-slate-700">{qMeta.fileName}</span>
+                    {qMeta.uploadedAt ? ` · ${formatDateVN(qMeta.uploadedAt)}` : ''}
+                  </div>
+                )}
+              </div>
 
-        {/* Thanh tóm tắt BOQ gọn gàng (Mặc định thu gọn, chỉ xổ bảng chi tiết khi bấm Xem chi tiết BOQ) */}
-        {(() => {
-          const effectiveSubtotal =
-            boqSumTotal > 0
-              ? boqSumTotal
-              : cm.winningQuotation?.subtotal ?? 0;
-          const effectiveAfterVat =
-            winningBidValue > 0
-              ? winningBidValue
-              : cm.winningQuotation?.totalAfterVat ?? effectiveSubtotal;
-          const qMeta = cm.winningQuotation;
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busyQuotation}
+                  onClick={() => quotationInputRef.current?.click()}
+                  data-testid="upload-revised-quotation-btn"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-[11px] font-bold cursor-pointer shadow-2xs"
+                  title="Tải bản Báo giá điều chỉnh nếu CĐT thay đổi giá trước khi ký HĐ (tự đồng bộ ngược Giá trị trúng thầu của dự án)"
+                >
+                  {busyQuotation ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600" /> AI đang đọc bản điều chỉnh...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-3 h-3 text-sky-600" /> 🔄 Tải bản Báo giá điều chỉnh
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
 
-          return (
-            <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50/40">
+            {/* Thẻ Dữ liệu Báo giá trúng thầu đồng bộ 1 đầu mối (Single Source of Truth) */}
+            <div className="rounded-xl border border-emerald-200/90 overflow-hidden bg-emerald-50/40">
               <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-white">
                 <div className="min-w-0 flex-1 space-y-1">
-                  {boqItems.length > 0 ? (
-                    <div className="inline-flex flex-wrap items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  {hasSyncedQuotation ? (
+                    <div
+                      data-testid="synced-winning-quotation-card"
+                      className="inline-flex flex-wrap items-center gap-1.5 text-xs font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                       <span>
-                        Đã lưu dữ liệu BOQ ({boqItems.length} hạng mục · Tổng trước VAT:{' '}
-                        <span className="font-mono-tabular">{formatVND(effectiveSubtotal)}</span> · Sau VAT:{' '}
-                        <span className="font-mono-tabular">{formatVND(effectiveAfterVat)}</span>) — Sẵn sàng đối chiếu nghiệm thu &amp; quyết toán
+                        ✅ Dữ liệu Báo giá trúng thầu (
+                        {isRevisedInContractHub
+                          ? 'Bản điều chỉnh — Đã đồng bộ dự án'
+                          : 'Đồng bộ từ Khởi tạo dự án'}
+                        ):{' '}
+                        <span className="font-mono-tabular text-emerald-950 font-extrabold">
+                          {formatVND(effectiveAfterVat)}
+                        </span>{' '}
+                        ·{' '}
+                        <span className="font-mono-tabular font-extrabold">
+                          {boqItems.length}
+                        </span>{' '}
+                        hạng mục BOQ
                       </span>
                     </div>
                   ) : (
-                    <div className="text-xs font-semibold text-slate-500">
-                      Chưa có dữ liệu BOQ — Tải file Báo giá trúng thầu để AI bóc tách ngầm hoặc thêm thủ công.
+                    <div className="inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      <span>
+                        Giá trị Hợp đồng hiện tại:{' '}
+                        <strong className="font-mono-tabular text-slate-900">
+                          {formatVND(effectiveAfterVat)}
+                        </strong>{' '}
+                        · Chưa có file BOQ từ bước Khởi tạo dự án (bấm &quot;🔄 Tải bản Báo giá điều chỉnh&quot; nếu cần nạp BOQ chi tiết).
+                      </span>
                     </div>
                   )}
 
@@ -1556,10 +1593,15 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     qMeta?.vatRate ||
                     qMeta?.constructionDays ||
                     qMeta?.warrantyMonths) && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-0.5">
                       {qMeta?.vatRate ? (
                         <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold">
                           VAT {qMeta.vatRate}%
+                        </span>
+                      ) : null}
+                      {effectiveSubtotal > 0 ? (
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold font-mono-tabular">
+                          Trước VAT: {formatVND(effectiveSubtotal)}
                         </span>
                       ) : null}
                       {qMeta?.constructionDays ? (
@@ -1601,20 +1643,46 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                       </>
                     )}
                   </button>
-                  {onUpdateProjectInfo && effectiveAfterVat > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveBoqEdits(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      <RefreshCw className="w-3 h-3" /> Đồng bộ Giá trị HĐ
-                    </button>
-                  )}
+                  {onUpdateProjectInfo &&
+                    effectiveAfterVat > 0 &&
+                    effectiveAfterVat !== project.contractValue && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveBoqEdits(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Đồng bộ Giá trị HĐ
+                      </button>
+                    )}
                 </div>
               </div>
 
               {isBoqExpanded && (
                 <div className="border-t border-slate-200 bg-white">
+                  <div className="p-3 grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-50/60 border-b border-slate-200">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Giá trị Trúng thầu (VNĐ)
+                      </label>
+                      <CurrencyInput
+                        value={winningBidValue}
+                        onChangeValue={(val) => setWinningBidValue(val)}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-extrabold text-slate-900 font-mono-tabular"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Phạm vi công việc (Scope of Work)
+                      </label>
+                      <input
+                        type="text"
+                        value={scopeOfWork}
+                        onChange={(e) => setScopeOfWork(e.target.value)}
+                        placeholder="VD: Thi công hoàn thiện nội thất, hệ thống MEP và biển hiệu showroom..."
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900"
+                      />
+                    </div>
+                  </div>
                   <div className="bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200">
                     <span className="text-xs font-extrabold text-slate-800">
                       Chi tiết Bảng Phụ lục BOQ ({boqItems.length} hạng mục · Tổng trước VAT:{' '}
@@ -1738,9 +1806,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 </div>
               )}
             </div>
-          );
-        })()}
-      </div>
+          </div>
+        );
+      })()}
 
       {/* KHỐI 3: Soạn thảo Hợp đồng từ Mẫu & Tải Bản Hợp đồng đã ký */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">

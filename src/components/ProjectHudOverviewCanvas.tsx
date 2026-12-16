@@ -460,7 +460,7 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
     {
       id: 'stage1_init' as const,
       number: '01',
-      title: 'Khởi tạo',
+      title: 'Chuẩn bị',
       subtitle: 'Tiến độ sơ bộ · ĐK thi công · Đặt cọc · Mặt bằng',
       progress: initProgress,
       done: initProgress >= 100 || project.stage === 'IN_EXECUTION' || isCompleted,

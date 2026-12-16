@@ -410,7 +410,14 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       const data = res.data;
       const winningTotal =
         data.winningBidValue || data.totalAfterVat || data.subtotal || 0;
-      setStagedWinningQuotation(data);
+      setStagedWinningQuotation({
+        ...data,
+        winningBidValue: winningTotal > 0 ? Math.round(winningTotal) : data.winningBidValue,
+        totalAfterVat: winningTotal > 0 ? Math.round(winningTotal) : data.totalAfterVat,
+        source: 'PROJECT_INIT',
+        uploadedAt: data.uploadedAt || new Date().toISOString(),
+        uploadedByName: currentUser?.name,
+      });
       if (winningTotal > 0) {
         const rounded = Math.round(winningTotal);
         setContractValue(String(rounded));
@@ -430,7 +437,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         type: 'ok',
         text: `Đã đọc Báo giá Trúng thầu (${file.name}): ${formatVND(
           winningTotal
-        )} · Lưu ngầm ${boqCount} hạng mục BOQ vào Hồ sơ HĐ khi bấm Lưu thay đổi.`,
+        )} · ${boqCount} hạng mục BOQ — đồng bộ sang Ô 01. Chuẩn bị của Bảng Hợp đồng khi bấm Lưu thay đổi.`,
       });
     } finally {
       setIsParsingWinningQuote(false);
