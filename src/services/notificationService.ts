@@ -7,6 +7,7 @@ import {
   insertThongBaoDirect,
   saveUserPushSubscriptionDirect,
 } from './nikkohStore';
+import { sendPushToAssignee } from '../utils/mobilePushService';
 
 export const DEFAULT_NOTIF_DEDUP_WINDOW_MS = 60_000;
 
@@ -198,9 +199,23 @@ export async function syncWebPushSubscription(
     }
 
     let sub = await activeReg.pushManager.getSubscription();
-    const vapidKey = (
+    let vapidKey = (
       import.meta.env?.VITE_VAPID_PUBLIC_KEY as string | undefined
     )?.trim();
+
+    if (!sub && !vapidKey) {
+      try {
+        const res = await fetch('/api/send-push', { method: 'GET' });
+        if (res.ok) {
+          const json = (await res.json()) as { publicKey?: string | null };
+          if (typeof json.publicKey === 'string' && json.publicKey.trim()) {
+            vapidKey = json.publicKey.trim();
+          }
+        }
+      } catch {
+        // Ignore offline/endpoint error
+      }
+    }
 
     if (!sub && vapidKey) {
       try {
@@ -391,9 +406,13 @@ export function triggerDevicePushNotification(
             return reg.showNotification(`Nikkoh ERP · ${notif.title}`, {
               body: notif.message,
               tag: notif.id,
-              icon: '/logo-nikkoh.png',
-              badge: '/logo-nikkoh.png',
-              data: { url: '/' },
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              data: {
+                url: notif.projectId
+                  ? `/?projectId=${encodeURIComponent(notif.projectId)}`
+                  : '/',
+              },
             });
           }
           const sysNotif = new Notification(`Nikkoh ERP · ${notif.title}`, {
@@ -513,11 +532,28 @@ export async function emitSystemNotification(
   currentUser: UserAccount | null
 ): Promise<AppNotification> {
   const recipients = resolveNotificationRecipientEmails(notif, allUsers);
+  const recipientUserIds = resolveUniqueNotificationRecipientUserIds(notif, allUsers);
   let pushedToDevice = false;
 
   if (currentUser && isNotificationTargetedToUser(notif, currentUser)) {
     pushedToDevice = triggerDevicePushNotification(notif);
   }
+
+  // Bắn Web Push Notification thật tới điện thoại của những người phụ trách qua /api/send-push
+  const targetUrl = notif.projectId
+    ? `/?projectId=${encodeURIComponent(notif.projectId)}${
+        notif.targetTab ? `&tab=${encodeURIComponent(notif.targetTab)}` : ''
+      }`
+    : '/';
+  void sendPushToAssignee({
+    userIds: recipientUserIds,
+    targetRoles: notif.targetRoles,
+    excludeUserId: currentUser?.id,
+    title: `Nikkoh ERP · ${notif.title}`,
+    body: notif.message,
+    url: targetUrl,
+    tag: notif.id,
+  });
 
   const emailResult = await dispatchEmailNotification(notif, recipients);
   const enriched: AppNotification = {

@@ -139,6 +139,7 @@ import {
   directorReviewTh3Dntt,
   getOtherExpenseCompletionRecipients,
   leaderReviewOtherExpense,
+  pmConfirmOtherExpenseDntt,
   resubmitTh3DocsByProposer,
   saveOtherExpenseDnttDraft,
 } from './utils/otherExpenses';
@@ -340,6 +341,7 @@ import {
   triggerDevicePushNotification,
   triggerDeviceVibration,
 } from './services/notificationService';
+import { updateAppIconBadge } from './utils/mobilePushService';
 import {
   enrichNotificationNavigationMetadata,
   NotificationDeepLinkRequest,
@@ -1135,6 +1137,51 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [currentUserId]);
+
+  // Mở đúng dự án & tab khi người dùng chạm thông báo đẩy trên điện thoại
+  useEffect(() => {
+    if (!currentUser) return;
+    const applyDeepUrl = (rawUrl: string) => {
+      try {
+        const parsed = new URL(rawUrl, window.location.origin);
+        const pid = parsed.searchParams.get('projectId');
+        const tabParam = parsed.searchParams.get('tab') as DetailTab | null;
+        if (!pid) return;
+        const found = state.projects.find((p) => p.id === pid);
+        if (found && canViewProject(found, currentUser)) {
+          setShowGlobalContractHub(false);
+          setContractHubProjectId(null);
+          setSelectedProjectId(found.id);
+          if (tabParam) {
+            setWorkspaceInitialTab(tabParam);
+          }
+          if (parsed.search) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }
+      } catch {
+        // Ignore malformed deep link URL
+      }
+    };
+
+    if (typeof window !== 'undefined' && window.location.search.includes('projectId=')) {
+      applyDeepUrl(window.location.href);
+    }
+
+    if ('serviceWorker' in navigator) {
+      const onSwMessage = (event: MessageEvent) => {
+        const msg = event.data as { type?: string; url?: string } | undefined;
+        if (msg?.type === 'NIKKOH_OPEN_URL' && msg.url) {
+          applyDeepUrl(msg.url);
+        }
+      };
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      };
+    }
+    return undefined;
+  }, [currentUser?.id, state.projects]);
 
   const handleAdminUpdateUser = (
     userId: string,
@@ -7738,6 +7785,38 @@ export default function App() {
     return { ok: true };
   };
 
+  const handlePmConfirmOtherExpenseDntt = async (
+    projectId: string,
+    expenseId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Chưa xác thực tài khoản.' };
+    const project = state.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: 'Không tìm thấy dự án.' };
+    const expense = project.expenses.find((e) => e.id === expenseId);
+    if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
+
+    const res = pmConfirmOtherExpenseDntt(project, currentUser, expense);
+    if (!res.ok || !res.expense) {
+      return { ok: false, error: res.error };
+    }
+
+    const saved = await persistThreeFlowExpenseChange(project, res.expense);
+    if (!saved.ok) return { ok: false, error: saved.error };
+
+    dispatchAppNotification({
+      id: `n-3f-pm-conf-${expenseId}-${Date.now()}`,
+      title: `PM đã xác nhận ĐNTT (${project.code}) — Chờ Giám đốc duyệt`,
+      message: `${currentUser.name} đã ký xác nhận ĐNTT "${res.expense.description}". Trình Giám đốc phê duyệt.`,
+      type: 'info',
+      targetRoles: ['SUPER_ADMIN', 'ACCOUNTANT'],
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
+
+    return { ok: true };
+  };
+
   const handleDirectorReviewTh3Dntt = async (
     projectId: string,
     expenseId: string,
@@ -7750,7 +7829,15 @@ export default function App() {
     const expense = project.expenses.find((e) => e.id === expenseId);
     if (!expense) return { ok: false, error: 'Không tìm thấy khoản chi.' };
 
-    const res = directorReviewTh3Dntt(currentUser, expense, decision, rejectionReason);
+    const res = directorReviewTh3Dntt(
+      currentUser,
+      expense,
+      decision,
+      rejectionReason,
+      new Date().toISOString(),
+      project,
+      state.users
+    );
     if (!res.ok || !res.expense) {
       return { ok: false, error: res.error };
     }
@@ -7761,8 +7848,8 @@ export default function App() {
     if (decision === 'APPROVE') {
       dispatchAppNotification({
         id: `n-3f-dir-app-${expenseId}-${Date.now()}`,
-        title: `Giám đốc đã duyệt ĐNTT hoàn ứng — ${project.code}`,
-        message: `${currentUser.name} đã phê duyệt chi hoàn ứng cho "${res.expense.description}" (${formatVND(res.dntt?.totalAmount ?? calculateExpenseAfterTax(res.expense))}). Chuyển Kế toán chuyển khoản trả ${res.expense.recipientName || res.expense.enteredBy}.`,
+        title: `Đã duyệt ĐNTT — Chờ Kế toán chi tiền (${project.code})`,
+        message: `Giám đốc ${currentUser.name} đã duyệt ĐNTT "${res.expense.description}" (${formatVND(res.dntt?.totalAmount ?? calculateExpenseAfterTax(res.expense))}). Chuyển Kế toán thực hiện chi tiền / hạch toán.`,
         type: 'success',
         targetRoles: ['ACCOUNTANT'],
         projectId,
@@ -7772,8 +7859,8 @@ export default function App() {
     } else {
       dispatchAppNotification({
         id: `n-3f-dir-rej-${expenseId}-${Date.now()}`,
-        title: `Từ chối ĐNTT hoàn ứng — ${project.code}`,
-        message: `${currentUser.name} đã từ chối ĐNTT hoàn ứng "${res.expense.description}". Lý do: ${res.expense.rejectionReason || ''}.`,
+        title: `Từ chối ĐNTT — ${project.code}`,
+        message: `${currentUser.name} đã từ chối ĐNTT "${res.expense.description}". Lý do: ${res.expense.rejectionReason || ''}.`,
         type: 'danger',
         targetRoles: ['ACCOUNTANT', 'PM', 'SITE_SUPERVISOR'],
         targetUserIds: res.expense.enteredById ? [res.expense.enteredById] : undefined,
@@ -7803,7 +7890,9 @@ export default function App() {
       currentUser,
       expense,
       dnttInput,
-      uncAttachments
+      uncAttachments,
+      new Date().toISOString(),
+      state.users
     );
     if (!res.ok || !res.expense || !res.dntt) {
       return { ok: false, error: res.error };
@@ -9949,6 +10038,15 @@ export default function App() {
   const scheduleActionCount = globalPriorityTasks.filter(
     (t) => t.actionItem?.tab === 'schedule'
   ).length;
+  const personalActionCount = globalPriorityTasks.length;
+
+  useEffect(() => {
+    if (!currentUser) {
+      updateAppIconBadge(0);
+      return;
+    }
+    updateAppIconBadge(personalActionCount);
+  }, [currentUser?.id, personalActionCount]);
 
   const handleOpenGlobalPopup = (id: Exclude<GlobalHudPopupId, null>) => {
     if (id === 'quest') {
@@ -10444,6 +10542,7 @@ export default function App() {
             onResubmitTh3Docs={handleResubmitTh3Docs}
             onDirectorReviewTh3Dntt={handleDirectorReviewTh3Dntt}
             onSaveOtherExpenseDntt={handleSaveOtherExpenseDntt}
+            onPmConfirmOtherExpenseDntt={handlePmConfirmOtherExpenseDntt}
             onFinalizeOtherExpense={handleFinalizeOtherExpense}
             onCreatePartnerAccount={handleCreatePartnerAccount}
             onUpdatePartnerAccessStage={handleUpdatePartnerAccessStage}

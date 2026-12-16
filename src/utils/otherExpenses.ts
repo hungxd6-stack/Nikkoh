@@ -11,6 +11,7 @@ import {
   UserAccount,
 } from '../types/nikkoh';
 import { calculateExpenseAfterTax } from './calculations';
+import { isSuperAdminIdentity } from './documentApprovals';
 import { formatVND } from './formatters';
 import { canViewSensitiveFinancials } from './permissions';
 
@@ -82,20 +83,25 @@ export function getOtherExpenseStatusBadge(expense: ExpenseItem): {
   switch (expense.workflowStatus) {
     case 'PENDING_LEADER_APPROVAL':
       return {
-        label:
-          expense.flowType === 'COMPANY_PREPAID'
-            ? 'Chờ GĐ / GĐDA xác nhận vào dự án'
-            : 'Chờ GĐ / GĐDA duyệt xin chi',
+        label: expense.dntt
+          ? '⏳ Chờ PM / Giám đốc duyệt ĐNTT'
+          : expense.flowType === 'COMPANY_PREPAID'
+          ? '⏳ Chờ PM / Giám đốc xác nhận vào dự án'
+          : '⏳ Chờ PM / Giám đốc duyệt xin chi',
         tone: 'amber',
       };
     case 'APPROVED_WAITING_ACCOUNTANT_DISBURSE':
       return {
-        label: 'Đã duyệt — Chờ Kế toán lập ĐNTT & Giải ngân',
+        label: expense.dntt
+          ? 'Đã duyệt ĐNTT — Chờ Kế toán chi tiền'
+          : 'Đã duyệt — Chờ Kế toán lập ĐNTT & Giải ngân',
         tone: 'sky',
       };
     case 'APPROVED_WAITING_ACCOUNTANT_RECORD':
       return {
-        label: 'Đã duyệt — Chờ Kế toán lập ĐNTT & Ghi nhận',
+        label: expense.dntt
+          ? 'Đã duyệt ĐNTT — Chờ Kế toán ghi nhận'
+          : 'Đã duyệt — Chờ Kế toán lập ĐNTT & Ghi nhận',
         tone: 'purple',
       };
     case 'PENDING_ACCOUNTANT_DOC_CHECK':
@@ -110,12 +116,12 @@ export function getOtherExpenseStatusBadge(expense: ExpenseItem): {
       };
     case 'PENDING_DIRECTOR_DNTT_APPROVAL':
       return {
-        label: 'Chờ Giám đốc duyệt ĐNTT hoàn ứng',
+        label: '⏳ Chờ PM / Giám đốc duyệt ĐNTT',
         tone: 'purple',
       };
     case 'APPROVED_WAITING_REIMBURSEMENT_PAY':
       return {
-        label: 'Đã duyệt ĐNTT — Chờ chuyển hoàn ứng',
+        label: 'Đã duyệt ĐNTT — Chờ Kế toán chi tiền',
         tone: 'sky',
       };
     case 'COMPLETED':
@@ -133,12 +139,58 @@ export function getOtherExpenseStatusBadge(expense: ExpenseItem): {
   }
 }
 
+/**
+ * Kiểm tra Phiếu ĐNTT / Khoản chi đã thực sự được Giám đốc (SUPER_ADMIN) phê duyệt hợp lệ chưa.
+ * Nếu lưu nhầm tên người không phải SUPER_ADMIN (ví dụ Kế toán Trần Hà Trang) -> trả về false.
+ */
+export function hasValidDirectorDnttApproval(
+  expense: Pick<
+    ExpenseItem,
+    'directorDnttApprovedById' | 'directorDnttApprovedByName' | 'dntt'
+  >,
+  users: UserAccount[],
+  dnttOverride?: OtherExpenseDnttData
+): boolean {
+  const effectiveDntt = dnttOverride ?? expense.dntt;
+  const expDirName = (expense.directorDnttApprovedByName || '').trim();
+  const expDirId = (expense.directorDnttApprovedById || '').trim();
+  const dnttDirName = (effectiveDntt?.approvedByDirectorName || '').trim();
+
+  if (expDirId || expDirName) {
+    return isSuperAdminIdentity(expDirId || undefined, expDirName || undefined, users);
+  }
+  if (dnttDirName) {
+    return isSuperAdminIdentity(undefined, dnttDirName, users);
+  }
+  return false;
+}
+
+/**
+ * Kiểm tra khoản chi / ĐNTT có dấu xác nhận hợp lệ của PM / Giám đốc dự án hay không.
+ */
+export function hasValidPmDnttConfirmation(
+  expense: Pick<ExpenseItem, 'leaderReviewedById' | 'leaderReviewedByName'>,
+  users: UserAccount[]
+): boolean {
+  const name = (expense.leaderReviewedByName || '').trim();
+  const id = (expense.leaderReviewedById || '').trim();
+  if (!name && !id) return false;
+  if (isSuperAdminIdentity(id || undefined, name || undefined, users)) return false;
+  const matched =
+    (id ? users.find((u) => u.id === id) : undefined) ||
+    (name ? users.find((u) => u.name.trim().toLowerCase() === name.toLowerCase()) : undefined);
+  if (matched) {
+    return matched.role === 'PM' || matched.role === 'PROJECT_DIRECTOR';
+  }
+  return Boolean(name);
+}
+
 export function canLeaderApproveOtherExpense(
   user: UserAccount,
   project: Project,
   expense: ExpenseItem
 ): boolean {
-  if (user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT') return true;
+  if (user.role === 'SUPER_ADMIN') return true;
   if (
     user.role === 'PROJECT_DIRECTOR' &&
     (project.directorId === user.id || project.createdById === user.id)
@@ -150,12 +202,41 @@ export function canLeaderApproveOtherExpense(
   return false;
 }
 
+export function canPmConfirmOtherExpenseDntt(
+  user: UserAccount,
+  project: Project,
+  expense: ExpenseItem
+): boolean {
+  if (expense.recordState === 'DELETED' || expense.recordState === 'TRANSFERRED_OUT') {
+    return false;
+  }
+  if (expense.workflowStatus === 'COMPLETED' || expense.workflowStatus === 'REJECTED') {
+    return false;
+  }
+  if (user.role === 'PM') {
+    return (
+      !project.leadPmId ||
+      project.leadPmId === user.id ||
+      project.teamMemberIds.includes(user.id)
+    );
+  }
+  if (user.role === 'PROJECT_DIRECTOR') {
+    return (
+      !project.directorId ||
+      project.directorId === user.id ||
+      project.createdById === user.id ||
+      project.teamMemberIds.includes(user.id)
+    );
+  }
+  return false;
+}
+
 export function canAccountantProcessOtherExpense(user: UserAccount): boolean {
   return user.role === 'ACCOUNTANT' || user.role === 'SUPER_ADMIN';
 }
 
 export function canDirectorApproveReimbursementDntt(user: UserAccount): boolean {
-  return user.role === 'SUPER_ADMIN' || user.role === 'ACCOUNTANT';
+  return user.role === 'SUPER_ADMIN';
 }
 
 export function canResubmitOtherExpenseDocs(
@@ -266,19 +347,30 @@ export function buildDefaultDnttForExpense(
 ): OtherExpenseDnttData {
   if (existingDntt) {
     const rec = recomputeDnttTotals(existingDntt.items);
-    const creatorUser = existingDntt.createdById
-      ? users.find((u) => u.id === existingDntt.createdById)
-      : undefined;
     const creatorIsSuperAdmin =
-      creatorUser?.role === 'SUPER_ADMIN' ||
-      users.some(
-        (u) =>
-          u.role === 'SUPER_ADMIN' &&
-          u.name.trim().toLowerCase() === (existingDntt.createdByName || '').trim().toLowerCase()
-      );
+      Boolean(existingDntt.createdById || existingDntt.createdByName) &&
+      isSuperAdminIdentity(existingDntt.createdById, existingDntt.createdByName, users);
+    const hasInvalidDirectorName =
+      Boolean(existingDntt.approvedByDirectorName) &&
+      !isSuperAdminIdentity(undefined, existingDntt.approvedByDirectorName, users);
+    const isAccountantActor = actor.role === 'ACCOUNTANT';
+    const nextCreatorId = creatorIsSuperAdmin
+      ? isAccountantActor
+        ? actor.id
+        : undefined
+      : existingDntt.createdById || (isAccountantActor ? actor.id : undefined);
+    const nextCreatorName = creatorIsSuperAdmin
+      ? isAccountantActor
+        ? actor.name
+        : ''
+      : existingDntt.createdByName || (isAccountantActor ? actor.name : '');
     return {
       ...existingDntt,
-      ...(creatorIsSuperAdmin ? { createdById: undefined, createdByName: '' } : {}),
+      createdById: nextCreatorId,
+      createdByName: nextCreatorName,
+      ...(hasInvalidDirectorName
+        ? { approvedByDirectorName: undefined, approvedByDirectorAt: undefined }
+        : {}),
       items: rec.items,
       totalPreTax: rec.totalPreTax,
       totalTax: rec.totalTax,
@@ -385,15 +477,14 @@ export function createThreeFlowExpenseItem(
     };
   }
 
-  const isExpenseAdmin =
-    actor.role === 'SUPER_ADMIN' || actor.role === 'ACCOUNTANT';
+  const isSuperAdmin = actor.role === 'SUPER_ADMIN';
   let workflowStatus: OtherExpenseWorkflowStatus;
   if (payload.flowType === 'NEW_ADVANCE') {
-    workflowStatus = isExpenseAdmin
+    workflowStatus = isSuperAdmin
       ? 'APPROVED_WAITING_ACCOUNTANT_DISBURSE'
       : 'PENDING_LEADER_APPROVAL';
   } else if (payload.flowType === 'COMPANY_PREPAID') {
-    workflowStatus = isExpenseAdmin
+    workflowStatus = isSuperAdmin
       ? 'APPROVED_WAITING_ACCOUNTANT_RECORD'
       : 'PENDING_LEADER_APPROVAL';
   } else {
@@ -429,18 +520,13 @@ export function createThreeFlowExpenseItem(
     bankName: payload.bankName?.trim() || undefined,
     receiptAttachments: attachments,
     uncAttachments: [],
-    ...(isExpenseAdmin &&
+    ...(isSuperAdmin &&
     (payload.flowType === 'NEW_ADVANCE' || payload.flowType === 'COMPANY_PREPAID')
-      ? actor.role === 'SUPER_ADMIN'
-        ? {
-            directorDnttApprovedById: actor.id,
-            directorDnttApprovedByName: actor.name,
-            directorDnttApprovedAt: nowIso,
-          }
-        : {
-            docCheckedByName: actor.name,
-            docCheckedAt: nowIso,
-          }
+      ? {
+          directorDnttApprovedById: actor.id,
+          directorDnttApprovedByName: actor.name,
+          directorDnttApprovedAt: nowIso,
+        }
       : {}),
   };
 
@@ -628,6 +714,8 @@ export function accountantCheckTh3Docs(
       ...nextDntt,
       createdById: accountantCreatorId,
       createdByName: accountantCreatorName,
+      approvedByDirectorName: undefined,
+      approvedByDirectorAt: undefined,
       updatedAt: nowIso,
     },
     expense: {
@@ -641,12 +729,17 @@ export function accountantCheckTh3Docs(
       approvalStatus: 'Chờ duyệt',
       workflowStatus: 'PENDING_DIRECTOR_DNTT_APPROVAL',
       docReturnReason: undefined,
+      directorDnttApprovedById: undefined,
+      directorDnttApprovedByName: undefined,
+      directorDnttApprovedAt: undefined,
       ...(isAccountantActor ? { docCheckedByName: actor.name, docCheckedAt: nowIso } : {}),
       uncAttachments: payload.uncAttachments ?? expense.uncAttachments,
       dntt: {
         ...nextDntt,
         createdById: accountantCreatorId,
         createdByName: accountantCreatorName,
+        approvedByDirectorName: undefined,
+        approvedByDirectorAt: undefined,
         updatedAt: nowIso,
       },
     },
@@ -698,29 +791,67 @@ export function resubmitTh3DocsByProposer(
   };
 }
 
+/**
+ * PM / Giám đốc dự án bấm xác nhận ĐNTT (CHỈ điền cột GIÁM ĐỐC DỰ ÁN / PM, tuyệt đối không ký thay Giám đốc công ty).
+ */
+export function pmConfirmOtherExpenseDntt(
+  project: Project,
+  actor: UserAccount,
+  expense: ExpenseItem,
+  nowIso = new Date().toISOString()
+): OtherExpenseMutationResult {
+  if (!canPmConfirmOtherExpenseDntt(actor, project, expense)) {
+    return {
+      ok: false,
+      error: 'Chỉ PM hoặc Giám đốc dự án phụ trách mới có quyền xác nhận cột GIÁM ĐỐC DỰ ÁN / PM.',
+    };
+  }
+
+  const nextStatus: OtherExpenseWorkflowStatus | undefined =
+    expense.workflowStatus === 'PENDING_LEADER_APPROVAL'
+      ? 'PENDING_DIRECTOR_DNTT_APPROVAL'
+      : expense.workflowStatus;
+
+  return {
+    ok: true,
+    expense: {
+      ...expense,
+      workflowStatus: nextStatus,
+      leaderReviewedById: actor.id,
+      leaderReviewedByName: actor.name,
+      leaderReviewedAt: nowIso,
+    },
+  };
+}
+
+/**
+ * Giám đốc công ty (SUPER_ADMIN) phê duyệt hoặc từ chối Phiếu ĐNTT (áp dụng cho cả TH1, TH2, TH3).
+ */
 export function directorReviewTh3Dntt(
   actor: UserAccount,
   expense: ExpenseItem,
   decision: 'APPROVE' | 'REJECT',
   rejectionReason = '',
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  project?: Project,
+  users: UserAccount[] = []
 ): OtherExpenseMutationResult {
   if (!canDirectorApproveReimbursementDntt(actor)) {
     return {
       ok: false,
-      error: 'Chỉ Giám đốc công ty (Super Admin) mới có quyền phê duyệt ĐNTT hoàn ứng.',
+      error: 'Chỉ Giám đốc công ty (Super Admin) mới có quyền phê duyệt Phiếu ĐNTT.',
     };
   }
-  if (expense.workflowStatus !== 'PENDING_DIRECTOR_DNTT_APPROVAL') {
+  if (expense.workflowStatus === 'REJECTED') {
     return {
       ok: false,
-      error: 'Phiếu ĐNTT này không ở trạng thái chờ Giám đốc phê duyệt.',
+      error: 'Phiếu ĐNTT này đã bị từ chối trước đó.',
     };
   }
 
   if (decision === 'REJECT') {
     if (!rejectionReason.trim()) {
-      return { ok: false, error: 'Vui lòng nhập lý do từ chối Phiếu ĐNTT hoàn ứng.' };
+      return { ok: false, error: 'Vui lòng nhập lý do từ chối Phiếu ĐNTT.' };
     }
     return {
       ok: true,
@@ -736,26 +867,41 @@ export function directorReviewTh3Dntt(
     };
   }
 
-  const nextDntt = expense.dntt
+  const baseDntt =
+    expense.dntt ??
+    (project
+      ? buildDefaultDnttForExpense(project, expense, actor, users, undefined, nowIso)
+      : undefined);
+
+  const nextDntt: OtherExpenseDnttData | undefined = baseDntt
     ? {
-        ...expense.dntt,
+        ...baseDntt,
         approvedByDirectorName: actor.name,
         approvedByDirectorAt: nowIso,
         updatedAt: nowIso,
       }
     : undefined;
 
+  const nextWorkflowStatus: OtherExpenseWorkflowStatus =
+    expense.workflowStatus === 'COMPLETED'
+      ? 'COMPLETED'
+      : expense.flowType === 'COMPANY_PREPAID'
+      ? 'APPROVED_WAITING_ACCOUNTANT_RECORD'
+      : expense.flowType === 'PERSONAL_REIMBURSEMENT'
+      ? 'APPROVED_WAITING_REIMBURSEMENT_PAY'
+      : 'APPROVED_WAITING_ACCOUNTANT_DISBURSE';
+
   return {
     ok: true,
     dntt: nextDntt,
     expense: {
       ...expense,
-      approvalStatus: 'Chờ duyệt',
-      workflowStatus: 'APPROVED_WAITING_REIMBURSEMENT_PAY',
+      approvalStatus: expense.workflowStatus === 'COMPLETED' ? 'Đã duyệt' : 'Chờ duyệt',
+      workflowStatus: nextWorkflowStatus,
       directorDnttApprovedById: actor.id,
       directorDnttApprovedByName: actor.name,
       directorDnttApprovedAt: nowIso,
-      dntt: nextDntt,
+      ...(nextDntt ? { dntt: nextDntt } : {}),
     },
   };
 }
@@ -766,7 +912,8 @@ export function saveOtherExpenseDnttDraft(
   expense: ExpenseItem,
   dnttInput: OtherExpenseDnttData,
   uncAttachments?: OtherExpenseAttachment[],
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  users: UserAccount[] = []
 ): OtherExpenseMutationResult {
   if (!canAccountantProcessOtherExpense(actor)) {
     return {
@@ -794,6 +941,21 @@ export function saveOtherExpenseDnttDraft(
   }
 
   const isAccountantActor = actor.role === 'ACCOUNTANT';
+  const directorApprovedValid =
+    users.length > 0
+      ? hasValidDirectorDnttApproval(expense, users, dnttInput)
+      : Boolean(
+          expense.directorDnttApprovedByName &&
+            (!isAccountantActor ||
+              expense.directorDnttApprovedByName.trim().toLowerCase() !==
+                actor.name.trim().toLowerCase())
+        );
+
+  const creatorInvalid =
+    Boolean(dnttInput.createdById || dnttInput.createdByName) &&
+    users.length > 0 &&
+    isSuperAdminIdentity(dnttInput.createdById, dnttInput.createdByName, users);
+
   const savedDntt: OtherExpenseDnttData = {
     ...dnttInput,
     requestNumber: dnttInput.requestNumber.trim(),
@@ -807,8 +969,22 @@ export function saveOtherExpenseDnttDraft(
     totalPreTax: recomputed.totalPreTax,
     totalTax: recomputed.totalTax,
     totalAmount: recomputed.totalAmount,
-    createdById: dnttInput.createdById || (isAccountantActor ? actor.id : undefined),
-    createdByName: dnttInput.createdByName || (isAccountantActor ? actor.name : ''),
+    createdById: creatorInvalid
+      ? isAccountantActor
+        ? actor.id
+        : undefined
+      : dnttInput.createdById || (isAccountantActor ? actor.id : undefined),
+    createdByName: creatorInvalid
+      ? isAccountantActor
+        ? actor.name
+        : ''
+      : dnttInput.createdByName || (isAccountantActor ? actor.name : ''),
+    approvedByDirectorName: directorApprovedValid
+      ? dnttInput.approvedByDirectorName || expense.directorDnttApprovedByName
+      : undefined,
+    approvedByDirectorAt: directorApprovedValid
+      ? dnttInput.approvedByDirectorAt || expense.directorDnttApprovedAt
+      : undefined,
     updatedAt: nowIso,
   };
 
@@ -816,6 +992,17 @@ export function saveOtherExpenseDnttDraft(
     savedDntt.totalPreTax > 0 && savedDntt.totalTax > 0
       ? Math.round((savedDntt.totalTax / savedDntt.totalPreTax) * 10000) / 100
       : 0;
+
+  // Khi Kế toán tạo / lưu ĐNTT (TH1, TH2, TH3) mà chưa có Giám đốc (SUPER_ADMIN) phê duyệt:
+  // TUYỆT ĐỐI giữ trạng thái chờ PM / Giám đốc duyệt ĐNTT, xóa sạch dấu Giám đốc bị ghi nhầm (nếu có).
+  const nextWorkflowStatus: OtherExpenseWorkflowStatus = directorApprovedValid
+    ? expense.workflowStatus ||
+      (expense.flowType === 'COMPANY_PREPAID'
+        ? 'APPROVED_WAITING_ACCOUNTANT_RECORD'
+        : expense.flowType === 'PERSONAL_REIMBURSEMENT'
+        ? 'APPROVED_WAITING_REIMBURSEMENT_PAY'
+        : 'APPROVED_WAITING_ACCOUNTANT_DISBURSE')
+    : 'PENDING_DIRECTOR_DNTT_APPROVAL';
 
   return {
     ok: true,
@@ -825,6 +1012,8 @@ export function saveOtherExpenseDnttDraft(
       preTaxAmount: savedDntt.totalPreTax,
       vatPercent: vatPct,
       tncnPercent: 0,
+      approvalStatus: 'Chờ duyệt',
+      workflowStatus: nextWorkflowStatus,
       recipientName: savedDntt.recipientName,
       bankAccountNumber: savedDntt.bankAccountNumber,
       bankName: savedDntt.bankName,
@@ -836,6 +1025,14 @@ export function saveOtherExpenseDnttDraft(
         savedDntt.paymentStatusActual === 'PREPAID'
           ? savedDntt.prepaidVoucherNumber || expense.companyPrepaidVoucher
           : expense.companyPrepaidVoucher,
+      ...(isAccountantActor ? { docCheckedByName: actor.name, docCheckedAt: nowIso } : {}),
+      ...(directorApprovedValid
+        ? {}
+        : {
+            directorDnttApprovedById: undefined,
+            directorDnttApprovedByName: undefined,
+            directorDnttApprovedAt: undefined,
+          }),
       uncAttachments: uncAttachments ?? expense.uncAttachments,
       dntt: savedDntt,
     },
@@ -870,13 +1067,24 @@ export function accountantFinalizeOtherExpense(
   if (expense.workflowStatus && !validStates.includes(expense.workflowStatus)) {
     return {
       ok: false,
-      error: 'Khoản chi này chưa đủ điều kiện phê duyệt để Kế toán xác nhận hoàn tất.',
+      error: 'Khoản chi này chưa được Giám đốc duyệt ĐNTT để Kế toán xác nhận chi tiền / ghi nhận.',
     };
   }
   if (!expense.workflowStatus && expense.approvalStatus !== 'Đã duyệt') {
     return {
       ok: false,
       error: 'Khoản chi chưa được lãnh đạo phê duyệt.',
+    };
+  }
+  if (
+    actor.role !== 'SUPER_ADMIN' &&
+    expense.workflowStatus &&
+    !hasValidDirectorDnttApproval(expense, users, payload.dntt)
+  ) {
+    return {
+      ok: false,
+      error:
+        'Phiếu ĐNTT chưa có chữ ký phê duyệt hợp lệ của Giám đốc công ty (Super Admin). Vui lòng trình Giám đốc duyệt ĐNTT trước khi xác nhận chi tiền.',
     };
   }
 
