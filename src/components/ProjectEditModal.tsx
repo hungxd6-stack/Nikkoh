@@ -1,5 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Clock, Lock, RotateCcw, Save, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Files,
+  FileText,
+  Loader2,
+  Lock,
+  RotateCcw,
+  Save,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   ClientPaymentTerms,
   ClientSettlementDeduction,
@@ -8,7 +20,12 @@ import {
   ProjectContractor,
   ProjectInfoBudgetUpdate,
   UserAccount,
+  WinningQuotationData,
 } from '../types/nikkoh';
+import {
+  extractSubcontractorQuotationWithAi,
+  extractWinningQuotationWithAi,
+} from '../services/contractAiService';
 import {
   calculateExpectedCostBudget,
   calculateTotalContractorQuotes,
@@ -17,7 +34,10 @@ import {
   sanitizeSettlementAddenda,
 } from '../utils/calculations';
 import { formatVND } from '../utils/formatters';
-import { DEFAULT_PROFIT_THRESHOLD_PERCENT } from '../utils/projectFinancials';
+import {
+  computeProfitBasedBonusPool,
+  DEFAULT_PROFIT_THRESHOLD_PERCENT,
+} from '../utils/projectFinancials';
 import {
   DEFAULT_WARRANTY_DURATION_MONTHS,
   DEFAULT_WARRANTY_RETENTION_PERCENT,
@@ -103,6 +123,19 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   const [contractors, setContractors] = useState<ProjectContractor[]>(
     project.contractors ?? []
   );
+  const [stagedWinningQuotation, setStagedWinningQuotation] =
+    useState<WinningQuotationData | null>(
+      project.contractManagement?.winningQuotation ?? null
+    );
+  const [isParsingWinningQuote, setIsParsingWinningQuote] = useState(false);
+  const [isParsingSubQuotes, setIsParsingSubQuotes] = useState(false);
+  const [subQuoteProgressText, setSubQuoteProgressText] = useState('');
+  const [aiQuoteFeedback, setAiQuoteFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const winningQuoteInputRef = useRef<HTMLInputElement | null>(null);
+  const subQuotesInputRef = useRef<HTMLInputElement | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -331,6 +364,152 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
   );
   const previewGrossProfit =
     settlementPreviewBreakdown.finalSettlementValue - previewInitialBudget;
+  const previewSubcontractorsTotal = useMemo(
+    () => calculateTotalContractorQuotes(contractors),
+    [contractors]
+  );
+  const derivedMarginFromQuotes = useMemo(() => {
+    if (parsedContract <= 0 || previewSubcontractorsTotal <= 0) return null;
+    const raw =
+      ((parsedContract - previewSubcontractorsTotal) / parsedContract) * 100;
+    return Math.round(Math.max(0, Math.min(100, raw)) * 10) / 10;
+  }, [parsedContract, previewSubcontractorsTotal]);
+  const previewEstimatedBonusPool = useMemo(() => {
+    const res = computeProfitBasedBonusPool(
+      {
+        bonusPoolRate: Number(bonusPoolRate) || 0,
+        profitThresholdPercent: Number(profitThresholdPercent) || DEFAULT_PROFIT_THRESHOLD_PERCENT,
+        excessProfitTeamSharePercent: Number(excessProfitTeamSharePercent) || 0,
+      },
+      parsedContract,
+      Math.max(0, previewGrossProfit)
+    );
+    return res.bonusPoolAmount;
+  }, [
+    bonusPoolRate,
+    profitThresholdPercent,
+    excessProfitTeamSharePercent,
+    parsedContract,
+    previewGrossProfit,
+  ]);
+
+  const handleUploadWinningQuotation = async (file: File) => {
+    setIsParsingWinningQuote(true);
+    setAiQuoteFeedback(null);
+    try {
+      const res = await extractWinningQuotationWithAi(file);
+      if (!res.ok || !res.data) {
+        setAiQuoteFeedback({
+          type: 'err',
+          text:
+            res.error ||
+            'AI chưa đọc được Báo giá Trúng thầu. Vui lòng thử lại hoặc nhập tay.',
+        });
+        return;
+      }
+      const data = res.data;
+      const winningTotal =
+        data.winningBidValue || data.totalAfterVat || data.subtotal || 0;
+      setStagedWinningQuotation(data);
+      if (winningTotal > 0) {
+        const rounded = Math.round(winningTotal);
+        setContractValue(String(rounded));
+        if (previewSubcontractorsTotal > 0) {
+          const nextMargin =
+            Math.round(
+              Math.max(
+                0,
+                Math.min(100, ((rounded - previewSubcontractorsTotal) / rounded) * 100)
+              ) * 10
+            ) / 10;
+          setExpectedProfitMargin(String(nextMargin));
+        }
+      }
+      const boqCount = Array.isArray(data.boqItems) ? data.boqItems.length : 0;
+      setAiQuoteFeedback({
+        type: 'ok',
+        text: `Đã đọc Báo giá Trúng thầu (${file.name}): ${formatVND(
+          winningTotal
+        )} · Lưu ngầm ${boqCount} hạng mục BOQ vào Hồ sơ HĐ khi bấm Lưu thay đổi.`,
+      });
+    } finally {
+      setIsParsingWinningQuote(false);
+    }
+  };
+
+  const handleUploadSubcontractorQuotations = async (fileList: FileList) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setIsParsingSubQuotes(true);
+    setAiQuoteFeedback(null);
+    const addedRows: ProjectContractor[] = [];
+    const failedFiles: string[] = [];
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        setSubQuoteProgressText(
+          `Đang đọc báo giá thầu phụ ${i + 1}/${files.length}: ${f.name}...`
+        );
+        const res = await extractSubcontractorQuotationWithAi(f);
+        if (res.ok && res.data) {
+          const d = res.data;
+          addedRows.push({
+            id: `ctr-ai-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
+            name: d.contractorName,
+            trade: d.trade,
+            contactPerson: d.contactPerson ?? '',
+            contactPhone: d.contactPhone ?? '',
+            initialQuotedAmount: d.quotedAmount > 0 ? d.quotedAmount : undefined,
+            quotedAmount: d.quotedAmount,
+            paymentMethod: d.paymentMethod ?? 'FULL_100',
+            advancePercent: d.advancePercent,
+            note: d.note,
+            status: 'Dự kiến',
+          });
+        } else {
+          failedFiles.push(`${f.name}${res.error ? ` (${res.error})` : ''}`);
+        }
+      }
+
+      if (addedRows.length > 0) {
+        const nextList = [...contractors, ...addedRows];
+        setContractors(nextList);
+        const nextSubTotal = calculateTotalContractorQuotes(nextList);
+        setEstimatedSubcontractorCost(String(nextSubTotal));
+        if (parsedContract > 0 && nextSubTotal > 0) {
+          const nextMargin =
+            Math.round(
+              Math.max(
+                0,
+                Math.min(100, ((parsedContract - nextSubTotal) / parsedContract) * 100)
+              ) * 10
+            ) / 10;
+          setExpectedProfitMargin(String(nextMargin));
+        }
+        const addedSum = addedRows.reduce((s, r) => s + (r.quotedAmount || 0), 0);
+        setAiQuoteFeedback({
+          type: 'ok',
+          text: `Đã đọc thành công ${addedRows.length}/${files.length} báo giá thầu phụ (${formatVND(
+            addedSum
+          )}) ở trạng thái 📋 Dự kiến (Chưa chuyển Purchasing).${
+            failedFiles.length > 0 ? ` Lỗi ${failedFiles.length} file: ${failedFiles[0]}` : ''
+          }`,
+        });
+      } else {
+        setAiQuoteFeedback({
+          type: 'err',
+          text:
+            failedFiles[0] ||
+            'AI không đọc được dữ liệu từ các tệp báo giá thầu phụ đã chọn.',
+        });
+      }
+    } finally {
+      setIsParsingSubQuotes(false);
+      setSubQuoteProgressText('');
+    }
+  };
+
   const parsedWarrantyMonths = Math.max(0, Math.round(Number(warrantyDurationMonths) || 0));
   const parsedWarrantyPercent = Math.round(
     Math.min(50, Math.max(0, Number(warrantyRetentionPercent) || 0)) * 10
@@ -407,9 +586,25 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const cleanedContractors = contractors
       .filter((c) => c.name.trim())
-      .map(sanitizeProjectContractor);
+      .map((c) => {
+        const sanitized = sanitizeProjectContractor(c);
+        if (
+          sanitized.status === 'Chờ Purchasing xử lý' &&
+          !sanitized.sentToPurchasingAt
+        ) {
+          return {
+            ...sanitized,
+            sentToPurchasingAt: nowIso,
+            sentToPurchasingBy: currentUser?.name ?? 'Quản lý',
+            sentToAccountantAt: sanitized.sentToAccountantAt ?? nowIso,
+            sentToAccountantBy: sanitized.sentToAccountantBy ?? currentUser?.name ?? 'Quản lý',
+          };
+        }
+        return sanitized;
+      });
 
     const suppliers = suppliersRaw
       .split(',')
@@ -492,6 +687,7 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
         settlementAddendumNumber:
           clientPaymentTerms.settlementAddendumNumber?.trim() || undefined,
         settlementDeductions,
+        ...(stagedWinningQuotation ? { winningQuotation: stagedWinningQuotation } : {}),
       });
 
       if (res && res.ok === false) {
@@ -642,13 +838,110 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                  Giá trị hợp đồng &amp; Dự toán chi phí (Chính xác tới từng đồng VNĐ)
+                  2. Dự toán Tài chính &amp; Quỹ thưởng (Chính xác tới từng đồng VNĐ)
                 </h3>
                 <span className="text-[11px] text-slate-500">
                   {isProfitTargetMode
                     ? 'Tự động tính Tổng dự toán = Giá HĐ × (1 − % Lợi nhuận)'
                     : 'Nhập chính xác số tiền VNĐ (step=1)'}
                 </span>
+              </div>
+
+              {/* Thanh công cụ Upload Báo giá thông minh (AI) */}
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>Upload Báo giá tự động điền Dự toán bằng AI</span>
+                  </div>
+                  {stagedWinningQuotation && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 border border-emerald-200 text-[10px] font-semibold text-emerald-800">
+                      <CheckCircle2 className="w-3 h-3" />
+                      Đã lưu ngầm {stagedWinningQuotation.boqItems?.length ?? 0} hạng mục BOQ
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={winningQuoteInputRef}
+                    type="file"
+                    accept=".pdf,.xlsx,.xls,.csv,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleUploadWinningQuotation(f);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isParsingWinningQuote || isParsingSubQuotes}
+                    onClick={() => winningQuoteInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer shadow-xs"
+                  >
+                    {isParsingWinningQuote ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {isParsingWinningQuote
+                        ? 'Đang đọc Báo giá Trúng thầu...'
+                        : '📄 Upload Báo giá Trúng thầu (CĐT)'}
+                    </span>
+                  </button>
+
+                  <input
+                    ref={subQuotesInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.xlsx,.xls,.csv,.docx,.doc,.rtf,.png,.jpg,.jpeg,.webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        void handleUploadSubcontractorQuotations(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isParsingWinningQuote || isParsingSubQuotes}
+                    onClick={() => subQuotesInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 bg-white hover:bg-indigo-50 disabled:opacity-60 text-indigo-900 text-xs font-bold cursor-pointer shadow-xs"
+                  >
+                    {isParsingSubQuotes ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
+                    ) : (
+                      <Files className="w-3.5 h-3.5 text-indigo-600" />
+                    )}
+                    <span>
+                      {isParsingSubQuotes
+                        ? subQuoteProgressText || 'Đang đọc báo giá thầu phụ...'
+                        : '📑 Upload Báo giá Thầu phụ (Chọn nhiều file)'}
+                    </span>
+                  </button>
+                </div>
+
+                {aiQuoteFeedback && (
+                  <div
+                    className={`rounded-lg px-3 py-1.5 text-[11px] font-medium flex items-center justify-between gap-2 ${
+                      aiQuoteFeedback.type === 'ok'
+                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+                        : 'bg-rose-50 border border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    <span>{aiQuoteFeedback.text}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAiQuoteFeedback(null)}
+                      className="p-0.5 rounded hover:bg-black/5 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -783,8 +1076,11 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
             {/* Section 3: Tỷ lệ */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label htmlFor="edit-prj-margin" className="block font-semibold text-slate-700 mb-1">
-                  Tỷ lệ lợi nhuận dự kiến (%)
+                <label htmlFor="edit-prj-margin" className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-700 mb-1">
+                  <span>Tỷ lệ lợi nhuận dự kiến (%)</span>
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900">
+                    (Tạm tính)
+                  </span>
                 </label>
                 <input
                   id="edit-prj-margin"
@@ -796,11 +1092,31 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
                   onChange={(e) => setExpectedProfitMargin(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono-tabular"
                 />
+                {derivedMarginFromQuotes !== null && (
+                  <div className="flex items-center justify-between mt-1">
+                    <span className="text-[11px] text-slate-500">
+                      Chênh lệch HĐ − Thầu phụ ({formatVND(previewSubcontractorsTotal)}):{' '}
+                      <strong className="font-mono-tabular text-slate-700">
+                        {derivedMarginFromQuotes}%
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setExpectedProfitMargin(String(derivedMarginFromQuotes))}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                    >
+                      Áp dụng
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div>
-                <label htmlFor="edit-prj-bonus" className="block font-semibold text-slate-700 mb-1">
-                  Tỷ lệ quỹ thưởng (%)
+                <label htmlFor="edit-prj-bonus" className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-700 mb-1">
+                  <span>Tỷ lệ quỹ thưởng (%)</span>
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-900">
+                    Quỹ thưởng dự kiến (Tạm tính): {formatVND(previewEstimatedBonusPool)}
+                  </span>
                 </label>
                 <input
                   id="edit-prj-bonus"
@@ -887,7 +1203,11 @@ export const ProjectEditModal: React.FC<ProjectEditModalProps> = ({
               contractors={contractors}
               partnerDirectory={partnerDirectory}
               canEdit={true}
-              onChangeDraft={setContractors}
+              viewerRole={currentUser?.role}
+              onChangeDraft={(next) => {
+                setContractors(next);
+                setEstimatedSubcontractorCost(String(calculateTotalContractorQuotes(next)));
+              }}
               title="Danh sách Nhà thầu Dự kiến"
             />
           </div>

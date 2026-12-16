@@ -258,6 +258,11 @@ interface ProjectDetailWorkspaceProps {
     | Promise<{ ok?: boolean; error?: string } | void>
     | { ok?: boolean; error?: string }
     | void;
+  onApproveSingleContractorToPurchasing?: (
+    projectId: string,
+    contractorId: string,
+    patch?: Partial<ProjectContractor>
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAccountantConfirmContractor?: (projectId: string, contractorId: string) => void;
   onToggleAllowPmSubcontractors?: (projectId: string, allow: boolean) => void;
   onToggleAccountantPoDelegation?: (projectId: string, allow: boolean) => void;
@@ -933,6 +938,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onCloseProjectQuest,
   onSaveContractors,
   onSendContractorsToAccountant,
+  onApproveSingleContractorToPurchasing,
   onAccountantConfirmContractor,
   onToggleAllowPmSubcontractors,
   onToggleAccountantPoDelegation,
@@ -1549,7 +1555,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       pos.filter((p) => p.status !== 'CANCELLED').map((p) => p.linkedContractorId).filter(Boolean)
     );
     const unlinkedContractorsCount = (project.contractors ?? []).filter(
-      (c) => c.status !== 'Đã hủy bỏ' && c.name.trim() && !linkedContractorIds.has(c.id)
+      (c) =>
+        c.status !== 'Đã hủy bỏ' &&
+        c.status !== 'Dự kiến' &&
+        c.name.trim() &&
+        !linkedContractorIds.has(c.id)
     ).length;
     const pendingFieldProposalsCount = (project.fieldPoProposals ?? []).filter(
       (p) => p.status === 'PENDING_PURCHASING'
@@ -3907,6 +3917,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onCancelFieldProposal={onCancelFieldProposal}
           onCancelPurchaseOrder={onCancelPurchaseOrder}
           onCancelContractor={onCancelContractor}
+          onApproveSingleContractorToPurchasing={onApproveSingleContractorToPurchasing}
           onHardDeleteCancelledItem={onHardDeleteCancelledItem}
           onAdjustPurchaseOrder={onAdjustPurchaseOrder}
           onRequestPurchasingAudit={onRequestPurchasingAudit}

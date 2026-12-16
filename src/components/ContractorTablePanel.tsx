@@ -9,6 +9,7 @@ import {
   History,
   Phone,
   Plus,
+  Rocket,
   RotateCcw,
   Save,
   Send,
@@ -53,6 +54,14 @@ interface ContractorTablePanelProps {
   /** Used in live mode to save & send pending contractors to Purchasing/Accountant */
   onSendToPurchasing?: (
     next: ProjectContractor[]
+  ) =>
+    | Promise<{ ok?: boolean; error?: string } | void>
+    | { ok?: boolean; error?: string }
+    | void;
+  /** Used in live mode to approve & promote a single planned contractor row to Purchasing */
+  onApproveSingleToPurchasing?: (
+    contractorId: string,
+    patch?: Partial<ProjectContractor>
   ) =>
     | Promise<{ ok?: boolean; error?: string } | void>
     | { ok?: boolean; error?: string }
@@ -108,6 +117,7 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
   onChangeDraft,
   onSaveLive,
   onSendToPurchasing,
+  onApproveSingleToPurchasing,
   onSendToAccountant,
   onAccountantConfirm,
   allowPmManageSubcontractors = true,
@@ -510,7 +520,9 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
                     <span
                       className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-bold ${statusColor}`}
                     >
-                      {row.status}
+                      {row.status === 'Dự kiến'
+                        ? '📋 Dự kiến (Chưa chuyển Purchasing)'
+                        : row.status}
                     </span>
                     <span
                       data-testid={`contractor-payment-badge-${row.id}`}
@@ -548,8 +560,77 @@ export const ContractorTablePanel: React.FC<ContractorTablePanelProps> = ({
                       </button>
                     )}
 
+                    {/* Nút Duyệt & Chuyển Purchasing từng dòng — CHỈ hiện cho PM / GĐDA / Giám đốc */}
+                    {(viewerRole === 'SUPER_ADMIN' ||
+                      viewerRole === 'PROJECT_DIRECTOR' ||
+                      viewerRole === 'PM') &&
+                      row.status === 'Dự kiến' &&
+                      row.name.trim() && (
+                        <button
+                          type="button"
+                          data-testid={`contractor-approve-purchasing-${row.id}`}
+                          onClick={async () => {
+                            if (row.quotedAmount <= 0) {
+                              setValidationError(
+                                `Nhà thầu "${row.name}": Vui lòng nhập Giá chốt giao thầu (> 0 VNĐ) trước khi chuyển Purchasing.`
+                              );
+                              return;
+                            }
+                            setValidationError('');
+                            if (mode === 'draft') {
+                              handleBatchRowUpdate(row.id, {
+                                status: 'Chờ Purchasing xử lý',
+                                paymentMethod: row.paymentMethod ?? 'FULL_100',
+                              });
+                              setSavedNotice(
+                                `Đã đánh dấu "${row.name}" sẵn sàng chuyển Purchasing khi lưu dự án.`
+                              );
+                              return;
+                            }
+                            if (onApproveSingleToPurchasing) {
+                              const res = await onApproveSingleToPurchasing(row.id, {
+                                ...row,
+                                paymentMethod: row.paymentMethod ?? 'FULL_100',
+                              });
+                              if (res && typeof res === 'object' && res.ok === false) {
+                                setValidationError(
+                                  res.error || 'Không thể duyệt & chuyển Purchasing.'
+                                );
+                                return;
+                              }
+                              setSavedNotice(
+                                `Đã duyệt "${row.name}" và gửi yêu cầu sang Purchasing lập PO.`
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                        >
+                          <Rocket className="h-3.5 w-3.5" />
+                          <span>🚀 Duyệt &amp; Chuyển Purchasing</span>
+                        </button>
+                      )}
+
+                    {mode === 'draft' &&
+                      (viewerRole === 'SUPER_ADMIN' ||
+                        viewerRole === 'PROJECT_DIRECTOR' ||
+                        viewerRole === 'PM') &&
+                      row.status === 'Chờ Purchasing xử lý' &&
+                      !row.sentToPurchasingAt && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleBatchRowUpdate(row.id, { status: 'Dự kiến' })
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Giữ lại Dự kiến</span>
+                        </button>
+                      )}
+
                     {mode === 'live' &&
                       onCreatePoForContractor &&
+                      row.status !== 'Dự kiến' &&
                       row.name.trim() && (
                         <button
                           type="button"

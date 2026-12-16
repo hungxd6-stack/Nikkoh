@@ -6,11 +6,13 @@ import {
   Pencil,
   Plus,
   Receipt,
+  Rocket,
   Search,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import { CurrencyInput } from '../CurrencyInput';
 import {
   ExpenseItem,
   FieldPoProposal,
@@ -357,6 +359,11 @@ interface ProjectPurchaseOrdersTabProps {
     contractorId: string,
     reason: string
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onApproveSingleContractorToPurchasing?: (
+    projectId: string,
+    contractorId: string,
+    patch?: Partial<ProjectContractor>
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onHardDeleteCancelledItem?: (
     projectId: string,
     kind: 'PO' | 'PROPOSAL' | 'CONTRACTOR',
@@ -480,6 +487,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onCancelFieldProposal,
   onCancelPurchaseOrder,
   onCancelContractor,
+  onApproveSingleContractorToPurchasing,
   onHardDeleteCancelledItem,
   onAdjustPurchaseOrder,
   onRequestPurchasingAudit,
@@ -508,6 +516,83 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   const canDirectAddendum = canDirectlyCreateAddendumPo(currentUser);
   const canEditDntt = canManagePaymentRequests(currentUser, project);
   const canConfirmPaid = canMarkPoInstallmentPaid(currentUser, project);
+
+  const canApprovePlannedContractors =
+    currentUser.role === 'SUPER_ADMIN' ||
+    currentUser.role === 'PROJECT_DIRECTOR' ||
+    currentUser.role === 'PM';
+
+  const plannedDraftContractors = useMemo(() => {
+    if (!canApprovePlannedContractors) return [];
+    const linkedIds = new Set(
+      (project.purchaseOrders ?? [])
+        .filter((p) => p.status !== 'CANCELLED')
+        .map((p) => p.linkedContractorId)
+        .filter(Boolean)
+    );
+    return (project.contractors ?? []).filter(
+      (c) => c.status === 'Dự kiến' && c.name.trim() && !linkedIds.has(c.id)
+    );
+  }, [canApprovePlannedContractors, project.contractors, project.purchaseOrders]);
+
+  const [approvingContractorId, setApprovingContractorId] = useState<string | null>(null);
+  const [approvalDraftAmount, setApprovalDraftAmount] = useState<number>(0);
+  const [approvalDraftContact, setApprovalDraftContact] = useState<string>('');
+  const [approvalDraftPhone, setApprovalDraftPhone] = useState<string>('');
+  const [approvalDraftMethod, setApprovalDraftMethod] = useState<
+    'FULL_100' | 'INSTALLMENT_ADVANCE'
+  >('FULL_100');
+  const [approvalDraftAdvancePct, setApprovalDraftAdvancePct] = useState<number>(30);
+  const [approvalSubmittingId, setApprovalSubmittingId] = useState<string | null>(null);
+
+  const openInlineContractorApproval = (ctr: ProjectContractor) => {
+    setApprovingContractorId(ctr.id);
+    setApprovalDraftAmount(ctr.quotedAmount || 0);
+    setApprovalDraftContact(ctr.contactPerson ?? '');
+    setApprovalDraftPhone(ctr.contactPhone ?? '');
+    setApprovalDraftMethod(ctr.paymentMethod ?? 'FULL_100');
+    setApprovalDraftAdvancePct(
+      ctr.advancePercent && ctr.advancePercent > 0 ? ctr.advancePercent : 30
+    );
+  };
+
+  const handleConfirmApproveContractorToPurchasing = async (ctr: ProjectContractor) => {
+    if (!onApproveSingleContractorToPurchasing) return;
+    if (approvalDraftAmount <= 0) {
+      setFeedback({
+        type: 'err',
+        text: `Vui lòng nhập Giá chốt giao thầu (> 0 VNĐ) cho nhà thầu "${ctr.name}".`,
+      });
+      return;
+    }
+    setApprovalSubmittingId(ctr.id);
+    try {
+      const res = await onApproveSingleContractorToPurchasing(project.id, ctr.id, {
+        quotedAmount: approvalDraftAmount,
+        contactPerson: approvalDraftContact.trim() || undefined,
+        contactPhone: approvalDraftPhone.trim() || undefined,
+        paymentMethod: approvalDraftMethod,
+        advancePercent:
+          approvalDraftMethod === 'INSTALLMENT_ADVANCE' ? approvalDraftAdvancePct : undefined,
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'err',
+          text: res.error || 'Không thể duyệt & chuyển nhà thầu sang Purchasing.',
+        });
+        return;
+      }
+      setApprovingContractorId(null);
+      setFeedback({
+        type: 'ok',
+        text: `🚀 Đã duyệt "${ctr.name}" (${formatVND(
+          approvalDraftAmount
+        )}) và chuyển sang danh sách chờ Purchasing lập PO!`,
+      });
+    } finally {
+      setApprovalSubmittingId(null);
+    }
+  };
 
   const [activeFilter, setActiveFilter] = useState<PoUnifiedFilterId>('ALL');
   const [onlyMyActions, setOnlyMyActions] = useState(false);
@@ -1537,6 +1622,193 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
           </button>
         </div>
       )}
+
+      {/* Danh sách Nhà thầu dự kiến (Chưa chuyển Purchasing) — CHỈ hiện cho PM / GĐDA / Giám đốc */}
+      {canApprovePlannedContractors &&
+        plannedDraftContractors.length > 0 &&
+        onApproveSingleContractorToPurchasing && (
+          <div
+            data-testid="planned-contractors-approval-panel"
+            className="rounded-xl border border-indigo-200 bg-indigo-50/60 overflow-hidden shadow-xs"
+          >
+            <div className="px-4 py-2.5 bg-indigo-100/70 border-b border-indigo-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-indigo-700 text-white text-[11px] font-bold">
+                  📋 Dự kiến ({plannedDraftContractors.length})
+                </span>
+                <span className="text-xs font-bold text-indigo-950">
+                  Nhà thầu phụ dự kiến (Chưa chuyển Purchasing)
+                </span>
+              </div>
+              <span className="text-[11px] text-indigo-800">
+                Purchasing chưa thấy danh sách này cho đến khi PM / GĐDA / Giám đốc bấm Duyệt từng dòng
+              </span>
+            </div>
+
+            <div className="divide-y divide-indigo-100 bg-white">
+              {plannedDraftContractors.map((ctr, idx) => {
+                const isExpanded = approvingContractorId === ctr.id;
+                const isSubmitting = approvalSubmittingId === ctr.id;
+                return (
+                  <div key={ctr.id} className="px-4 py-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-mono-tabular font-bold text-slate-400">
+                            #{idx + 1}
+                          </span>
+                          <span className="text-xs font-bold text-slate-900">
+                            {ctr.name}
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded border border-indigo-200 bg-indigo-50 text-[10px] font-bold text-indigo-800">
+                            📋 Dự kiến (Chưa chuyển Purchasing)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          Hạng mục: <strong className="text-slate-800">{ctr.trade || 'Thầu phụ dự kiến'}</strong>
+                          {ctr.note ? ` · ${ctr.note}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="text-right">
+                          <p className="text-[10px] font-medium text-slate-500">
+                            Giá dự kiến (Đã VAT)
+                          </p>
+                          <p className="text-xs font-mono-tabular font-bold text-slate-900">
+                            {formatVND(ctr.quotedAmount || 0)}
+                          </p>
+                        </div>
+
+                        {!isExpanded ? (
+                          <button
+                            type="button"
+                            data-testid={`po-approve-planned-ctr-${ctr.id}`}
+                            onClick={() => openInlineContractorApproval(ctr)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer shadow-xs whitespace-nowrap"
+                          >
+                            <Rocket className="w-3.5 h-3.5" />
+                            <span>🚀 Duyệt &amp; Chuyển Purchasing</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setApprovingContractorId(null)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Đóng</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                        <p className="text-[11px] font-bold text-blue-900">
+                          Xác nhận giá chốt sau đàm phán &amp; chuyển Purchasing lập PO:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Giá chốt giao thầu (VNĐ) *
+                            </label>
+                            <CurrencyInput
+                              value={approvalDraftAmount}
+                              onChangeValue={setApprovalDraftAmount}
+                              className="w-full rounded-md border border-blue-300 bg-white px-2.5 py-1.5 text-right font-mono-tabular text-xs font-bold text-slate-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Người liên hệ
+                            </label>
+                            <input
+                              type="text"
+                              value={approvalDraftContact}
+                              onChange={(e) => setApprovalDraftContact(e.target.value)}
+                              placeholder="VD: Anh Hùng - Đại diện"
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              SĐT liên hệ
+                            </label>
+                            <input
+                              type="tel"
+                              value={approvalDraftPhone}
+                              onChange={(e) => setApprovalDraftPhone(e.target.value)}
+                              placeholder="VD: 0909 123 456"
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Điều kiện thanh toán
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <select
+                                value={approvalDraftMethod}
+                                onChange={(e) =>
+                                  setApprovalDraftMethod(
+                                    e.target.value as 'FULL_100' | 'INSTALLMENT_ADVANCE'
+                                  )
+                                }
+                                className="flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="FULL_100">Thanh toán 100%</option>
+                                <option value="INSTALLMENT_ADVANCE">Tạm ứng (%)</option>
+                              </select>
+                              {approvalDraftMethod === 'INSTALLMENT_ADVANCE' && (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={100}
+                                  value={approvalDraftAdvancePct}
+                                  onChange={(e) =>
+                                    setApprovalDraftAdvancePct(
+                                      Math.min(100, Math.max(1, Number(e.target.value) || 0))
+                                    )
+                                  }
+                                  className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-right font-mono-tabular text-xs font-bold text-slate-900"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => setApprovingContractorId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => void handleConfirmApproveContractorToPurchasing(ctr)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer shadow-xs"
+                          >
+                            <Rocket className="w-3.5 h-3.5" />
+                            <span>
+                              {isSubmitting
+                                ? 'Đang chuyển Purchasing...'
+                                : 'Xác nhận chuyển Purchasing lập PO'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
       {/* Main Unified Container: Cool-Slate HUD Surface + Rounded Status Tabs + Crisp List */}
       <div className="hud-surface-cool overflow-hidden">
