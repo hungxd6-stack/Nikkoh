@@ -798,6 +798,10 @@ interface ProjectDetailWorkspaceProps {
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onPmConfirmOtherExpenseDntt?: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onFinalizeOtherExpense?: (
     projectId: string,
     expenseId: string,
@@ -1061,6 +1065,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   onResubmitTh3Docs,
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
+  onPmConfirmOtherExpenseDntt,
   onFinalizeOtherExpense,
   onCreatePartnerAccount,
   onUpdatePartnerAccessStage,
@@ -3956,6 +3961,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onResubmitTh3Docs={onResubmitTh3Docs}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
+          onPmConfirmOtherExpenseDntt={onPmConfirmOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
           onJumpToExpensesTab={() => navigateToDetailTab('expenses')}
         />
@@ -4093,6 +4099,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           onResubmitTh3Docs={onResubmitTh3Docs}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onSaveOtherExpenseDntt={onSaveOtherExpenseDntt}
+          onPmConfirmOtherExpenseDntt={onPmConfirmOtherExpenseDntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
           onCreateAdHocPaymentRequest={onCreateAdHocPaymentRequest}
           onUpsertPaymentRequest={onUpsertPaymentRequest}

@@ -98,6 +98,7 @@ import {
   canViewOrOpenOtherExpenseDntt,
   getOtherExpenseFlowLabel,
   getOtherExpenseStatusBadge,
+  hasValidDirectorDnttApproval,
 } from '../../utils/otherExpenses';
 import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { extractReceiptWithAi } from '../../services/contractAiService';
@@ -423,6 +424,10 @@ interface ProjectExpensesTabProps {
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onPmConfirmOtherExpenseDntt?: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onFinalizeOtherExpense?: (
     projectId: string,
     expenseId: string,
@@ -490,6 +495,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   onResubmitTh3Docs,
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
+  onPmConfirmOtherExpenseDntt,
   onFinalizeOtherExpense,
   onCreateAdHocPaymentRequest,
   onUpsertPaymentRequest,
@@ -3732,10 +3738,14 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                 !isInactive &&
                 exp.workflowStatus === 'NEED_MORE_DOCS' &&
                 canResubmitOtherExpenseDocs(currentUser, project, exp);
+              const isExpDirectorTrulyApproved = hasValidDirectorDnttApproval(exp, users);
               const canDirectorApproveDntt =
                 !isInactive &&
-                exp.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' &&
-                canDirectorApproveReimbursementDntt(currentUser);
+                !isExpDirectorTrulyApproved &&
+                exp.workflowStatus !== 'COMPLETED' &&
+                exp.workflowStatus !== 'REJECTED' &&
+                canDirectorApproveReimbursementDntt(currentUser) &&
+                (exp.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' || Boolean(exp.dntt));
               const expAfterTax = calculateExpenseAfterTax(exp);
 
               const myOtherExpReason = !isInactive
@@ -4084,14 +4094,15 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
                             onClick={() =>
                               void onDirectorReviewTh3Dntt(project.id, exp.id, 'APPROVE')
                             }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Phê duyệt chi hoàn ứng</span>
+                            <span>✅ Giám đốc Duyệt ĐNTT</span>
                           </button>
                         )}
 
                         {canAcctProcess &&
+                          isExpDirectorTrulyApproved &&
                           (exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
                             exp.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
                             exp.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY') &&
@@ -4960,6 +4971,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
           companyLogoUrl={companyLogoUrl}
           onClose={() => setActiveDnttExpenseId(null)}
           onSaveDntt={onSaveOtherExpenseDntt}
+          onPmConfirmDntt={onPmConfirmOtherExpenseDntt}
           onTh3CheckDocs={onAccountantCheckTh3Docs}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}

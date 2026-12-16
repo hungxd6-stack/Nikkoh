@@ -323,6 +323,10 @@ interface ProjectPurchaseOrdersTabProps {
     dntt: OtherExpenseDnttData,
     uncAttachments: OtherExpenseAttachment[]
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  onPmConfirmOtherExpenseDntt?: (
+    projectId: string,
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onFinalizeOtherExpense?: (
     projectId: string,
     expenseId: string,
@@ -481,6 +485,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   onAccountantCheckTh3Docs,
   onDirectorReviewTh3Dntt,
   onSaveOtherExpenseDntt,
+  onPmConfirmOtherExpenseDntt,
   onFinalizeOtherExpense,
   onRequestPoMissingInfo,
   onSubmitPoSupplement,
@@ -3381,6 +3386,7 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
             return onSaveOtherExpenseDntt(pid, eid, dntt, unc);
           }}
           onTh3CheckDocs={onAccountantCheckTh3Docs}
+          onPmConfirmDntt={onPmConfirmOtherExpenseDntt}
           onDirectorReviewTh3Dntt={onDirectorReviewTh3Dntt}
           onFinalizeOtherExpense={onFinalizeOtherExpense}
         />

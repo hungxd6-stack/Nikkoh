@@ -69,9 +69,8 @@ import {
   DEFAULT_NOTIF_DEDUP_WINDOW_MS,
   getBrowserNotificationPermission,
   isIosSafariNonStandalone,
-  requestBrowserNotificationPermission,
-  syncWebPushSubscription,
 } from '../services/notificationService';
+import { subscribeUserToPush } from '../utils/mobilePushService';
 import { NikkohLogo } from './NikkohLogo';
 
 export type GlobalHudPopupId =
@@ -674,6 +673,8 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
     }
   });
   const [showIosHint] = useState(() => isIosSafariNonStandalone());
+  const [showIosGuideCard, setShowIosGuideCard] = useState(false);
+  const [pushNotice, setPushNotice] = useState<string | null>(null);
   const [requestingPush, setRequestingPush] = useState(false);
 
   useEffect(() => {
@@ -746,17 +747,29 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
   };
 
   const handleEnableDevicePush = async () => {
+    if (showIosHint) {
+      setShowIosGuideCard((v) => !v);
+      return;
+    }
     setRequestingPush(true);
+    setPushNotice(null);
     try {
-      const next = await requestBrowserNotificationPermission();
-      setPushPermission(next);
-      if (next === 'granted') {
-        void syncWebPushSubscription(currentUser.id);
+      const res = await subscribeUserToPush(currentUser.id, currentUser.role);
+      setPushPermission(res.permission);
+      if (res.needsIosHomeScreen) {
+        setShowIosGuideCard(true);
+      } else if (!res.ok && res.error) {
+        setPushNotice(res.error);
+        setTimeout(() => setPushNotice(null), 5000);
       }
     } finally {
       setRequestingPush(false);
     }
   };
+
+  const showEnablePushHudBtn =
+    pushPermission !== 'granted' &&
+    (pushPermission !== 'unsupported' || showIosHint);
 
   return (
     <div className="no-print fixed top-3 right-3 z-40 flex items-center gap-2">
@@ -811,6 +824,56 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
             </span>
           )}
         </button>
+      )}
+
+      {/* Compact Mobile Web Push Activate Button (Only shown when permission not granted yet) */}
+      {showEnablePushHudBtn && (
+        <div className="relative">
+          <button
+            type="button"
+            data-testid="enable-mobile-push-btn"
+            disabled={requestingPush}
+            onClick={() => void handleEnableDevicePush()}
+            title="Bật thông báo đẩy về điện thoại như Zalo"
+            className="relative h-11 px-2.5 sm:px-3 rounded-2xl border-2 border-amber-200 bg-gradient-to-b from-amber-400 to-amber-600 text-slate-950 shadow-lg flex items-center gap-1.5 text-xs font-extrabold cursor-pointer hover:brightness-105 disabled:opacity-60"
+          >
+            <BellRing className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">
+              {requestingPush ? 'Đang bật...' : 'Bật thông báo ĐT'}
+            </span>
+          </button>
+
+          {showIosGuideCard && (
+            <div
+              data-testid="ios-push-guide-popover"
+              className="absolute right-0 mt-2 w-72 rounded-2xl bg-white border-2 border-amber-300 shadow-2xl p-3 text-xs text-slate-800 z-50 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold text-slate-900">
+                  Nhận thông báo iPhone như Zalo
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowIosGuideCard(false)}
+                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-700">
+                1. Bấm nút <strong>Chia sẻ (Share ⬆️)</strong> trên thanh Safari.
+                <br />
+                2. Chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong>, sau đó mở app từ màn hình chính và bấm bật thông báo.
+              </p>
+            </div>
+          )}
+
+          {pushNotice && !showIosGuideCard && (
+            <div className="absolute right-0 mt-2 w-72 rounded-xl bg-slate-900 text-white text-[11px] font-medium px-3 py-2 shadow-xl z-50">
+              {pushNotice}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Notification Bell Button + Tasks/Mail Popover */}
