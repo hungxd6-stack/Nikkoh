@@ -2408,14 +2408,46 @@ export default function App() {
         }
       : undefined;
 
-    // Đóng & xác nhận hoàn thành dự án CHỈ cập nhật trạng thái hoàn thành/bàn giao,
+    // Đóng & xác nhận hoàn thành dự án CHỈ cập nhật trạng thái hoàn thành/bàn giao
+    // và tự động cập nhật mốc ngày dự kiến Quyết toán (= ngày hoàn thành + 15 ngày hoặc offset HĐ nếu chưa nhập tay),
     // TUYỆT ĐỐI không tự tính nhảy, nhân thêm VAT hay ghi đè Giá trị Quyết toán / Phát sinh.
+    const effectiveCompletedDate = existing.completedDate || todayStr;
+    const existingTerms = existing.clientPaymentTerms;
+    const hasManualSettlementDate = Boolean(
+      existingTerms?.manualExpectedDateOverrides?.SETTLEMENT
+    );
+    const hasFixedContractSettlementDate = Boolean(
+      existingTerms?.contractPaymentScheduleDates?.settlement?.fixedDate
+    );
+    const settlementOffsetDays =
+      existingTerms?.contractPaymentScheduleDates?.settlement?.offsetDays ?? 15;
+    const autoSettlementDateAfterCompletion = (() => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(effectiveCompletedDate);
+      if (!m) return undefined;
+      const dt = new Date(
+        Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) +
+          settlementOffsetDays * 24 * 60 * 60 * 1000
+      );
+      return dt.toISOString().slice(0, 10);
+    })();
+    const nextClientPaymentTerms =
+      !hasManualSettlementDate && !hasFixedContractSettlementDate && autoSettlementDateAfterCompletion
+        ? {
+            ...(existingTerms ?? {
+              advance1Percent: 30,
+              payment2Percent: 40,
+              warrantyMode: 'CASH_RETENTION' as const,
+            }),
+            expectedSettlementDate: autoSettlementDateAfterCompletion,
+          }
+        : existingTerms;
+
     const completedBase: Project = {
       ...existing,
       stage: 'COMPLETED',
       handoverAccepted: true,
-      completedDate: existing.completedDate || todayStr,
-      clientPaymentTerms: existing.clientPaymentTerms,
+      completedDate: effectiveCompletedDate,
+      clientPaymentTerms: nextClientPaymentTerms,
       contractVariations: existing.contractVariations,
       ...(closureException ? { closureException } : {}),
     };
@@ -9110,9 +9142,41 @@ export default function App() {
     if (!target) return;
     // Reset auto-alert sentinel when handover date changes so newly qualifying <= 15-day projects re-evaluate cleanly
     autoWarrantyAlertedIdsRef.current.delete(projectId);
+    // Tự động cập nhật ngày dự kiến Quyết toán = Ngày PM chốt hoàn thành + 15 ngày (hoặc offset HĐ) nếu chưa nhập tay
+    const existingTerms = target.clientPaymentTerms;
+    const hasManualSettlementDate = Boolean(
+      existingTerms?.manualExpectedDateOverrides?.SETTLEMENT
+    );
+    const hasFixedContractSettlementDate = Boolean(
+      existingTerms?.contractPaymentScheduleDates?.settlement?.fixedDate
+    );
+    const settlementOffsetDays =
+      existingTerms?.contractPaymentScheduleDates?.settlement?.offsetDays ?? 15;
+    const autoSettlementDate = (() => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(handoverDate);
+      if (!m) return undefined;
+      const dt = new Date(
+        Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) +
+          settlementOffsetDays * 24 * 60 * 60 * 1000
+      );
+      return dt.toISOString().slice(0, 10);
+    })();
+    const nextTerms =
+      !hasManualSettlementDate && !hasFixedContractSettlementDate && autoSettlementDate
+        ? {
+            ...(existingTerms ?? {
+              advance1Percent: 30,
+              payment2Percent: 40,
+              warrantyMode: 'CASH_RETENTION' as const,
+            }),
+            expectedSettlementDate: autoSettlementDate,
+          }
+        : existingTerms;
+
     const updatedProj: Project = {
       ...target,
       completedDate: handoverDate,
+      clientPaymentTerms: nextTerms,
       warrantyExpiryAlertSentAt: undefined,
     };
     void updateDuAnDirect(updatedProj);

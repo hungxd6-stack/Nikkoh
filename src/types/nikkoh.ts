@@ -852,6 +852,30 @@ export interface ClientSettlementAddendum {
   createdAt?: string;
 }
 
+export type PaymentDateSource =
+  | 'CONTRACT_DATE'
+  | 'CONTRACT_OFFSET'
+  | 'MANUAL'
+  | 'AUTO_SCHEDULE'
+  | 'AUTO_PO_70'
+  | 'AUTO_PROGRESS_70'
+  | 'AUTO_COMPLETION_15';
+
+export interface ContractPaymentStageRule {
+  /** Trường hợp A: Ngày thanh toán cụ thể ghi trong HĐ (YYYY-MM-DD) */
+  fixedDate?: string;
+  /** Trường hợp B: Số ngày cộng thêm kể từ mốc sự kiện (VD: 5 ngày sau ký HĐ, 7 ngày sau nghiệm thu 70%, 15 ngày sau bàn giao) */
+  offsetDays?: number;
+  /** Ghi chú điều kiện trích xuất từ Hợp đồng */
+  conditionNote?: string;
+}
+
+export interface ContractPaymentScheduleDates {
+  advance1?: ContractPaymentStageRule;
+  payment2?: ContractPaymentStageRule;
+  settlement?: ContractPaymentStageRule;
+}
+
 export interface ClientPaymentTerms {
   /** Tỷ lệ Tạm ứng lần 1 (% giá trị hợp đồng gốc, bước 0.1) */
   advance1Percent: number;
@@ -871,6 +895,14 @@ export interface ClientPaymentTerms {
   expectedPayment2Date?: string;
   /** Ngày dự kiến thanh toán Quyết toán (YYYY-MM-DD) */
   expectedSettlementDate?: string;
+  /** Quy tắc ngày / số ngày thanh toán AI trích xuất trực tiếp từ điều khoản Hợp đồng (Ưu tiên #1) */
+  contractPaymentScheduleDates?: ContractPaymentScheduleDates;
+  /** Đánh dấu các mốc ngày do Kế toán/Giám đốc chủ động nhập tay */
+  manualExpectedDateOverrides?: {
+    ADVANCE_1?: boolean;
+    PAYMENT_2?: boolean;
+    SETTLEMENT?: boolean;
+  };
   /** (2) Giá trị Nghiệm thu thực tế theo khối lượng HĐ gốc (Đã gồm VAT). Bỏ trống = bằng (1) Giá trị HĐ gốc */
   actualOriginalContractValue?: number;
   /** (3) Các Phụ lục Hợp đồng phát sinh tăng (+) / giảm (-) đã gồm VAT */

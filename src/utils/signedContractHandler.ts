@@ -11,6 +11,7 @@ import {
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
   normalizeClientPaymentTerms,
+  resolveClientPaymentExpectedDates,
   UpdateClientPaymentTermsPayload,
 } from './clientPayments';
 import {
@@ -210,18 +211,82 @@ export async function handleSignedContractUpload(
         ? rawSignedText
         : d.extractedText || rawSignedText;
 
-    // 5) Đồng bộ tỷ lệ đợt thanh toán & ngày dự kiến
+    // 5) Đồng bộ tỷ lệ đợt thanh toán & 3 mốc ngày dự kiến theo Ưu tiên 1 (Điều khoản HĐ) -> Ưu tiên 2 (Tiến độ & 70%)
     const currentTerms = normalizeClientPaymentTerms(project);
+    const mergedRules = {
+      ...(currentTerms.contractPaymentScheduleDates ?? {}),
+      ...(d.paymentScheduleDates ?? {}),
+    };
+    if (d.expectedAdvance1Date && !mergedRules.advance1?.fixedDate && mergedRules.advance1?.offsetDays === undefined) {
+      mergedRules.advance1 = { fixedDate: d.expectedAdvance1Date };
+    }
+    if (d.expectedPayment2Date && !mergedRules.payment2?.fixedDate && mergedRules.payment2?.offsetDays === undefined) {
+      mergedRules.payment2 = { fixedDate: d.expectedPayment2Date };
+    }
+    if (d.expectedSettlementDate && !mergedRules.settlement?.fixedDate && mergedRules.settlement?.offsetDays === undefined) {
+      mergedRules.settlement = { fixedDate: d.expectedSettlementDate };
+    }
+    const hasAnyMergedRule = Boolean(
+      mergedRules.advance1 || mergedRules.payment2 || mergedRules.settlement
+    );
+    const finalMergedRules = hasAnyMergedRule ? mergedRules : undefined;
+
+    const nextManualFlags = { ...(currentTerms.manualExpectedDateOverrides ?? {}) };
+    const hasContractRule1 = Boolean(
+      finalMergedRules?.advance1?.fixedDate ||
+        finalMergedRules?.advance1?.offsetDays !== undefined
+    );
+    const hasContractRule2 = Boolean(
+      finalMergedRules?.payment2?.fixedDate ||
+        finalMergedRules?.payment2?.offsetDays !== undefined
+    );
+    const hasContractRule3 = Boolean(
+      finalMergedRules?.settlement?.fixedDate ||
+        finalMergedRules?.settlement?.offsetDays !== undefined
+    );
+    if (hasContractRule1) delete nextManualFlags.ADVANCE_1;
+    if (hasContractRule2) delete nextManualFlags.PAYMENT_2;
+    if (hasContractRule3) delete nextManualFlags.SETTLEMENT;
+
+    const previewProjectForDates: Project = {
+      ...project,
+      contractManagement: {
+        ...currentCm,
+        signedDate: d.signedDate || currentCm.signedDate || todayStr,
+      },
+      clientPaymentTerms: {
+        ...currentTerms,
+        advance1Percent: d.advance1Percent ?? currentTerms.advance1Percent,
+        payment2Percent: d.payment2Percent ?? currentTerms.payment2Percent,
+        contractPaymentScheduleDates: finalMergedRules,
+        manualExpectedDateOverrides:
+          Object.keys(nextManualFlags).length > 0 ? nextManualFlags : undefined,
+      },
+    };
+    const resolvedDates = resolveClientPaymentExpectedDates(previewProjectForDates, todayStr);
+
     const nextTerms: ClientPaymentTerms = {
       ...currentTerms,
       advance1Percent: d.advance1Percent ?? currentTerms.advance1Percent,
       payment2Percent: d.payment2Percent ?? currentTerms.payment2Percent,
-      expectedAdvance1Date:
-        d.expectedAdvance1Date || currentTerms.expectedAdvance1Date,
-      expectedPayment2Date:
-        d.expectedPayment2Date || currentTerms.expectedPayment2Date,
-      expectedSettlementDate:
-        d.expectedSettlementDate || currentTerms.expectedSettlementDate,
+      contractPaymentScheduleDates: finalMergedRules,
+      manualExpectedDateOverrides:
+        Object.keys(nextManualFlags).length > 0 ? nextManualFlags : undefined,
+      expectedAdvance1Date: hasContractRule1
+        ? resolvedDates.ADVANCE_1.date
+        : nextManualFlags.ADVANCE_1
+        ? currentTerms.expectedAdvance1Date
+        : undefined,
+      expectedPayment2Date: hasContractRule2
+        ? resolvedDates.PAYMENT_2.date
+        : nextManualFlags.PAYMENT_2
+        ? currentTerms.expectedPayment2Date
+        : undefined,
+      expectedSettlementDate: hasContractRule3
+        ? resolvedDates.SETTLEMENT.date
+        : nextManualFlags.SETTLEMENT
+        ? currentTerms.expectedSettlementDate
+        : undefined,
     };
 
     if (onUpdateClientPaymentTerms) {

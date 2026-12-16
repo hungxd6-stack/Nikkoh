@@ -319,6 +319,7 @@ export interface Stage2PaymentStageWarning {
   stageKey: string;
   stageLabel: string;
   expectedDate: string;
+  expectedDateSourceLabel?: string;
   amount: number;
   percent: number;
   received: boolean;
@@ -378,6 +379,7 @@ export function computeStage2PaymentWarnings(
         stageKey: st.stage,
         stageLabel,
         expectedDate: targetDate,
+        expectedDateSourceLabel: st.expectedDateSourceLabel,
         amount: st.expectedAmount,
         percent: st.percent,
         received: st.received,
@@ -385,7 +387,9 @@ export function computeStage2PaymentWarnings(
           windowStart,
           targetDate,
           todayStr,
-          `Chuẩn bị hồ sơ ${stageLabel}`
+          `Chuẩn bị hồ sơ ${stageLabel}${
+            st.expectedDateSourceLabel ? ` · ${st.expectedDateSourceLabel}` : ''
+          }`
         ),
       });
     }
@@ -417,7 +421,10 @@ export function computeStage3SettlementGradient(
   }
 
   const endDate =
-    project.preliminarySchedule?.constructionEnd || project.endDate || todayStr;
+    project.completedDate ||
+    project.preliminarySchedule?.constructionEnd ||
+    project.endDate ||
+    todayStr;
   const endMs = parseIsoDayStart(endDate);
   if (endMs === null) {
     return computeGradientWarningProgress(undefined, undefined, todayStr, 'Hồ sơ Quyết toán CĐT');
@@ -425,10 +432,11 @@ export function computeStage3SettlementGradient(
   const windowStartIso = new Date(endMs - 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const targetSettlementDate =
     project.contractManagement?.settlementTargetDate ||
-    project.clientPaymentTerms?.expectedSettlementDate ||
-    new Date(endMs + Math.max(7, project.settlementDueDays || 30) * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 10);
+    settlementRow?.expectedDate ||
+    new Date(endMs + 15 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const settlementDateTag = settlementRow?.expectedDateSourceLabel
+    ? ` (${settlementRow.expectedDateSourceLabel})`
+    : '';
 
   const daysUntilWindowStart = diffDaysIso(todayStr, windowStartIso);
   if (daysUntilWindowStart > 0) {
@@ -440,7 +448,7 @@ export function computeStage3SettlementGradient(
       cssGradient: VIVID_PROGRESS_GRADIENT,
       badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
       label: `Cảnh báo Quyết toán kích hoạt từ ${formatDateVN(windowStartIso)} (trước ngày kết thúc thi công 5 ngày)`,
-      subLabel: `Mục tiêu hoàn thành Quyết toán: ${formatDateVN(targetSettlementDate)}`,
+      subLabel: `Mục tiêu Quyết toán: ${formatDateVN(targetSettlementDate)}${settlementDateTag}`,
     };
   }
 
@@ -448,7 +456,7 @@ export function computeStage3SettlementGradient(
     windowStartIso,
     targetSettlementDate,
     todayStr,
-    'Tiến trình Quyết toán Hợp đồng CĐT'
+    `Tiến trình Quyết toán Hợp đồng CĐT${settlementDateTag}`
   );
 }
 

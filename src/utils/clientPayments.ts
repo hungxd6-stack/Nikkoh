@@ -6,6 +6,9 @@ import {
   ClientPaymentTracking,
   ClientSettlementAddendum,
   ClientSettlementDeduction,
+  ContractPaymentScheduleDates,
+  ContractPaymentStageRule,
+  PaymentDateSource,
   Project,
   UserAccount,
   WarrantyGuaranteeMode,
@@ -56,6 +59,16 @@ function diffDaysUtc(fromDateStr: string, toDateStr: string): number | null {
   const toMs = parseIsoDateUtc(toDateStr);
   if (fromMs === null || toMs === null) return null;
   return Math.round((toMs - fromMs) / (1000 * 60 * 60 * 24));
+}
+
+export function addDaysToIsoDate(dateStr: string | undefined, days: number): string | undefined {
+  const ms = parseIsoDateUtc(dateStr);
+  if (ms === null || !Number.isFinite(days)) return undefined;
+  const next = new Date(ms + Math.round(days) * 24 * 60 * 60 * 1000);
+  const y = next.getUTCFullYear();
+  const m = String(next.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(next.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function formatIsoDateVn(dateStr?: string): string {
@@ -146,6 +159,45 @@ export function normalizeClientPaymentTerms(
       ? Math.round(Math.min(50, rawClientVat) * 10) / 10
       : undefined;
 
+  const sanitizeContractRule = (
+    rule?: ContractPaymentStageRule
+  ): ContractPaymentStageRule | undefined => {
+    if (!rule) return undefined;
+    const fixedDate = rule.fixedDate?.trim() || undefined;
+    const offsetDays =
+      typeof rule.offsetDays === 'number' &&
+      Number.isFinite(rule.offsetDays) &&
+      rule.offsetDays >= 0 &&
+      rule.offsetDays <= 365
+        ? Math.round(rule.offsetDays)
+        : undefined;
+    const conditionNote = rule.conditionNote?.trim() || undefined;
+    if (!fixedDate && offsetDays === undefined && !conditionNote) return undefined;
+    return { fixedDate, offsetDays, conditionNote };
+  };
+
+  const rawRules = raw?.contractPaymentScheduleDates;
+  const cleanedRules: ContractPaymentScheduleDates | undefined = rawRules
+    ? (() => {
+        const advance1 = sanitizeContractRule(rawRules.advance1);
+        const payment2 = sanitizeContractRule(rawRules.payment2);
+        const settlement = sanitizeContractRule(rawRules.settlement);
+        if (!advance1 && !payment2 && !settlement) return undefined;
+        return { advance1, payment2, settlement };
+      })()
+    : undefined;
+
+  const rawManualDates = raw?.manualExpectedDateOverrides;
+  const manualExpectedDateOverrides =
+    rawManualDates &&
+    (rawManualDates.ADVANCE_1 || rawManualDates.PAYMENT_2 || rawManualDates.SETTLEMENT)
+      ? {
+          ...(rawManualDates.ADVANCE_1 ? { ADVANCE_1: true } : {}),
+          ...(rawManualDates.PAYMENT_2 ? { PAYMENT_2: true } : {}),
+          ...(rawManualDates.SETTLEMENT ? { SETTLEMENT: true } : {}),
+        }
+      : undefined;
+
   return {
     advance1Percent,
     payment2Percent,
@@ -155,6 +207,8 @@ export function normalizeClientPaymentTerms(
     expectedAdvance1Date: raw?.expectedAdvance1Date?.trim() || undefined,
     expectedPayment2Date: raw?.expectedPayment2Date?.trim() || undefined,
     expectedSettlementDate: raw?.expectedSettlementDate?.trim() || undefined,
+    contractPaymentScheduleDates: cleanedRules,
+    manualExpectedDateOverrides,
     actualOriginalContractValue,
     settlementAddenda: settlementAddenda.length > 0 ? settlementAddenda : undefined,
     settlementDiscountAmount,
@@ -300,12 +354,24 @@ export type BankGuaranteeStatus =
   | 'EXPIRING_SOON'
   | 'EXPIRED';
 
+export interface ResolvedPaymentStageDate {
+  date?: string;
+  source: PaymentDateSource;
+  sourceLabel: string;
+  isAutoCalculated: boolean;
+  detailHint?: string;
+}
+
 export interface ClientPaymentStageScheduleRow {
   stage: ClientPaymentStageKey;
   label: string;
   percent: number;
   expectedAmount: number;
   expectedDate?: string;
+  expectedDateSource?: PaymentDateSource;
+  expectedDateSourceLabel?: string;
+  isExpectedDateAuto?: boolean;
+  expectedDateHint?: string;
   received: boolean;
   actualAmount: number;
   receivedDate?: string;
@@ -313,6 +379,343 @@ export interface ClientPaymentStageScheduleRow {
   confirmedByName?: string;
   confirmedAt?: string;
   note?: string;
+}
+
+/**
+ * Bộ máy tính 3 mốc ngày dự kiến thanh toán CĐT theo thứ tự ưu tiên thông minh:
+ * - Thủ công (nếu Kế toán/Giám đốc chủ động sửa tay trong Modal Điều chỉnh Điều khoản)
+ * - Ưu tiên 1: Theo điều khoản Hợp đồng do AI trích xuất (fixedDate hoặc offsetDays cộng mốc sự kiện)
+ * - Ưu tiên 2: Tự động nội suy theo Tiến độ sơ bộ, mốc đạt >= 70% PO/Tiến độ, và Bàn giao/Hoàn thành + 15 ngày
+ */
+export function resolveClientPaymentExpectedDates(
+  project: Project,
+  todayStr: string = new Date().toISOString().slice(0, 10)
+): Record<ClientPaymentStageKey, ResolvedPaymentStageDate> {
+  const terms = normalizeClientPaymentTerms(project);
+  const rules = terms.contractPaymentScheduleDates;
+  const manualFlags = terms.manualExpectedDateOverrides;
+  const prelim = project.preliminarySchedule;
+  const signedDate = project.contractManagement?.signedDate?.trim().slice(0, 10) || undefined;
+
+  // --- Tính các mốc neo Tiến độ & Khối lượng thực tế ---
+  const tasks = project.scheduleTasks ?? [];
+  const taskStarts = tasks
+    .map((t) => (t.plannedStart || '').trim().slice(0, 10))
+    .filter((d) => parseIsoDateUtc(d) !== null)
+    .sort();
+  const taskEnds = tasks
+    .map((t) => (t.plannedEnd || '').trim().slice(0, 10))
+    .filter((d) => parseIsoDateUtc(d) !== null)
+    .sort();
+
+  const constructionStart =
+    (prelim?.constructionStart || '').trim().slice(0, 10) ||
+    (project.startDate || '').trim().slice(0, 10) ||
+    taskStarts[0] ||
+    undefined;
+  const constructionEnd =
+    (prelim?.constructionEnd || '').trim().slice(0, 10) ||
+    (project.endDate || '').trim().slice(0, 10) ||
+    taskEnds[taskEnds.length - 1] ||
+    undefined;
+  const prepContractEnd =
+    (prelim?.prepContractEnd || '').trim().slice(0, 10) || undefined;
+
+  // Tiến độ thi công trung bình thực tế
+  const avgProgress =
+    project.handoverAccepted || project.stage === 'COMPLETED'
+      ? 100
+      : tasks.length > 0
+      ? Math.round(
+          tasks.reduce(
+            (sum, t) => sum + Math.min(100, Math.max(0, Number(t.actualProgress) || 0)),
+            0
+          ) / tasks.length
+        )
+      : 0;
+
+  // --- Mốc 70% PO + Phát sinh / Dự toán ---
+  const contractorBudgetTotal = (project.contractors ?? []).reduce(
+    (sum, c) => sum + Math.max(0, Number(c.quotedAmount) || 0),
+    0
+  );
+  const directEstimatedTotal =
+    Math.max(0, Number(project.estimatedMaterialCost) || 0) +
+    Math.max(0, Number(project.managementCost) || 0) +
+    Math.max(0, Number(project.diplomaticCost) || 0);
+  const originalContractVal = getOriginalContractValue(project);
+  const budgetDenominator =
+    contractorBudgetTotal > 0
+      ? contractorBudgetTotal
+      : directEstimatedTotal > 0
+      ? directEstimatedTotal
+      : originalContractVal;
+
+  const positiveAddendaTotal = (terms.settlementAddenda ?? []).reduce(
+    (sum, a) => sum + (a.amount > 0 ? a.amount : 0),
+    0
+  );
+  const legacyVariationsTotal = (project.contractVariations ?? []).reduce(
+    (sum, v) => sum + (v.amount > 0 ? v.amount : 0),
+    0
+  );
+  const variationsTotal = Math.max(positiveAddendaTotal, legacyVariationsTotal);
+
+  const activePos = (project.purchaseOrders ?? [])
+    .filter((po) => po.status !== 'CANCELLED')
+    .map((po) => {
+      const value =
+        typeof po.finalSettlementAmount === 'number' && po.finalSettlementAmount > 0
+          ? po.finalSettlementAmount
+          : Math.round((Number(po.preTaxAmount) || 0) * (1 + (Number(po.vatPercent) || 0) / 100));
+      const dateStr =
+        (po.poDate || '').trim().slice(0, 10) ||
+        (po.startDate || '').trim().slice(0, 10) ||
+        (po.completedAt || '').trim().slice(0, 10) ||
+        todayStr;
+      return { value: Math.max(0, value), dateStr };
+    })
+    .filter((item) => item.value > 0 && parseIsoDateUtc(item.dateStr) !== null)
+    .sort((a, b) => a.dateStr.localeCompare(b.dateStr));
+
+  let po70Date: string | undefined;
+  let po70RatioPct = 0;
+  if (budgetDenominator > 0 && activePos.length > 0) {
+    let cumulative = variationsTotal;
+    for (const po of activePos) {
+      cumulative += po.value;
+      const ratio = cumulative / budgetDenominator;
+      if (ratio >= 0.7) {
+        po70Date = po.dateStr;
+        po70RatioPct = Math.round(ratio * 100);
+        break;
+      }
+    }
+  }
+
+  let progress70Date: string | undefined;
+  if (!po70Date && avgProgress >= 70) {
+    const latestCompletedEnd = tasks
+      .filter((t) => Number(t.actualProgress || 0) >= 70)
+      .map((t) => (t.plannedEnd || '').trim().slice(0, 10))
+      .filter((d) => parseIsoDateUtc(d) !== null)
+      .sort()
+      .pop();
+    progress70Date =
+      (project.payment70Workflow?.accountantConfirmedAt || '').trim().slice(0, 10) ||
+      latestCompletedEnd ||
+      todayStr;
+  }
+
+  let interpolated70Date: string | undefined;
+  if (constructionStart && constructionEnd) {
+    const spanDays = diffDaysUtc(constructionStart, constructionEnd);
+    if (spanDays !== null && spanDays >= 0) {
+      interpolated70Date = addDaysToIsoDate(constructionStart, Math.round(spanDays * 0.7));
+    }
+  }
+
+  // --- ĐỢT 1 (TẠM ỨNG LẦN 1) ---
+  const resolveStage1 = (): ResolvedPaymentStageDate => {
+    const manualDate = terms.expectedAdvance1Date?.trim().slice(0, 10) || undefined;
+    if (manualFlags?.ADVANCE_1 && manualDate) {
+      return {
+        date: manualDate,
+        source: 'MANUAL',
+        sourceLabel: 'Nhập tay',
+        isAutoCalculated: false,
+      };
+    }
+    const r1 = rules?.advance1;
+    if (r1?.fixedDate && parseIsoDateUtc(r1.fixedDate) !== null) {
+      return {
+        date: r1.fixedDate,
+        source: 'CONTRACT_DATE',
+        sourceLabel: 'Theo điều khoản HĐ',
+        isAutoCalculated: false,
+        detailHint: r1.conditionNote,
+      };
+    }
+    if (r1?.offsetDays !== undefined) {
+      const anchor1 = signedDate || prepContractEnd || constructionStart;
+      const computed = addDaysToIsoDate(anchor1, r1.offsetDays);
+      if (computed) {
+        return {
+          date: computed,
+          source: 'CONTRACT_OFFSET',
+          sourceLabel: 'Theo điều khoản HĐ',
+          isAutoCalculated: true,
+          detailHint: r1.conditionNote || `+${r1.offsetDays} ngày theo HĐ`,
+        };
+      }
+    }
+    // Tương thích dữ liệu cũ đã có ngày lưu tay trong Supabase
+    if (manualDate && !rules?.advance1) {
+      return {
+        date: manualDate,
+        source: 'MANUAL',
+        sourceLabel: 'Nhập tay',
+        isAutoCalculated: false,
+      };
+    }
+    const auto1 = prepContractEnd || constructionStart || signedDate;
+    return {
+      date: auto1,
+      source: 'AUTO_SCHEDULE',
+      sourceLabel: 'Tự động theo tiến độ',
+      isAutoCalculated: true,
+      detailHint: prepContractEnd
+        ? 'Theo hạn ký xong HĐ trên Tiến độ sơ bộ'
+        : 'Theo ngày bắt đầu thi công',
+    };
+  };
+
+  // --- ĐỢT 2 (THANH TOÁN LẦN 2 — MỐC 70%) ---
+  const resolveStage2 = (): ResolvedPaymentStageDate => {
+    const manualDate = terms.expectedPayment2Date?.trim().slice(0, 10) || undefined;
+    if (manualFlags?.PAYMENT_2 && manualDate) {
+      return {
+        date: manualDate,
+        source: 'MANUAL',
+        sourceLabel: 'Nhập tay',
+        isAutoCalculated: false,
+      };
+    }
+    const r2 = rules?.payment2;
+    if (r2?.fixedDate && parseIsoDateUtc(r2.fixedDate) !== null) {
+      return {
+        date: r2.fixedDate,
+        source: 'CONTRACT_DATE',
+        sourceLabel: 'Theo điều khoản HĐ',
+        isAutoCalculated: false,
+        detailHint: r2.conditionNote,
+      };
+    }
+    const anchor70 = po70Date || progress70Date || interpolated70Date;
+    if (r2?.offsetDays !== undefined && anchor70) {
+      const computed = addDaysToIsoDate(anchor70, r2.offsetDays);
+      if (computed) {
+        return {
+          date: computed,
+          source: 'CONTRACT_OFFSET',
+          sourceLabel: 'Theo điều khoản HĐ',
+          isAutoCalculated: true,
+          detailHint: r2.conditionNote || `+${r2.offsetDays} ngày sau mốc 70%`,
+        };
+      }
+    }
+    if (manualDate && !rules?.payment2) {
+      return {
+        date: manualDate,
+        source: 'MANUAL',
+        sourceLabel: 'Nhập tay',
+        isAutoCalculated: false,
+      };
+    }
+    if (po70Date) {
+      return {
+        date: po70Date,
+        source: 'AUTO_PO_70',
+        sourceLabel: 'Tự động theo 70% PO',
+        isAutoCalculated: true,
+        detailHint: `Tổng PO + Phát sinh đạt ${po70RatioPct}% dự toán`,
+      };
+    }
+    if (progress70Date) {
+      return {
+        date: progress70Date,
+        source: 'AUTO_PROGRESS_70',
+        sourceLabel: 'Tự động theo 70% tiến độ',
+        isAutoCalculated: true,
+        detailHint: `Tiến độ thi công thực tế đạt ${avgProgress}%`,
+      };
+    }
+    return {
+      date: interpolated70Date,
+      source: 'AUTO_SCHEDULE',
+      sourceLabel: 'Tự động theo tiến độ (70%)',
+      isAutoCalculated: true,
+      detailHint: 'Nội suy mốc 70% thời gian thi công',
+    };
+  };
+
+  // --- ĐỢT 3 (THANH TOÁN QUYẾT TOÁN) ---
+  const resolveStage3 = (): ResolvedPaymentStageDate => {
+    const manualDate = terms.expectedSettlementDate?.trim().slice(0, 10) || undefined;
+    if (manualFlags?.SETTLEMENT && manualDate) {
+      return {
+        date: manualDate,
+        source: 'MANUAL',
+        sourceLabel: 'Nhập tay',
+        isAutoCalculated: false,
+      };
+    }
+    const r3 = rules?.settlement;
+    if (r3?.fixedDate && parseIsoDateUtc(r3.fixedDate) !== null) {
+      return {
+        date: r3.fixedDate,
+        source: 'CONTRACT_DATE',
+        sourceLabel: 'Theo điều khoản HĐ',
+        isAutoCalculated: false,
+        detailHint: r3.conditionNote,
+      };
+    }
+    const completedIso = (project.completedDate || '').trim().slice(0, 10) || undefined;
+    const isCompletedConfirmed = Boolean(
+      completedIso && parseIsoDateUtc(completedIso) !== null
+    );
+    const settlementAnchor = isCompletedConfirmed ? completedIso : constructionEnd;
+
+    if (r3?.offsetDays !== undefined && settlementAnchor) {
+      const computed = addDaysToIsoDate(settlementAnchor, r3.offsetDays);
+      if (computed) {
+        return {
+          date: computed,
+          source: 'CONTRACT_OFFSET',
+          sourceLabel: 'Theo điều khoản HĐ',
+          isAutoCalculated: true,
+          detailHint:
+            r3.conditionNote ||
+            `${isCompletedConfirmed ? 'Hoàn thành thực tế' : 'Bàn giao dự kiến'} + ${r3.offsetDays} ngày`,
+        };
+      }
+    }
+    // Nếu PM đã chốt hoàn thành 100% (có completedDate), tự động cập nhật thành completedDate + 15 ngày (trừ khi đã nhập tay)
+    if (isCompletedConfirmed && completedIso) {
+      const completedPlus15 = addDaysToIsoDate(completedIso, 15);
+      return {
+        date: completedPlus15,
+        source: 'AUTO_COMPLETION_15',
+        sourceLabel: 'Tự động (Hoàn thành + 15 ngày)',
+        isAutoCalculated: true,
+        detailHint: `Ngày PM chốt hoàn thành (${formatIsoDateVn(completedIso)}) + 15 ngày`,
+      };
+    }
+    if (manualDate && !rules?.settlement) {
+      return {
+        date: manualDate,
+        source: 'MANUAL',
+        sourceLabel: 'Nhập tay',
+        isAutoCalculated: false,
+      };
+    }
+    const plannedPlus15 = addDaysToIsoDate(constructionEnd, 15);
+    return {
+      date: plannedPlus15,
+      source: 'AUTO_COMPLETION_15',
+      sourceLabel: 'Tự động (Bàn giao + 15 ngày)',
+      isAutoCalculated: true,
+      detailHint: constructionEnd
+        ? `Ngày kết thúc thi công (${formatIsoDateVn(constructionEnd)}) + 15 ngày`
+        : undefined,
+    };
+  };
+
+  return {
+    ADVANCE_1: resolveStage1(),
+    PAYMENT_2: resolveStage2(),
+    SETTLEMENT: resolveStage3(),
+  };
 }
 
 export interface ClientPaymentScheduleSummary {
@@ -440,13 +843,19 @@ export function calculateClientPaymentSchedule(
     );
   }
 
+  const resolvedDates = resolveClientPaymentExpectedDates(project, todayStr);
+
   const stages: ClientPaymentStageScheduleRow[] = [
     {
       stage: 'ADVANCE_1',
       label: getClientPaymentStageLabel('ADVANCE_1'),
       percent: validation.advance1Percent,
       expectedAmount: advance1Expected,
-      expectedDate: terms.expectedAdvance1Date,
+      expectedDate: resolvedDates.ADVANCE_1.date,
+      expectedDateSource: resolvedDates.ADVANCE_1.source,
+      expectedDateSourceLabel: resolvedDates.ADVANCE_1.sourceLabel,
+      isExpectedDateAuto: resolvedDates.ADVANCE_1.isAutoCalculated,
+      expectedDateHint: resolvedDates.ADVANCE_1.detailHint,
       received: s1.received,
       actualAmount: s1.received ? s1.actualAmount : 0,
       receivedDate: s1.receivedDate,
@@ -459,7 +868,11 @@ export function calculateClientPaymentSchedule(
       label: getClientPaymentStageLabel('PAYMENT_2'),
       percent: validation.payment2Percent,
       expectedAmount: payment2Expected,
-      expectedDate: terms.expectedPayment2Date,
+      expectedDate: resolvedDates.PAYMENT_2.date,
+      expectedDateSource: resolvedDates.PAYMENT_2.source,
+      expectedDateSourceLabel: resolvedDates.PAYMENT_2.sourceLabel,
+      isExpectedDateAuto: resolvedDates.PAYMENT_2.isAutoCalculated,
+      expectedDateHint: resolvedDates.PAYMENT_2.detailHint,
       received: s2.received,
       actualAmount: s2.received ? s2.actualAmount : 0,
       receivedDate: s2.receivedDate,
@@ -472,7 +885,11 @@ export function calculateClientPaymentSchedule(
       label: getClientPaymentStageLabel('SETTLEMENT'),
       percent: Math.max(0, validation.settlementPercent),
       expectedAmount: settlementExpected,
-      expectedDate: terms.expectedSettlementDate,
+      expectedDate: resolvedDates.SETTLEMENT.date,
+      expectedDateSource: resolvedDates.SETTLEMENT.source,
+      expectedDateSourceLabel: resolvedDates.SETTLEMENT.sourceLabel,
+      isExpectedDateAuto: resolvedDates.SETTLEMENT.isAutoCalculated,
+      expectedDateHint: resolvedDates.SETTLEMENT.detailHint,
       received: s3.received,
       actualAmount: s3.received ? s3.actualAmount : 0,
       receivedDate: s3.receivedDate,
@@ -844,6 +1261,14 @@ export function applyUpdateClientPaymentTerms(
     expectedAdvance1Date: payload.terms.expectedAdvance1Date?.trim() || undefined,
     expectedPayment2Date: payload.terms.expectedPayment2Date?.trim() || undefined,
     expectedSettlementDate: payload.terms.expectedSettlementDate?.trim() || undefined,
+    contractPaymentScheduleDates:
+      payload.terms.contractPaymentScheduleDates !== undefined
+        ? payload.terms.contractPaymentScheduleDates
+        : existingTerms.contractPaymentScheduleDates,
+    manualExpectedDateOverrides:
+      payload.terms.manualExpectedDateOverrides !== undefined
+        ? payload.terms.manualExpectedDateOverrides
+        : existingTerms.manualExpectedDateOverrides,
     actualOriginalContractValue: persistedActualOriginal,
     settlementAddenda: unifiedAddenda.length > 0 ? unifiedAddenda : undefined,
     settlementDiscountAmount: cleanedDiscount,

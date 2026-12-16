@@ -3,6 +3,8 @@ import {
   ContractAuditIssue,
   ContractDraftAuditReport,
   ContractPaymentScenario,
+  ContractPaymentScheduleDates,
+  ContractPaymentStageRule,
   DocumentTextReplacement,
   PartnerKnowledgeTemplateCategory,
   PartnerLegalInfo,
@@ -338,7 +340,10 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
 - nikkohLegal, signatories
 - contractValue (số nguyên VNĐ), vatPercent (8 hoặc 10)
 - advance1Percent, payment2Percent, settlementPercent, warrantyRetentionPercent
-- expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu có, không có để "")
+- expectedAdvance1Date, expectedPayment2Date, expectedSettlementDate (YYYY-MM-DD nếu Hợp đồng ghi rõ ngày cụ thể, không có để "")
+- paymentScheduleDates: Trích xuất CHÍNH XÁC điều khoản thời hạn thanh toán của từng đợt (advance1 = Đợt 1 Tạm ứng, payment2 = Đợt 2 Thanh toán giữa kỳ ~70%, settlement = Đợt cuối Quyết toán):
+  * Trường hợp A — Hợp đồng ghi rõ ngày cụ thể (VD: "Đợt 1 thanh toán ngày 05/12/2026"): điền fixedDate chuẩn ISO "YYYY-MM-DD" (VD: "2026-12-05").
+  * Trường hợp B — Hợp đồng ghi số ngày kể từ mốc sự kiện (VD: "trong vòng 05 ngày kể từ ngày ký HĐ", "trong vòng 07 ngày sau nghiệm thu 70%", "trong vòng 15 ngày sau bàn giao/quyết toán"): điền offsetDays (số nguyên dương, VD: 5, 7, 15) và conditionNote (mô tả ngắn nguyên văn điều kiện).
 - extractedText (chỉ cần trích xuất đầy đủ khi đầu vào là PDF/Ảnh scan): PHẢI trích xuất NGUYÊN VĂN 100% từ Quốc hiệu, TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ Điều khoản, bảng biểu phân tách cột "|" và chữ ký/con dấu/chữ viết tay hai bên. CẤM viết lại hoặc thêm đoạn văn.
 - discrepancies: các điểm sai sót/mâu thuẫn thật sự phát hiện trong hợp đồng (location, excerpt nguyên văn giàu ngữ cảnh, suggestion, riskLevel).
 - summary: tóm tắt rõ điều khoản thanh toán & kịch bản bằng tiếng Việt.${baselineBlock}`,
@@ -402,6 +407,35 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
           expectedAdvance1Date: { type: 'STRING' },
           expectedPayment2Date: { type: 'STRING' },
           expectedSettlementDate: { type: 'STRING' },
+          paymentScheduleDates: {
+            type: 'OBJECT',
+            properties: {
+              advance1: {
+                type: 'OBJECT',
+                properties: {
+                  fixedDate: { type: 'STRING' },
+                  offsetDays: { type: 'NUMBER' },
+                  conditionNote: { type: 'STRING' },
+                },
+              },
+              payment2: {
+                type: 'OBJECT',
+                properties: {
+                  fixedDate: { type: 'STRING' },
+                  offsetDays: { type: 'NUMBER' },
+                  conditionNote: { type: 'STRING' },
+                },
+              },
+              settlement: {
+                type: 'OBJECT',
+                properties: {
+                  fixedDate: { type: 'STRING' },
+                  offsetDays: { type: 'NUMBER' },
+                  conditionNote: { type: 'STRING' },
+                },
+              },
+            },
+          },
           requiredStage2Forms: {
             type: 'ARRAY',
             items: {
@@ -1373,11 +1407,80 @@ export interface ExtractedContractTermsResult {
   expectedAdvance1Date?: string;
   expectedPayment2Date?: string;
   expectedSettlementDate?: string;
+  paymentScheduleDates?: ContractPaymentScheduleDates;
   requiredStage2Forms: Array<{ stageKey: string; title: string }>;
   requiredStage3Forms: Array<{ title: string }>;
   extractedText?: string;
   discrepancies?: StageFormCheckIssue[];
   summary: string;
+}
+
+function normalizeIsoDateString(raw?: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  const vnMatch = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
+  if (vnMatch) {
+    const d = vnMatch[1].padStart(2, '0');
+    const m = vnMatch[2].padStart(2, '0');
+    return `${vnMatch[3]}-${m}-${d}`;
+  }
+  return undefined;
+}
+
+function extractPaymentScheduleRulesFromText(text: string): ContractPaymentScheduleDates {
+  const out: ContractPaymentScheduleDates = {};
+  if (!text || text.trim().length < 20) return out;
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let activeKey: 'advance1' | 'payment2' | 'settlement' | null = null;
+
+  for (const line of lines) {
+    const norm = line
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd')
+      .toLowerCase();
+
+    if (/(dot\s*1|lan\s*1|tam\s*ung|first\s*payment|advance\s*payment)/.test(norm)) {
+      activeKey = 'advance1';
+    } else if (/(dot\s*2|lan\s*2|second\s*payment|nghiem\s*thu.*70|70\s*%)/.test(norm)) {
+      activeKey = 'payment2';
+    } else if (/(dot\s*3|lan\s*3|dot\s*cuoi|quyet\s*toan|final\s*payment|settlement)/.test(norm)) {
+      activeKey = 'settlement';
+    }
+
+    if (!activeKey) continue;
+
+    // Trường hợp A: ngày cụ thể dd/mm/yyyy
+    const explicitDateMatch =
+      /(?:ngay|truoc\s*ngay|han\s*ngay|vao\s*ngay|on)\s*(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})/i.exec(
+        norm
+      );
+    // Trường hợp B: trong vòng XX ngày kể từ...
+    const offsetMatch =
+      /(?:trong\s*vong|sau|within)\s*0?(\d{1,3})\s*(?:ngay|days?)/i.exec(norm);
+
+    const existing = out[activeKey] ?? {};
+    if (explicitDateMatch && !existing.fixedDate) {
+      const d = explicitDateMatch[1].padStart(2, '0');
+      const m = explicitDateMatch[2].padStart(2, '0');
+      const y = explicitDateMatch[3];
+      existing.fixedDate = `${y}-${m}-${d}`;
+      existing.conditionNote = existing.conditionNote || line.slice(0, 120);
+      out[activeKey] = existing;
+    }
+    if (offsetMatch && existing.offsetDays === undefined) {
+      const days = Number(offsetMatch[1]);
+      if (Number.isFinite(days) && days >= 0 && days <= 365) {
+        existing.offsetDays = days;
+        existing.conditionNote = existing.conditionNote || line.slice(0, 120);
+        out[activeKey] = existing;
+      }
+    }
+  }
+  return out;
 }
 
 export async function extractSignedContractTermsWithAi(
@@ -1600,6 +1703,57 @@ export async function extractSignedContractTermsWithAi(
 
   const extractedText = verbatimSignedText;
 
+  const parseAiStageRule = (
+    rawRule: unknown,
+    legacyFixedDate?: unknown,
+    fallbackRule?: ContractPaymentStageRule
+  ): ContractPaymentStageRule | undefined => {
+    const rec = rawRule && typeof rawRule === 'object' ? (rawRule as Record<string, unknown>) : null;
+    const fixedDate =
+      normalizeIsoDateString(rec?.fixedDate) ||
+      normalizeIsoDateString(legacyFixedDate) ||
+      fallbackRule?.fixedDate;
+    const rawOffset = rec?.offsetDays !== undefined ? Number(rec.offsetDays) : undefined;
+    const offsetDays =
+      rawOffset !== undefined && Number.isFinite(rawOffset) && rawOffset >= 0 && rawOffset <= 365
+        ? Math.round(rawOffset)
+        : fallbackRule?.offsetDays;
+    const conditionNote = str(rec?.conditionNote) || fallbackRule?.conditionNote;
+    if (!fixedDate && offsetDays === undefined && !conditionNote) return undefined;
+    return { fixedDate, offsetDays, conditionNote };
+  };
+
+  const textFallbackRules = extractPaymentScheduleRulesFromText(verbatimSignedText || '');
+  const rawPaymentScheduleDates =
+    res.data.paymentScheduleDates && typeof res.data.paymentScheduleDates === 'object'
+      ? (res.data.paymentScheduleDates as Record<string, unknown>)
+      : null;
+
+  const paymentScheduleDates: ContractPaymentScheduleDates = {
+    advance1: isSettlement100
+      ? undefined
+      : parseAiStageRule(
+          rawPaymentScheduleDates?.advance1,
+          res.data.expectedAdvance1Date,
+          textFallbackRules.advance1
+        ),
+    payment2: isSettlement100
+      ? undefined
+      : parseAiStageRule(
+          rawPaymentScheduleDates?.payment2,
+          res.data.expectedPayment2Date,
+          textFallbackRules.payment2
+        ),
+    settlement: parseAiStageRule(
+      rawPaymentScheduleDates?.settlement,
+      res.data.expectedSettlementDate,
+      textFallbackRules.settlement
+    ),
+  };
+  const hasAnyPaymentScheduleRule = Boolean(
+    paymentScheduleDates.advance1 || paymentScheduleDates.payment2 || paymentScheduleDates.settlement
+  );
+
   return {
     ok: true,
     data: {
@@ -1610,7 +1764,7 @@ export async function extractSignedContractTermsWithAi(
           : 'CLIENT',
       workCategory: str(res.data.workCategory),
       contractNumber: str(res.data.contractNumber),
-      signedDate: str(res.data.signedDate),
+      signedDate: normalizeIsoDateString(res.data.signedDate) || str(res.data.signedDate),
       clientName: str(res.data.clientName),
       clientNameEn: str(res.data.clientNameEn),
       clientTaxCode: str(res.data.clientTaxCode),
@@ -1632,9 +1786,18 @@ export async function extractSignedContractTermsWithAi(
       payment2Percent: isSettlement100 ? 0 : payment2Percent,
       settlementPercent: isSettlement100 ? (settlementPercent ?? 100) : settlementPercent,
       warrantyRetentionPercent,
-      expectedAdvance1Date: isSettlement100 ? undefined : str(res.data.expectedAdvance1Date),
-      expectedPayment2Date: isSettlement100 ? undefined : str(res.data.expectedPayment2Date),
-      expectedSettlementDate: str(res.data.expectedSettlementDate),
+      expectedAdvance1Date: isSettlement100
+        ? undefined
+        : paymentScheduleDates.advance1?.fixedDate ||
+          normalizeIsoDateString(res.data.expectedAdvance1Date),
+      expectedPayment2Date: isSettlement100
+        ? undefined
+        : paymentScheduleDates.payment2?.fixedDate ||
+          normalizeIsoDateString(res.data.expectedPayment2Date),
+      expectedSettlementDate:
+        paymentScheduleDates.settlement?.fixedDate ||
+        normalizeIsoDateString(res.data.expectedSettlementDate),
+      paymentScheduleDates: hasAnyPaymentScheduleRule ? paymentScheduleDates : undefined,
       requiredStage2Forms: paymentScenario === 'EXPLICIT_DOCS' ? mergedPaymentDocs.stage2 : [],
       requiredStage3Forms:
         paymentScenario === 'UNSPECIFIED_DOCS' ? [] : mergedPaymentDocs.stage3,
