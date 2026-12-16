@@ -173,6 +173,7 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
   const [docWorkCategory, setDocWorkCategory] = useState('Thi công Fit-out tổng thể');
   const [docTitle, setDocTitle] = useState('');
   const [busyUploadingDoc, setBusyUploadingDoc] = useState(false);
+  const [isDraggingDoc, setIsDraggingDoc] = useState(false);
   const docFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Delete partner confirmation & feedback
@@ -1192,7 +1193,25 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!busyUploadingDoc) setIsDraggingDoc(true);
+                  }}
+                  onDragLeave={() => setIsDraggingDoc(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingDoc(false);
+                    if (busyUploadingDoc) return;
+                    const dropped = e.dataTransfer.files?.[0];
+                    if (dropped) void handleUploadSingleDoc(dropped);
+                  }}
+                  className={`rounded-xl border-2 border-dashed p-3 flex flex-wrap items-center justify-between gap-2 transition-colors ${
+                    isDraggingDoc
+                      ? 'border-indigo-500 bg-indigo-50'
+                      : 'border-indigo-200 bg-white/80'
+                  }`}
+                >
                   <input
                     ref={docFileInputRef}
                     type="file"
@@ -1216,12 +1235,12 @@ export const PartnerProfileModal: React.FC<PartnerProfileModalProps> = ({
                     {busyUploadingDoc ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Đang tải &amp; AI phân tích...
+                        🤖 AI đang tự động rà soát &amp; đối chiếu với Hợp đồng chính và Báo giá...
                       </>
                     ) : (
                       <>
                         <Upload className="w-3.5 h-3.5" />
-                        Chọn tệp tải lên &amp; AI đọc tự động
+                        Kéo thả hoặc chọn tệp tải lên (Tự động AI quét)
                       </>
                     )}
                   </button>

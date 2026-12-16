@@ -1,0 +1,1413 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Eye,
+  FileCheck2,
+  FileSpreadsheet,
+  FileText,
+  GitCompare,
+  History,
+  Lock,
+  Printer,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Wand2,
+  X,
+} from 'lucide-react';
+import {
+  DocumentTextReplacement,
+  DocumentTrackChangeEntry,
+  OfficeTemplateFormat,
+  Project,
+  ProjectDocumentTemplate,
+  StageFormCheckIssue,
+  UserAccount,
+} from '../../types/nikkoh';
+import { computeWordDiff } from '../../utils/contractTrackChanges';
+import { exportStandardDocumentToPdfPrint } from '../../utils/contractWorkflow';
+import { formatDateVN } from '../../utils/formatters';
+import {
+  collectAllFormReplacements,
+  downloadRealRtfDocumentFile,
+  exportCleanSpreadsheetFile,
+  exportFormatPreservingOfficeFile,
+  extractTrackChangeAuditEntries,
+  inferReplacementsFromTextDiff,
+} from '../../utils/formatPreservingExport';
+import {
+  applyInlineIssueFix,
+  confirmInlineIssueValid,
+  countPendingInlineIssues,
+  extractQuickSuggestionValue,
+  segmentDocumentWithHighlights,
+} from '../../utils/inlineFormHighlights';
+
+export type ReviewViewMode = 'EDIT' | 'TRACK_CHANGES' | 'CLEAN';
+
+export interface DocumentReviewSavePayload {
+  content: string;
+  baselineContent: string;
+  inlineIssues: StageFormCheckIssue[];
+  textReplacements: DocumentTextReplacement[];
+  trackChangesHistory: DocumentTrackChangeEntry[];
+  allResolved: boolean;
+  savedStandardAt?: string;
+}
+
+export interface DocumentReviewEditorModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  documentId: string;
+  documentTitle: string;
+  documentSubtitle?: string;
+  project: Project;
+  currentUser: UserAccount;
+  initialContent: string;
+  baselineContent: string;
+  initialIssues: StageFormCheckIssue[];
+  initialTrackChangesHistory?: DocumentTrackChangeEntry[];
+  sourceFileName?: string;
+  sourceFileUrl?: string;
+  originalFileBase64?: string;
+  originalFileMimeType?: string;
+  originalFileFormat?: OfficeTemplateFormat;
+  templateId?: string;
+  linkedTemplate?: ProjectDocumentTemplate | null;
+  initialTextReplacements?: DocumentTextReplacement[];
+  savedStandardAt?: string;
+  aiSummary?: string;
+  onSaveRevision: (
+    payload: DocumentReviewSavePayload
+  ) => Promise<{ ok: boolean; error?: string } | void>;
+}
+
+type DocBlock =
+  | {
+      kind: 'table';
+      startLine: number;
+      endLine: number;
+      rows: Array<{ lineIdx: number; cells: string[] }>;
+    }
+  | {
+      kind: 'motto' | 'title' | 'section' | 'paragraph' | 'spacer';
+      lineIdx: number;
+      text: string;
+    };
+
+function parseDocumentBlocks(rawContent: string): DocBlock[] {
+  const lines = (rawContent || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: DocBlock[] = [];
+  let pendingTable: Array<{ lineIdx: number; cells: string[] }> = [];
+  let tableStart = -1;
+
+  const flushTable = (endIdx: number) => {
+    if (pendingTable.length === 0) return;
+    const rows = pendingTable.filter(
+      (r) => !r.cells.every((c) => /^[-:\s]+$/.test(c))
+    );
+    if (rows.length > 0) {
+      blocks.push({
+        kind: 'table',
+        startLine: tableStart,
+        endLine: endIdx,
+        rows,
+      });
+    }
+    pendingTable = [];
+    tableStart = -1;
+  };
+
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+    if (trimmed.includes('|') && trimmed.split('|').length >= 3) {
+      const cells = trimmed
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map((c) => c.trim());
+      if (tableStart === -1) tableStart = idx;
+      pendingTable.push({ lineIdx: idx, cells });
+      return;
+    }
+    flushTable(idx - 1);
+
+    if (!trimmed) {
+      blocks.push({ kind: 'spacer', lineIdx: idx, text: '' });
+    } else if (
+      /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|SOCIALIST REPUBLIC OF VIETNAM|Độc lập\s*-\s*Tự do\s*-\s*Hạnh phúc|Independence\s*-\s*Freedom\s*-\s*Happiness)/i.test(
+        trimmed
+      )
+    ) {
+      blocks.push({ kind: 'motto', lineIdx: idx, text: line });
+    } else if (
+      trimmed === trimmed.toUpperCase() &&
+      trimmed.length >= 6 &&
+      trimmed.length <= 95 &&
+      !/^(SỐ|MST|ĐỊA CHỈ|NGÂN HÀNG|ĐƠN VỊ|ĐIỆN THOẠI)/i.test(trimmed)
+    ) {
+      blocks.push({ kind: 'title', lineIdx: idx, text: line });
+    } else if (/^(Điều\s+\d+|ĐIỀU\s+\d+|CHƯƠNG\s+[IVX0-9]+|[IVX]+\.\s+)/i.test(trimmed)) {
+      blocks.push({ kind: 'section', lineIdx: idx, text: line });
+    } else {
+      blocks.push({ kind: 'paragraph', lineIdx: idx, text: line });
+    }
+  });
+  flushTable(lines.length - 1);
+  return blocks;
+}
+
+export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps> = ({
+  isOpen,
+  onClose,
+  documentId,
+  documentTitle,
+  documentSubtitle,
+  project,
+  currentUser,
+  initialContent,
+  baselineContent,
+  initialIssues,
+  initialTrackChangesHistory,
+  sourceFileName,
+  sourceFileUrl,
+  originalFileBase64,
+  originalFileMimeType,
+  originalFileFormat,
+  templateId,
+  linkedTemplate,
+  initialTextReplacements,
+  savedStandardAt,
+  aiSummary,
+  onSaveRevision,
+}) => {
+  const [content, setContent] = useState(initialContent);
+  const [baseline, setBaseline] = useState(baselineContent || initialContent);
+  const [lastSavedSnapshot, setLastSavedSnapshot] = useState(initialContent);
+  const [issues, setIssues] = useState<StageFormCheckIssue[]>(initialIssues);
+  const [trackHistory, setTrackHistory] = useState<DocumentTrackChangeEntry[]>(
+    initialTrackChangesHistory ?? []
+  );
+  const [textReplacements, setTextReplacements] = useState<DocumentTextReplacement[]>(
+    initialTextReplacements ?? []
+  );
+  const [viewMode, setViewMode] = useState<ReviewViewMode>('EDIT');
+  const [rawContinuousEdit, setRawContinuousEdit] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<'ISSUES' | 'HISTORY'>('ISSUES');
+  const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
+  const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
+  const [editingCell, setEditingCell] = useState<{ lineIdx: number; colIdx: number } | null>(null);
+  const [draftEditValue, setDraftEditValue] = useState('');
+  const [cardFixInputs, setCardFixInputs] = useState<Record<string, string>>({});
+  const [openCardFixId, setOpenCardFixId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    type: 'success' | 'error' | 'info';
+    message: string;
+  } | null>(null);
+  const [localSavedAt, setLocalSavedAt] = useState<string | undefined>(savedStandardAt);
+
+  const docPaneRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setContent(initialContent);
+    setBaseline(baselineContent || initialContent);
+    setLastSavedSnapshot(initialContent);
+    setIssues(initialIssues);
+    setTrackHistory(initialTrackChangesHistory ?? []);
+    setTextReplacements(initialTextReplacements ?? []);
+    setLocalSavedAt(savedStandardAt);
+    setViewMode('EDIT');
+    setRawContinuousEdit(false);
+    setSidebarTab('ISSUES');
+    setEditingLineIdx(null);
+    setEditingCell(null);
+    setActiveIssueId(null);
+    setOpenCardFixId(null);
+    setStatusNotice(null);
+  }, [
+    isOpen,
+    documentId,
+    initialContent,
+    baselineContent,
+    initialIssues,
+    initialTrackChangesHistory,
+    initialTextReplacements,
+    savedStandardAt,
+  ]);
+
+  const pendingCount = useMemo(() => countPendingInlineIssues(issues), [issues]);
+  const isDirty = useMemo(
+    () =>
+      content !== lastSavedSnapshot ||
+      JSON.stringify(issues) !== JSON.stringify(initialIssues),
+    [content, lastSavedSnapshot, issues, initialIssues]
+  );
+
+  const wordDiff = useMemo(() => computeWordDiff(baseline, content), [baseline, content]);
+
+  const livePendingEntries = useMemo(() => {
+    if (content === lastSavedSnapshot) return [];
+    return extractTrackChangeAuditEntries({
+      baselineText: lastSavedSnapshot,
+      currentText: content,
+      actorId: currentUser.id,
+      actorName: `${currentUser.name} (Chưa lưu)`,
+    });
+  }, [lastSavedSnapshot, content, currentUser.id, currentUser.name]);
+
+  const blocks = useMemo(() => parseDocumentBlocks(content), [content]);
+
+  const matchedIdsInDoc = useMemo(() => {
+    const segResult = segmentDocumentWithHighlights(content, issues);
+    const matchedSet = new Set<string>();
+    for (const seg of segResult.segments) {
+      if (seg.type === 'highlight' && seg.issue?.id) {
+        matchedSet.add(seg.issue.id);
+      }
+    }
+    return {
+      matchedSet,
+      unmatched: segResult.unmatchedIssues,
+    };
+  }, [content, issues]);
+
+  if (!isOpen) return null;
+
+  const commitLineEdit = (lineIdx: number, nextValue: string) => {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const prevLine = lines[lineIdx] ?? '';
+    if (nextValue !== prevLine) {
+      lines[lineIdx] = nextValue;
+      const nextContent = lines.join('\n');
+      setContent(nextContent);
+      // Nếu dòng vừa sửa chứa excerpt của lỗi đang pending và đã bị thay đổi, tự động đánh dấu fixed
+      const nowIso = new Date().toISOString();
+      setIssues((prev) =>
+        prev.map((iss) => {
+          if ((iss.status ?? 'pending') !== 'pending') return iss;
+          const ex = (iss.excerpt || '').trim();
+          if (ex && prevLine.includes(ex) && !nextValue.includes(ex)) {
+            return {
+              ...iss,
+              status: 'fixed' as const,
+              fixedValue: nextValue.trim().slice(0, 140),
+              resolvedAt: nowIso,
+              resolvedByName: currentUser.name,
+            };
+          }
+          return iss;
+        })
+      );
+    }
+    setEditingLineIdx(null);
+  };
+
+  const commitCellEdit = (lineIdx: number, colIdx: number, nextCellVal: string) => {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const rawLine = lines[lineIdx] ?? '';
+    const hasLeadingPipe = rawLine.trim().startsWith('|');
+    const hasTrailingPipe = rawLine.trim().endsWith('|');
+    const cells = rawLine
+      .trim()
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+    const prevCell = cells[colIdx] ?? '';
+    const cleanNext = nextCellVal.replace(/\|/g, '/').trim();
+    if (cleanNext !== prevCell) {
+      cells[colIdx] = cleanNext;
+      lines[lineIdx] = `${hasLeadingPipe ? '| ' : ''}${cells.join(' | ')}${
+        hasTrailingPipe ? ' |' : ''
+      }`;
+      const nextContent = lines.join('\n');
+      setContent(nextContent);
+      const nowIso = new Date().toISOString();
+      setIssues((prev) =>
+        prev.map((iss) => {
+          if ((iss.status ?? 'pending') !== 'pending') return iss;
+          const ex = (iss.excerpt || '').trim();
+          if (ex && prevCell.includes(ex) && !cleanNext.includes(ex)) {
+            return {
+              ...iss,
+              status: 'fixed' as const,
+              fixedValue: cleanNext,
+              resolvedAt: nowIso,
+              resolvedByName: currentUser.name,
+            };
+          }
+          return iss;
+        })
+      );
+    }
+    setEditingCell(null);
+  };
+
+  const handleScrollToIssue = (issueId?: string) => {
+    if (!issueId) return;
+    setActiveIssueId(issueId);
+    if (viewMode !== 'EDIT') setViewMode('EDIT');
+    if (rawContinuousEdit) setRawContinuousEdit(false);
+    window.setTimeout(() => {
+      const container = docPaneRef.current;
+      if (!container) return;
+      const el = container.querySelector(`[data-issue-id="${issueId}"]`);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 60);
+  };
+
+  const handleApplySuggestion = (issue: StageFormCheckIssue) => {
+    if (!issue.id) return;
+    const quick = extractQuickSuggestionValue(issue.suggestion);
+    const manualInput = (cardFixInputs[issue.id] ?? '').trim();
+    const chosenVal = manualInput || quick;
+    if (!chosenVal) {
+      setOpenCardFixId(issue.id);
+      setCardFixInputs((prev) => ({
+        ...prev,
+        [issue.id!]: prev[issue.id!] ?? issue.excerpt ?? '',
+      }));
+      handleScrollToIssue(issue.id);
+      return;
+    }
+
+    const res = applyInlineIssueFix({
+      content,
+      issues,
+      issueId: issue.id,
+      newValue: chosenVal,
+      actorName: currentUser.name,
+    });
+    setContent(res.content);
+    setIssues(res.issues);
+    if (issue.excerpt && chosenVal !== issue.excerpt) {
+      setTextReplacements((prev) => [
+        ...prev,
+        { oldText: issue.excerpt, newText: chosenVal, source: 'user' },
+      ]);
+    }
+    setOpenCardFixId(null);
+    setStatusNotice({
+      type: 'success',
+      message: res.allResolved
+        ? '✓ Đã xử lý xong toàn bộ điểm cảnh báo! Hãy bấm [Lưu bản chỉnh sửa] để chốt & mở khóa xuất file.'
+        : `Đã cập nhật sửa đổi. Còn ${res.remainingCount} điểm cần rà soát.`,
+    });
+  };
+
+  const handleConfirmValid = (issueId?: string) => {
+    if (!issueId) return;
+    const res = confirmInlineIssueValid({
+      issues,
+      issueId,
+      actorName: currentUser.name,
+    });
+    setIssues(res.issues);
+    setOpenCardFixId(null);
+    setStatusNotice({
+      type: 'info',
+      message: res.allResolved
+        ? '✓ Đã xác nhận hợp lệ toàn bộ! Hãy bấm [Lưu bản chỉnh sửa] để mở khóa xuất file.'
+        : `Đã xác nhận giữ nguyên (hợp lệ). Còn ${res.remainingCount} điểm cần rà soát.`,
+    });
+  };
+
+  const buildSavePayload = (): DocumentReviewSavePayload => {
+    const newEntries =
+      content !== lastSavedSnapshot
+        ? extractTrackChangeAuditEntries({
+            baselineText: lastSavedSnapshot,
+            currentText: content,
+            actorId: currentUser.id,
+            actorName: currentUser.name,
+          })
+        : [];
+    const mergedHistory = [...newEntries, ...trackHistory];
+    const diffReps =
+      baseline && content !== baseline
+        ? inferReplacementsFromTextDiff(baseline, content, 'user')
+        : [];
+    const mergedReps = collectAllFormReplacements({
+      textReplacements: [...textReplacements, ...diffReps],
+      inlineIssues: issues,
+      baselineContent: baseline,
+      content,
+    });
+    const allResolved = countPendingInlineIssues(issues) === 0;
+    const nextSavedAt = allResolved
+      ? localSavedAt || new Date().toISOString()
+      : localSavedAt;
+    return {
+      content,
+      baselineContent: baseline,
+      inlineIssues: issues,
+      textReplacements: mergedReps,
+      trackChangesHistory: mergedHistory,
+      allResolved,
+      savedStandardAt: nextSavedAt,
+    };
+  };
+
+  const handleSave = async (): Promise<boolean> => {
+    setSaving(true);
+    setStatusNotice(null);
+    try {
+      const payload = buildSavePayload();
+      const res = await onSaveRevision(payload);
+      if (res && !res.ok) {
+        setStatusNotice({
+          type: 'error',
+          message: res.error || 'Không thể lưu bản chỉnh sửa lúc này.',
+        });
+        return false;
+      }
+      setLastSavedSnapshot(payload.content);
+      setTrackHistory(payload.trackChangesHistory);
+      setTextReplacements(payload.textReplacements);
+      if (payload.savedStandardAt) setLocalSavedAt(payload.savedStandardAt);
+      setStatusNotice({
+        type: 'success',
+        message: payload.allResolved
+          ? '💾 Đã lưu bản chỉnh sửa & Lịch sử Track-Changes lên Supabase. Đã mở khóa Xuất File Chuẩn Format!'
+          : `💾 Đã lưu bản nháp & ${payload.trackChangesHistory.length} mục Track-Changes. Vui lòng xử lý hết ${countPendingInlineIssues(
+              payload.inlineIssues
+            )} điểm cảnh báo còn lại để mở khóa xuất file.`,
+      });
+      return true;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const ensureSavedBeforeExport = async (): Promise<boolean> => {
+    if (pendingCount > 0) {
+      setStatusNotice({
+        type: 'error',
+        message: `Còn ${pendingCount} điểm AI cảnh báo chưa xử lý. Vui lòng sửa hoặc bấm "✓ Giữ nguyên (Hợp lệ)" trước khi xuất file.`,
+      });
+      return false;
+    }
+    if (isDirty) {
+      return await handleSave();
+    }
+    return true;
+  };
+
+  const effectiveFormat: OfficeTemplateFormat | null =
+    originalFileFormat || linkedTemplate?.originalFileFormat || null;
+
+  const handleExportOffice = async (targetFormat: 'docx' | 'xlsx' | 'rtf' | 'pdf') => {
+    const ready = await ensureSavedBeforeExport();
+    if (!ready) return;
+    setExportingFormat(targetFormat);
+    try {
+      if (targetFormat === 'pdf') {
+        exportStandardDocumentToPdfPrint({
+          title: documentTitle,
+          subtitle: documentSubtitle,
+          content,
+          project,
+          verifiedAt: new Date().toISOString(),
+        });
+        setStatusNotice({
+          type: 'success',
+          message: 'Đã mở hộp thoại in / xuất PDF chuẩn A4 (bản sạch 0 highlight).',
+        });
+        return;
+      }
+
+      if (targetFormat === 'rtf') {
+        downloadRealRtfDocumentFile({
+          title: documentTitle,
+          content,
+          projectCode: project.code,
+        });
+        setStatusNotice({
+          type: 'success',
+          message: 'Đã xuất file Word (.rtf) bản chuẩn thành công.',
+        });
+        return;
+      }
+
+      if (targetFormat === 'xlsx') {
+        if (effectiveFormat === 'xlsx') {
+          const res = await exportFormatPreservingOfficeFile({
+            form: {
+              id: documentId,
+              title: documentTitle,
+              templateId,
+              sourceFileName,
+              sourceFileUrl,
+              originalFileBase64,
+              originalFileMimeType,
+              originalFileFormat: effectiveFormat,
+              textReplacements,
+              inlineIssues: issues,
+              baselineContent: baseline,
+              content,
+            },
+            template: linkedTemplate,
+            projectCode: project.code,
+          });
+          if (res.ok) {
+            setStatusNotice({
+              type: 'success',
+              message: `Đã xuất ${res.fileName} giữ nguyên 100% format Excel gốc.`,
+            });
+            return;
+          }
+        }
+        const xlsxFallback = exportCleanSpreadsheetFile({
+          title: documentTitle,
+          content,
+          projectCode: project.code,
+        });
+        setStatusNotice({
+          type: 'success',
+          message: `Đã xuất bảng tính chuẩn ${xlsxFallback.fileName}.`,
+        });
+        return;
+      }
+
+      // targetFormat === 'docx'
+      if (effectiveFormat === 'docx') {
+        const res = await exportFormatPreservingOfficeFile({
+          form: {
+            id: documentId,
+            title: documentTitle,
+            templateId,
+            sourceFileName,
+            sourceFileUrl,
+            originalFileBase64,
+            originalFileMimeType,
+            originalFileFormat: effectiveFormat,
+            textReplacements,
+            inlineIssues: issues,
+            baselineContent: baseline,
+            content,
+          },
+          template: linkedTemplate,
+          projectCode: project.code,
+        });
+        if (res.ok) {
+          setStatusNotice({
+            type: 'success',
+            message: `Đã xuất ${res.fileName} giữ nguyên 100% bố cục, font chữ & bảng biểu Word gốc.`,
+          });
+          return;
+        }
+      }
+      // Fallback sang .rtf chuẩn Word khi file gốc là PDF/Ảnh/Text
+      downloadRealRtfDocumentFile({
+        title: documentTitle,
+        content,
+        projectCode: project.code,
+      });
+      setStatusNotice({
+        type: 'info',
+        message:
+          'Tệp nguồn không phải .docx nhị phân — hệ thống đã xuất file .rtf tương thích 100% Microsoft Word.',
+      });
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const renderHighlightedSegments = (text: string, allowIssueScope = true) => {
+    if (!allowIssueScope) return <span>{text}</span>;
+    const { segments } = segmentDocumentWithHighlights(text, issues);
+    if (segments.length === 0) return <span>{text}</span>;
+    return segments.map((seg, sIdx) => {
+      if (seg.type === 'text' || !seg.issue) {
+        return <React.Fragment key={sIdx}>{seg.text}</React.Fragment>;
+      }
+      const iss = seg.issue;
+      const status = iss.status ?? 'pending';
+      const isFocused = activeIssueId === iss.id;
+      if (status === 'confirmed_valid') {
+        return (
+          <span
+            key={sIdx}
+            data-issue-id={iss.id}
+            title={`✓ Đã xác nhận hợp lệ (${iss.resolvedByName || 'Kế toán'})`}
+            className={`transition-all ${
+              isFocused ? 'ring-2 ring-emerald-500 rounded-xs bg-emerald-50/70 px-0.5' : ''
+            }`}
+          >
+            {seg.text}
+          </span>
+        );
+      }
+      if (status === 'fixed') {
+        return (
+          <span
+            key={sIdx}
+            data-issue-id={iss.id}
+            title={`✓ Đã sửa: ${iss.suggestion}`}
+            className={`bg-emerald-50 border-b-2 border-emerald-500 text-emerald-900 rounded-xs px-1 font-medium ${
+              isFocused ? 'ring-2 ring-emerald-500' : ''
+            }`}
+          >
+            {seg.text}
+          </span>
+        );
+      }
+      const pendingCls =
+        iss.kind === 'missing'
+          ? 'bg-amber-200/80 border-b-2 border-amber-500 text-slate-900'
+          : 'bg-rose-200/80 border-b-2 border-rose-500 text-slate-900';
+      return (
+        <span
+          key={sIdx}
+          data-issue-id={iss.id}
+          title={`[${iss.location}] ${iss.suggestion}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (iss.id) {
+              setActiveIssueId(iss.id);
+              setOpenCardFixId(iss.id);
+              setSidebarTab('ISSUES');
+            }
+          }}
+          className={`${pendingCls} rounded-xs px-1 font-semibold cursor-pointer hover:brightness-95 transition-all ${
+            isFocused ? 'ring-2 ring-indigo-600 shadow-sm' : ''
+          }`}
+        >
+          {seg.text}
+        </span>
+      );
+    });
+  };
+
+  const renderTrackChangesDoc = () => (
+    <div className="bg-white border border-slate-300 shadow-sm rounded-lg p-6 sm:p-10 font-serif text-[14px] leading-relaxed text-slate-900">
+      <div className="mb-4 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans">
+        <div className="text-xs font-semibold text-slate-700">
+          Chế độ <span className="text-indigo-700">Track-Changes</span> — So sánh toàn bộ thay đổi so với bản AI quét ban đầu
+        </div>
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+            Gạch đỏ: Đã xóa ({wordDiff.deleteCount})
+          </span>
+          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+            Gạch chân xanh: Thêm / Sửa ({wordDiff.insertCount})
+          </span>
+        </div>
+      </div>
+
+      {!wordDiff.hasChanges ? (
+        <div className="mb-4 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 font-sans">
+          Chưa có chỉnh sửa nào so với bản gốc ban đầu. Hãy chuyển sang <strong>Rà soát & Sửa</strong> và bấm vào bất kỳ đoạn chữ hay ô bảng nào để chỉnh sửa.
+        </div>
+      ) : null}
+
+      <div className="whitespace-pre-wrap break-words">
+        {wordDiff.segments.map((seg, idx) => {
+          if (seg.type === 'delete') {
+            return (
+              <span
+                key={idx}
+                className="text-rose-600 line-through bg-rose-50 px-0.5 rounded-xs"
+              >
+                {seg.text}
+              </span>
+            );
+          }
+          if (seg.type === 'insert') {
+            return (
+              <span
+                key={idx}
+                className="text-emerald-700 underline bg-emerald-50 px-0.5 rounded-xs font-medium"
+              >
+                {seg.text}
+              </span>
+            );
+          }
+          return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
+        })}
+      </div>
+    </div>
+  );
+
+  const renderStandardFormDoc = (withHighlights: boolean) => (
+    <div className="bg-white border border-slate-300 shadow-sm rounded-lg px-6 py-7 sm:px-10 sm:py-9 font-serif text-[14px] leading-relaxed text-slate-900">
+      <div className="mb-5 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] text-slate-500">
+        <div>
+          Dự án: <strong className="text-slate-800">{project.code} — {project.name}</strong> · CĐT:{' '}
+          <strong className="text-slate-800">{project.client}</strong>
+        </div>
+        <div>
+          {withHighlights
+            ? 'Bấm trực tiếp vào bất kỳ dòng chữ, điều khoản hoặc ô bảng nào để chỉnh sửa tự do'
+            : 'Bản xem trước sạch hoàn chỉnh (không highlight, không gạch xóa)'}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        {blocks.map((blk, bIdx) => {
+          if (blk.kind === 'table') {
+            const headers = blk.rows[0]?.cells ?? [];
+            const dataRows = blk.rows.slice(1);
+            return (
+              <div key={`tbl-${bIdx}`} className="my-4 overflow-x-auto">
+                <table className="w-full border-collapse border border-slate-400 text-[12.5px]">
+                  {headers.length > 0 && (
+                    <thead>
+                      <tr className="bg-slate-100">
+                        {headers.map((cell, cIdx) => {
+                          const rowLineIdx = blk.rows[0].lineIdx;
+                          const isEditing =
+                            withHighlights &&
+                            editingCell?.lineIdx === rowLineIdx &&
+                            editingCell?.colIdx === cIdx;
+                          return (
+                            <th
+                              key={cIdx}
+                              onClick={() => {
+                                if (!withHighlights) return;
+                                setEditingLineIdx(null);
+                                setEditingCell({ lineIdx: rowLineIdx, colIdx: cIdx });
+                                setDraftEditValue(cell);
+                              }}
+                              className={`border border-slate-400 px-2.5 py-2 text-center font-bold text-slate-900 ${
+                                withHighlights ? 'cursor-text hover:bg-indigo-50/70' : ''
+                              }`}
+                            >
+                              {isEditing ? (
+                                <input
+                                  autoFocus
+                                  value={draftEditValue}
+                                  onChange={(e) => setDraftEditValue(e.target.value)}
+                                  onBlur={() => commitCellEdit(rowLineIdx, cIdx, draftEditValue)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitCellEdit(rowLineIdx, cIdx, draftEditValue);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingCell(null);
+                                    }
+                                  }}
+                                  className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans font-semibold focus:outline-none"
+                                />
+                              ) : (
+                                renderHighlightedSegments(cell, withHighlights)
+                              )}
+                            </th>
+                          );
+                        })}
+                      </tr>
+                    </thead>
+                  )}
+                  <tbody>
+                    {dataRows.map((row, rIdx) => (
+                      <tr key={`r-${row.lineIdx}-${rIdx}`} className="hover:bg-slate-50/60">
+                        {row.cells.map((cell, cIdx) => {
+                          const isEditing =
+                            withHighlights &&
+                            editingCell?.lineIdx === row.lineIdx &&
+                            editingCell?.colIdx === cIdx;
+                          const isNumeric = /^[\d.,\s%₫đ-]+$/.test(cell) && /\d/.test(cell);
+                          return (
+                            <td
+                              key={cIdx}
+                              onClick={() => {
+                                if (!withHighlights) return;
+                                setEditingLineIdx(null);
+                                setEditingCell({ lineIdx: row.lineIdx, colIdx: cIdx });
+                                setDraftEditValue(cell);
+                              }}
+                              className={`border border-slate-400 px-2.5 py-1.5 align-top ${
+                                isNumeric ? 'text-right tabular-nums' : 'text-left'
+                              } ${
+                                withHighlights
+                                  ? 'cursor-text hover:bg-indigo-50/70 transition-colors'
+                                  : ''
+                              }`}
+                            >
+                              {isEditing ? (
+                                <input
+                                  autoFocus
+                                  value={draftEditValue}
+                                  onChange={(e) => setDraftEditValue(e.target.value)}
+                                  onBlur={() => commitCellEdit(row.lineIdx, cIdx, draftEditValue)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitCellEdit(row.lineIdx, cIdx, draftEditValue);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingCell(null);
+                                    }
+                                  }}
+                                  className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans focus:outline-none"
+                                />
+                              ) : (
+                                renderHighlightedSegments(cell, withHighlights)
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          }
+
+          if (blk.kind === 'spacer') {
+            return <div key={`sp-${blk.lineIdx}`} className="h-2.5" />;
+          }
+
+          const isEditingThisLine = withHighlights && editingLineIdx === blk.lineIdx;
+          if (isEditingThisLine) {
+            return (
+              <div key={`ed-${blk.lineIdx}`} className="my-1">
+                <textarea
+                  autoFocus
+                  rows={Math.max(1, Math.ceil(draftEditValue.length / 85))}
+                  value={draftEditValue}
+                  onChange={(e) => setDraftEditValue(e.target.value)}
+                  onBlur={() => commitLineEdit(blk.lineIdx, draftEditValue)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setEditingLineIdx(null);
+                    } else if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      commitLineEdit(blk.lineIdx, draftEditValue);
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded border-2 border-indigo-500 bg-indigo-50/30 font-serif text-[14px] text-slate-900 focus:outline-none"
+                />
+              </div>
+            );
+          }
+
+          const lineCls =
+            blk.kind === 'motto'
+              ? 'text-center font-bold text-slate-900'
+              : blk.kind === 'title'
+              ? 'text-center font-bold text-[16px] uppercase tracking-wide text-slate-900 pt-2 pb-1'
+              : blk.kind === 'section'
+              ? 'font-bold text-slate-900 pt-2'
+              : 'text-justify text-slate-900';
+
+          return (
+            <div
+              key={`ln-${blk.lineIdx}`}
+              onClick={() => {
+                if (!withHighlights) return;
+                setEditingCell(null);
+                setEditingLineIdx(blk.lineIdx);
+                setDraftEditValue(blk.text);
+              }}
+              className={`${lineCls} ${
+                withHighlights
+                  ? 'cursor-text rounded px-1.5 py-0.5 -mx-1.5 hover:bg-indigo-50/60 transition-colors'
+                  : 'py-0.5'
+              }`}
+            >
+              {renderHighlightedSegments(blk.text, withHighlights)}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const combinedHistoryCount = livePendingEntries.length + trackHistory.length;
+
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-2 sm:p-4">
+      <div className="w-full max-w-6xl h-[90vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-4 sm:px-6 py-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <FileText className="w-5 h-5 text-amber-300 shrink-0" />
+              <h3 className="text-sm sm:text-base font-bold truncate">{documentTitle}</h3>
+              {pendingCount > 0 ? (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                  {pendingCount} điểm cần rà soát
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+                  ✓ Đã rà soát sạch 0 lỗi
+                </span>
+              )}
+              {localSavedAt && !isDirty && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/20 text-sky-200 border border-sky-400/30">
+                  Đã lưu bản chuẩn
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-300 mt-0.5 truncate">
+              {documentSubtitle || `${project.code} — ${project.name}`}
+              {sourceFileName ? ` · Tệp gốc: ${sourceFileName}` : ''}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Quick Mode Switcher */}
+            <div className="inline-flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+              <button
+                type="button"
+                onClick={() => setViewMode('EDIT')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  viewMode === 'EDIT'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Rà soát & Sửa
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('TRACK_CHANGES')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  viewMode === 'TRACK_CHANGES'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                Xem Track-Changes
+                {wordDiff.hasChanges && (
+                  <span className="px-1.5 py-0.2 rounded bg-emerald-500 text-white text-[10px]">
+                    +{wordDiff.insertCount}/-{wordDiff.deleteCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('CLEAN')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  viewMode === 'CLEAN'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Xem Bản Sạch Hoàn Chỉnh
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+              title="Đóng cửa sổ"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Status Bar / Sub-Toolbar */}
+        {(aiSummary || statusNotice || viewMode === 'EDIT') && (
+          <div className="px-4 sm:px-6 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              {statusNotice ? (
+                <span
+                  className={`font-semibold ${
+                    statusNotice.type === 'error'
+                      ? 'text-rose-700'
+                      : statusNotice.type === 'success'
+                      ? 'text-emerald-700'
+                      : 'text-indigo-700'
+                  }`}
+                >
+                  {statusNotice.message}
+                </span>
+              ) : aiSummary ? (
+                <span className="text-slate-700">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-600 inline mr-1" />
+                  <strong>AI tóm tắt:</strong> {aiSummary}
+                </span>
+              ) : (
+                <span className="text-slate-600">
+                  Mẹo: Bấm vào bất kỳ dòng chữ, điều khoản hoặc ô bảng nào để chỉnh sửa trực tiếp toàn văn bản.
+                </span>
+              )}
+            </div>
+
+            {viewMode === 'EDIT' && (
+              <div className="flex items-center gap-2">
+                {content !== baseline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContent(baseline);
+                      setIssues(initialIssues);
+                      setStatusNotice({
+                        type: 'info',
+                        message: 'Đã khôi phục nội dung về bản gốc ngay khi tải lên.',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Hoàn nguyên bản gốc
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingLineIdx(null);
+                    setEditingCell(null);
+                    setRawContinuousEdit((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border font-semibold transition-colors ${
+                    rawContinuousEdit
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  <Edit3 className="w-3 h-3" />
+                  {rawContinuousEdit ? 'Quay lại Form chuẩn' : 'Soạn thảo toàn văn liên tục'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Main 2-Column Body */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+          {/* Left: Document Form View / Track-Changes / Clean View */}
+          <div
+            ref={docPaneRef}
+            className="lg:col-span-8 bg-slate-100/80 overflow-y-auto p-3 sm:p-6"
+          >
+            {viewMode === 'TRACK_CHANGES' ? (
+              renderTrackChangesDoc()
+            ) : viewMode === 'CLEAN' ? (
+              renderStandardFormDoc(false)
+            ) : rawContinuousEdit ? (
+              <div className="bg-white border border-indigo-300 rounded-lg shadow-sm p-4 h-full flex flex-col">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold text-indigo-800">
+                    Chế độ soạn thảo toàn văn liên tục (giữ dấu "|" nếu sửa hàng trong bảng biểu)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRawContinuousEdit(false)}
+                    className="text-xs font-semibold text-indigo-700 hover:underline"
+                  >
+                    Xem lại theo Form chuẩn
+                  </button>
+                </div>
+                <textarea
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  className="flex-1 min-h-[500px] w-full p-4 rounded-lg border border-slate-200 font-mono text-xs leading-relaxed text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            ) : (
+              renderStandardFormDoc(true)
+            )}
+          </div>
+
+          {/* Right: Sidebar (AI Warning Points + Track-Changes History) */}
+          <div className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-slate-200 bg-white flex flex-col min-h-0">
+            <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSidebarTab('ISSUES')}
+                className={`px-3 py-2.5 text-xs font-bold flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                  sidebarTab === 'ISSUES'
+                    ? 'border-indigo-600 text-indigo-700 bg-white'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Điểm AI cảnh báo ({issues.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSidebarTab('HISTORY')}
+                className={`px-3 py-2.5 text-xs font-bold flex items-center justify-center gap-1.5 border-b-2 transition-colors ${
+                  sidebarTab === 'HISTORY'
+                    ? 'border-indigo-600 text-indigo-700 bg-white'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                Lịch sử Track-Changes ({combinedHistoryCount})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5">
+              {sidebarTab === 'ISSUES' ? (
+                issues.length === 0 ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Không phát hiện điểm sai/thiếu nào
+                    </div>
+                    <p>
+                      Kế toán vẫn có thể bấm trực tiếp vào bất kỳ dòng chữ hoặc ô bảng nào bên trái để tinh chỉnh câu chữ trước khi lưu & xuất file.
+                    </p>
+                  </div>
+                ) : (
+                  issues.map((iss, idx) => {
+                    const status = iss.status ?? 'pending';
+                    const isMatchedInDoc = iss.id ? matchedIdsInDoc.matchedSet.has(iss.id) : false;
+                    const quickVal = extractQuickSuggestionValue(iss.suggestion);
+                    const isCardFixOpen = openCardFixId === iss.id;
+                    const isFocused = activeIssueId === iss.id;
+                    return (
+                      <div
+                        key={iss.id || idx}
+                        onClick={() => {
+                          if (iss.id && isMatchedInDoc) handleScrollToIssue(iss.id);
+                        }}
+                        className={`rounded-xl border p-3 text-xs space-y-2 transition-all ${
+                          status === 'pending'
+                            ? iss.kind === 'missing'
+                              ? 'border-amber-300 bg-amber-50/70'
+                              : 'border-rose-300 bg-rose-50/70'
+                            : 'border-emerald-200 bg-emerald-50/50'
+                        } ${isFocused ? 'ring-2 ring-indigo-500 shadow-sm' : ''} ${
+                          isMatchedInDoc ? 'cursor-pointer' : ''
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                                status === 'pending'
+                                  ? iss.kind === 'missing'
+                                    ? 'bg-amber-200 text-amber-900'
+                                    : 'bg-rose-200 text-rose-900'
+                                  : 'bg-emerald-200 text-emerald-900'
+                              }`}
+                            >
+                              {status === 'fixed'
+                                ? '✓ Đã sửa'
+                                : status === 'confirmed_valid'
+                                ? '✓ Hợp lệ'
+                                : iss.kind === 'missing'
+                                ? 'Thiếu thông tin'
+                                : 'Sai lệch / Cần rà soát'}
+                            </span>
+                            {iss.riskLevel && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                                  iss.riskLevel === 'HIGH'
+                                    ? 'bg-rose-700 text-white'
+                                    : iss.riskLevel === 'MEDIUM'
+                                    ? 'bg-amber-600 text-white'
+                                    : 'bg-slate-600 text-white'
+                                }`}
+                              >
+                                {iss.riskLevel}
+                              </span>
+                            )}
+                          </div>
+                          {isMatchedInDoc && (
+                            <span className="text-[10px] text-indigo-700 font-semibold">
+                              Bấm để cuộn tới ↗
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="font-semibold text-slate-900">
+                          {iss.categoryLabel ? `${iss.categoryLabel} · ` : ''}
+                          {iss.location}
+                        </div>
+
+                        {iss.excerpt && (
+                          <div className="px-2 py-1 rounded bg-white/80 border border-slate-200 text-slate-700 break-words">
+                            <span className="text-[10px] font-semibold text-slate-400 mr-1">
+                              Hiện tại:
+                            </span>
+                            <span className="font-mono text-[11px]">{iss.excerpt}</span>
+                          </div>
+                        )}
+
+                        {iss.suggestion && (
+                          <p className="text-slate-700 leading-relaxed">
+                            <strong className="text-slate-900">Gợi ý:</strong> {iss.suggestion}
+                          </p>
+                        )}
+
+                        {status === 'fixed' && iss.fixedValue && (
+                          <div className="text-[11px] text-emerald-800 font-semibold">
+                            → Đã sửa thành: {iss.fixedValue}
+                          </div>
+                        )}
+
+                        {status === 'pending' && (
+                          <div
+                            className="space-y-2 pt-1"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {isCardFixOpen && iss.id && (
+                              <div className="flex gap-1.5">
+                                <input
+                                  type="text"
+                                  value={cardFixInputs[iss.id] ?? ''}
+                                  onChange={(e) =>
+                                    setCardFixInputs((prev) => ({
+                                      ...prev,
+                                      [iss.id!]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Nhập nội dung sửa thay thế..."
+                                  className="flex-1 px-2 py-1 rounded border border-indigo-300 bg-white text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplySuggestion(iss)}
+                                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
+                                >
+                                  Lưu
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleApplySuggestion(iss)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px]"
+                              >
+                                <Wand2 className="w-3 h-3" />
+                                {quickVal ? 'Áp dụng gợi ý sửa' : 'Sửa theo gợi ý'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmValid(iss.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 font-semibold text-[11px]"
+                              >
+                                <Check className="w-3 h-3" />
+                                Giữ nguyên (Hợp lệ)
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )
+              ) : combinedHistoryCount === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+                  Chưa có thay đổi nào được ghi nhận. Mọi chỉnh sửa của Kế toán trên văn bản sẽ được tự động lưu vết Track-Changes (Vị trí sửa · Nội dung cũ → Nội dung mới · Người sửa · Thời gian sửa).
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {[...livePendingEntries, ...trackHistory].map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 truncate">
+                          {entry.location}
+                        </span>
+                        <span className="text-[10px] text-slate-500 shrink-0">
+                          {formatDateVN(entry.editedAt)} · {entry.editedAt.slice(11, 16)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-600">
+                        Người sửa: <strong className="text-slate-800">{entry.actorName}</strong>
+                      </div>
+                      <div className="space-y-1 text-[11px]">
+                        <div className="px-2 py-1 rounded bg-rose-50 border border-rose-200 text-rose-700 line-through break-words">
+                          {entry.oldText}
+                        </div>
+                        <div className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 underline break-words font-medium">
+                          {entry.newText}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Sticky Footer */}
+        <div className="px-4 sm:px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSave}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs sm:text-sm font-bold shadow-xs transition-colors"
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Đang lưu...' : '💾 Lưu bản chỉnh sửa'}
+            </button>
+            {isDirty && (
+              <span className="text-xs font-semibold text-amber-700">
+                Có thay đổi chưa lưu
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {pendingCount > 0 ? (
+              <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-200 text-slate-600 text-xs font-semibold">
+                <Lock className="w-3.5 h-3.5" />
+                Xử lý hết {pendingCount} điểm cảnh báo & Lưu để mở khóa Xuất File Chuẩn Format
+              </div>
+            ) : (
+              <>
+                <span className="text-xs font-bold text-emerald-700 inline-flex items-center gap-1 mr-1">
+                  <FileCheck2 className="w-4 h-4" />
+                  📥 Xuất File Chuẩn Format:
+                </span>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => handleExportOffice('docx')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  .docx
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => handleExportOffice('rtf')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-semibold"
+                >
+                  .rtf (Word)
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => handleExportOffice('xlsx')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  .xlsx
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingFormat !== null}
+                  onClick={() => handleExportOffice('pdf')}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  PDF
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

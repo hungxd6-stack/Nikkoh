@@ -75,8 +75,8 @@ import {
 import {
   analyzePartnerSingleDocumentWithAi,
   auditContractDraftWithAi,
+  auditReportToInlineIssues,
   autoFillAndCheckClientFormWithAi,
-  crossCheckStageFormWithAi,
   extractSignedContractTermsWithAi,
   extractTemplateTextFromFile,
   extractWinningQuotationWithAi,
@@ -85,6 +85,10 @@ import { uploadFileToNikkohStorage } from '../../services/storageService';
 import { formatDateVN, formatVND } from '../../utils/formatters';
 import { CurrencyInput } from '../CurrencyInput';
 import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
+import {
+  DocumentReviewEditorModal,
+  DocumentReviewSavePayload,
+} from './DocumentReviewEditorModal';
 
 interface ContractStage1PrepPanelProps {
   project: Project;
@@ -185,10 +189,18 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   // Busy flags & feedback
   const [busyQuotation, setBusyQuotation] = useState(false);
   const [busyDraftTemplate, setBusyDraftTemplate] = useState(false);
-  const [busyDraftPrePrintCheck, setBusyDraftPrePrintCheck] = useState(false);
   const [busyAuditDraft, setBusyAuditDraft] = useState(false);
   const [busySignedUpload, setBusySignedUpload] = useState(false);
   const [busySavingMeta, setBusySavingMeta] = useState(false);
+  const [isDraggingDraftFile, setIsDraggingDraftFile] = useState(false);
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [signedReviewModalData, setSignedReviewModalData] = useState<{
+    fileName: string;
+    fileUrl?: string;
+    content: string;
+    issues: StageFormCheckIssue[];
+    summary?: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const quotationInputRef = useRef<HTMLInputElement | null>(null);
@@ -351,6 +363,12 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       if (finalValue > 0) setWinningBidValue(finalValue);
       if (finalScope) setScopeOfWork(finalScope);
 
+      const boqFormulaMismatches = finalBoqItems.filter(
+        (it) =>
+          it.quantity > 0 &&
+          it.unitPrice > 0 &&
+          Math.abs(Math.round(it.quantity * it.unitPrice) - it.totalPrice) > 100
+      );
       const savedOk = await persistCm({ winningQuotation: nextQuotation });
       if (savedOk) {
         let syncedProjectNote = '';
@@ -376,11 +394,15 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           });
           syncedProjectNote = ' & đã đồng bộ ngược Giá trị trúng thầu về dự án!';
         }
+        const mathWarning =
+          boqFormulaMismatches.length > 0
+            ? ` (⚠️ Lưu ý: AI phát hiện ${boqFormulaMismatches.length} dòng BOQ có KL × Đơn giá lệch Thành tiền — hãy mở chi tiết BOQ để rà soát)`
+            : '';
         setFeedback({
           type: 'ok',
           text: `Đã cập nhật bản Báo giá điều chỉnh (${finalBoqItems.length} hạng mục · Sau VAT: ${formatVND(
             finalValue
-          )})${syncedProjectNote || ' lên Supabase!'}`,
+          )})${syncedProjectNote || ' lên Supabase!'}${mathWarning}`,
         });
       }
     } catch (err) {
@@ -535,6 +557,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         aiRes.data.mismatchErrors
       );
 
+      const nowIso = new Date().toISOString();
       const nextWorkspace: ContractDraftWorkspaceData = {
         fileName,
         fileUrl,
@@ -542,9 +565,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         originalFileMimeType,
         originalFileFormat: format ?? undefined,
         content: aiRes.data.filledContent,
+        baselineContent: aiRes.data.filledContent,
+        trackChangesHistory: [],
         textReplacements: aiRes.data.replacements,
         inlineIssues: issues,
-        updatedAt: new Date().toISOString(),
+        lastAuditAt: nowIso,
+        auditSummary: aiRes.data.summary,
+        updatedAt: nowIso,
         updatedByName: currentUser.name,
       };
 
@@ -606,20 +633,24 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       setDraftManualText(nextWorkspace.content);
       const pendingCount = countPendingInlineIssues(issues);
 
-      await persistCm(
+      const okSave = await persistCm(
         {
           draftWorkspace: nextWorkspace,
           prepSteps: {
             ...prepSteps,
             negotiated: true,
             drafted: true,
-            draftedAt: new Date().toISOString(),
+            draftedAt: nowIso,
           },
         },
         pendingCount === 0
           ? 'AI đã tự động điền Hợp đồng mẫu từ Báo giá trúng thầu & Pháp nhân đối tác — Đạt 0 lỗi, sẵn sàng xuất file chuẩn giữ nguyên định dạng!'
-          : `AI đã tự động điền Hợp đồng mẫu và đánh dấu ${pendingCount} điểm highlight để Kế toán kiểm tra / sửa trực tiếp.`
+          : `AI đã tự động rà soát & phát hiện ${pendingCount} điểm cần kiểm tra — đã mở Form rà soát chuẩn để Kế toán chỉnh sửa.`
       );
+      if (okSave && pendingCount > 0) {
+        setSignedReviewModalData(null);
+        setReviewModalOpen(true);
+      }
     } finally {
       setBusyDraftTemplate(false);
       if (draftTemplateInputRef.current) draftTemplateInputRef.current.value = '';
@@ -801,57 +832,23 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     }
   };
 
-  const handlePrePrintCheckDraftContract = async () => {
-    const ws = cm.draftWorkspace;
-    if (!ws?.content?.trim()) return;
-    setBusyDraftPrePrintCheck(true);
-    setFeedback(null);
-    try {
-      const checkRes = await crossCheckStageFormWithAi(project, {
-        title: ws.fileName || `Hợp đồng Thi công — ${project.name}`,
-        stageLabel: '01. Chuẩn bị Hợp đồng (Kiểm tra trước khi in bản cứng)',
-        content: ws.content,
-        amount: winningBidValue || project.contractValue,
-        percent: 100,
-      });
-      if (!checkRes.ok || !checkRes.data) {
-        setFeedback({
-          type: 'err',
-          text: checkRes.error || 'AI chưa hoàn tất kiểm tra bản dự thảo Hợp đồng.',
-        });
-        return;
-      }
-      const issues = buildInlineHighlightIssues(
-        ws.content,
-        checkRes.data.spellingErrors,
-        checkRes.data.formatErrors,
-        checkRes.data.mismatchErrors
-      );
-      const pendingCount = countPendingInlineIssues(issues);
-      await persistCm(
-        {
-          draftWorkspace: {
-            ...ws,
-            inlineIssues: issues,
-            updatedAt: new Date().toISOString(),
-            updatedByName: currentUser.name,
-          },
-        },
-        pendingCount === 0
-          ? '✓ AI Kiểm tra trước khi in bản cứng: Đạt chuẩn 0 lỗi — Đã mở khóa Xuất bản chuẩn đi in!'
-          : `AI phát hiện ${pendingCount} lỗi (chính tả / format / số liệu / thông tin ký tá). Bấm từng điểm highlight để sửa hoặc xác nhận hợp lệ để mở khóa in.`
-      );
-    } finally {
-      setBusyDraftPrePrintCheck(false);
-    }
-  };
-
-  // 4. AI kiểm tra Hợp đồng trước khi in (cho cả Nikkoh chuẩn bị lẫn CĐT chuẩn bị)
+  // 4. AI tự động quét Dự thảo Hợp đồng ngay khi upload & tự mở Popup Form chuẩn nếu có điểm cần rà soát
   const handleAuditClientContractDraft = async (file: File) => {
     setBusyAuditDraft(true);
     setFeedback(null);
     const activePreparedBy = prepSteps.draftPreparedBy ?? 'NIKKOH';
     try {
+      const workspaceCacheId = `contract-draft-${project.id}`;
+      const format = detectOfficeFormat(file.name, file.type);
+      let originalFileBase64: string | undefined;
+      if (format) {
+        const buf = await file.arrayBuffer();
+        cacheOriginalFileBuffer(workspaceCacheId, buf);
+        if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
+          originalFileBase64 = arrayBufferToBase64(buf);
+        }
+      }
+
       let fileUrl: string | undefined;
       try {
         const up = await uploadFileToNikkohStorage(file, 'contract-templates');
@@ -870,12 +867,15 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         return;
       }
 
+      const rawText =
+        res.data.extractedText ||
+        res.data.draftTextPreview ||
+        (await extractTemplateTextFromFile(file));
+
       // Tự động trích xuất & lưu/cập nhật hồ sơ CĐT / Tổng thầu vào Danh bạ trên Supabase
       const extP = res.data.extractedPartner;
       let autoSyncedPartnerNote = '';
       if (extP) {
-        const rawText = res.data.draftTextPreview || (await extractTemplateTextFromFile(file));
-        const format = detectOfficeFormat(file.name, file.type);
         const upserted = upsertPartnerProfileFromContractExtraction({
           fallbackPartnerName: project.client,
           partnerName: extP.partnerName,
@@ -893,6 +893,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             clientName: extP.partnerName || project.client,
             fileName: file.name,
             fileUrl,
+            originalFileBase64,
+            originalFileMimeType: file.type || undefined,
             originalFileFormat: format ?? undefined,
             content: rawText,
             placeholders: extractTemplatePlaceholders(rawText),
@@ -917,9 +919,40 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
       }
 
-      await persistCm(
+      const fromAudit = auditReportToInlineIssues(res.data);
+      const blankIssues = buildInlineHighlightIssues(rawText, [], [], []);
+      const seenKeys = new Set(
+        fromAudit.map((it) => `${it.location.toLowerCase()}::${it.excerpt.toLowerCase()}`)
+      );
+      const unifiedIssues: StageFormCheckIssue[] = [
+        ...fromAudit,
+        ...blankIssues.filter(
+          (b) => !seenKeys.has(`${b.location.toLowerCase()}::${b.excerpt.toLowerCase()}`)
+        ),
+      ];
+      const nowIso = new Date().toISOString();
+      const nextWorkspace: ContractDraftWorkspaceData = {
+        fileName: file.name,
+        fileUrl,
+        originalFileBase64,
+        originalFileMimeType: file.type || undefined,
+        originalFileFormat: format ?? undefined,
+        content: rawText,
+        baselineContent: rawText,
+        trackChangesHistory: [],
+        textReplacements: [],
+        inlineIssues: unifiedIssues,
+        lastAuditAt: nowIso,
+        auditSummary: res.data.summary,
+        updatedAt: nowIso,
+        updatedByName: currentUser.name,
+      };
+      setDraftManualText(rawText);
+
+      const savedOk = await persistCm(
         {
           draftAuditReport: res.data,
+          draftWorkspace: nextWorkspace,
           clientTaxCode: extP?.partnerLegal?.taxCode || clientTaxCode || undefined,
           clientAddress: extP?.partnerLegal?.address || clientAddress || undefined,
           clientRepresentative:
@@ -930,20 +963,24 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             ...prepSteps,
             negotiated: true,
             drafted: true,
-            draftedAt: new Date().toISOString(),
+            draftedAt: nowIso,
           },
         },
-        res.data.passed
+        unifiedIssues.length === 0
           ? `AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!${autoSyncedPartnerNote}`
-          : `AI Rà soát dự thảo CĐT: Phát hiện ${res.data.totalErrors ?? 0} điểm rủi ro / cần điều chỉnh.${autoSyncedPartnerNote}`
+          : `AI tự động phát hiện ${unifiedIssues.length} điểm cần rà soát — đang mở cửa sổ Form chuẩn.${autoSyncedPartnerNote}`
       );
+      if (savedOk && unifiedIssues.length > 0) {
+        setSignedReviewModalData(null);
+        setReviewModalOpen(true);
+      }
     } finally {
       setBusyAuditDraft(false);
       if (clientDraftAuditInputRef.current) clientDraftAuditInputRef.current.value = '';
     }
   };
 
-  // 5. Upload Bản Hợp đồng đã ký -> AI trích xuất điều khoản, chốt HĐ & tự động đề xuất form cho tất cả các đợt!
+  // 5. Upload Bản Hợp đồng đã ký -> AI trích xuất điều khoản, đối chiếu chéo & tự mở Popup nếu phát hiện sai lệch
   const handleUploadSignedContract = async (file: File) => {
     setBusySignedUpload(true);
     setFeedback(null);
@@ -956,7 +993,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         // Tiếp tục chạy AI
       }
 
-      const aiRes = await extractSignedContractTermsWithAi(file);
+      const aiRes = await extractSignedContractTermsWithAi(file, project);
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
@@ -1238,6 +1275,17 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển đề xuất hồ sơ sang Ô 03 Kết thúc!${partnerSyncSuffix}`
           : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedForms.length} biểu mẫu cho các đợt!${partnerSyncSuffix}`
       );
+
+      if (d.discrepancies && d.discrepancies.length > 0) {
+        setSignedReviewModalData({
+          fileName: file.name,
+          fileUrl: signedFileUrl,
+          content: d.extractedText || rawSignedText,
+          issues: d.discrepancies,
+          summary: d.summary,
+        });
+        setReviewModalOpen(true);
+      }
     } finally {
       setBusySignedUpload(false);
       if (signedContractInputRef.current) signedContractInputRef.current.value = '';
@@ -1470,10 +1518,10 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
               {busyAuditDraft
-                ? 'AI đang kiểm tra Hợp đồng...'
+                ? '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
                 : prepSteps.draftPreparedBy === 'CLIENT'
-                ? '🤖 Upload & AI Kiểm tra HĐ CĐT (Rà soát điều khoản bất lợi)'
-                : '🤖 Upload & AI Kiểm tra Hợp đồng trước khi in'}
+                ? '📤 Upload Dự thảo HĐ CĐT (AI tự quét rủi ro)'
+                : '📤 Upload Dự thảo HĐ Nikkoh (AI tự quét chuẩn)'}
             </button>
           </div>
         </div>
@@ -1873,7 +1921,25 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       {/* KHỐI 3: Soạn thảo Hợp đồng từ Mẫu & Tải Bản Hợp đồng đã ký */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Cột trái (7/12): Soạn thảo Hợp đồng mẫu + AI tự điền + Highlight + Xuất giữ nguyên định dạng */}
-        <div className="xl:col-span-7 rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!busyDraftTemplate) setIsDraggingDraftFile(true);
+          }}
+          onDragLeave={() => setIsDraggingDraftFile(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingDraftFile(false);
+            if (busyDraftTemplate) return;
+            const dropped = e.dataTransfer.files?.[0];
+            if (dropped) void handleAutoFillContractFromTemplate({ file: dropped });
+          }}
+          className={`xl:col-span-7 rounded-2xl border p-4 space-y-3 transition-colors ${
+            isDraggingDraftFile
+              ? 'border-indigo-500 bg-indigo-50/40'
+              : 'border-slate-200 bg-white'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
               Bước 3A · Soạn thảo Hợp đồng &amp; Phụ lục BOQ
@@ -1893,14 +1959,16 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 type="button"
                 disabled={busyDraftTemplate}
                 onClick={() => draftTemplateInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer"
               >
                 {busyDraftTemplate ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Upload className="w-3.5 h-3.5" />
                 )}
-                Upload Hợp đồng mẫu (.docx)
+                {busyDraftTemplate
+                  ? '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
+                  : 'Upload Hợp đồng mẫu (.docx)'}
               </button>
             </div>
           </div>
@@ -1981,14 +2049,14 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={busyDraftPrePrintCheck}
-                    onClick={() => void handlePrePrintCheckDraftContract()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 cursor-pointer"
+                    onClick={() => {
+                      setSignedReviewModalData(null);
+                      setReviewModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 cursor-pointer"
                   >
-                    <RefreshCw className={`w-3 h-3 ${busyDraftPrePrintCheck ? 'animate-spin' : ''}`} />
-                    {busyDraftPrePrintCheck
-                      ? 'Đang kiểm tra...'
-                      : '🔍 AI Kiểm tra trước khi in bản cứng'}
+                    <Edit3 className="w-3 h-3" />
+                    📝 Mở Form Rà soát &amp; Track-Changes
                   </button>
                   <button
                     type="button"
@@ -2192,11 +2260,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               type="button"
               disabled={busySignedUpload}
               onClick={() => signedContractInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer"
             >
               {busySignedUpload ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> AI đang đọc...
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> 🤖 AI đang tự động rà soát &amp; đối chiếu với Hợp đồng chính và Báo giá...
                 </>
               ) : (
                 <>
@@ -2387,6 +2455,137 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           />
         )}
       </div>
+
+      {/* Cửa sổ Popup Rà soát Văn bản Theo Form Chuẩn & Track-Changes */}
+      <DocumentReviewEditorModal
+        isOpen={reviewModalOpen && Boolean(signedReviewModalData || cm.draftWorkspace?.content)}
+        onClose={() => {
+          setReviewModalOpen(false);
+          setSignedReviewModalData(null);
+        }}
+        documentId={
+          signedReviewModalData
+            ? `signed-contract-${project.id}`
+            : `contract-draft-${project.id}`
+        }
+        documentTitle={
+          signedReviewModalData
+            ? `Rà soát đối chiếu Hợp đồng đã ký — ${project.name}`
+            : cm.draftWorkspace?.fileName || `Dự thảo Hợp đồng — ${project.name}`
+        }
+        documentSubtitle={
+          signedReviewModalData
+            ? 'Đối chiếu Hợp đồng đã ký với Báo giá BOQ & Pháp nhân Danh bạ CĐT'
+            : `Bước 3A · Soạn thảo & Rà soát Hợp đồng (${project.code})`
+        }
+        project={project}
+        currentUser={currentUser}
+        initialContent={
+          signedReviewModalData
+            ? signedReviewModalData.content
+            : cm.draftWorkspace?.content || ''
+        }
+        baselineContent={
+          signedReviewModalData
+            ? signedReviewModalData.content
+            : cm.draftWorkspace?.baselineContent || cm.draftWorkspace?.content || ''
+        }
+        initialIssues={
+          signedReviewModalData
+            ? signedReviewModalData.issues
+            : cm.draftWorkspace?.inlineIssues ?? []
+        }
+        initialTrackChangesHistory={
+          signedReviewModalData ? [] : cm.draftWorkspace?.trackChangesHistory ?? []
+        }
+        sourceFileName={
+          signedReviewModalData
+            ? signedReviewModalData.fileName
+            : cm.draftWorkspace?.fileName
+        }
+        sourceFileUrl={
+          signedReviewModalData
+            ? signedReviewModalData.fileUrl
+            : cm.draftWorkspace?.fileUrl
+        }
+        originalFileBase64={
+          signedReviewModalData ? undefined : cm.draftWorkspace?.originalFileBase64
+        }
+        originalFileMimeType={
+          signedReviewModalData ? undefined : cm.draftWorkspace?.originalFileMimeType
+        }
+        originalFileFormat={
+          signedReviewModalData ? undefined : cm.draftWorkspace?.originalFileFormat
+        }
+        initialTextReplacements={
+          signedReviewModalData ? [] : cm.draftWorkspace?.textReplacements ?? []
+        }
+        savedStandardAt={
+          signedReviewModalData ? undefined : cm.draftWorkspace?.savedStandardAt
+        }
+        aiSummary={
+          signedReviewModalData
+            ? signedReviewModalData.summary
+            : cm.draftWorkspace?.auditSummary || cm.draftAuditReport?.summary
+        }
+        onSaveRevision={async (payload: DocumentReviewSavePayload) => {
+          const nowIso = new Date().toISOString();
+          if (signedReviewModalData) {
+            setSignedReviewModalData((prev) =>
+              prev
+                ? { ...prev, content: payload.content, issues: payload.inlineIssues }
+                : null
+            );
+            const ws = cm.draftWorkspace;
+            const ok = await persistCm({
+              draftWorkspace: {
+                ...(ws ?? {}),
+                fileName: signedReviewModalData.fileName,
+                fileUrl: signedReviewModalData.fileUrl,
+                content: payload.content,
+                baselineContent: payload.baselineContent,
+                inlineIssues: payload.inlineIssues,
+                textReplacements: payload.textReplacements,
+                trackChangesHistory: payload.trackChangesHistory,
+                savedStandardAt: payload.savedStandardAt,
+                savedStandardByName: payload.allResolved ? currentUser.name : undefined,
+                updatedAt: nowIso,
+                updatedByName: currentUser.name,
+              },
+            });
+            return { ok };
+          }
+          const ws = cm.draftWorkspace;
+          if (!ws) return { ok: false, error: 'Không tìm thấy dữ liệu dự thảo Hợp đồng.' };
+          setDraftManualText(payload.content);
+          const ok = await persistCm({
+            draftWorkspace: {
+              ...ws,
+              content: payload.content,
+              baselineContent: payload.baselineContent,
+              inlineIssues: payload.inlineIssues,
+              textReplacements: payload.textReplacements,
+              trackChangesHistory: payload.trackChangesHistory,
+              savedStandardAt: payload.savedStandardAt,
+              savedStandardByName: payload.allResolved
+                ? currentUser.name
+                : ws.savedStandardByName,
+              updatedAt: nowIso,
+              updatedByName: currentUser.name,
+            },
+            draftAuditReport: cm.draftAuditReport
+              ? {
+                  ...cm.draftAuditReport,
+                  passed: payload.allResolved,
+                  totalErrors: countPendingInlineIssues(payload.inlineIssues),
+                  standardSavedAt: payload.savedStandardAt,
+                  standardSavedByName: payload.allResolved ? currentUser.name : undefined,
+                }
+              : undefined,
+          });
+          return { ok };
+        }}
+      />
     </div>
   );
 };

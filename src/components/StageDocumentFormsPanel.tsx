@@ -13,7 +13,6 @@ import {
   Lock,
   Plus,
   Printer,
-  RefreshCw,
   ShieldCheck,
   Sparkles,
   Square,
@@ -52,6 +51,7 @@ import {
   buildInlineHighlightIssues,
   confirmInlineIssueValid,
   countPendingInlineIssues,
+  extractQuickSuggestionValue,
   findBestMatchingClientTemplate,
   resolveFormInlineIssues,
   segmentDocumentWithHighlights,
@@ -67,7 +67,6 @@ import {
 } from '../utils/formatPreservingExport';
 import {
   autoFillAndCheckClientFormWithAi,
-  crossCheckStageFormWithAi,
   extractSettlementSheetWithAi,
   extractTemplateTextFromFile,
 } from '../services/contractAiService';
@@ -79,6 +78,10 @@ import {
 } from '../utils/clientPayments';
 import { formatDateVN, formatVND, getRoleShortLabel } from '../utils/formatters';
 import { CurrencyInput } from './CurrencyInput';
+import {
+  DocumentReviewEditorModal,
+  DocumentReviewSavePayload,
+} from './contracts/DocumentReviewEditorModal';
 
 interface StageDocumentFormsPanelProps {
   phase: 'STAGE_2' | 'STAGE_3';
@@ -100,30 +103,6 @@ interface StageDocumentFormsPanelProps {
     form: ProjectPaymentStageForm,
     assignee: UserAccount
   ) => void;
-}
-
-const INSTRUCTION_PREFIX_RE =
-  /^(điền|bổ sung|kiểm tra|cần|vui lòng|nhập|cập nhật|đối chiếu|xem lại|thêm|chỉnh sửa)/i;
-
-function extractQuickSuggestionValue(suggestion: string): string | null {
-  const raw = (suggestion || '').trim();
-  if (!raw) return null;
-
-  const arrowMatch = raw.match(/(?:→|->|thành:|là:|bằng:)\s*["“]?([^"”\n]{2,120})["”]?/i);
-  if (arrowMatch?.[1]) {
-    return arrowMatch[1].trim();
-  }
-
-  const quotedMatch = raw.match(/["“]([^"”\n]{2,120})["”]/);
-  if (quotedMatch?.[1]) {
-    return quotedMatch[1].trim();
-  }
-
-  if (raw.length <= 90 && !INSTRUCTION_PREFIX_RE.test(raw)) {
-    return raw;
-  }
-
-  return null;
 }
 
 export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = ({
@@ -207,6 +186,17 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   const [busySettlementUpload, setBusySettlementUpload] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Popup Form chuẩn & Track-Changes tự động bật khi AI phát hiện vị trí cần xử lý
+  const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [settlementReviewData, setSettlementReviewData] = useState<{
+    fileName: string;
+    fileUrl?: string;
+    content: string;
+    baselineContent: string;
+    issues: StageFormCheckIssue[];
+    summary?: string;
+  } | null>(null);
+
   // Modal Giao việc xử lý
   const [assignModalFormId, setAssignModalFormId] = useState<string | null>(null);
   const [assignUserId, setAssignUserId] = useState<string>('');
@@ -220,6 +210,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
     setFullTextEditMode(false);
     setFullTextDraft('');
     setShowAddRowForm(false);
+    setReviewModalOpen(false);
+    setSettlementReviewData(null);
     setNewRowStageKey(stageKeyFilter ?? (phase === 'STAGE_3' ? 'SETTLEMENT' : 'ADVANCE_1'));
   }, [project.id, phase, stageKeyFilter]);
 
@@ -445,6 +437,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               originalFileFormat: tplFormat ?? f.originalFileFormat,
               textReplacements: report.replacements ?? [],
               content: filledContent,
+              baselineContent: filledContent,
+              trackChangesHistory: [],
               amount: draftAmount,
               percent: draftPercent,
               lastAuditAt: nowIso,
@@ -462,12 +456,16 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       );
       await persistForms(nextForms);
       setEditingIssueId(null);
+      if (nextPending > 0) {
+        setSettlementReviewData(null);
+        setReviewModalOpen(true);
+      }
       setFeedback({
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã dùng mẫu đã lưu của ${project.client} & AI điền đủ 100% (0 lỗi). Đã mở khóa tải File chuẩn giữ nguyên định dạng & Xuất PDF.`
-            : `Đã dùng mẫu đã lưu của ${project.client}. AI tô sáng ${nextPending} vị trí cần xử lý trực tiếp trên biểu mẫu bên dưới.`,
+            ? `Đã dùng mẫu đã lưu của ${project.client} & AI tự động đối chiếu đạt chuẩn 100% (0 lỗi). Đã mở khóa tải File chuẩn giữ nguyên định dạng & Xuất PDF.`
+            : `AI đã tự động rà soát & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để rà soát và Track-Changes.`,
       });
     } finally {
       setBusyAi(false);
@@ -565,6 +563,8 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
               originalFileFormat: officeFormat ?? undefined,
               textReplacements: report.replacements ?? [],
               content: filledContent,
+              baselineContent: filledContent,
+              trackChangesHistory: [],
               amount: draftAmount,
               percent: draftPercent,
               lastAuditAt: nowIso,
@@ -583,80 +583,20 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       await persistForms(nextForms, { templates: nextTemplates });
       setEditingIssueId(null);
+      if (nextPending > 0) {
+        setSettlementReviewData(null);
+        setReviewModalOpen(true);
+      }
       setFeedback({
         type: 'ok',
         text:
           nextPending === 0
-            ? `AI đã tự điền Form "${file.name}" đạt chuẩn 0 lỗi và lưu giữ tệp gốc${
-                officeFormat ? ` (.${officeFormat})` : ''
-              }. Đã mở khóa tải File chuẩn giữ nguyên định dạng & Xuất PDF.`
-            : `AI đã tự điền Form "${file.name}"${
+            ? `AI đã tự động quét & điền Form "${file.name}" đạt chuẩn 0 lỗi${
+                officeFormat ? ` (giữ nguyên .${officeFormat})` : ''
+              }. Đã mở khóa tải File chuẩn & Xuất PDF.`
+            : `AI đã tự động quét Form "${file.name}"${
                 officeFormat ? ` (đã lưu giữ tệp .${officeFormat} gốc)` : ''
-              } và đánh dấu ${nextPending} vị trí cần kiểm tra trực tiếp trên khung biểu mẫu.`,
-      });
-    } finally {
-      setBusyAi(false);
-    }
-  };
-
-  /** AI rà soát lại toàn văn hiện tại */
-  const handleRunAiRecheck = async () => {
-    if (!activeForm || !activeForm.content.trim()) return;
-    setBusyAi(true);
-    setFeedback(null);
-    try {
-      const aiRes = await crossCheckStageFormWithAi(project, {
-        title: draftTitle.trim() || activeForm.title,
-        stageLabel: activeForm.stageLabel,
-        content: activeForm.content,
-        amount: draftAmount,
-        percent: draftPercent,
-      });
-      if (!aiRes.ok || !aiRes.data) {
-        setFeedback({
-          type: 'err',
-          text: aiRes.error || 'Không thể chạy AI rà soát lại biểu mẫu.',
-        });
-        return;
-      }
-      const report = aiRes.data;
-      const nextIssues = buildInlineHighlightIssues(
-        activeForm.content,
-        report.spellingErrors,
-        report.formatErrors,
-        report.mismatchErrors
-      );
-      const nextPending = countPendingInlineIssues(nextIssues);
-      const nowIso = new Date().toISOString();
-
-      const nextForms = cm.stageForms.map((f) =>
-        f.id === activeForm.id
-          ? {
-              ...f,
-              title: draftTitle.trim() || f.title,
-              amount: draftAmount,
-              percent: draftPercent,
-              lastAuditAt: nowIso,
-              auditPassed: nextPending === 0,
-              auditErrorCount: nextPending,
-              spellingErrors: report.spellingErrors,
-              formatErrors: report.formatErrors,
-              mismatchErrors: report.mismatchErrors,
-              inlineIssues: nextIssues,
-              auditSummary: report.summary,
-              updatedAt: nowIso,
-              updatedByName: currentUser.name,
-            }
-          : f
-      );
-      await persistForms(nextForms);
-      setEditingIssueId(null);
-      setFeedback({
-        type: nextPending === 0 ? 'ok' : 'err',
-        text:
-          nextPending === 0
-            ? 'AI rà soát đạt 0 lỗi · Đủ thông tin. Đã mở khóa Lưu bản chuẩn & Xuất PDF.'
-            : `AI phát hiện ${nextPending} vị trí cần xử lý trực tiếp trên biểu mẫu.`,
+              } & phát hiện ${nextPending} vị trí cần kiểm tra — đã mở Popup Form chuẩn để rà soát và theo dõi Track-Changes.`,
       });
     } finally {
       setBusyAi(false);
@@ -891,7 +831,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         return;
       }
 
-      const aiRes = await extractSettlementSheetWithAi(file);
+      const aiRes = await extractSettlementSheetWithAi(file, project);
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
           type: 'err',
@@ -969,11 +909,47 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         setDraftAmount(payableForSettlement);
       }
 
+      const settlementIssues = extracted.discrepancies ?? [];
+      if (settlementIssues.length > 0) {
+        const textDoc =
+          extracted.extractedText ||
+          [
+            `BẢNG GIÁ TRỊ QUYẾT TOÁN — ${project.name}`,
+            `File nguồn: ${uploadRes.fileName || file.name}`,
+            `Giá trị HĐ gốc: ${formatVND(nextTerms.actualOriginalContractValue ?? project.contractValue)}`,
+            ...nextAddenda.map(
+              (ad) =>
+                `Phụ lục ${ad.addendumNumber} (${ad.description || 'Điều chỉnh'}): ${
+                  ad.adjustmentType === 'DECREASE' ? '-' : '+'
+                }${formatVND(Math.abs(ad.amount))}`
+            ),
+            `Giá trị Quyết toán chốt: ${formatVND(computedFinal)}`,
+            `Còn lại phải thanh toán: ${formatVND(payableForSettlement)}`,
+            '',
+            extracted.summary,
+          ].join('\n');
+
+        setSettlementReviewData({
+          fileName: uploadRes.fileName || file.name,
+          fileUrl: uploadRes.publicUrl,
+          content: textDoc,
+          baselineContent: textDoc,
+          issues: settlementIssues,
+          summary: extracted.summary,
+        });
+        setReviewModalOpen(true);
+      }
+
       setFeedback({
         type: 'ok',
-        text: `AI đã đọc Bảng giá trị Quyết toán (${formatVND(
-          computedFinal
-        )}) và đồng bộ 2 chiều sang HĐ & Thu CĐT · KT-02 · Quỹ thưởng.`,
+        text:
+          settlementIssues.length > 0
+            ? `AI đã đọc Bảng Quyết toán (${formatVND(
+                computedFinal
+              )}) & phát hiện ${settlementIssues.length} điểm lệch cần đối chiếu — đã mở Popup Form chuẩn để rà soát.`
+            : `AI đã đọc Bảng giá trị Quyết toán (${formatVND(
+                computedFinal
+              )}) và đồng bộ 2 chiều sang HĐ & Thu CĐT · KT-02 · Quỹ thưởng (0 lỗi đối chiếu).`,
       });
     } finally {
       setBusySettlementUpload(false);
@@ -1133,12 +1109,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                 {busySettlementUpload ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Đang đọc &amp; đồng bộ...
+                    🤖 AI đang tự động rà soát &amp; đối chiếu với Hợp đồng chính và Báo giá...
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-4 h-4" />
-                    Tải Bảng Quyết Toán
+                    Tải Bảng Quyết Toán (Tự động AI quét)
                   </>
                 )}
                 <input
@@ -1643,7 +1619,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         )}
                         <span>
                           {busyAi
-                            ? 'AI đang tự điền dữ liệu Hợp đồng & kiểm tra vị trí...'
+                            ? '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
                             : '📤 Tải Form Mẫu CĐT (Word / Excel / PDF / Ảnh)'}
                         </span>
                       </div>
@@ -1756,21 +1732,17 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             {fullTextEditMode ? 'Lưu nội dung đã sửa' : 'Toàn quyền sửa (Edit)'}
                           </button>
                         )}
-                        {canEditCurrent && (
-                          <button
-                            type="button"
-                            disabled={busyAi}
-                            onClick={() => void handleRunAiRecheck()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-800 text-[11px] font-bold cursor-pointer transition-colors"
-                          >
-                            <RefreshCw
-                              className={`w-3.5 h-3.5 ${busyAi ? 'animate-spin' : ''}`}
-                            />
-                            {busyAi
-                              ? 'AI đang kiểm tra...'
-                              : '🔍 AI Kiểm tra trước khi in bản cứng'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettlementReviewData(null);
+                            setReviewModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[11px] font-bold cursor-pointer transition-colors"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Mở Form Rà soát &amp; Track-Changes
+                        </button>
                       </div>
                     )}
                   </div>
@@ -2286,6 +2258,116 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
           </div>
         </div>
       )}
+      {/* Cửa sổ Popup Rà soát Văn bản Form chuẩn · Chỉnh sửa toàn văn · Track-Changes */}
+      {reviewModalOpen && settlementReviewData ? (
+        <DocumentReviewEditorModal
+          isOpen={reviewModalOpen}
+          onClose={() => {
+            setReviewModalOpen(false);
+            setSettlementReviewData(null);
+          }}
+          documentId={`settlement-${project.id}`}
+          documentTitle="Bảng giá trị Quyết toán & Phụ lục HĐ"
+          documentSubtitle={settlementReviewData.fileName}
+          project={project}
+          currentUser={currentUser}
+          initialContent={settlementReviewData.content}
+          baselineContent={settlementReviewData.baselineContent}
+          initialIssues={settlementReviewData.issues}
+          sourceFileName={settlementReviewData.fileName}
+          sourceFileUrl={settlementReviewData.fileUrl}
+          aiSummary={settlementReviewData.summary}
+          onSaveRevision={async (payload: DocumentReviewSavePayload) => {
+            setSettlementReviewData((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    content: payload.content,
+                    issues: payload.inlineIssues,
+                  }
+                : null
+            );
+            const res = await persistForms(cm.stageForms, {
+              settlementSheetSummary: payload.allResolved
+                ? `${settlementReviewData.summary || 'Đã rà soát đối chiếu'} · Đã kiểm chuẩn 0 lỗi bởi ${currentUser.name}`
+                : settlementReviewData.summary,
+            });
+            if (res.ok) {
+              setFeedback({
+                type: 'ok',
+                text: payload.allResolved
+                  ? 'Đã lưu bản rà soát Bảng giá trị Quyết toán (0 lỗi) & mở khóa xuất file chuẩn.'
+                  : 'Đã lưu bản chỉnh sửa & lịch sử Track-Changes cho Bảng giá trị Quyết toán.',
+              });
+            }
+            return res;
+          }}
+        />
+      ) : reviewModalOpen && activeForm ? (
+        <DocumentReviewEditorModal
+          isOpen={reviewModalOpen}
+          onClose={() => setReviewModalOpen(false)}
+          documentId={activeForm.id}
+          documentTitle={draftTitle.trim() || activeForm.title}
+          documentSubtitle={activeForm.stageLabel}
+          project={project}
+          currentUser={currentUser}
+          initialContent={activeForm.content || ''}
+          baselineContent={activeForm.baselineContent || activeForm.content || ''}
+          initialIssues={activeInlineIssues}
+          initialTrackChangesHistory={activeForm.trackChangesHistory}
+          sourceFileName={activeForm.sourceFileName}
+          sourceFileUrl={activeForm.sourceFileUrl}
+          originalFileBase64={activeForm.originalFileBase64}
+          originalFileMimeType={activeForm.originalFileMimeType}
+          originalFileFormat={activeOfficeFormat ?? undefined}
+          templateId={activeForm.templateId}
+          linkedTemplate={linkedTemplateForActiveForm}
+          initialTextReplacements={activeForm.textReplacements}
+          savedStandardAt={activeForm.savedStandardAt}
+          aiSummary={activeForm.auditSummary}
+          onSaveRevision={async (payload: DocumentReviewSavePayload) => {
+            const nowIso = new Date().toISOString();
+            const remaining = countPendingInlineIssues(payload.inlineIssues);
+            const nextForms = cm.stageForms.map((f) =>
+              f.id === activeForm.id
+                ? {
+                    ...f,
+                    title: draftTitle.trim() || f.title,
+                    amount: draftAmount,
+                    percent: draftPercent,
+                    content: payload.content,
+                    baselineContent: f.baselineContent || payload.baselineContent,
+                    inlineIssues: payload.inlineIssues,
+                    textReplacements: payload.textReplacements,
+                    trackChangesHistory: payload.trackChangesHistory,
+                    auditPassed: payload.allResolved,
+                    auditErrorCount: remaining,
+                    savedStandardAt: payload.savedStandardAt || f.savedStandardAt,
+                    savedStandardByName: payload.savedStandardAt
+                      ? currentUser.name
+                      : f.savedStandardByName,
+                    checked: payload.allResolved ? true : f.checked,
+                    ...(f.assignedToUserId === currentUser.id ? { resubmittedAt: nowIso } : {}),
+                    updatedAt: nowIso,
+                    updatedByName: currentUser.name,
+                  }
+                : f
+            );
+            const res = await persistForms(nextForms);
+            if (res.ok) {
+              setFullTextDraft(payload.content);
+              setFeedback({
+                type: 'ok',
+                text: payload.allResolved
+                  ? `Đã lưu bản chỉnh sửa & xác nhận 0 lỗi cho "${draftTitle.trim() || activeForm.title}". Đã mở khóa tải File chuẩn & Xuất PDF!`
+                  : `Đã lưu bản chỉnh sửa & lịch sử Track-Changes (${payload.trackChangesHistory.length} mục). Còn ${remaining} điểm cần xử lý để mở khóa xuất bản chuẩn.`,
+              });
+            }
+            return res;
+          }}
+        />
+      ) : null}
     </div>
   );
 };
