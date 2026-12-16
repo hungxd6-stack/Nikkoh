@@ -271,10 +271,12 @@ interface NhanSuRow {
   ten_ngan_hang?: string | null;
   chu_ky_url?: string | null;
   signature_url?: string | null;
+  avatar_url?: string | null;
 }
 
 const STAFF_BANK_CACHE_KEY = 'nikkoh_staff_bank_cache';
 const STAFF_SIGNATURE_CACHE_KEY = 'nikkoh_staff_signature_cache';
+const STAFF_AVATAR_CACHE_KEY = 'nikkoh_staff_avatar_cache';
 
 function readStaffBankCache(): Record<string, { bankAccountNumber: string; bankName: string }> {
   if (typeof window === 'undefined' || !window.localStorage) return {};
@@ -325,6 +327,33 @@ function writeStaffSignatureCacheEntry(userId: string, signatureUrl: string | nu
       delete cache[userId];
     }
     window.localStorage.setItem(STAFF_SIGNATURE_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readStaffAvatarCache(): Record<string, string> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(STAFF_AVATAR_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStaffAvatarCacheEntry(userId: string, avatarUrl: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage || !userId) return;
+  try {
+    const cache = readStaffAvatarCache();
+    if (avatarUrl) {
+      cache[userId] = avatarUrl;
+    } else {
+      delete cache[userId];
+    }
+    window.localStorage.setItem(STAFF_AVATAR_CACHE_KEY, JSON.stringify(cache));
   } catch {
     // ignore storage quota errors
   }
@@ -394,6 +423,10 @@ export function fromNhanSuRow(r: NhanSuRow): UserAccount {
     signatureUrl:
       (r.signature_url ?? r.chu_ky_url ?? '').trim() ||
       readStaffSignatureCache()[r.id] ||
+      undefined,
+    avatarUrl:
+      (r.avatar_url ?? '').trim() ||
+      readStaffAvatarCache()[r.id] ||
       undefined,
   };
 }
@@ -1316,82 +1349,65 @@ export async function saveUserSignatureDirect(
   }
 }
 
+/**
+ * Lưu URL ảnh đại diện cá nhân (Avatar) vào bảng `nhan_su` (`avatar_url`)
+ * kèm bộ nhớ đệm localStorage. Bỏ qua an toàn nếu remote DB chưa có cột `avatar_url`.
+ */
+export async function saveUserAvatarDirect(
+  userId: string,
+  avatarUrl: string | null
+): Promise<boolean> {
+  if (!userId) return false;
+  const cleanUrl = avatarUrl ? avatarUrl.trim() : null;
+  writeStaffAvatarCacheEntry(userId, cleanUrl);
+  if (!isSupabaseConfigured || !supabase) return true;
+  try {
+    const { error } = await supabase
+      .from(SUPABASE_TABLES.nhanSu)
+      .update({
+        avatar_url: cleanUrl,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId);
+    if (!error) return true;
+    const msg = error.message || '';
+    if (/updated_at/i.test(msg)) {
+      const retry = await supabase
+        .from(SUPABASE_TABLES.nhanSu)
+        .update({ avatar_url: cleanUrl })
+        .eq('id', userId);
+      if (!retry.error) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function deleteNhanSuDirect(userId: string): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   await supabase.from(SUPABASE_TABLES.nhanSu).delete().eq('id', userId);
-}
-
-function stripRedundantBase64WhenStoredInCloud(project: Project): Project {
-  const cm = project.contractManagement;
-  if (!cm) return project;
-  let changed = false;
-  const trimDraftWs =
-    cm.draftWorkspace && cm.draftWorkspace.fileUrl && cm.draftWorkspace.originalFileBase64
-      ? ((changed = true), { ...cm.draftWorkspace, originalFileBase64: undefined })
-      : cm.draftWorkspace;
-  const trimTemplates = Array.isArray(cm.templates)
-    ? cm.templates.map((t) => {
-        if (t.fileUrl && t.originalFileBase64) {
-          changed = true;
-          return { ...t, originalFileBase64: undefined };
-        }
-        return t;
-      })
-    : cm.templates;
-  const trimStageForms = Array.isArray(cm.stageForms)
-    ? cm.stageForms.map((f) => {
-        if (f.sourceFileUrl && f.originalFileBase64) {
-          changed = true;
-          return { ...f, originalFileBase64: undefined };
-        }
-        return f;
-      })
-    : cm.stageForms;
-  if (!changed) return project;
-  return {
-    ...project,
-    contractManagement: {
-      ...cm,
-      draftWorkspace: trimDraftWs,
-      templates: trimTemplates,
-      stageForms: trimStageForms,
-    },
-  };
 }
 
 export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteResult> {
   if (!isSupabaseConfigured || !supabase) {
     return { ok: true };
   }
-  const attemptUpdate = async (proj: Project) =>
-    supabase!
+  try {
+    const { error } = await supabase
       .from(SUPABASE_TABLES.duAn)
       .update({
-        ...toDuAnRow(proj),
+        ...toDuAnRow(project),
         updated_at: new Date().toISOString(),
       })
-      .eq('id', proj.id);
-
-  try {
-    const { error } = await attemptUpdate(project);
-    if (!error) {
-      return { ok: true };
-    }
-    const trimmed = stripRedundantBase64WhenStoredInCloud(project);
-    if (trimmed !== project) {
-      const retry = await attemptUpdate(trimmed);
-      if (!retry.error) {
-        return { ok: true };
-      }
+      .eq('id', project.id);
+    if (error) {
       return {
         ok: false,
-        error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${retry.error.message}`,
+        error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${error.message}`,
       };
     }
-    return {
-      ok: false,
-      error: `Không thể lưu thay đổi dự án lên Supabase (bảng du_an): ${error.message}`,
-    };
+    return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Lỗi kết nối Supabase.';
     return {
@@ -2071,10 +2087,48 @@ export async function hydrateNikkohState(): Promise<NikkohAppState> {
     const acceptanceRecords = nghiemThuRows.map(fromNghiemThuRow);
     const materialRequisitions = yeuCauRows.map(fromYeuCauXuatKhoRow);
 
-    // Tải Danh bạ Đối tác từ localStorage (nikkoh_client_directory / nikkoh_partner_directory_v1) + trích xuất tự động từ du_an (tránh lỗi 404 bảng danh_ba_doi_tac)
-    const basePartners = loadLocalPartnerDirectory();
+    // Tải bảng danh_ba_doi_tac (tương thích ngược: tách riêng dòng CLIENT_CONTRACT_KB sang Kho Đối tác CĐT/Tổng thầu, giữ nguyên 100% Nhà thầu phụ/NCC)
+    let remotePartners: DirectoryPartner[] = [];
+    let hasRemotePartnerTable = false;
+    try {
+      const dbRes = await supabase.from(SUPABASE_TABLES.danhBaDoiTac).select('*');
+      if (!dbRes.error && Array.isArray(dbRes.data)) {
+        hasRemotePartnerTable = true;
+        const allRows = dbRes.data as DanhBaDoiTacRow[];
+        const kbRows = allRows.filter((r) => r.nhom_doi_tac === PARTNER_KB_SUPABASE_GROUP);
+        const subcontractorRows = allRows.filter(
+          (r) => r.nhom_doi_tac !== PARTNER_KB_SUPABASE_GROUP
+        );
+        remotePartners = subcontractorRows.map(fromDanhBaDoiTacRow);
+        if (kbRows.length > 0) {
+          const parsedKb = kbRows
+            .map((r) => fromPartnerKnowledgeRow(r as unknown as PartnerKbSupabaseRow))
+            .filter((x): x is NonNullable<typeof x> => Boolean(x));
+          if (parsedKb.length > 0) {
+            hydratePartnerKnowledgeBaseFromRemote(parsedKb);
+          }
+        }
+      }
+    } catch {
+      // Fallback sang localStorage
+    }
+
+    const basePartners =
+      remotePartners.length > 0 ? remotePartners : loadLocalPartnerDirectory();
     const partnerDirectory = extractPartnersFromProjects(projects, basePartners);
     saveLocalPartnerDirectory(partnerDirectory);
+
+    // Tự động đẩy danh bạ vừa trích xuất từ dự án cũ lên Supabase nếu bảng đã sẵn sàng
+    if (hasRemotePartnerTable && partnerDirectory.length > remotePartners.length) {
+      try {
+        await upsertRows(
+          SUPABASE_TABLES.danhBaDoiTac,
+          partnerDirectory.map((p) => toDanhBaDoiTacRow(p) as unknown as Record<string, unknown>)
+        );
+      } catch {
+        // Bỏ qua lỗi ghi không chặn luồng đọc
+      }
+    }
 
     const notifications = await fetchLatestThongBao(200);
 
@@ -2109,7 +2163,7 @@ export async function syncStateChangesToSupabase(
   prev: NikkohAppState,
   next: NikkohAppState
 ): Promise<void> {
-  // Luôn lưu cache localStorage cho Danh bạ Đối tác (nikkoh_client_directory)
+  // Luôn lưu cache localStorage cho Danh bạ Đối tác để hoạt động cả khi chạy offline / chưa chạy SQL bảng mới
   if (prev.partnerDirectory !== next.partnerDirectory) {
     saveLocalPartnerDirectory(next.partnerDirectory ?? []);
   }
@@ -2163,6 +2217,13 @@ export async function syncStateChangesToSupabase(
       prev.materialRequisitions.map(toYeuCauXuatKhoRow),
       next.materialRequisitions.map(toYeuCauXuatKhoRow)
     ),
+    syncTable(
+      SUPABASE_TABLES.danhBaDoiTac,
+      (prev.partnerDirectory ?? []).map(toDanhBaDoiTacRow),
+      (next.partnerDirectory ?? []).map(toDanhBaDoiTacRow)
+    ).catch(() => {
+      // Bảng danh_ba_doi_tac có thể chưa được tạo trên Supabase cũ -> đã lưu localStorage an toàn
+    }),
   ]);
 }
 

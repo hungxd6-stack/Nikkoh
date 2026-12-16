@@ -201,19 +201,6 @@ function sanitizePaymentRequest(
   return { req: next, changed };
 }
 
-function isPmOrDirectorRole(
-  userId: string | undefined,
-  userName: string | undefined,
-  users: UserAccount[]
-): boolean {
-  const byId = userId ? users.find((u) => u.id === userId) : undefined;
-  if (byId) return byId.role === 'PM' || byId.role === 'PROJECT_DIRECTOR';
-  const cleanName = (userName || '').trim().toLowerCase();
-  if (!cleanName) return false;
-  const byName = users.find((u) => u.name.trim().toLowerCase() === cleanName);
-  return Boolean(byName && (byName.role === 'PM' || byName.role === 'PROJECT_DIRECTOR'));
-}
-
 function sanitizeOtherExpenseDntt(
   dntt: OtherExpenseDnttData,
   expense: ExpenseItem | undefined,
@@ -255,19 +242,6 @@ function sanitizeOtherExpenseDntt(
     changed = true;
   }
 
-  // Strip any NON-SUPER_ADMIN (e.g. Trần Hà Trang / Accountant) from approvedByDirectorName (GIÁM ĐỐC DUYỆT)
-  if (
-    next.approvedByDirectorName &&
-    !isSuperAdminIdentity(undefined, next.approvedByDirectorName, users)
-  ) {
-    next = {
-      ...next,
-      approvedByDirectorName: undefined,
-      approvedByDirectorAt: undefined,
-    };
-    changed = true;
-  }
-
   return { dntt: next, changed };
 }
 
@@ -275,10 +249,17 @@ function sanitizeExpenseItem(
   expense: ExpenseItem,
   users: UserAccount[],
   activeAccountant: UserAccount | undefined,
-  _projectPm: UserAccount | undefined
+  projectPm: UserAccount | undefined
 ): { expense: ExpenseItem; changed: boolean } {
   let changed = false;
   let next: ExpenseItem = expense;
+
+  const hasPassedLeader =
+    next.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
+    next.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD' ||
+    next.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
+    next.workflowStatus === 'COMPLETED' ||
+    (!next.workflowStatus && next.approvalStatus === 'Đã duyệt');
 
   const hasPassedAccountant =
     next.workflowStatus === 'PENDING_DIRECTOR_DNTT_APPROVAL' ||
@@ -287,7 +268,7 @@ function sanitizeExpenseItem(
 
   const isCompleted = next.workflowStatus === 'COMPLETED';
 
-  // 1. Strip SUPER_ADMIN or non-PM roles (e.g. ACCOUNTANT) from leaderReviewedBy* (GIÁM ĐỐC DỰ ÁN / PM)
+  // 1. Strip SUPER_ADMIN from leaderReviewedBy* (GIÁM ĐỐC DỰ ÁN / PM), preserving Director approval cleanly
   if (
     (next.leaderReviewedById || next.leaderReviewedByName) &&
     isSuperAdminIdentity(next.leaderReviewedById, next.leaderReviewedByName, users)
@@ -297,39 +278,13 @@ function sanitizeExpenseItem(
       directorDnttApprovedById: next.directorDnttApprovedById || next.leaderReviewedById,
       directorDnttApprovedByName: next.directorDnttApprovedByName || next.leaderReviewedByName,
       directorDnttApprovedAt: next.directorDnttApprovedAt || next.leaderReviewedAt,
-      leaderReviewedById: undefined,
-      leaderReviewedByName: undefined,
-      leaderReviewedAt: undefined,
-    };
-    changed = true;
-  } else if (
-    (next.leaderReviewedById || next.leaderReviewedByName) &&
-    !isPmOrDirectorRole(next.leaderReviewedById, next.leaderReviewedByName, users)
-  ) {
-    next = {
-      ...next,
-      leaderReviewedById: undefined,
-      leaderReviewedByName: undefined,
-      leaderReviewedAt: undefined,
+      leaderReviewedById: hasPassedLeader && projectPm ? projectPm.id : undefined,
+      leaderReviewedByName: hasPassedLeader && projectPm ? projectPm.name : undefined,
     };
     changed = true;
   }
 
-  // 2. Strip any NON-SUPER_ADMIN (e.g. Kế toán Trần Hà Trang) from directorDnttApprovedBy* (GIÁM ĐỐC DUYỆT)
-  if (
-    (next.directorDnttApprovedById || next.directorDnttApprovedByName) &&
-    !isSuperAdminIdentity(next.directorDnttApprovedById, next.directorDnttApprovedByName, users)
-  ) {
-    next = {
-      ...next,
-      directorDnttApprovedById: undefined,
-      directorDnttApprovedByName: undefined,
-      directorDnttApprovedAt: undefined,
-    };
-    changed = true;
-  }
-
-  // 3. Strip SUPER_ADMIN from docCheckedByName (KẾ TOÁN)
+  // 2. Strip SUPER_ADMIN from docCheckedByName (KẾ TOÁN)
   if (next.docCheckedByName && isSuperAdminIdentity(undefined, next.docCheckedByName, users)) {
     next = {
       ...next,
@@ -339,7 +294,7 @@ function sanitizeExpenseItem(
     changed = true;
   }
 
-  // 4. Strip SUPER_ADMIN from accountantCompletedBy* (KẾ TOÁN)
+  // 3. Strip SUPER_ADMIN from accountantCompletedBy* (KẾ TOÁN)
   if (
     (next.accountantCompletedById || next.accountantCompletedByName) &&
     isSuperAdminIdentity(next.accountantCompletedById, next.accountantCompletedByName, users)
@@ -354,36 +309,13 @@ function sanitizeExpenseItem(
     changed = true;
   }
 
-  // 5. Clean nested dntt
+  // 4. Clean nested dntt
   if (next.dntt) {
     const cleanDntt = sanitizeOtherExpenseDntt(next.dntt, next, users, activeAccountant);
     if (cleanDntt.changed) {
       next = { ...next, dntt: cleanDntt.dntt };
       changed = true;
     }
-  }
-
-  // 6. Nếu đang ở trạng thái APPROVED_WAITING_* (hoặc có ĐNTT ở bước chờ chi) nhưng CHƯA có Giám đốc (SUPER_ADMIN) duyệt hợp lệ
-  //    -> Tự động đưa về trạng thái PENDING_DIRECTOR_DNTT_APPROVAL để Giám đốc thấy nút duyệt ngay.
-  const hasValidDir =
-    (Boolean(next.directorDnttApprovedById || next.directorDnttApprovedByName) &&
-      isSuperAdminIdentity(next.directorDnttApprovedById, next.directorDnttApprovedByName, users)) ||
-    (Boolean(next.dntt?.approvedByDirectorName) &&
-      isSuperAdminIdentity(undefined, next.dntt?.approvedByDirectorName, users));
-
-  if (
-    !hasValidDir &&
-    (next.workflowStatus === 'APPROVED_WAITING_REIMBURSEMENT_PAY' ||
-      (Boolean(next.dntt) &&
-        (next.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_DISBURSE' ||
-          next.workflowStatus === 'APPROVED_WAITING_ACCOUNTANT_RECORD')))
-  ) {
-    next = {
-      ...next,
-      approvalStatus: 'Chờ duyệt',
-      workflowStatus: 'PENDING_DIRECTOR_DNTT_APPROVAL',
-    };
-    changed = true;
   }
 
   return { expense: next, changed };

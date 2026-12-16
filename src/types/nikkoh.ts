@@ -55,6 +55,8 @@ export interface UserAccount {
   bankName?: string;
   /** URL ảnh chữ ký điện tử trong suốt (PNG) lưu trên Supabase Storage (nikkoh_files) */
   signatureUrl?: string;
+  /** URL ảnh đại diện cá nhân (Avatar) lưu trên Supabase Storage (nikkoh_files) */
+  avatarUrl?: string;
   /** Danh sách ID dự án được cấp quyền truy cập (dành cho Đối tác bên ngoài) */
   assignedProjectIds?: string[];
   /** Đơn vị công tác / Tên tổ chức của Đối tác */
@@ -1233,6 +1235,10 @@ export interface ProjectPaymentStageForm {
   originalFileFormat?: OfficeTemplateFormat;
   /** Danh sách các cặp chuỗi (giá trị cũ -> giá trị mới) từ AI tự điền & Kế toán sửa trực tiếp */
   textReplacements?: DocumentTextReplacement[];
+  /** Cờ đánh dấu biểu mẫu ĐNTT này đang tự động dùng chung mẫu ĐNTT của dự án */
+  autoReusedProjectDnttTemplate?: boolean;
+  /** Nhãn đợt gốc nơi mẫu ĐNTT được tải lên */
+  autoReusedFromStageLabel?: string;
   amount?: number;
   percent?: number;
   checked: boolean;

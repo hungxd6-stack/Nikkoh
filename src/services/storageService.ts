@@ -34,6 +34,7 @@ export type StorageFolder =
   | 'field-proposals'
   | 'site-advances'
   | 'signatures'
+  | 'avatars'
   | 'preliminary-schedules'
   | 'contract-drafts'
   | 'signed-contracts'

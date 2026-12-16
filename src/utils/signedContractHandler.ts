@@ -235,7 +235,12 @@ export async function handleSignedContractUpload(
     // 6) Tự động sinh Checklist đề xuất cho Đợt 1 (Tạm ứng), Ô 02 (Thực hiện) & Ô 03 (Kết thúc)
     const { mergedForms, proposedCount, matchedWarehouseCount } =
       buildProposedStageFormsFromContractTerms({
-        project: { ...project, clientPaymentTerms: nextTerms },
+        project: {
+          ...project,
+          clientPaymentTerms: nextTerms,
+          warrantyRetentionPercent:
+            d.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
+        },
         existingForms: currentCm.stageForms,
         clientTemplates: currentCm.templates,
         terms: d,

@@ -1118,9 +1118,14 @@ export function computeContractStageOverviewMetrics(
   const g1 = computeStage1ContractGradient(project, todayStr);
 
   const isSettlement100Only = cm.paymentScenario === 'SETTLEMENT_100_ONLY';
-  const stage2Forms = cm.stageForms.filter((f) => f.phase === 'STAGE_2');
+  // Ô 02. Thực hiện CHỈ hiển thị & tính toán các hồ sơ đợt thanh toán giữa kỳ (Đợt 2+), KHÔNG bao gồm Đợt 1 Tạm ứng (thuộc Ô 01)
+  const stage2Forms = cm.stageForms.filter(
+    (f) => f.phase === 'STAGE_2' && f.stageKey !== 'ADVANCE_1'
+  );
   const stage2Done = stage2Forms.filter((f) => f.checked || (f.auditPassed && (f.auditErrorCount ?? 0) === 0)).length;
-  const g2Warnings = computeStage2PaymentWarnings(project, todayStr, true);
+  const g2Warnings = computeStage2PaymentWarnings(project, todayStr, true).filter(
+    (w) => w.stageKey !== 'ADVANCE_1'
+  );
   const stage2WorkPercent = isSettlement100Only
     ? 100
     : stage2Forms.length > 0
@@ -1607,6 +1612,403 @@ function normalizeChecklistTitleSlug(title: string): string {
     .trim();
 }
 
+/** Nhận diện biểu mẫu Công văn / Giấy Đề nghị Thanh toán (ĐNTT / Tạm ứng) */
+export function isDnttFormTitle(title: string | undefined | null): boolean {
+  const slug = normalizeChecklistTitleSlug(title || '');
+  if (!slug) return false;
+  return (
+    slug.includes('de nghi thanh toan') ||
+    slug.includes('de nghi tam ung') ||
+    slug.includes('dntt') ||
+    slug.includes('cong van thanh toan') ||
+    slug.includes('giay thanh toan') ||
+    slug.includes('payment request')
+  );
+}
+
+export interface FinalSettlementDnttBreakdown {
+  finalSettlementValue: number;
+  priorAdvance1: number;
+  priorPayment2: number;
+  totalPriorPayments: number;
+  warrantyRetentionPercent: number;
+  warrantyRetentionAmount: number;
+  isBankGuarantee: boolean;
+  netFinalPayable: number;
+}
+
+/**
+ * Công thức Đề nghị Thanh toán Đợt cuối (Quyết toán — Ô 03):
+ * Số tiền ĐNTT Đợt cuối = Tổng Giá trị Quyết toán
+ *                         − Tổng số tiền đã thanh toán các đợt trước (Đợt 1 + Đợt 2...)
+ *                         − Tiền giữ lại bảo hành (nếu tỷ lệ bảo hành > 0% và không dùng Bảo lãnh NH)
+ */
+export function computeFinalSettlementDnttBreakdown(
+  project: Project,
+  finalSettlementOverride?: number
+): FinalSettlementDnttBreakdown {
+  const schedule = calculateClientPaymentSchedule(project);
+  const finalSettlementValue =
+    finalSettlementOverride && finalSettlementOverride > 0
+      ? Math.round(finalSettlementOverride)
+      : Math.round(schedule.effectiveContractValue || project.contractValue || 0);
+
+  const adv1Stage = schedule.stages.find((s) => s.stage === 'ADVANCE_1');
+  const pay2Stage = schedule.stages.find((s) => s.stage === 'PAYMENT_2');
+
+  const priorAdvance1 = adv1Stage
+    ? Math.round(adv1Stage.received ? adv1Stage.actualAmount : adv1Stage.expectedAmount)
+    : 0;
+  const priorPayment2 = pay2Stage
+    ? Math.round(pay2Stage.received ? pay2Stage.actualAmount : pay2Stage.expectedAmount)
+    : 0;
+  const totalPriorPayments = priorAdvance1 + priorPayment2;
+
+  const isBankGuarantee = project.clientPaymentTerms?.warrantyMode === 'BANK_GUARANTEE';
+  const warrantyRetentionPercent = isBankGuarantee
+    ? 0
+    : Math.max(0, Number(project.warrantyRetentionPercent) || 0);
+  const warrantyRetentionAmount =
+    warrantyRetentionPercent > 0
+      ? Math.round((finalSettlementValue * warrantyRetentionPercent) / 100)
+      : 0;
+
+  const netFinalPayable = Math.max(
+    0,
+    Math.round(finalSettlementValue - totalPriorPayments - warrantyRetentionAmount)
+  );
+
+  return {
+    finalSettlementValue,
+    priorAdvance1,
+    priorPayment2,
+    totalPriorPayments,
+    warrantyRetentionPercent,
+    warrantyRetentionAmount,
+    isBankGuarantee,
+    netFinalPayable,
+  };
+}
+
+function formatNumberDotVN(amount: number): string {
+  return Math.round(amount)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function formatNumberCommaVN(amount: number): string {
+  return Math.round(amount)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function getInstallmentTokensForStageKey(stageKey: string): {
+  shortLower: string;
+  shortTitle: string;
+  shortUpper: string;
+  descriptive: string;
+} {
+  if (stageKey === 'ADVANCE_1') {
+    return {
+      shortLower: 'đợt 1',
+      shortTitle: 'Đợt 1',
+      shortUpper: 'ĐỢT 1',
+      descriptive: 'Đợt 1 (Tạm ứng)',
+    };
+  }
+  if (stageKey === 'PAYMENT_2') {
+    return {
+      shortLower: 'đợt 2',
+      shortTitle: 'Đợt 2',
+      shortUpper: 'ĐỢT 2',
+      descriptive: 'Đợt 2 (Thanh toán tiến độ)',
+    };
+  }
+  return {
+    shortLower: 'đợt 3',
+    shortTitle: 'Đợt 3',
+    shortUpper: 'ĐỢT 3',
+    descriptive: 'Đợt 3 (Quyết toán)',
+  };
+}
+
+/**
+ * Cập nhật số đợt thanh toán + số tiền bằng số & bằng chữ trên nội dung mẫu ĐNTT gốc
+ * đồng thời sinh danh sách textReplacements để xuất giữ nguyên 100% format file Word/Excel gốc.
+ */
+export function buildDnttReuseReplacementsAndContent(params: {
+  sourceContent: string;
+  sourceStageKey: string;
+  sourceAmount: number;
+  sourcePercent?: number;
+  targetStageKey: string;
+  targetStageLabel: string;
+  targetAmount: number;
+  targetPercent?: number;
+  existingReplacements?: Array<{ oldText: string; newText: string }>;
+}): {
+  content: string;
+  textReplacements: Array<{ oldText: string; newText: string }>;
+} {
+  const {
+    sourceContent,
+    sourceStageKey,
+    sourceAmount,
+    sourcePercent,
+    targetStageKey,
+    targetStageLabel,
+    targetAmount,
+    targetPercent,
+    existingReplacements = [],
+  } = params;
+
+  let nextContent = sourceContent || '';
+  const replacements: Array<{ oldText: string; newText: string }> = [...existingReplacements];
+
+  const pushReplacement = (oldText: string, newText: string) => {
+    const cleanOld = oldText.trim();
+    const cleanNew = newText.trim();
+    if (!cleanOld || cleanOld === cleanNew) return;
+    if (!replacements.some((r) => r.oldText === cleanOld)) {
+      replacements.push({ oldText: cleanOld, newText: cleanNew });
+    }
+  };
+
+  const replaceExactAll = (oldText: string, newText: string) => {
+    if (!oldText || oldText === newText) return;
+    if (nextContent.includes(oldText)) {
+      nextContent = nextContent.split(oldText).join(newText);
+      pushReplacement(oldText, newText);
+    }
+  };
+
+  const targetDot = formatNumberDotVN(targetAmount);
+  const targetComma = formatNumberCommaVN(targetAmount);
+  const targetWords = numberToVietnameseCurrencyWords(targetAmount);
+
+  // 1) Thay thế các placeholder chuẩn nếu mẫu có
+  replaceExactAll('{{So_Tien_Dot}}', `${targetDot} VNĐ`);
+  replaceExactAll('{{Bang_Chu}}', targetWords);
+  replaceExactAll('{{Ten_Dot}}', targetStageLabel);
+  if (typeof targetPercent === 'number' && targetPercent > 0) {
+    replaceExactAll('{{Ty_Le_Dot}}', `${targetPercent}%`);
+  }
+
+  // 2) Thay thế tên đợt (Đợt 1 / Đợt 2 / Đợt 3) khi chuyển giai đoạn
+  if (sourceStageKey !== targetStageKey) {
+    const srcTok = getInstallmentTokensForStageKey(sourceStageKey);
+    const tgtTok = getInstallmentTokensForStageKey(targetStageKey);
+    if (sourceStageKey === 'ADVANCE_1') {
+      replaceExactAll('Tạm ứng đợt 1', `Thanh toán ${tgtTok.shortLower}`);
+      replaceExactAll('tạm ứng đợt 1', `thanh toán ${tgtTok.shortLower}`);
+      replaceExactAll('TẠM ỨNG ĐỢT 1', `THANH TOÁN ${tgtTok.shortUpper}`);
+      replaceExactAll('Đề nghị tạm ứng', 'Đề nghị thanh toán');
+      replaceExactAll('ĐỀ NGHỊ TẠM ỨNG', 'ĐỀ NGHỊ THANH TOÁN');
+    } else if (targetStageKey === 'ADVANCE_1') {
+      replaceExactAll('Quyết toán đợt 3', 'Tạm ứng đợt 1');
+      replaceExactAll('QUYẾT TOÁN ĐỢT 3', 'TẠM ỨNG ĐỢT 1');
+    }
+    replaceExactAll(srcTok.shortUpper, tgtTok.shortUpper);
+    replaceExactAll(srcTok.shortTitle, tgtTok.shortTitle);
+    replaceExactAll(srcTok.shortLower, tgtTok.shortLower);
+  }
+
+  // 3) Thay thế tỷ lệ phần trăm trong ngoặc VD: (30%) -> (40%)
+  if (
+    typeof sourcePercent === 'number' &&
+    sourcePercent > 0 &&
+    typeof targetPercent === 'number' &&
+    targetPercent > 0 &&
+    sourcePercent !== targetPercent
+  ) {
+    replaceExactAll(`(${sourcePercent}%)`, `(${targetPercent}%)`);
+    replaceExactAll(` ${sourcePercent}%`, ` ${targetPercent}%`);
+  }
+
+  // 4) Thay thế số tiền bằng số (cả dạng dấu chấm 100.000.000 và dấu phẩy 100,000,000)
+  if (sourceAmount > 0 && targetAmount >= 0 && Math.round(sourceAmount) !== Math.round(targetAmount)) {
+    const srcDot = formatNumberDotVN(sourceAmount);
+    const srcComma = formatNumberCommaVN(sourceAmount);
+    replaceExactAll(srcDot, targetDot);
+    replaceExactAll(srcComma, targetComma);
+
+    // 5) Thay thế số tiền bằng chữ tiếng Việt tương ứng với số tiền gốc
+    const srcWordsFull = numberToVietnameseCurrencyWords(sourceAmount);
+    const srcWordsNoChan = srcWordsFull.replace(/\s+chẵn$/i, '');
+    const tgtWordsNoChan = targetWords.replace(/\s+chẵn$/i, '');
+    replaceExactAll(srcWordsFull, targetWords);
+    replaceExactAll(srcWordsFull.toLowerCase(), targetWords.toLowerCase());
+    replaceExactAll(srcWordsNoChan, tgtWordsNoChan);
+    replaceExactAll(srcWordsNoChan.toLowerCase(), tgtWordsNoChan.toLowerCase());
+  }
+
+  // 6) Đảm bảo dòng "Bằng chữ: ..." luôn phản ánh đúng số tiền bằng chữ mục tiêu
+  if (targetAmount > 0) {
+    const bangChuRegex = /(Bằng chữ\s*:\s*)([^\n\r]+)/gi;
+    nextContent = nextContent.replace(bangChuRegex, (_match, prefix: string, existingVal: string) => {
+      const trimmedExisting = (existingVal || '').trim();
+      const targetWithDot = `${targetWords}.`;
+      if (
+        trimmedExisting &&
+        trimmedExisting.toLowerCase() !== targetWords.toLowerCase() &&
+        trimmedExisting.toLowerCase() !== targetWithDot.toLowerCase()
+      ) {
+        pushReplacement(trimmedExisting, targetWords);
+        return `${prefix}${targetWords}`;
+      }
+      return `${prefix}${existingVal}`;
+    });
+
+    // Nếu số tiền gốc chưa khớp trong văn bản nhưng có dòng "Số tiền đề nghị thanh toán:" thì cập nhật thêm
+    if (sourceAmount <= 0 || !sourceContent.includes(formatNumberDotVN(sourceAmount))) {
+      const amountLineRegex =
+        /(Số tiền(?:\s+đề nghị)?(?:\s+thanh toán|\s+tạm ứng)?\s*:\s*)([0-9][0-9.,\s]{3,})(\s*(?:VNĐ|VND|đồng|đ)?)/gi;
+      nextContent = nextContent.replace(
+        amountLineRegex,
+        (_m, prefix: string, numPart: string, suffix: string) => {
+          const cleanOldNum = numPart.trim();
+          const useComma = cleanOldNum.includes(',') && !cleanOldNum.includes('.');
+          const nextNum = useComma ? targetComma : targetDot;
+          if (cleanOldNum && cleanOldNum !== nextNum) {
+            pushReplacement(cleanOldNum, nextNum);
+          }
+          return `${prefix}${nextNum}${suffix}`;
+        }
+      );
+    }
+  }
+
+  // Giữ tránh trùng escapeRegExp unused
+  void escapeRegExp;
+
+  return { content: nextContent, textReplacements: replacements };
+}
+
+/**
+ * Tìm biểu mẫu ĐNTT đã có file mẫu / nội dung chuẩn trong dự án để tự động tái sử dụng cho các đợt khác.
+ */
+export function findProjectDnttTemplateSource(
+  stageForms: ProjectPaymentStageForm[],
+  excludeFormId?: string
+): ProjectPaymentStageForm | null {
+  return (
+    stageForms.find(
+      (f) =>
+        f.id !== excludeFormId &&
+        isDnttFormTitle(f.title) &&
+        !f.autoReusedProjectDnttTemplate &&
+        Boolean(f.sourceFileName || f.originalFileBase64 || (f.content && f.content.trim().length > 20))
+    ) ??
+    stageForms.find(
+      (f) =>
+        f.id !== excludeFormId &&
+        isDnttFormTitle(f.title) &&
+        Boolean(f.sourceFileName || f.originalFileBase64 || (f.content && f.content.trim().length > 20))
+    ) ??
+    null
+  );
+}
+
+/**
+ * Tự động áp dụng 1 mẫu ĐNTT của dự án sang các biểu mẫu ĐNTT ở các giai đoạn còn lại (01, 02, 03):
+ * giữ nguyên 100% file gốc & format, chỉ tự động thay Đợt thanh toán + Số tiền (bằng số & bằng chữ).
+ */
+export function propagateProjectDnttTemplate(params: {
+  stageForms: ProjectPaymentStageForm[];
+  sourceForm: ProjectPaymentStageForm;
+  project: Project;
+  actorName?: string;
+}): {
+  updatedForms: ProjectPaymentStageForm[];
+  reusedFormIds: string[];
+} {
+  const { stageForms, sourceForm, project, actorName } = params;
+  if (!isDnttFormTitle(sourceForm.title)) {
+    return { updatedForms: stageForms, reusedFormIds: [] };
+  }
+  const hasTemplateSource = Boolean(
+    sourceForm.sourceFileName ||
+      sourceForm.originalFileBase64 ||
+      (sourceForm.content && sourceForm.content.trim().length > 15)
+  );
+  if (!hasTemplateSource) {
+    return { updatedForms: stageForms, reusedFormIds: [] };
+  }
+
+  const schedule = calculateClientPaymentSchedule(project);
+  const settlementBreakdown = computeFinalSettlementDnttBreakdown(project);
+  const nowIso = new Date().toISOString();
+  const reusedFormIds: string[] = [];
+
+  const updatedForms = stageForms.map((f) => {
+    if (f.id === sourceForm.id) return f;
+    if (!isDnttFormTitle(f.title)) return f;
+
+    // Không ghi đè nếu Kế toán đã tự tải lên 1 mẫu riêng biệt khác cho biểu mẫu đợt này
+    const hasOwnManualTemplate =
+      !f.autoReusedProjectDnttTemplate &&
+      Boolean(f.sourceFileName || f.originalFileBase64 || (f.content && f.content.trim().length > 20));
+    if (hasOwnManualTemplate) return f;
+
+    const stageObj = schedule.stages.find((s) => s.stage === f.stageKey);
+    const isFinalSettlement = f.stageKey === 'SETTLEMENT' || f.phase === 'STAGE_3';
+    const targetAmount = isFinalSettlement
+      ? settlementBreakdown.netFinalPayable
+      : f.amount && f.amount > 0
+      ? f.amount
+      : stageObj?.expectedAmount ?? 0;
+    const targetPercent =
+      f.percent && f.percent > 0 ? f.percent : stageObj?.percent ?? 0;
+
+    const { content, textReplacements } = buildDnttReuseReplacementsAndContent({
+      sourceContent: sourceForm.content || sourceForm.baselineContent || '',
+      sourceStageKey: sourceForm.stageKey,
+      sourceAmount: sourceForm.amount ?? 0,
+      sourcePercent: sourceForm.percent,
+      targetStageKey: f.stageKey,
+      targetStageLabel: f.stageLabel,
+      targetAmount,
+      targetPercent,
+    });
+
+    reusedFormIds.push(f.id);
+
+    return {
+      ...f,
+      templateId: sourceForm.templateId ?? f.templateId,
+      sourceFileName: sourceForm.sourceFileName,
+      sourceFileUrl: sourceForm.sourceFileUrl,
+      originalFileBase64: sourceForm.originalFileBase64,
+      originalFileMimeType: sourceForm.originalFileMimeType,
+      originalFileFormat: sourceForm.originalFileFormat,
+      autoReusedProjectDnttTemplate: true,
+      autoReusedFromStageLabel: sourceForm.stageLabel,
+      amount: targetAmount,
+      percent: targetPercent,
+      content,
+      baselineContent: content,
+      textReplacements,
+      auditPassed: Boolean(content.trim()),
+      auditErrorCount: 0,
+      inlineIssues: [],
+      spellingErrors: [],
+      formatErrors: [],
+      mismatchErrors: [],
+      auditSummary: `Tự động áp dụng mẫu ĐNTT từ ${sourceForm.stageLabel} · Đã tự cập nhật đợt & số tiền (${formatVND(
+        targetAmount
+      )}).`,
+      updatedAt: nowIso,
+      updatedByName: actorName || f.updatedByName,
+    };
+  });
+
+  return { updatedForms, reusedFormIds };
+}
+
 /**
  * Tự động đề xuất & gộp danh sách Hồ sơ Thanh quyết toán cho cả 3 giai đoạn
  * (Đợt 1 Tạm ứng -> Ô 01 Bước 4; Đợt 2 -> Ô 02; Đợt 3 Quyết toán -> Ô 03)
@@ -1658,6 +2060,19 @@ export function buildProposedStageFormsFromContractTerms(params: {
 
   let matchedWarehouseCount = 0;
 
+  const settlementBreakdown = computeFinalSettlementDnttBreakdown(
+    {
+      ...project,
+      contractValue: baseValue || project.contractValue,
+      clientPaymentTerms: {
+        ...baseTerms,
+        advance1Percent: advPct,
+        payment2Percent: pay2Pct,
+      },
+    },
+    baseValue > 0 ? baseValue : undefined
+  );
+
   const buildProposedItem = (
     phase: 'STAGE_2' | 'STAGE_3',
     stageKey: string,
@@ -1666,7 +2081,11 @@ export function buildProposedStageFormsFromContractTerms(params: {
     percent: number,
     expectedDate?: string
   ): ProjectPaymentStageForm => {
-    const amount = Math.round((baseValue * percent) / 100);
+    const isFinalSettlementDntt =
+      (stageKey === 'SETTLEMENT' || phase === 'STAGE_3') && isDnttFormTitle(title);
+    const amount = isFinalSettlementDntt
+      ? settlementBreakdown.netFinalPayable
+      : Math.round((baseValue * percent) / 100);
     const matchedTpl = findStrictMatchingClientTemplate(title, warehouseTemplates, phase);
     if (matchedTpl) matchedWarehouseCount += 1;
 
@@ -1855,8 +2274,19 @@ export function buildProposedStageFormsFromContractTerms(params: {
     }
   }
 
+  // Nếu dự án đã có sẵn 1 mẫu ĐNTT ở bất kỳ giai đoạn nào -> tự động tái sử dụng cho các đợt ĐNTT mới đề xuất
+  const existingDnttSource = findProjectDnttTemplateSource(mergedForms);
+  const finalMergedForms = existingDnttSource
+    ? propagateProjectDnttTemplate({
+        stageForms: mergedForms,
+        sourceForm: existingDnttSource,
+        project,
+        actorName,
+      }).updatedForms
+    : mergedForms;
+
   return {
-    mergedForms,
+    mergedForms: finalMergedForms,
     proposedCount: addedCount > 0 ? addedCount : proposedForms.length,
     matchedWarehouseCount,
   };
