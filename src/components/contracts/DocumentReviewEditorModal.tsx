@@ -53,6 +53,7 @@ import {
   segmentDocumentWithHighlights,
 } from '../../utils/inlineFormHighlights';
 import {
+  cleanVietnameseDiacritics,
   hasXmlGarbage,
   normalizeVietnameseNFC,
   stripXmlGarbageFromText,
@@ -199,15 +200,19 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   const normalizeIssueList = (list: StageFormCheckIssue[]): StageFormCheckIssue[] =>
     (list ?? []).map((iss) => ({
       ...iss,
-      location: stripXmlGarbageFromText(iss.location),
-      excerpt: stripXmlGarbageFromText(iss.excerpt),
-      originalSnippet: iss.originalSnippet ? stripXmlGarbageFromText(iss.originalSnippet) : iss.originalSnippet,
-      exactErrorPhrase: iss.exactErrorPhrase ? stripXmlGarbageFromText(iss.exactErrorPhrase) : iss.exactErrorPhrase,
+      location: cleanVietnameseDiacritics(stripXmlGarbageFromText(iss.location)),
+      excerpt: cleanVietnameseDiacritics(stripXmlGarbageFromText(iss.excerpt)),
+      originalSnippet: iss.originalSnippet
+        ? cleanVietnameseDiacritics(stripXmlGarbageFromText(iss.originalSnippet))
+        : iss.originalSnippet,
+      exactErrorPhrase: iss.exactErrorPhrase
+        ? cleanVietnameseDiacritics(stripXmlGarbageFromText(iss.exactErrorPhrase))
+        : iss.exactErrorPhrase,
       suggestedReplacement: iss.suggestedReplacement
-        ? normalizeVietnameseNFC(iss.suggestedReplacement)
+        ? cleanVietnameseDiacritics(iss.suggestedReplacement)
         : iss.suggestedReplacement,
-      suggestion: stripXmlGarbageFromText(iss.suggestion),
-      fixedValue: iss.fixedValue ? normalizeVietnameseNFC(iss.fixedValue) : iss.fixedValue,
+      suggestion: cleanVietnameseDiacritics(stripXmlGarbageFromText(iss.suggestion)),
+      fixedValue: iss.fixedValue ? cleanVietnameseDiacritics(iss.fixedValue) : iss.fixedValue,
     }));
 
   const normalizedInitialContent = useMemo(
@@ -561,7 +566,11 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     }
   };
 
-  const handleScrollToIssue = (issueIdOrKey?: string, explicitIdx?: number) => {
+  const handleScrollToIssue = (
+    issueIdOrKey?: string,
+    explicitIdx?: number,
+    focusLeftEditor = true
+  ) => {
     const resolvedIdx =
       typeof explicitIdx === 'number' && explicitIdx >= 0
         ? explicitIdx
@@ -614,74 +623,146 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         }
       }
 
-      // Sau khi cuộn êm tới đúng vị trí, đặt con trỏ sửa trực tiếp ngay tại đoạn văn / cụm từ đó
-      window.setTimeout(() => {
-        const assigned = resolvedIdx >= 0 ? issueLineAssignments.byIndex[resolvedIdx] : undefined;
-        if (assigned && assigned.lineIdx >= 0) {
-          const lineEl = container?.querySelector(`[data-line-idx="${assigned.lineIdx}"]`) as HTMLElement | null;
-          if (lineEl && lineEl.tagName !== 'TR') {
-            const lines = content.replace(/\r\n/g, '\n').split('\n');
-            setEditingLineIdx(assigned.lineIdx);
-            setDraftEditValue(lines[assigned.lineIdx] ?? '');
+      // Sau khi cuộn êm tới đúng vị trí, đặt con trỏ sửa trực tiếp ngay tại đoạn văn / cụm từ đó (trừ khi người dùng đang gõ trong ô Đề xuất bên phải)
+      if (focusLeftEditor) {
+        window.setTimeout(() => {
+          const assigned = resolvedIdx >= 0 ? issueLineAssignments.byIndex[resolvedIdx] : undefined;
+          if (assigned && assigned.lineIdx >= 0) {
+            const lineEl = container?.querySelector(`[data-line-idx="${assigned.lineIdx}"]`) as HTMLElement | null;
+            if (lineEl && lineEl.tagName !== 'TR') {
+              const lines = content.replace(/\r\n/g, '\n').split('\n');
+              setEditingLineIdx(assigned.lineIdx);
+              setDraftEditValue(lines[assigned.lineIdx] ?? '');
+            }
           }
-        }
-      }, 280);
+        }, 280);
+      }
     }, 60);
   };
 
-  const handleApplySuggestion = (issue: StageFormCheckIssue) => {
-    if (!issue.id) return;
-    const quick =
-      issue.suggestedReplacement?.trim() || extractQuickSuggestionValue(issue.suggestion);
-    const manualInput = (cardFixInputs[issue.id] ?? '').trim();
-    const chosenVal = manualInput || quick;
+  const advanceToNextPendingIssue = (
+    nextIssues: StageFormCheckIssue[],
+    currentIdx: number
+  ) => {
+    if (nextIssues.length === 0) return;
+    let nextPendingIdx = -1;
+    for (let offset = 1; offset <= nextIssues.length; offset++) {
+      const candidateIdx = (Math.max(0, currentIdx) + offset) % nextIssues.length;
+      if ((nextIssues[candidateIdx]?.status ?? 'pending') === 'pending') {
+        nextPendingIdx = candidateIdx;
+        break;
+      }
+    }
+    if (nextPendingIdx >= 0) {
+      const nextIss = nextIssues[nextPendingIdx];
+      window.setTimeout(() => {
+        const cardEl = document.getElementById(`issue-card-${nextPendingIdx}`);
+        if (cardEl) {
+          cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        handleScrollToIssue(nextIss.id || String(nextPendingIdx), nextPendingIdx);
+      }, 120);
+    }
+  };
+
+  const handleApplySuggestion = (issue: StageFormCheckIssue, explicitIdx?: number) => {
+    const issueIdx =
+      typeof explicitIdx === 'number' && explicitIdx >= 0
+        ? explicitIdx
+        : issues.findIndex((i) => (issue.id ? i.id === issue.id : i === issue));
+    const issueKey = issue.id || String(issueIdx);
+    const quick = cleanVietnameseDiacritics(
+      issue.suggestedReplacement?.trim() || extractQuickSuggestionValue(issue.suggestion) || ''
+    ).trim();
+    const hasDraft = Object.prototype.hasOwnProperty.call(cardFixInputs, issueKey);
+    const chosenVal = cleanVietnameseDiacritics(
+      hasDraft ? cardFixInputs[issueKey] : quick
+    ).trim();
+
     if (!chosenVal) {
-      // Cuộn tới đúng cụm từ bị lỗi và bật chế độ sửa inline ngay trên văn bản
-      const idx = issues.findIndex((i) => i.id === issue.id);
-      handleScrollToIssue(issue.id, idx);
-      setOpenCardFixId(issue.id);
-      setCardFixInputs((prev) => ({
-        ...prev,
-        [issue.id!]: prev[issue.id!] ?? issue.exactErrorPhrase ?? issue.excerpt ?? '',
-      }));
+      // Nếu lỗi cũ chưa có sẵn câu đề xuất sửa, cuộn tới đúng vị trí và đặt con trỏ vào ô nhập gợi ý trên thẻ
+      handleScrollToIssue(issueKey, issueIdx, false);
+      setOpenCardFixId(issueKey);
+      const inputEl = document.getElementById(
+        `issue-replacement-input-${issueIdx}`
+      ) as HTMLTextAreaElement | null;
+      if (inputEl) {
+        inputEl.focus();
+      }
+      setStatusNotice({
+        type: 'info',
+        message: 'Vui lòng nhập hoặc điều chỉnh nội dung sửa trong ô "Đề xuất câu văn sửa chuẩn" rồi bấm [Sửa theo gợi ý].',
+      });
       return;
     }
 
+    const assignedLineIdx =
+      issueIdx >= 0 ? issueLineAssignments.byIndex[issueIdx]?.lineIdx : undefined;
+    const effectiveIssueId = issue.id || issueKey;
+    const issuesWithIds = issue.id
+      ? issues
+      : issues.map((it, i) => (i === issueIdx ? { ...it, id: effectiveIssueId } : it));
+
     const res = applyInlineIssueFix({
       content,
-      issues,
-      issueId: issue.id,
+      issues: issuesWithIds,
+      issueId: effectiveIssueId,
       newValue: chosenVal,
       actorName: currentUser.name,
+      assignedLineIdx,
     });
     const oldPhraseForContext =
-      res.replacedOldText || issue.exactErrorPhrase || issue.excerpt || issue.originalSnippet || '';
+      res.replacedOldText ||
+      issue.originalSnippet ||
+      issue.excerpt ||
+      issue.exactErrorPhrase ||
+      '';
     const contextPair = oldPhraseForContext
       ? buildContextualReplacementPair(content, oldPhraseForContext, chosenVal)
       : null;
 
-    setContent(res.content);
+    setContent(cleanVietnameseDiacritics(res.content));
     setIssues(res.issues);
     if (contextPair && contextPair.oldText !== contextPair.newText) {
       setTextReplacements((prev) => [
         ...prev,
-        { oldText: contextPair.oldText, newText: contextPair.newText, source: 'user' },
+        {
+          oldText: contextPair.oldText,
+          newText: cleanVietnameseDiacritics(contextPair.newText),
+          source: 'user',
+        },
       ]);
     }
     setOpenCardFixId(null);
     setStatusNotice({
       type: 'success',
       message: res.allResolved
-        ? '✓ Đã thay đúng cụm từ gợi ý & xử lý xong toàn bộ điểm cảnh báo! Hãy bấm [Lưu bản chỉnh sửa] để xuất file.'
-        : `✓ Đã thay đúng cụm từ gợi ý (giữ nguyên câu xung quanh). Còn ${res.remainingCount} điểm cần rà soát.`,
+        ? '✓ Đã thay chuẩn câu văn đề xuất & xử lý xong toàn bộ điểm cảnh báo! Hãy bấm [Lưu bản chỉnh sửa] để xuất file.'
+        : `✓ Đã thay chuẩn câu văn đề xuất vào văn bản bên trái. Còn ${res.remainingCount} điểm cần rà soát.`,
     });
+    if (!res.allResolved) {
+      advanceToNextPendingIssue(res.issues, issueIdx);
+    }
   };
 
-  const handleConfirmValid = (issueId?: string) => {
-    if (!issueId) return;
+  const handleConfirmValid = (issueId?: string, explicitIdx?: number) => {
+    const issueIdx =
+      typeof explicitIdx === 'number' && explicitIdx >= 0
+        ? explicitIdx
+        : issueId
+        ? issues.findIndex((i) => i.id === issueId)
+        : -1;
+    const effectiveIssueId = issueId || (issueIdx >= 0 ? issues[issueIdx]?.id || String(issueIdx) : '');
+    if (!effectiveIssueId) return;
+
+    const issuesWithIds =
+      issueIdx >= 0 && !issues[issueIdx]?.id
+        ? issues.map((it, i) => (i === issueIdx ? { ...it, id: effectiveIssueId } : it))
+        : issues;
+
     const res = confirmInlineIssueValid({
-      issues,
-      issueId,
+      issues: issuesWithIds,
+      issueId: effectiveIssueId,
       actorName: currentUser.name,
     });
     setIssues(res.issues);
@@ -690,38 +771,43 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       type: 'info',
       message: res.allResolved
         ? '✓ Đã xác nhận hợp lệ toàn bộ! Hãy bấm [Lưu bản chỉnh sửa] để mở khóa xuất file.'
-        : `Đã xác nhận giữ nguyên (hợp lệ). Còn ${res.remainingCount} điểm cần rà soát.`,
+        : `✓ Đã giữ nguyên bản gốc (hợp lệ). Còn ${res.remainingCount} điểm cần rà soát.`,
     });
+    if (!res.allResolved) {
+      advanceToNextPendingIssue(res.issues, issueIdx);
+    }
   };
 
   const buildSavePayload = (): DocumentReviewSavePayload => {
+    const cleanCurrentContent = cleanVietnameseDiacritics(content);
+    const cleanBaselineContent = cleanVietnameseDiacritics(baseline);
     const newEntries =
-      content !== lastSavedSnapshot
+      cleanCurrentContent !== lastSavedSnapshot
         ? extractTrackChangeAuditEntries({
             baselineText: lastSavedSnapshot,
-            currentText: content,
+            currentText: cleanCurrentContent,
             actorId: currentUser.id,
             actorName: currentUser.name,
           })
         : [];
     const mergedHistory = [...newEntries, ...trackHistory];
     const diffReps =
-      baseline && content !== baseline
-        ? inferReplacementsFromTextDiff(baseline, content, 'user')
+      cleanBaselineContent && cleanCurrentContent !== cleanBaselineContent
+        ? inferReplacementsFromTextDiff(cleanBaselineContent, cleanCurrentContent, 'user')
         : [];
     const mergedReps = collectAllFormReplacements({
       textReplacements: [...textReplacements, ...diffReps],
       inlineIssues: issues,
-      baselineContent: baseline,
-      content,
+      baselineContent: cleanBaselineContent,
+      content: cleanCurrentContent,
     });
     const allResolved = countPendingInlineIssues(issues) === 0;
     const nextSavedAt = allResolved
       ? localSavedAt || new Date().toISOString()
       : localSavedAt;
     return {
-      content,
-      baselineContent: baseline,
+      content: cleanCurrentContent,
+      baselineContent: cleanBaselineContent,
       inlineIssues: issues,
       textReplacements: mergedReps,
       trackChangesHistory: mergedHistory,
@@ -787,33 +873,42 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   const handleExportOffice = async (targetFormat: 'docx' | 'xlsx' | 'rtf' | 'pdf') => {
     const check = await ensureSavedBeforeExport();
     if (!check.ready) return;
-    const latestPayload = check.payload ?? buildSavePayload();
+    const rawPayload = check.payload ?? buildSavePayload();
+    const latestPayload: DocumentReviewSavePayload = {
+      ...rawPayload,
+      content: cleanVietnameseDiacritics(rawPayload.content),
+      baselineContent: cleanVietnameseDiacritics(rawPayload.baselineContent),
+      textReplacements: rawPayload.textReplacements.map((r) => ({
+        ...r,
+        newText: cleanVietnameseDiacritics(r.newText),
+      })),
+    };
     setExportingFormat(targetFormat);
     try {
       if (targetFormat === 'pdf') {
         exportStandardDocumentToPdfPrint({
-          title: documentTitle,
-          subtitle: documentSubtitle,
+          title: cleanVietnameseDiacritics(documentTitle),
+          subtitle: documentSubtitle ? cleanVietnameseDiacritics(documentSubtitle) : undefined,
           content: latestPayload.content,
           project,
           verifiedAt: new Date().toISOString(),
         });
         setStatusNotice({
           type: 'success',
-          message: 'Đã mở hộp thoại in / xuất PDF chuẩn A4 (bản sạch 0 highlight).',
+          message: 'Đã mở hộp thoại in / xuất PDF chuẩn A4 (bản sạch 0 highlight, tiếng Việt liền dấu NFC).',
         });
         return;
       }
 
       if (targetFormat === 'rtf') {
         downloadRealRtfDocumentFile({
-          title: documentTitle,
+          title: cleanVietnameseDiacritics(documentTitle),
           content: latestPayload.content,
           projectCode: project.code,
         });
         setStatusNotice({
           type: 'success',
-          message: 'Đã xuất file Word (.rtf) bản chuẩn thành công.',
+          message: 'Đã xuất file Word (.rtf) bản chuẩn thành công (tiếng Việt liền dấu NFC).',
         });
         return;
       }
@@ -1712,15 +1807,28 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                     const status = iss.status ?? 'pending';
                     const isAutoFilled = iss.kind === 'auto_filled';
                     const isMatchedInDoc = issueLineAssignments.matchedIndexSet.has(idx);
-                    const quickVal =
+                    const issueKey = iss.id || String(idx);
+                    const quickVal = cleanVietnameseDiacritics(
                       iss.suggestedReplacement?.trim() ||
-                      extractQuickSuggestionValue(iss.suggestion);
-                    const isCardFixOpen = openCardFixId === iss.id;
-                    const isFocused = activeIssueId === (iss.id || String(idx));
+                        extractQuickSuggestionValue(iss.suggestion) ||
+                        ''
+                    ).trim();
+                    const draftReplacement = Object.prototype.hasOwnProperty.call(
+                      cardFixInputs,
+                      issueKey
+                    )
+                      ? cardFixInputs[issueKey]
+                      : quickVal;
+                    const isFocused = activeIssueId === issueKey;
+                    const rowCount = Math.min(
+                      6,
+                      Math.max(2, Math.ceil((draftReplacement.length || 60) / 48))
+                    );
                     return (
                       <div
-                        key={iss.id || idx}
-                        onClick={() => handleScrollToIssue(iss.id || String(idx), idx)}
+                        id={`issue-card-${idx}`}
+                        key={issueKey}
+                        onClick={() => handleScrollToIssue(issueKey, idx)}
                         className={`rounded-xl border p-3 text-xs space-y-2 transition-all cursor-pointer ${
                           isAutoFilled
                             ? 'border-sky-300 bg-sky-50/70'
@@ -1778,24 +1886,26 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                           {iss.location}
                         </div>
 
-                        {iss.excerpt && (
-                          <div className="px-2 py-1 rounded bg-white/80 border border-slate-200 text-slate-700 break-words">
+                        {(iss.originalSnippet || iss.excerpt) && (
+                          <div className="px-2 py-1.5 rounded bg-white/85 border border-slate-200 text-slate-700 break-words">
                             <span className="text-[10px] font-semibold text-slate-400 mr-1">
                               Hiện tại:
                             </span>
-                            <span className="font-mono text-[11px]">{iss.excerpt}</span>
+                            <span className="font-mono text-[11px]">
+                              {iss.originalSnippet || iss.excerpt}
+                            </span>
                           </div>
                         )}
 
                         {iss.suggestion && (
                           <p className="text-slate-700 leading-relaxed">
-                            <strong className="text-slate-900">Gợi ý:</strong> {iss.suggestion}
+                            <strong className="text-slate-900">Lý do:</strong> {iss.suggestion}
                           </p>
                         )}
 
                         {status === 'fixed' && iss.fixedValue && (
-                          <div className="text-[11px] text-emerald-800 font-semibold">
-                            → Đã sửa thành: {iss.fixedValue}
+                          <div className="px-2 py-1.5 rounded bg-emerald-100/70 border border-emerald-200 text-[11px] text-emerald-900 font-medium break-words">
+                            <span className="font-bold">→ Đã thay thành:</span> {iss.fixedValue}
                           </div>
                         )}
 
@@ -1804,46 +1914,66 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                             className="space-y-2 pt-1"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {isCardFixOpen && iss.id && (
-                              <div className="flex gap-1.5">
-                                <input
-                                  type="text"
-                                  value={cardFixInputs[iss.id] ?? ''}
-                                  onChange={(e) =>
-                                    setCardFixInputs((prev) => ({
-                                      ...prev,
-                                      [iss.id!]: e.target.value,
-                                    }))
+                            <div className="rounded-lg border border-indigo-200 bg-white p-2 space-y-1.5 shadow-xs">
+                              <label
+                                htmlFor={`issue-replacement-input-${idx}`}
+                                className="flex items-center justify-between gap-1 text-[11px] font-bold text-indigo-800"
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <Sparkles className="w-3 h-3 text-indigo-600" />
+                                  Đề xuất câu văn sửa chuẩn:
+                                </span>
+                                {quickVal && draftReplacement !== quickVal && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCardFixInputs((prev) => ({
+                                        ...prev,
+                                        [issueKey]: quickVal,
+                                      }))
+                                    }
+                                    className="text-[10px] font-semibold text-slate-500 hover:text-indigo-700 underline"
+                                  >
+                                    Khôi phục gợi ý AI
+                                  </button>
+                                )}
+                              </label>
+                              <textarea
+                                id={`issue-replacement-input-${idx}`}
+                                rows={rowCount}
+                                value={draftReplacement}
+                                onFocus={() => {
+                                  if (activeIssueId !== issueKey) {
+                                    handleScrollToIssue(issueKey, idx, false);
                                   }
-                                  placeholder="Nhập nội dung sửa thay thế..."
-                                  className="flex-1 px-2 py-1 rounded border border-indigo-300 bg-white text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleApplySuggestion(iss)}
-                                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold"
-                                >
-                                  Lưu
-                                </button>
-                              </div>
-                            )}
+                                }}
+                                onChange={(e) =>
+                                  setCardFixInputs((prev) => ({
+                                    ...prev,
+                                    [issueKey]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Nhập hoặc chỉnh nhẹ câu văn sửa chuẩn để thay trực tiếp vào văn bản..."
+                                className="w-full px-2 py-1.5 rounded-md border border-indigo-200 bg-indigo-50/30 text-[11.5px] leading-relaxed text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-y"
+                              />
+                            </div>
 
                             <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => handleApplySuggestion(iss)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px]"
+                                onClick={() => handleApplySuggestion(iss, idx)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-[11px] shadow-xs transition-colors"
                               >
                                 <Wand2 className="w-3 h-3" />
-                                {quickVal ? 'Áp dụng gợi ý sửa' : 'Sửa theo gợi ý'}
+                                ✅ Sửa theo gợi ý
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleConfirmValid(iss.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 font-semibold text-[11px]"
+                                onClick={() => handleConfirmValid(iss.id, idx)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-300 font-semibold text-[11px] transition-colors"
                               >
                                 <Check className="w-3 h-3" />
-                                Giữ nguyên (Hợp lệ)
+                                ✓ Giữ nguyên (Hợp lệ)
                               </button>
                             </div>
                           </div>
