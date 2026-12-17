@@ -58,11 +58,15 @@ import {
   getCachedOriginalFileBuffer,
 } from '../utils/formatPreservingExport';
 import {
+  buildAutoFilledInlineIssues,
+  buildDatasetFromProject,
   buildDeterministicReplacementsForDocument,
   detectDocumentLanguage,
+  findMatchingFinalizedAiTrainingProfiles,
   formatDateEN,
   numberToEnglishCurrencyWords,
 } from './aiTrainingStore';
+import { renderTemplateWithProjectData } from '../utils/contractWorkflow';
 
 export {
   analyzeAnyDocumentSmart,
@@ -163,6 +167,8 @@ const ISSUE_ITEM_REST_SCHEMA = {
   properties: {
     location: { type: 'STRING' },
     excerpt: { type: 'STRING' },
+    exactErrorPhrase: { type: 'STRING' },
+    suggestedReplacement: { type: 'STRING' },
     suggestion: { type: 'STRING' },
     riskLevel: { type: 'STRING' },
   },
@@ -503,27 +509,46 @@ Nếu một nhóm không có lỗi, trả về mảng rỗng [].`,
   if (task === 'FORM_AUTO_FILL_AND_CHECK') {
     const baselineJson = JSON.stringify(contractBaseline ?? {}, null, 2);
     return {
-      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam đang RÀ SOÁT & SOI LỖI một tài liệu / biểu mẫu / hợp đồng mà người dùng vừa tải lên.
-Dữ liệu tham chiếu của dự án (Hợp đồng chính, Pháp nhân Song ngữ, Bảng BOQ trúng thầu, Nhân sự được quyền ký, Thông báo thay đổi mới nhất từ CĐT):
+      prompt: `Bạn là Kế toán trưởng Nikkoh Việt Nam đang TỰ ĐỘNG ĐIỀN TRƯỜNG CƠ BẢN CÒN TRỐNG (Tầng 2) & RÀ SOÁT SOI LỖI một biểu mẫu / hồ sơ thanh quyết toán theo đúng định dạng gốc.
+Dữ liệu thực tế của dự án (Hợp đồng chính, Pháp nhân Song ngữ, Bảng BOQ trúng thầu, Giá trị đợt thanh toán, Nhân sự được quyền ký, Thông báo thay đổi mới nhất từ CĐT):
 ${baselineJson}
 
 NGUYÊN TẮC TỐI THƯỢNG (BẮT BUỘC TUÂN THỦ 100%):
-1. CẤM TUYỆT ĐỐI TỰ Ý GHI ĐÈ HAY VIẾT LẠI VĂN BẢN GỐC:
-   - Tuyệt đối KHÔNG tự ý viết lại nội dung văn bản gốc, KHÔNG rút gọn các dòng "Căn cứ..." hay điều khoản bằng dấu "...", KHÔNG chèn thêm đoạn văn mới, và KHÔNG tự ý thay đổi tên công ty, số hợp đồng, số điện thoại hay tiêu đề hợp lệ có sẵn trong file bằng dữ liệu JSON tham chiếu nếu đó không phải lỗi thực sự!
-   - Bạn CHỈ đóng vai trò KIỂM TRA & BÁO LỖI để hiển thị highlight cho Kế toán quyết định bấm "Áp dụng gợi ý sửa" hoặc "✓ Giữ nguyên (Hợp lệ)".
-2. SOI LỖI THẬT SỰ & ĐỐI CHIẾU CHÉO:
-   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, hoặc còn sót ô trống/placeholder thực sự ("...", "___", "{{...}}", "[...]").
+1. CẤM TUYỆT ĐỐI VIẾT LẠI ĐIỀU KHOẢN PHÁP LÝ HAY THAY ĐỔI BỐ CỤC VĂN BẢN GỐC:
+   - Tuyệt đối KHÔNG viết lại câu văn pháp lý, KHÔNG rút gọn các dòng "Căn cứ..." bằng dấu "...", KHÔNG chèn đoạn văn mới.
+2. TẦNG 2 — TỰ ĐỘNG SUY LUẬN & ĐIỀN CÁC TRƯỜNG CƠ BẢN CÒN SÓT (trả về mảng "autoFilledFields"):
+   - Chỉ quét những chỗ trống / placeholder / giá trị mẫu cũ rõ ràng của các trường cơ bản sau: Ngày lập hồ sơ ("ngày ... tháng ... năm ..."), Tên đợt thanh toán, Tỷ lệ % đợt, Số tiền đề nghị thanh toán (bằng số & bằng chữ), Số Hợp đồng / Ngày ký HĐ, Tên dự án / Địa điểm, Tổng giá trị HĐ / Quyết toán (bảng tổng hợp giá trị) nếu vẫn còn để trống ("...", "___", "[...]", "{{...}}") hoặc đang mang dữ liệu mẫu cũ rõ ràng khác dự án hiện tại.
+   - Mỗi phần tử trong "autoFilledFields" gồm:
+     * "label": Tên trường ngắn gọn (VD: "Ngày lập hồ sơ", "Số tiền đợt thanh toán", "Tỷ lệ % đợt").
+     * "oldText": Chuỗi NGUYÊN VĂN ngắn gọn đang xuất hiện trong văn bản (tối đa 120 ký tự, KHÔNG lấy cả đoạn dài).
+     * "newText": Giá trị thực tế chuẩn xác từ contractBaseline để điền thay thế.
+   - Nếu biểu mẫu đã điền đầy đủ (hoặc không có chỗ trống rõ ràng), trả về autoFilledFields: [].
+3. SOI LỖI THẬT SỰ & ĐỐI CHIẾU CHÉO:
+   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, hoặc còn sót ô trống thực sự.
    - formatErrors: Lỗi đánh số điều khoản, nhảy số, thiếu thông tin ký tá / ngày tháng thực sự.
-   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau (VD: "1.000.000VNĐ (hai mươi triệu đồng)" hoặc "chín trăm bốn mươi triệu" vs "nghìn"), cộng trừ sai tổng bảng/phụ lục (VD: cộng sai 511.880.000), sai đơn giá/khối lượng so với BOQ trúng thầu, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký ngoài "authorizedSignatories".
-   - MỖI lỗi phải có:
-     * "excerpt": CHÍNH XÁC NGUYÊN VĂN cụm từ bị lỗi GIÀU NGỮ CẢNH trong file gốc (VD: "Công ty TNHH SJC Việt Nam", KHÔNG dùng từ đơn lẻ như "SJC" hay "Đại diện").
-     * "suggestion": Gợi ý sửa ngắn gọn, rõ ràng (VD: Sửa thành: "Công ty TNHH SCJ Việt Nam").
-3. extractedText (chỉ dùng khi đầu vào là Ảnh/PDF scan): Trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng đầu tiên đến dòng cuối cùng, tuyệt đối KHÔNG cắt cụt thành "...".
+   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau, cộng trừ sai tổng bảng/phụ lục, sai đơn giá/khối lượng so với BOQ trúng thầu, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký ngoài "authorizedSignatories".
+   - MỖI lỗi trong spellingErrors / formatErrors / mismatchErrors PHẢI có:
+     * "excerpt": Cụm từ nguyên văn giàu ngữ cảnh trong file gốc (VD: "Công ty TNHH SJC Việt Nam").
+     * "exactErrorPhrase": CHÍNH XÁC cụm từ sai ngắn gọn nằm trong excerpt cần thay thế (VD: "SJC").
+     * "suggestedReplacement": Chuỗi thay thế sạch, chính xác cho đúng exactErrorPhrase (VD: "SCJ").
+     * "suggestion": Giải thích ngắn gọn vì sao sai và nên sửa thế nào.
+4. extractedText (chỉ dùng khi đầu vào là Ảnh/PDF scan): Trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng đầu tiên đến dòng cuối cùng, tuyệt đối KHÔNG cắt cụt thành "...".
 Nếu tài liệu sạch không có lỗi thật sự nào: passed = true, totalErrors = 0.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
           extractedText: { type: 'STRING' },
+          autoFilledFields: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                label: { type: 'STRING' },
+                oldText: { type: 'STRING' },
+                newText: { type: 'STRING' },
+              },
+            },
+          },
           spellingErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           formatErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
           mismatchErrors: { type: 'ARRAY', items: ISSUE_ITEM_REST_SCHEMA },
@@ -1872,6 +1897,9 @@ export interface FormCrossCheckResult {
 export interface FormAutoFillAndCheckResult extends FormCrossCheckResult {
   filledContent: string;
   replacements: DocumentTextReplacement[];
+  autoFilledIssues?: StageFormCheckIssue[];
+  tier1Count?: number;
+  tier2Count?: number;
 }
 
 function buildContractBaseline(
@@ -1977,6 +2005,14 @@ function normalizeStageFormIssues(
     const x = raw as Record<string, unknown>;
     const excerpt = typeof x.excerpt === 'string' ? x.excerpt.trim() : '';
     const suggestion = typeof x.suggestion === 'string' ? x.suggestion.trim() : '';
+    const exactErrorPhrase =
+      typeof x.exactErrorPhrase === 'string' && x.exactErrorPhrase.trim()
+        ? x.exactErrorPhrase.trim()
+        : undefined;
+    const suggestedReplacement =
+      typeof x.suggestedReplacement === 'string' && x.suggestedReplacement.trim()
+        ? x.suggestedReplacement.trim()
+        : undefined;
     if (!excerpt && !suggestion) continue;
     const riskLevel: StageFormCheckIssue['riskLevel'] =
       x.riskLevel === 'HIGH' || x.riskLevel === 'MEDIUM' || x.riskLevel === 'LOW'
@@ -1985,6 +2021,9 @@ function normalizeStageFormIssues(
     out.push({
       location: typeof x.location === 'string' ? x.location.trim() : 'Nội dung',
       excerpt,
+      originalSnippet: excerpt || exactErrorPhrase,
+      exactErrorPhrase,
+      suggestedReplacement,
       suggestion,
       riskLevel,
       categoryLabel: defaultCategory,
@@ -2084,9 +2123,108 @@ export async function autoFillAndCheckClientFormWithAi(
     return { ok: false, error: 'Vui lòng chọn file Form mẫu của Chủ đầu tư để AI rà soát.' };
   }
 
+  // ============================================================================
+  // TẦNG 1: TỰ ĐỘNG ĐIỀN XÁC ĐỊNH TỪ BỘ QUY TẮC AI TRAINING (BẢO TOÀN 100% FORMAT)
+  // ============================================================================
+  const rawBaseText = inputPayload.documentText || '';
+  const tier1Replacements: DocumentTextReplacement[] = [];
+  const tier1LabelMap: Record<string, string> = {};
+  let workingText = rawBaseText;
+
+  if (workingText.trim()) {
+    // 1A. Thay thế các biến {{...}} chuẩn nếu có trong biểu mẫu
+    const tokenMatches = Array.from(new Set(workingText.match(/\{\{[A-Za-z0-9_]+\}\}/g) ?? []));
+    if (tokenMatches.length > 0) {
+      const rendered = renderTemplateWithProjectData(workingText, project, {
+        stageLabel: params.stageLabel,
+        percent: params.percent,
+        amount: params.amount,
+      });
+      for (const tok of tokenMatches) {
+        const singleVal = renderTemplateWithProjectData(tok, project, {
+          stageLabel: params.stageLabel,
+          percent: params.percent,
+          amount: params.amount,
+        });
+        if (singleVal && singleVal !== tok && !/^\[.+\]$/.test(singleVal)) {
+          tier1Replacements.push({ oldText: tok, newText: singleVal, source: 'ai' });
+          tier1LabelMap[`${tok}::${singleVal}`] = `Biến mẫu ${tok}`;
+        }
+      }
+      workingText = rendered;
+    }
+
+    // 1B. Áp dụng các quy tắc đã chốt trong AI Training của đúng Chủ đầu tư
+    const aiProfiles = findMatchingFinalizedAiTrainingProfiles(
+      project.client,
+      project.packageType || project.name
+    );
+    const activeProfile = aiProfiles[0];
+    if (activeProfile && (activeProfile.fieldRules?.length ?? 0) > 0) {
+      const dataset = buildDatasetFromProject(project);
+      if (params.amount && params.amount > 0) {
+        if (/tạm ứng|đợt 1|advance/i.test(params.stageLabel)) {
+          dataset.advanceAmount = Math.round(params.amount);
+        } else if (/đợt 2|giữa/i.test(params.stageLabel)) {
+          dataset.stage2Amount = Math.round(params.amount);
+        } else if (/quyết toán|đợt 3|settlement/i.test(params.stageLabel)) {
+          dataset.settlementValue = Math.round(params.amount);
+        }
+      }
+      const lowerFileName = fileName.toLowerCase();
+      const syntheticFormat: AiTrainingDocument['fileFormat'] =
+        detectOfficeFormat(fileName, params.file?.type) ??
+        (lowerFileName.endsWith('.pdf')
+          ? 'pdf'
+          : lowerFileName.endsWith('.rtf')
+          ? 'rtf'
+          : 'other');
+      const syntheticDoc: AiTrainingDocument = {
+        id: `live-form-${Date.now()}`,
+        slot: 'STAGE_2_INTERIM',
+        language: detectDocumentLanguage(fileName, workingText),
+        fileName,
+        fileFormat: syntheticFormat,
+        mimeType: params.file?.type || 'text/plain',
+        fileSize: workingText.length,
+        extractedText: workingText,
+        detectedHighlights: [],
+        uploadedAt: new Date().toISOString(),
+        uploadedByName: 'AI Auto-Fill',
+      };
+      const det = buildDeterministicReplacementsForDocument(
+        syntheticDoc,
+        activeProfile.fieldRules,
+        dataset
+      );
+      for (const r of det.replacements) {
+        if (workingText.includes(r.oldText)) {
+          tier1Replacements.push({ ...r, source: 'ai' });
+          const matchedRule = activeProfile.fieldRules.find(
+            (fr) => fr.sampleValue.trim() === r.oldText
+          );
+          if (matchedRule?.fieldLabel) {
+            tier1LabelMap[`${r.oldText}::${r.newText}`] = matchedRule.fieldLabel;
+          }
+        }
+      }
+      if (det.filledText) {
+        workingText = det.filledText;
+      }
+    }
+  }
+
+  // ============================================================================
+  // TẦNG 2: AI SUY LUẬN CÁC TRƯỜNG CƠ BẢN CÒN SÓT & RÀ SOÁT CHÉO LỖI
+  // ============================================================================
+  const aiInputForTier2: AiDocumentInput =
+    workingText && inputPayload.documentText
+      ? { ...inputPayload, documentText: workingText }
+      : inputPayload;
+
   const res = await callAnalyzeDocumentApi<Record<string, unknown>>({
     task: 'FORM_AUTO_FILL_AND_CHECK',
-    ...inputPayload,
+    ...aiInputForTier2,
     fileName,
     contractBaseline,
     onProgress: params.onProgress,
@@ -2099,19 +2237,76 @@ export async function autoFillAndCheckClientFormWithAi(
   const totalErrors = spellingErrors.length + formatErrors.length + mismatchErrors.length;
   const passed = totalErrors === 0;
 
-  // BẢO TOÀN NGUYÊN VĂN 100%: Ưu tiên văn bản trích xuất trực tiếp từ file gốc; KHÔNG BAO GIỜ dùng bản AI tự viết lại hay pre-replace chưa có xác nhận của Kế toán!
   const verbatimOriginalText =
-    inputPayload.documentText ||
+    rawBaseText ||
     (typeof res.data.extractedText === 'string' && res.data.extractedText.trim()
       ? res.data.extractedText.trim()
       : '');
 
+  let finalFilledText = workingText || verbatimOriginalText;
+  const tier2Replacements: DocumentTextReplacement[] = [];
+  const tier2LabelMap: Record<string, string> = {};
+  const rawAutoFilled = Array.isArray(res.data.autoFilledFields)
+    ? (res.data.autoFilledFields as Array<Record<string, unknown>>)
+    : [];
+
+  for (const item of rawAutoFilled) {
+    if (!item || typeof item !== 'object') continue;
+    const oldText = typeof item.oldText === 'string' ? item.oldText.trim() : '';
+    const newText = typeof item.newText === 'string' ? item.newText.trim() : '';
+    const label =
+      typeof item.label === 'string' && item.label.trim()
+        ? item.label.trim()
+        : 'Trường AI tự suy luận';
+    // Bảo vệ tuyệt đối điều khoản pháp lý: chỉ thay thế chuỗi ngắn/vừa tồn tại đúng nguyên văn trong tài liệu
+    if (
+      !oldText ||
+      !newText ||
+      oldText === newText ||
+      oldText.length < 2 ||
+      oldText.length > 160 ||
+      newText.length > 260
+    ) {
+      continue;
+    }
+    if (finalFilledText.includes(oldText)) {
+      finalFilledText = finalFilledText.split(oldText).join(newText);
+      tier2Replacements.push({ oldText, newText, source: 'ai' });
+      tier2LabelMap[`${oldText}::${newText}`] = label;
+    }
+  }
+
+  const allReplacements: DocumentTextReplacement[] = [
+    ...tier1Replacements,
+    ...tier2Replacements,
+  ];
+  const autoFilledIssues: StageFormCheckIssue[] = [
+    ...buildAutoFilledInlineIssues(
+      tier1Replacements,
+      '⚡ Tầng 1 · Quy tắc AI Training',
+      tier1LabelMap
+    ),
+    ...buildAutoFilledInlineIssues(
+      tier2Replacements,
+      '✨ Tầng 2 · AI tự điền trường cơ bản',
+      tier2LabelMap
+    ),
+  ];
+
+  const fillCountNote =
+    allReplacements.length > 0
+      ? `Đã tự động điền ${allReplacements.length} vị trí (Tầng 1: ${tier1Replacements.length} · Tầng 2: ${tier2Replacements.length}) bảo toàn 100% format gốc.`
+      : '';
+
   return {
     ok: true,
     data: {
-      filledContent: verbatimOriginalText,
+      filledContent: finalFilledText,
       extractedText: verbatimOriginalText,
-      replacements: [],
+      replacements: allReplacements,
+      autoFilledIssues,
+      tier1Count: tier1Replacements.length,
+      tier2Count: tier2Replacements.length,
       spellingErrors,
       formatErrors,
       mismatchErrors,
@@ -2119,10 +2314,10 @@ export async function autoFillAndCheckClientFormWithAi(
       passed,
       summary:
         typeof res.data.summary === 'string' && res.data.summary.trim()
-          ? res.data.summary.trim()
+          ? `${fillCountNote ? `${fillCountNote} ` : ''}${res.data.summary.trim()}`
           : passed
-          ? 'AI đã rà soát nguyên bản biểu mẫu — Đạt chuẩn 100% (0 lỗi)!'
-          : `AI đã rà soát nguyên bản biểu mẫu và phát hiện ${totalErrors} vị trí cần Kế toán kiểm tra / xác nhận.`,
+          ? `${fillCountNote || 'AI đã rà soát nguyên bản biểu mẫu'} — Đạt chuẩn 100% (0 lỗi)!`
+          : `${fillCountNote ? `${fillCountNote} ` : ''}Phát hiện ${totalErrors} vị trí cần Kế toán kiểm tra / xác nhận.`,
     },
   };
 }

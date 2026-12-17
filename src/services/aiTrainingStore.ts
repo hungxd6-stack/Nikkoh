@@ -11,6 +11,7 @@ import {
   Project,
   ProjectDocumentTemplate,
   ProjectPaymentStageForm,
+  StageFormCheckIssue,
 } from '../types/nikkoh';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import {
@@ -913,6 +914,42 @@ function mapTrainingSlotToStageFormConfig(
 }
 
 /**
+ * Tạo danh sách thẻ highlight xanh lam (`auto_filled`) cho các vị trí đã tự động điền
+ * để Kế toán / Giám đốc nhìn rõ và bấm sửa trực tiếp tại chỗ trong DocumentReviewEditorModal.
+ */
+export function buildAutoFilledInlineIssues(
+  replacements: DocumentTextReplacement[],
+  tierLabel = 'Tầng 1 · Quy tắc AI Training',
+  labelMap?: Record<string, string>
+): StageFormCheckIssue[] {
+  const seen = new Set<string>();
+  const issues: StageFormCheckIssue[] = [];
+  replacements.forEach((r, idx) => {
+    const newText = (r.newText || '').trim();
+    const oldText = (r.oldText || '').trim();
+    if (!newText || newText.length < 1) return;
+    const key = `${oldText}::${newText}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const fieldLabel = labelMap?.[key] || labelMap?.[oldText] || `Trường tự động điền #${idx + 1}`;
+    issues.push({
+      id: `autofill-${idx}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      kind: 'auto_filled',
+      location: fieldLabel,
+      excerpt: newText,
+      originalSnippet: oldText || newText,
+      exactErrorPhrase: oldText || newText,
+      suggestedReplacement: newText,
+      suggestion: `Đã tự điền "${newText}"${oldText && oldText !== newText ? ` (từ mẫu gốc "${oldText}")` : ''}. Bấm trực tiếp vào văn bản để chỉnh sửa nếu cần.`,
+      categoryLabel: tierLabel,
+      status: 'fixed',
+      fixedValue: newText,
+    });
+  });
+  return issues;
+}
+
+/**
  * PHẦN 4: Tự động áp dụng Bộ Mẫu Đã Chốt từ AI Training vào một dự án cụ thể:
  * - Tạo đầy đủ danh sách ProjectDocumentTemplate (giữ nguyên file Word/Excel gốc)
  * - Tạo và tự động điền sẵn dữ liệu Hợp đồng + BOQ + Quyết toán vào toàn bộ Stage Forms
@@ -928,6 +965,7 @@ export function buildProjectContractArtifactsFromAiTraining(
 } {
   const dataset = buildDatasetFromProject(project);
   const nowIso = new Date().toISOString();
+  const profileDisplayName = `${profile.partnerName}${profile.packageType ? ` — ${profile.packageType}` : ''}`;
   const templates: ProjectDocumentTemplate[] = [];
   const stageForms: ProjectPaymentStageForm[] = [];
 
@@ -962,6 +1000,10 @@ export function buildProjectContractArtifactsFromAiTraining(
         .slice(0, 40),
       uploadedAt: doc.uploadedAt || nowIso,
       uploadedByName: actorName,
+      fromAiTraining: true,
+      aiTrainingProfileId: profile.id,
+      aiTrainingProfileName: profileDisplayName,
+      aiTrainingDocId: doc.id,
     });
 
     if (stageMap || doc.slot === 'SPECIAL_SHEETS') {
@@ -981,6 +1023,10 @@ export function buildProjectContractArtifactsFromAiTraining(
         profile.fieldRules,
         dataset
       );
+      const autoFilledIssues = buildAutoFilledInlineIssues(
+        replacements,
+        `Mẫu chuẩn AI Training (${profile.packageType || 'Fit-out'})`
+      );
 
       stageForms.push({
         id: `form-ait-${profile.id}-${doc.id}`,
@@ -997,8 +1043,15 @@ export function buildProjectContractArtifactsFromAiTraining(
         baselineContent: doc.extractedText || '',
         content: filledText || doc.extractedText || '',
         textReplacements: replacements,
+        inlineIssues: autoFilledIssues,
         checked: false,
-        auditSummary: `Tự động tạo & điền ${replacements.length} trường từ Bộ mẫu chuẩn AI Training (${profile.partnerName} — ${profile.packageType}).`,
+        auditPassed: true,
+        auditErrorCount: 0,
+        auditSummary: `Mẫu chuẩn AI Training (${profileDisplayName}): Đã tự động điền ${replacements.length} trường dữ liệu dự án.`,
+        fromAiTraining: true,
+        aiTrainingProfileId: profile.id,
+        aiTrainingProfileName: profileDisplayName,
+        aiTrainingDocId: doc.id,
         updatedAt: nowIso,
         updatedByName: actorName,
       });
@@ -1011,3 +1064,493 @@ export function buildProjectContractArtifactsFromAiTraining(
     matchedCount: stageForms.length,
   };
 }
+
+function normalizeDocTitleTokens(raw?: string): string[] {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !['mau', 'form', 'template', 'dot', 'ho', 'so', 'cua', 'cho', 'va', 'the', 'of', 'for'].includes(w));
+}
+
+function classifyFormKindTag(raw?: string): string {
+  const s = (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
+  if (/de nghi thanh toan|de nghi tam ung|dntt|payment request|advance request|giay de nghi/.test(s)) {
+    return 'DNTT';
+  }
+  if (/thanh ly|liquidation/.test(s)) return 'LIQUIDATION';
+  if (/quyet toan|settlement|final account/.test(s)) return 'SETTLEMENT';
+  if (/ban giao|handover/.test(s)) return 'HANDOVER';
+  if (/nghiem thu|acceptance|khoi luong|volume/.test(s)) return 'ACCEPTANCE';
+  if (/bao lanh|guarantee|bao hanh|warranty/.test(s)) return 'GUARANTEE';
+  if (/phu luc|addendum|variation|phat sinh/.test(s)) return 'ADDENDUM';
+  if (/boq|bao gia|quotation/.test(s)) return 'BOQ';
+  return 'OTHER';
+}
+
+export interface MatchedAiTrainingStageForm {
+  profile: AiTrainingProfile;
+  doc: AiTrainingDocument;
+  template: ProjectDocumentTemplate;
+  replacements: DocumentTextReplacement[];
+  filledText: string;
+  autoFilledIssues: StageFormCheckIssue[];
+}
+
+/**
+ * Đối chiếu một đầu mục hồ sơ trích xuất từ Hợp đồng dự án với kho mẫu đã chốt trong AI Training của đúng CĐT.
+ * Nếu khớp: trả về file mẫu gốc + dữ liệu đã tự động điền sẵn (Tầng 1) + danh sách highlight xanh lam.
+ */
+export function matchStageFormAgainstAiTraining(
+  project: Project,
+  formTitle: string,
+  phase: 'STAGE_2' | 'STAGE_3',
+  stageKey: string,
+  actorName = 'AI Training'
+): MatchedAiTrainingStageForm | null {
+  const profiles = findMatchingFinalizedAiTrainingProfiles(
+    project.client,
+    project.packageType || project.name
+  );
+  if (profiles.length === 0) return null;
+
+  const targetKind = classifyFormKindTag(formTitle);
+  const targetTokens = new Set(normalizeDocTitleTokens(formTitle));
+  const preferredSlots: AiTrainingSlotKey[] =
+    stageKey === 'ADVANCE_1'
+      ? ['STAGE_1_ADVANCE', 'STAGE_2_INTERIM']
+      : stageKey === 'PAYMENT_2'
+      ? ['STAGE_2_INTERIM', 'SPECIAL_SHEETS', 'STAGE_1_ADVANCE']
+      : ['STAGE_3_SETTLEMENT', 'SPECIAL_SHEETS', 'ADDENDUM'];
+
+  let best: { profile: AiTrainingProfile; doc: AiTrainingDocument; score: number } | null = null;
+
+  for (const profile of profiles) {
+    for (const doc of profile.documents ?? []) {
+      if (doc.slot === 'CONTRACT') continue;
+      let score = 0;
+
+      const slotIdx = preferredSlots.indexOf(doc.slot);
+      if (slotIdx === 0) score += 35;
+      else if (slotIdx > 0) score += 15;
+      else continue;
+
+      const docTitle = doc.fileName.replace(/\.[^.]+$/, '');
+      const docKind = classifyFormKindTag(docTitle);
+      if (targetKind !== 'OTHER' && docKind === targetKind) {
+        score += 45;
+      } else if (targetKind !== 'OTHER' && docKind !== 'OTHER' && docKind !== targetKind) {
+        score -= 40;
+      }
+
+      const docTokens = normalizeDocTitleTokens(docTitle);
+      let overlap = 0;
+      for (const tok of docTokens) {
+        if (targetTokens.has(tok)) overlap += 1;
+      }
+      if (overlap > 0 && targetTokens.size > 0) {
+        score += Math.round((overlap / Math.max(targetTokens.size, docTokens.length)) * 35);
+      }
+
+      if (score >= 45 && (!best || score > best.score)) {
+        best = { profile, doc, score };
+      }
+    }
+  }
+
+  if (!best) return null;
+
+  const { profile, doc } = best;
+  const dataset = buildDatasetFromProject(project);
+  const { replacements, filledText } = buildDeterministicReplacementsForDocument(
+    doc,
+    profile.fieldRules,
+    dataset
+  );
+  const officeFmt = detectOfficeFormat(doc.fileName, doc.mimeType);
+  const profileDisplayName = `${profile.partnerName}${profile.packageType ? ` — ${profile.packageType}` : ''}`;
+  const tplId = `tpl-ait-${profile.id}-${doc.id}`;
+  const nowIso = new Date().toISOString();
+
+  const template: ProjectDocumentTemplate = {
+    id: tplId,
+    owner: 'CLIENT',
+    phase,
+    title: doc.fileName.replace(/\.[^.]+$/, ''),
+    clientName: profile.partnerName,
+    fileName: doc.fileName,
+    fileUrl: doc.fileUrl,
+    originalFileBase64: doc.originalFileBase64,
+    originalFileMimeType: doc.mimeType,
+    originalFileFormat: officeFmt ?? undefined,
+    content: (doc.extractedText || '').slice(0, 35000),
+    placeholders: (doc.detectedHighlights ?? [])
+      .map((h) => h.fieldLabel || h.text)
+      .filter(Boolean)
+      .slice(0, 40),
+    uploadedAt: doc.uploadedAt || nowIso,
+    uploadedByName: actorName,
+    fromAiTraining: true,
+    aiTrainingProfileId: profile.id,
+    aiTrainingProfileName: profileDisplayName,
+    aiTrainingDocId: doc.id,
+  };
+
+  const autoFilledIssues = buildAutoFilledInlineIssues(
+    replacements,
+    `Mẫu chuẩn AI Training (${profile.packageType || 'Fit-out'})`
+  );
+
+  return {
+    profile,
+    doc,
+    template,
+    replacements,
+    filledText: filledText || doc.extractedText || '',
+    autoFilledIssues,
+  };
+}
+
+/**
+ * Quét danh sách biểu mẫu đề xuất vừa trích xuất từ Hợp đồng dự án:
+ * - Khớp AI Training -> gắn tự động file mẫu + tự động điền sẵn + badge `⚡ Mẫu chuẩn AI Training`
+ * - Chưa có trong AI Training -> giữ nguyên đầu mục trống để Kế toán bấm `📤 Tải mẫu mới lên`
+ */
+export function enrichProposedFormsWithAiTraining(
+  project: Project,
+  forms: ProjectPaymentStageForm[],
+  existingTemplates: ProjectDocumentTemplate[] = [],
+  actorName = 'AI Training'
+): {
+  forms: ProjectPaymentStageForm[];
+  templates: ProjectDocumentTemplate[];
+  matchedAiTrainingCount: number;
+} {
+  const mergedTemplates: ProjectDocumentTemplate[] = [...existingTemplates];
+  let matchedAiTrainingCount = 0;
+
+  const enrichedForms = forms.map((f) => {
+    const hasManualContent = Boolean(f.content && f.content.trim().length > 20 && !f.fromAiTraining);
+    if (hasManualContent) return f;
+
+    const matched = matchStageFormAgainstAiTraining(
+      project,
+      f.title,
+      f.phase,
+      f.stageKey,
+      actorName
+    );
+    if (!matched) return f;
+
+    matchedAiTrainingCount += 1;
+    if (!mergedTemplates.some((t) => t.id === matched.template.id)) {
+      mergedTemplates.push(matched.template);
+    }
+
+    const profileDisplayName = `${matched.profile.partnerName}${
+      matched.profile.packageType ? ` — ${matched.profile.packageType}` : ''
+    }`;
+
+    return {
+      ...f,
+      templateId: matched.template.id,
+      sourceFileName: matched.doc.fileName,
+      sourceFileUrl: matched.doc.fileUrl,
+      originalFileBase64: matched.doc.originalFileBase64,
+      originalFileMimeType: matched.doc.mimeType,
+      originalFileFormat: matched.template.originalFileFormat,
+      baselineContent: matched.doc.extractedText || '',
+      content: matched.filledText || matched.doc.extractedText || '',
+      textReplacements: matched.replacements,
+      inlineIssues: matched.autoFilledIssues,
+      auditPassed: true,
+      auditErrorCount: 0,
+      auditSummary: `⚡ Mẫu chuẩn AI Training (${profileDisplayName}) — Đã tự động điền ${matched.replacements.length} trường dữ liệu dự án.`,
+      fromAiTraining: true,
+      aiTrainingProfileId: matched.profile.id,
+      aiTrainingProfileName: profileDisplayName,
+      aiTrainingDocId: matched.doc.id,
+    };
+  });
+
+  return {
+    forms: enrichedForms,
+    templates: mergedTemplates,
+    matchedAiTrainingCount,
+  };
+}
+
+/**
+ * LIÊN THÔNG CHIỀU NGƯỢC (Hợp đồng -> AI Training):
+ * Tự động lưu tệp Hợp đồng / Biểu mẫu mới tải lên tại dự án về đúng Bộ hồ sơ AI Training của Chủ đầu tư đó.
+ */
+export async function syncUploadedDocumentToAiTraining(params: {
+  clientName: string;
+  partnerType?: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  packageType?: string;
+  slot: AiTrainingSlotKey;
+  fileName: string;
+  mimeType?: string;
+  fileUrl?: string;
+  originalFileBase64?: string;
+  extractedText: string;
+  actorName: string;
+  partnerLegal?: Partial<AiTrainingProfile['partnerLegal']>;
+}): Promise<{ ok: boolean; profileId?: string; syncedToCloud?: boolean }> {
+  const cleanClient = (params.clientName || '').trim();
+  const cleanFileName = (params.fileName || '').trim();
+  if (!cleanClient || !cleanFileName) return { ok: false };
+
+  const normClient = normalizePartnerMatchKey(cleanClient);
+  const normPkg = normalizePartnerMatchKey(params.packageType);
+  const all = loadAiTrainingProfiles();
+
+  const clientMatches = all.filter((p) => {
+    const k = normalizePartnerMatchKey(p.partnerName);
+    return k && (k === normClient || k.includes(normClient) || normClient.includes(k));
+  });
+
+  let targetProfile: AiTrainingProfile | undefined =
+    clientMatches.find(
+      (p) => normPkg && normalizePartnerMatchKey(p.packageType).includes(normPkg)
+    ) ??
+    clientMatches.find((p) => p.status === 'FINALIZED') ??
+    clientMatches[0];
+
+  const nowIso = new Date().toISOString();
+  const lang = detectDocumentLanguage(cleanFileName, params.extractedText);
+  const newDocId = `ait-sync-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  if (!targetProfile) {
+    targetProfile = {
+      id: `ait-prof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      partnerName: cleanClient,
+      partnerType: params.partnerType || 'CLIENT',
+      packageType: (params.packageType || '').trim() || 'Fit-out',
+      status: 'DRAFT',
+      partnerLegal: {
+        companyName: cleanClient,
+        ...(params.partnerLegal ?? {}),
+      },
+      documents: [],
+      fieldRules: [],
+      missingHighlightAlerts: [],
+      boqColumnSchema: [],
+      learnedSummary: `Tự động tạo từ hồ sơ tải lên tại Quản lý Hợp đồng (${cleanClient}).`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      updatedByName: params.actorName,
+    };
+  }
+
+  const normFileKey = cleanFileName.toLowerCase();
+  const existingIdx = (targetProfile.documents ?? []).findIndex(
+    (d) => d.slot === params.slot && d.fileName.trim().toLowerCase() === normFileKey
+  );
+
+  const lowerName = cleanFileName.toLowerCase();
+  const detectedFormat: AiTrainingDocument['fileFormat'] =
+    detectOfficeFormat(cleanFileName, params.mimeType) ??
+    (lowerName.endsWith('.pdf')
+      ? 'pdf'
+      : lowerName.endsWith('.rtf')
+      ? 'rtf'
+      : 'other');
+
+  const syncedDoc: AiTrainingDocument = {
+    id: existingIdx >= 0 ? targetProfile.documents[existingIdx].id : newDocId,
+    slot: params.slot,
+    language: existingIdx >= 0 ? targetProfile.documents[existingIdx].language || lang : lang,
+    fileName: cleanFileName,
+    fileFormat: detectedFormat,
+    mimeType: params.mimeType || 'application/octet-stream',
+    fileSize: params.originalFileBase64
+      ? Math.round((params.originalFileBase64.length * 3) / 4)
+      : (params.extractedText || '').length,
+    fileUrl: params.fileUrl || targetProfile.documents[existingIdx]?.fileUrl,
+    originalFileBase64:
+      params.originalFileBase64 || targetProfile.documents[existingIdx]?.originalFileBase64,
+    extractedText:
+      (params.extractedText || '').slice(0, 60000) ||
+      targetProfile.documents[existingIdx]?.extractedText ||
+      '',
+    detectedHighlights: targetProfile.documents[existingIdx]?.detectedHighlights ?? [],
+    uploadedAt: nowIso,
+    uploadedByName: params.actorName,
+  };
+
+  const nextDocs =
+    existingIdx >= 0
+      ? targetProfile.documents.map((d, i) => (i === existingIdx ? syncedDoc : d))
+      : [...(targetProfile.documents ?? []), syncedDoc];
+
+  const mergedLegal = {
+    ...(targetProfile.partnerLegal ?? {}),
+    ...(params.partnerLegal ?? {}),
+    companyName:
+      params.partnerLegal?.companyName || targetProfile.partnerLegal?.companyName || cleanClient,
+  };
+
+  const res = await upsertAiTrainingProfile({
+    ...targetProfile,
+    partnerLegal: mergedLegal,
+    documents: nextDocs,
+    updatedAt: nowIso,
+    updatedByName: params.actorName,
+  });
+
+  return { ok: res.ok, profileId: targetProfile.id, syncedToCloud: res.syncedToCloud };
+}
+
+function mapStageFormToTrainingSlot(form: ProjectPaymentStageForm): AiTrainingSlotKey {
+  if (form.stageKey === 'ADVANCE_1') return 'STAGE_1_ADVANCE';
+  if (form.stageKey === 'PAYMENT_2') return 'STAGE_2_INTERIM';
+  if (form.phase === 'STAGE_3' || form.stageKey === 'SETTLEMENT') return 'STAGE_3_SETTLEMENT';
+  return 'STAGE_2_INTERIM';
+}
+
+/**
+ * Nút `📤 Lưu bộ hồ sơ này vào AI Training` trong Quản lý Hợp đồng:
+ * Đồng bộ trọn bộ Hợp đồng + các biểu mẫu đã tải/soạn của dự án vào hồ sơ AI Training của đúng Chủ đầu tư.
+ */
+export async function syncProjectBundleToAiTraining(
+  project: Project,
+  actorName: string
+): Promise<{
+  ok: boolean;
+  profileName?: string;
+  addedDocsCount: number;
+  syncedToCloud: boolean;
+  error?: string;
+}> {
+  const clientName = (project.client || '').trim();
+  if (!clientName) {
+    return {
+      ok: false,
+      addedDocsCount: 0,
+      syncedToCloud: false,
+      error: 'Dự án chưa có tên Chủ đầu tư để lưu vào AI Training.',
+    };
+  }
+
+  const cm = project.contractManagement;
+  const packageType =
+    (project.packageType || '').trim() ||
+    (cm?.winningQuotation?.scopeOfWork || '').trim().slice(0, 60) ||
+    'Fit-out';
+
+  const candidates: Array<{
+    slot: AiTrainingSlotKey;
+    fileName: string;
+    mimeType?: string;
+    fileUrl?: string;
+    originalFileBase64?: string;
+    extractedText: string;
+  }> = [];
+
+  if (cm?.signedFileName || cm?.draftWorkspace?.fileName || cm?.draftWorkspace?.content) {
+    const fileName =
+      cm.signedFileName || cm.draftWorkspace?.fileName || `Hop_dong_${project.code}.docx`;
+    candidates.push({
+      slot: 'CONTRACT',
+      fileName,
+      mimeType: cm.draftWorkspace?.originalFileMimeType,
+      fileUrl: cm.signedFileUrl || cm.draftWorkspace?.fileUrl,
+      originalFileBase64: cm.draftWorkspace?.originalFileBase64,
+      extractedText: cm.draftWorkspace?.content || cm.extractedPaymentSummary || '',
+    });
+  }
+
+  for (const form of cm?.stageForms ?? []) {
+    const hasDoc = Boolean(
+      form.sourceFileName ||
+        form.sourceFileUrl ||
+        form.originalFileBase64 ||
+        (form.content && form.content.trim().length > 20)
+    );
+    if (!hasDoc) continue;
+    const slot = mapStageFormToTrainingSlot(form);
+    const fileName = form.sourceFileName || `${form.title}.docx`;
+    candidates.push({
+      slot,
+      fileName,
+      mimeType: form.originalFileMimeType,
+      fileUrl: form.sourceFileUrl,
+      originalFileBase64: form.originalFileBase64,
+      extractedText: form.baselineContent || form.content || '',
+    });
+  }
+
+  for (const tpl of cm?.templates ?? []) {
+    if (tpl.owner !== 'CLIENT') continue;
+    const slot: AiTrainingSlotKey =
+      tpl.phase === 'STAGE_3'
+        ? 'STAGE_3_SETTLEMENT'
+        : tpl.phase === 'STAGE_2'
+        ? 'STAGE_2_INTERIM'
+        : 'CONTRACT';
+    const fileName = tpl.fileName || `${tpl.title}.docx`;
+    if (candidates.some((c) => c.fileName.toLowerCase() === fileName.toLowerCase())) continue;
+    candidates.push({
+      slot,
+      fileName,
+      mimeType: tpl.originalFileMimeType,
+      fileUrl: tpl.fileUrl,
+      originalFileBase64: tpl.originalFileBase64,
+      extractedText: tpl.content || '',
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      addedDocsCount: 0,
+      syncedToCloud: false,
+      error: 'Dự án chưa có tệp Hợp đồng hoặc biểu mẫu nào được tải lên để lưu vào AI Training.',
+    };
+  }
+
+  const partnerLegal = {
+    companyName: clientName,
+    taxCode: cm?.clientTaxCode || cm?.partnerLegalSnapshot?.taxCode,
+    address: cm?.clientAddress || cm?.partnerLegalSnapshot?.address,
+    representative: cm?.clientRepresentative || cm?.partnerLegalSnapshot?.representative,
+    bankAccount: cm?.clientBankAccount || cm?.partnerLegalSnapshot?.bankAccount,
+    bankName: cm?.clientBankName || cm?.partnerLegalSnapshot?.bankName,
+  };
+
+  let syncedToCloud = false;
+  let addedDocsCount = 0;
+  for (const c of candidates) {
+    const res = await syncUploadedDocumentToAiTraining({
+      clientName,
+      packageType,
+      slot: c.slot,
+      fileName: c.fileName,
+      mimeType: c.mimeType,
+      fileUrl: c.fileUrl,
+      originalFileBase64: c.originalFileBase64,
+      extractedText: c.extractedText,
+      actorName,
+      partnerLegal,
+    });
+    if (res.ok) addedDocsCount += 1;
+    if (res.syncedToCloud) syncedToCloud = true;
+  }
+
+  return {
+    ok: addedDocsCount > 0,
+    profileName: `${clientName} — ${packageType}`,
+    addedDocsCount,
+    syncedToCloud,
+  };
+}
+

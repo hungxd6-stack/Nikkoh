@@ -14,7 +14,13 @@ function inferIssueKind(
   group: 'spelling' | 'format' | 'mismatch',
   issue: StageFormCheckIssue
 ): InlineHighlightKind {
-  if (issue.kind === 'missing' || issue.kind === 'mismatch') return issue.kind;
+  if (
+    issue.kind === 'missing' ||
+    issue.kind === 'mismatch' ||
+    issue.kind === 'auto_filled'
+  ) {
+    return issue.kind;
+  }
   if (group === 'mismatch') return 'mismatch';
   const combined = `${issue.location} ${issue.excerpt} ${issue.suggestion}`;
   if (MISSING_HINT_RE.test(combined)) return 'missing';
@@ -35,7 +41,7 @@ export function buildInlineHighlightIssues(
   const seenSignatures = new Set<string>();
 
   const pushIssue = (group: 'spelling' | 'format' | 'mismatch', raw: StageFormCheckIssue, idx: number) => {
-    const excerpt = (raw.excerpt || '').trim();
+    const excerpt = (raw.excerpt || raw.originalSnippet || '').trim();
     const location = (raw.location || 'Nội dung').trim();
     const suggestion = (raw.suggestion || '').trim();
     if (!excerpt && !suggestion) return;
@@ -43,13 +49,17 @@ export function buildInlineHighlightIssues(
     if (seenSignatures.has(sig)) return;
     seenSignatures.add(sig);
 
+    const inferredKind = inferIssueKind(group, raw);
     result.push({
       id: raw.id || `hl-${group}-${idx}-${Date.now()}`,
-      kind: inferIssueKind(group, raw),
+      kind: inferredKind,
       location,
       excerpt,
+      originalSnippet: raw.originalSnippet || excerpt,
+      exactErrorPhrase: raw.exactErrorPhrase?.trim() || undefined,
+      suggestedReplacement: raw.suggestedReplacement?.trim() || undefined,
       suggestion,
-      status: raw.status ?? 'pending',
+      status: raw.status ?? (inferredKind === 'auto_filled' ? 'fixed' : 'pending'),
       fixedValue: raw.fixedValue,
       resolvedAt: raw.resolvedAt,
       resolvedByName: raw.resolvedByName,
@@ -111,7 +121,9 @@ export function resolveFormInlineIssues(form: ProjectPaymentStageForm | null | u
 }
 
 export function countPendingInlineIssues(issues: StageFormCheckIssue[]): number {
-  return issues.filter((it) => (it.status ?? 'pending') === 'pending').length;
+  return issues.filter(
+    (it) => it.kind !== 'auto_filled' && (it.status ?? 'pending') === 'pending'
+  ).length;
 }
 
 export interface DocumentHighlightSegment {
@@ -121,9 +133,79 @@ export interface DocumentHighlightSegment {
 }
 
 /**
+ * Tìm vị trí chuỗi bỏ qua khoảng trắng thừa, tab, xuống dòng (\s+) và ánh xạ ngược về chỉ số gốc trên `haystack`.
+ */
+export function findFlexibleSnippetRange(
+  haystack: string,
+  needle: string,
+  isOverlapping?: (start: number, end: number) => boolean
+): { start: number; end: number } | null {
+  const clean = (needle || '').trim();
+  if (!haystack || !clean || clean.length < 2) return null;
+
+  // 1. Khớp chính xác nguyên văn
+  let pos = 0;
+  while (pos <= haystack.length) {
+    const idx = haystack.indexOf(clean, pos);
+    if (idx === -1) break;
+    const end = idx + clean.length;
+    if (!isOverlapping || !isOverlapping(idx, end)) return { start: idx, end };
+    pos = idx + 1;
+  }
+
+  // 2. Khớp không phân biệt hoa/thường
+  const lowerHaystack = haystack.toLowerCase();
+  const lowerNeedle = clean.toLowerCase();
+  pos = 0;
+  while (pos <= lowerHaystack.length) {
+    const idx = lowerHaystack.indexOf(lowerNeedle, pos);
+    if (idx === -1) break;
+    const end = idx + lowerNeedle.length;
+    if (!isOverlapping || !isOverlapping(idx, end)) return { start: idx, end };
+    pos = idx + 1;
+  }
+
+  // 3. Khớp linh hoạt bỏ qua khoảng trắng thừa / xuống dòng / tab
+  const normChars: string[] = [];
+  const origIndices: number[] = [];
+  let prevWasSpace = false;
+  for (let i = 0; i < haystack.length; i++) {
+    const ch = haystack[i];
+    if (/\s/.test(ch)) {
+      if (!prevWasSpace && normChars.length > 0) {
+        normChars.push(' ');
+        origIndices.push(i);
+        prevWasSpace = true;
+      }
+    } else {
+      normChars.push(ch.toLowerCase());
+      origIndices.push(i);
+      prevWasSpace = false;
+    }
+  }
+  const normHaystack = normChars.join('');
+  const normNeedle = clean.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!normNeedle || normNeedle.length < 2) return null;
+
+  pos = 0;
+  while (pos <= normHaystack.length) {
+    const idx = normHaystack.indexOf(normNeedle, pos);
+    if (idx === -1) break;
+    const startOrig = origIndices[idx];
+    const lastNormIdx = idx + normNeedle.length - 1;
+    const endOrig = (origIndices[lastNormIdx] ?? startOrig) + 1;
+    if (!isOverlapping || !isOverlapping(startOrig, endOrig)) {
+      return { start: startOrig, end: endOrig };
+    }
+    pos = idx + 1;
+  }
+
+  return null;
+}
+
+/**
  * Tìm vị trí chuỗi tương ứng với từng highlight trong toàn văn biểu mẫu
- * để tô sáng trực tiếp tại chỗ (inline). Các mục mang tính tổng quát không khớp chuỗi nguyên văn
- * sẽ được trả về trong `unmatchedIssues` để hiển thị gọn ngay dưới bản xem trước.
+ * để tô sáng trực tiếp tại chỗ (inline). Hỗ trợ khớp linh hoạt bỏ qua khoảng trắng thừa / xuống dòng.
  */
 export function segmentDocumentWithHighlights(
   content: string,
@@ -144,44 +226,28 @@ export function segmentDocumentWithHighlights(
 
   const spans: MatchSpan[] = [];
   const unmatchedIssues: StageFormCheckIssue[] = [];
-  const lowerContent = content.toLowerCase();
 
   const overlapsExisting = (start: number, end: number) =>
     spans.some((s) => start < s.end && end > s.start);
 
-  const findNonOverlappingIndex = (needle: string): { start: number; end: number } | null => {
-    const clean = needle.trim();
-    if (!clean || clean.length < 2) return null;
-
-    // 1. Khớp chính xác
-    let pos = 0;
-    while (pos <= content.length) {
-      const idx = content.indexOf(clean, pos);
-      if (idx === -1) break;
-      const end = idx + clean.length;
-      if (!overlapsExisting(idx, end)) return { start: idx, end };
-      pos = idx + 1;
-    }
-
-    // 2. Khớp không phân biệt hoa/thường
-    const lowerNeedle = clean.toLowerCase();
-    pos = 0;
-    while (pos <= lowerContent.length) {
-      const idx = lowerContent.indexOf(lowerNeedle, pos);
-      if (idx === -1) break;
-      const end = idx + lowerNeedle.length;
-      if (!overlapsExisting(idx, end)) return { start: idx, end };
-      pos = idx + 1;
-    }
-
-    return null;
-  };
-
   for (const issue of issues) {
-    // Nếu đã sửa, tìm theo giá trị mới đã sửa trước để vẫn hiện viền xanh "✓ Đã khớp" đúng vị trí
-    const primaryTarget =
-      issue.status === 'fixed' && issue.fixedValue ? issue.fixedValue : issue.excerpt;
-    const found = findNonOverlappingIndex(primaryTarget);
+    // Ưu tiên tìm theo: fixedValue (nếu đã sửa/auto_filled) -> exactErrorPhrase -> excerpt -> originalSnippet
+    const candidates: string[] = [];
+    if ((issue.status === 'fixed' || issue.kind === 'auto_filled') && issue.fixedValue) {
+      candidates.push(issue.fixedValue);
+    }
+    if (issue.exactErrorPhrase) candidates.push(issue.exactErrorPhrase);
+    if (issue.excerpt) candidates.push(issue.excerpt);
+    if (issue.originalSnippet && issue.originalSnippet !== issue.excerpt) {
+      candidates.push(issue.originalSnippet);
+    }
+
+    let found: { start: number; end: number } | null = null;
+    for (const target of candidates) {
+      found = findFlexibleSnippetRange(content, target, overlapsExisting);
+      if (found) break;
+    }
+
     if (found) {
       spans.push({ start: found.start, end: found.end, issue });
     } else {
@@ -212,7 +278,8 @@ export function segmentDocumentWithHighlights(
 }
 
 /**
- * Thay thế trực tiếp nội dung tại ô highlight đang sửa và đánh dấu "✓ Đã khớp".
+ * Thay thế trực tiếp ĐÚNG cụm từ bị lỗi (`exactErrorPhrase` hoặc `excerpt`) tại vị trí highlight,
+ * giữ nguyên 100% câu chữ xung quanh và đánh dấu "✓ Đã khớp".
  */
 export function applyInlineIssueFix(params: {
   content: string;
@@ -225,6 +292,7 @@ export function applyInlineIssueFix(params: {
   issues: StageFormCheckIssue[];
   remainingCount: number;
   allResolved: boolean;
+  replacedOldText?: string;
 } {
   const { content, issues, issueId, actorName } = params;
   const cleanValue = params.newValue.trim();
@@ -235,24 +303,61 @@ export function applyInlineIssueFix(params: {
   }
 
   let nextContent = content;
-  const needle = (target.status === 'fixed' && target.fixedValue ? target.fixedValue : target.excerpt).trim();
+  let replacedOldText = '';
 
-  if (needle && nextContent.includes(needle)) {
-    nextContent = nextContent.replace(needle, cleanValue);
-  } else if (needle) {
-    const idx = nextContent.toLowerCase().indexOf(needle.toLowerCase());
-    if (idx !== -1) {
+  // Ưu tiên thay đúng cụm từ bị lỗi (exactErrorPhrase) bên trong phạm vi đoạn excerpt để giữ nguyên câu chữ xung quanh
+  const exactPhrase = (target.exactErrorPhrase || '').trim();
+  const snippetNeedle = (
+    target.status === 'fixed' && target.fixedValue
+      ? target.fixedValue
+      : target.excerpt || target.originalSnippet || ''
+  ).trim();
+
+  if (exactPhrase) {
+    // Nếu có snippet bao quanh, ưu tiên tìm đúng exactPhrase trong phạm vi snippet đó trước
+    const snippetRange = snippetNeedle
+      ? findFlexibleSnippetRange(nextContent, snippetNeedle)
+      : null;
+    if (snippetRange) {
+      const snippetSlice = nextContent.slice(snippetRange.start, snippetRange.end);
+      const innerRange = findFlexibleSnippetRange(snippetSlice, exactPhrase);
+      if (innerRange) {
+        const absStart = snippetRange.start + innerRange.start;
+        const absEnd = snippetRange.start + innerRange.end;
+        replacedOldText = nextContent.slice(absStart, absEnd);
+        nextContent =
+          nextContent.slice(0, absStart) + cleanValue + nextContent.slice(absEnd);
+      }
+    }
+    if (!replacedOldText) {
+      const directExactRange = findFlexibleSnippetRange(nextContent, exactPhrase);
+      if (directExactRange) {
+        replacedOldText = nextContent.slice(directExactRange.start, directExactRange.end);
+        nextContent =
+          nextContent.slice(0, directExactRange.start) +
+          cleanValue +
+          nextContent.slice(directExactRange.end);
+      }
+    }
+  }
+
+  if (!replacedOldText && snippetNeedle) {
+    const flexRange = findFlexibleSnippetRange(nextContent, snippetNeedle);
+    if (flexRange) {
+      replacedOldText = nextContent.slice(flexRange.start, flexRange.end);
       nextContent =
-        nextContent.slice(0, idx) + cleanValue + nextContent.slice(idx + needle.length);
+        nextContent.slice(0, flexRange.start) + cleanValue + nextContent.slice(flexRange.end);
     } else if (nextContent.trim()) {
       nextContent = `${nextContent.trimEnd()}\n${target.location}: ${cleanValue}`;
     } else {
       nextContent = cleanValue;
     }
-  } else if (nextContent.trim()) {
-    nextContent = `${nextContent.trimEnd()}\n${target.location}: ${cleanValue}`;
-  } else {
-    nextContent = cleanValue;
+  } else if (!replacedOldText) {
+    if (nextContent.trim()) {
+      nextContent = `${nextContent.trimEnd()}\n${target.location}: ${cleanValue}`;
+    } else {
+      nextContent = cleanValue;
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -273,6 +378,7 @@ export function applyInlineIssueFix(params: {
     issues: nextIssues,
     remainingCount,
     allResolved: remainingCount === 0,
+    replacedOldText: replacedOldText || exactPhrase || snippetNeedle,
   };
 }
 

@@ -976,6 +976,8 @@ export interface Project {
   name: string;
   client: string;
   location: string;
+  /** Thể loại gói thầu (Fit-out, Cải tạo nhỏ, Phá dỡ, Cung cấp hàng hóa...) — để trống là Tự động nhận diện */
+  packageType?: string;
   startDate: string;
   endDate: string;
   expectedCompletionDate?: string;
@@ -1227,9 +1229,14 @@ export interface ProjectDocumentTemplate {
   placeholders: string[];
   uploadedByName: string;
   uploadedAt: string;
+  /** Đánh dấu biểu mẫu được kéo từ Bộ mẫu chuẩn AI Training */
+  fromAiTraining?: boolean;
+  aiTrainingProfileId?: string;
+  aiTrainingProfileName?: string;
+  aiTrainingDocId?: string;
 }
 
-export type InlineHighlightKind = 'missing' | 'mismatch';
+export type InlineHighlightKind = 'missing' | 'mismatch' | 'auto_filled';
 export type InlineHighlightStatus = 'pending' | 'fixed' | 'confirmed_valid';
 
 export interface DocumentTrackChangeEntry {
@@ -1247,6 +1254,12 @@ export interface StageFormCheckIssue {
   kind?: InlineHighlightKind;
   location: string;
   excerpt: string;
+  /** Cụm từ gốc chứa lỗi (khớp linh hoạt bỏ qua khoảng trắng thừa/xuống dòng) */
+  originalSnippet?: string;
+  /** Chính xác cụm từ bị lỗi bên trong excerpt để chỉ thay thế đúng cụm từ đó */
+  exactErrorPhrase?: string;
+  /** Cụm từ gợi ý thay thế trực tiếp cho exactErrorPhrase */
+  suggestedReplacement?: string;
   suggestion: string;
   riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
   categoryLabel?: string;
@@ -1280,6 +1293,11 @@ export interface ProjectPaymentStageForm {
   autoReusedProjectDnttTemplate?: boolean;
   /** Nhãn đợt gốc nơi mẫu ĐNTT được tải lên */
   autoReusedFromStageLabel?: string;
+  /** Cờ đánh dấu biểu mẫu được tự động gắn từ Bộ mẫu chuẩn AI Training */
+  fromAiTraining?: boolean;
+  aiTrainingProfileId?: string;
+  aiTrainingProfileName?: string;
+  aiTrainingDocId?: string;
   amount?: number;
   percent?: number;
   checked: boolean;

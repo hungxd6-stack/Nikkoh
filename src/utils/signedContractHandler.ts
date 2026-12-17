@@ -10,6 +10,10 @@ import {
 } from '../services/contractAiService';
 import { uploadFileToNikkohStorage } from '../services/storageService';
 import {
+  enrichProposedFormsWithAiTraining,
+  syncUploadedDocumentToAiTraining,
+} from '../services/aiTrainingStore';
+import {
   normalizeClientPaymentTerms,
   resolveClientPaymentExpectedDates,
   UpdateClientPaymentTermsPayload,
@@ -298,19 +302,32 @@ export async function handleSignedContractUpload(
     }
 
     // 6) Tự động sinh Checklist đề xuất cho Đợt 1 (Tạm ứng), Ô 02 (Thực hiện) & Ô 03 (Kết thúc)
-    const { mergedForms, proposedCount, matchedWarehouseCount } =
+    const projectWithActualTerms: Project = {
+      ...project,
+      clientPaymentTerms: nextTerms,
+      warrantyRetentionPercent:
+        d.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
+    };
+    const { mergedForms: baseMergedForms, proposedCount, matchedWarehouseCount } =
       buildProposedStageFormsFromContractTerms({
-        project: {
-          ...project,
-          clientPaymentTerms: nextTerms,
-          warrantyRetentionPercent:
-            d.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
-        },
+        project: projectWithActualTerms,
         existingForms: currentCm.stageForms,
         clientTemplates: currentCm.templates,
         terms: d,
         actorName,
       });
+
+    // 6B) Đối chiếu chéo ngay với kho mẫu đã chốt trong AI Training của đúng Chủ đầu tư
+    const aiTrainingEnriched = enrichProposedFormsWithAiTraining(
+      projectWithActualTerms,
+      baseMergedForms,
+      currentCm.templates,
+      actorName
+    );
+    const mergedForms = aiTrainingEnriched.forms;
+    const mergedTemplates = aiTrainingEnriched.templates;
+    const totalMatchedTemplates =
+      aiTrainingEnriched.matchedAiTrainingCount + matchedWarehouseCount;
 
     // 7) Tự động cập nhật Danh bạ CĐT / Tổng thầu
     const upsertedPartner = upsertPartnerProfileFromContractExtraction({
@@ -355,8 +372,36 @@ export async function handleSignedContractUpload(
       actorName,
     });
 
+    // 7B) Liên thông ngược tự động: Lưu Hợp đồng đã ký vào Bộ hồ sơ AI Training của đúng CĐT
+    void syncUploadedDocumentToAiTraining({
+      clientName: d.clientName || project.client,
+      partnerType: d.partnerType,
+      packageType: project.packageType || d.workCategory || scopeOfWork.trim() || 'Fit-out',
+      slot: 'CONTRACT',
+      fileName: file.name,
+      mimeType: file.type || undefined,
+      fileUrl: signedFileUrl,
+      originalFileBase64: signedOriginalBase64,
+      extractedText: verbatimSignedText,
+      actorName,
+      partnerLegal: {
+        companyName: d.clientName || project.client,
+        companyNameEn: d.clientNameEn,
+        taxCode: d.clientTaxCode,
+        address: d.clientAddress,
+        addressEn: d.clientAddressEn,
+        representative: d.clientRepresentative,
+        title: d.clientRepTitle,
+        titleEn: d.clientRepTitleEn,
+        bankAccount: d.clientBankAccount,
+        bankName: d.clientBankName,
+        phone: d.clientPhone,
+        email: d.clientEmail,
+      },
+    });
+
     const partnerSyncSuffix = upsertedPartner
-      ? ` Đã tự động cập nhật hồ sơ "${upsertedPartner.partnerName}" vào Danh bạ CĐT.`
+      ? ` Đã tự động cập nhật hồ sơ "${upsertedPartner.partnerName}" vào Danh bạ CĐT & AI Training.`
       : '';
 
     const fields: SignedContractStep3BFields = {
@@ -386,6 +431,7 @@ export async function handleSignedContractUpload(
       clientBankName: fields.clientBankName,
       paymentScenario: d.paymentScenario,
       extractedPaymentSummary: d.summary,
+      templates: mergedTemplates,
       stageForms: mergedForms,
       prepSteps: {
         ...curPrep,
@@ -397,10 +443,15 @@ export async function handleSignedContractUpload(
       },
     };
 
+    const aiMatchNote =
+      aiTrainingEnriched.matchedAiTrainingCount > 0
+        ? `⚡ ${aiTrainingEnriched.matchedAiTrainingCount} mẫu chuẩn AI Training đã tự điền sẵn`
+        : `${totalMatchedTemplates} khớp sẵn kho CĐT`;
+
     const successMessage =
       d.paymentScenario === 'SETTLEMENT_100_ONLY'
-        ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển ${proposedCount} đề xuất hồ sơ sang Ô 03 Kết thúc!${partnerSyncSuffix}`
-        : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedCount} đầu mục hồ sơ cho các đợt (${matchedWarehouseCount} khớp sẵn kho CĐT)!${partnerSyncSuffix}`;
+        ? `AI đã đọc Hợp đồng đã ký (Thanh toán 100% Quyết toán) — Đã hoàn tất GĐ 1 & chuyển ${proposedCount} đề xuất hồ sơ sang Ô 03 Kết thúc (${aiMatchNote})!${partnerSyncSuffix}`
+        : `AI đã đọc Hợp đồng đã ký, chốt hoàn thành GĐ 1 & tự động đề xuất ${proposedCount} đầu mục hồ sơ cho các đợt (${aiMatchNote})!${partnerSyncSuffix}`;
 
     const reviewModalData: SignedContractReviewPayload | undefined =
       d.discrepancies && d.discrepancies.length > 0
