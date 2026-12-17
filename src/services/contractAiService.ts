@@ -33,11 +33,15 @@ import {
   extractLegacyDocRawText,
   extractRtfRawText,
   extractSpreadsheetWithHighlights,
+  extractSuggestedModelFromError,
   GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+  getActiveGeminiModels,
   INLINE_DATA_MAX_BYTES,
   SCANNED_PDF_TIMEOUT_MS,
   type SmartAiProgress,
 } from '../utils/aiDocumentParser';
+
+export { extractSuggestedModelFromError, getActiveGeminiModels };
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import {
   DEFAULT_NIKKOH_LEGAL_INFO,
@@ -3490,7 +3494,7 @@ function inferFieldMetaFromHighlightText(
  * Đọc tài liệu nạp vào phân hệ AI Training (Word .docx/.rtf, Excel .xlsx/.xls/.csv, PDF văn bản & PDF scan dấu đỏ/ảnh):
  * - Word (.docx): JSZip đọc word/document.xml + header/footer và phát hiện chính xác mọi cụm tô màu <w:highlight> / <w:shd>.
  * - Excel (.xlsx/.xls/.csv): giữ cấu trúc cột, công thức và các ô tô màu nền highlight để học Form BOQ / Quyết toán / Nghiệm thu.
- * - PDF / Scan dấu đỏ / Ảnh: gửi trực tiếp inlineData Base64 (< 12MB) hoặc Resumable Upload API (>= 12MB) và đọc bằng gemini-3.5-flash-lite (dự phòng gemini-3.8-flash / gemini-3.5-flash + tự dò model hoạt động).
+ * - PDF / Scan dấu đỏ / Ảnh: gửi trực tiếp inlineData Base64 (< 12MB) hoặc Resumable Upload API (>= 12MB) và đọc bằng model sống từ getActiveGeminiModels (tự động xoay vòng 503/429 & bắt tên model mới khi gặp 404).
  */
 export async function extractTrainingDocumentWithHighlights(params: {
   file: File;

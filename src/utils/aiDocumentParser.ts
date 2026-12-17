@@ -11,107 +11,173 @@ import {
   sanitizeExtractedQuotationData,
 } from './quotationOcr.ts';
 
-export const GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
-export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-3.8-flash';
-export const GEMINI_VISION_TERTIARY_MODEL = 'gemini-3.5-flash';
-export const GEMINI_VISION_MODELS = [
-  GEMINI_VISION_MODEL,
-  GEMINI_VISION_FALLBACK_MODEL,
-  GEMINI_VISION_TERTIARY_MODEL,
+const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
+const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache danh sách model sống trong 30 phút
+
+export const GEMINI_FALLBACK_SEED_MODELS = [
+  'gemini-4-carbon',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash',
 ] as const;
 
-const DISCOVERED_MODELS_TTL_MS = 10 * 60 * 1000;
-let cachedDiscoveredModels: { models: string[]; fetchedAt: number } | null = null;
+export const GEMINI_VISION_MODEL = GEMINI_FALLBACK_SEED_MODELS[0];
+export const GEMINI_VISION_MODELS = GEMINI_FALLBACK_SEED_MODELS;
 
-function scoreDiscoveredGeminiModel(modelId: string): number {
+let cachedActiveModels: { keyTag: string; models: string[]; fetchedAt: number } | null = null;
+
+function scoreActiveGeminiModel(modelId: string): number {
   const lower = modelId.toLowerCase();
+  let score = 0;
+
+  // Ưu tiên cao nhất: gemini-4-carbon
+  if (lower.includes('gemini-4-carbon')) score += 10_000;
+  else if (lower.includes('carbon')) score += 9_000;
+
   const verMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
   const major = verMatch ? Number(verMatch[1]) : 0;
   const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
 
-  let score = major > 0 ? (major * 100 + minor) * 10 : 3400;
-  if (lower.includes('flash-lite')) score += 120;
-  else if (lower.includes('flash')) score += 100;
-  else if (lower.includes('latest') || lower.includes('hydrogen')) score += 80;
-  else if (lower.includes('pro')) score += 40;
+  score += major > 0 ? major * 1000 + minor * 100 : 3400;
+  if (lower.includes('flash')) score += 400;
+  else if (lower.includes('gemini')) score += 200;
+  if (lower.includes('latest') || lower.includes('hydrogen')) score += 120;
   if (lower.includes('preview') || lower.includes('exp')) score -= 15;
   return score;
 }
 
 /**
- * Tự động dò các model Gemini mới nhất đang hoạt động hỗ trợ `generateContent`
- * từ Google Generative Language API (`GET /v1beta/models`) để phòng ngừa HTTP 404
- * nếu Google đổi tên hoặc ngừng hỗ trợ model trong tương lai.
+ * Tách lấy tên model Gemini mới được Google gợi ý từ thông báo lỗi HTTP 404
+ * (ví dụ: "Please update your code to use models/gemini-4-carbon").
  */
-export async function discoverActiveGeminiModels(
+export function extractSuggestedModelFromError(
+  errorMsg: string,
+  failedModel?: string
+): string | null {
+  if (!errorMsg) return null;
+  const failedLower = (failedModel || '').toLowerCase();
+
+  const preferredMatch = errorMsg.match(
+    /(?:use|try|switch to|migrate to|replace with)\s+models\/([a-zA-Z0-9._-]+)/i
+  );
+  if (preferredMatch?.[1]) {
+    const candidate = preferredMatch[1].replace(/[.,;:!?)'"]+$/, '').trim();
+    if (candidate && candidate.toLowerCase() !== failedLower) {
+      return candidate;
+    }
+  }
+
+  const allMatches = Array.from(errorMsg.matchAll(/models\/([a-zA-Z0-9._-]+)/gi));
+  for (let i = allMatches.length - 1; i >= 0; i--) {
+    const candidate = (allMatches[i][1] || '').replace(/[.,;:!?)'"]+$/, '').trim();
+    if (
+      candidate &&
+      /^gemini-/i.test(candidate) &&
+      candidate.toLowerCase() !== failedLower
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Đẩy model vừa hoạt động hoặc vừa được gợi ý lên đầu cache 30 phút
+ * để các lần gọi kế tiếp chạy ngay lập tức mà không gặp lại 404.
+ */
+export function promoteActiveGeminiModel(modelName: string, apiKey?: string): void {
+  const clean = (modelName || '').replace(/^models\//i, '').trim();
+  if (!clean) return;
+  const keyTag = (apiKey || '').trim().slice(-8) || cachedActiveModels?.keyTag || 'default';
+  const existing = cachedActiveModels?.models ?? [...GEMINI_FALLBACK_SEED_MODELS];
+  const merged = [clean, ...existing.filter((m) => m !== clean)];
+  cachedActiveModels = {
+    keyTag,
+    models: merged,
+    fetchedAt: Date.now(),
+  };
+}
+
+/**
+ * Hàm tập trung duy nhất lấy danh sách các model Gemini đang hoạt động trực tiếp từ Google API
+ * (`GET https://generativelanguage.googleapis.com/v1beta/models?key=...`),
+ * lọc `generateContent`, loại bỏ embedding/imagen/veo/aqa, ưu tiên gemini-4-carbon / flash / gemini,
+ * và lưu cache trong 30 phút để gọi siêu nhanh.
+ */
+export async function getActiveGeminiModels(
   apiKey: string,
-  excludeModels?: Set<string>,
-  useHeaderAuth = false
+  options?: { forceRefresh?: boolean; excludeModels?: Set<string> }
 ): Promise<string[]> {
   const cleanKey = (apiKey || '').trim();
-  if (!cleanKey) return [];
-
+  const keyTag = cleanKey.slice(-8) || 'default';
   const now = Date.now();
-  let allModels: string[] | null =
-    cachedDiscoveredModels && now - cachedDiscoveredModels.fetchedAt < DISCOVERED_MODELS_TTL_MS
-      ? cachedDiscoveredModels.models
+
+  let liveModels: string[] | null =
+    !options?.forceRefresh &&
+    cachedActiveModels &&
+    cachedActiveModels.keyTag === keyTag &&
+    now - cachedActiveModels.fetchedAt < ACTIVE_MODELS_CACHE_TTL_MS
+      ? cachedActiveModels.models
       : null;
 
-  if (!allModels) {
+  if (!liveModels && cleanKey) {
     const controller = new AbortController();
     const timerId = setTimeout(() => controller.abort(), 10_000);
     try {
-      const url = useHeaderAuth
-        ? 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100'
-        : `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}&pageSize=100`;
-      const headers: Record<string, string> = useHeaderAuth ? { 'x-goog-api-key': cleanKey } : {};
+      const url = `${GEMINI_API_BASE_URL}/v1beta/models?key=${encodeURIComponent(cleanKey)}&pageSize=100`;
       const res = await fetch(url, {
         method: 'GET',
-        headers,
         signal: controller.signal,
       });
-      if (!res.ok) return [];
-      const payload = (await res.json().catch(() => null)) as {
-        models?: Array<{
-          name?: string;
-          supportedGenerationMethods?: string[];
-        }>;
-      } | null;
+      if (res.ok) {
+        const payload = (await res.json().catch(() => null)) as {
+          models?: Array<{
+            name?: string;
+            supportedGenerationMethods?: string[];
+          }>;
+        } | null;
 
-      const excludedKeywordRe =
-        /embedding|aqa|imagen|veo|tts|transcribe|audio|live|lyria|robotics|computer-use|vision|bison|gecko|learnlm|gemma|nano|deep-research|exp-0/i;
+        const excludedKeywordRe =
+          /embedding|imagen|veo|aqa|tts|transcribe|audio|live|lyria|robotics|computer-use|vision|bison|gecko|learnlm|gemma|nano|deep-research|exp-0/i;
 
-      const candidates = (payload?.models ?? [])
-        .filter((m) => {
-          const methods = Array.isArray(m.supportedGenerationMethods)
-            ? m.supportedGenerationMethods
-            : [];
-          if (!methods.includes('generateContent')) return false;
-          const rawName = (m.name || '').replace(/^models\//i, '').trim();
-          if (!/^gemini-/i.test(rawName)) return false;
-          if (excludedKeywordRe.test(rawName)) return false;
-          // Chỉ ưu tiên thế hệ Gemini 3+ hoặc alias rolling (-latest)
-          const verMatch = rawName.toLowerCase().match(/^gemini-(\d+)/);
-          if (verMatch && Number(verMatch[1]) < 3) return false;
-          return true;
-        })
-        .map((m) => (m.name || '').replace(/^models\//i, '').trim())
-        .sort((a, b) => scoreDiscoveredGeminiModel(b) - scoreDiscoveredGeminiModel(a));
+        const validItems = (payload?.models ?? [])
+          .filter((m) => {
+            const methods = Array.isArray(m.supportedGenerationMethods)
+              ? m.supportedGenerationMethods
+              : [];
+            if (!methods.includes('generateContent')) return false;
+            const rawName = (m.name || '').replace(/^models\//i, '').trim();
+            if (!/^gemini/i.test(rawName)) return false;
+            if (excludedKeywordRe.test(rawName)) return false;
+            return true;
+          })
+          .map((m) => (m.name || '').replace(/^models\//i, '').trim());
 
-      allModels = Array.from(new Set(candidates));
-      if (allModels.length > 0) {
-        cachedDiscoveredModels = { models: allModels, fetchedAt: now };
+        // Ưu tiên thế hệ Gemini 3+ hoặc alias không đánh số (vd: gemini-flash-latest); chỉ dùng bản cũ hơn nếu không còn model nào khác
+        const modernItems = validItems.filter((name) => {
+          const vm = name.toLowerCase().match(/^gemini-(\d+)/);
+          return !vm || Number(vm[1]) >= 3;
+        });
+
+        const chosen = (modernItems.length > 0 ? modernItems : validItems).sort(
+          (a, b) => scoreActiveGeminiModel(b) - scoreActiveGeminiModel(a)
+        );
+
+        const unique = Array.from(new Set(chosen));
+        if (unique.length > 0) {
+          liveModels = unique;
+          cachedActiveModels = { keyTag, models: unique, fetchedAt: now };
+        }
       }
     } catch {
-      return [];
+      // Nếu mất mạng khi gọi /v1beta/models -> dùng danh sách dự phòng bên dưới
     } finally {
       clearTimeout(timerId);
     }
   }
 
-  return (allModels ?? [])
-    .filter((m) => !excludeModels || !excludeModels.has(m))
-    .slice(0, 4);
+  const finalList =
+    liveModels && liveModels.length > 0 ? liveModels : [...GEMINI_FALLBACK_SEED_MODELS];
+  return finalList.filter((m) => !options?.excludeModels?.has(m));
 }
 
 export const MAX_AI_DOCUMENT_BYTES = 50 * 1024 * 1024; // Hỗ trợ hồ sơ tới 50MB (~300+ trang PDF)
@@ -988,8 +1054,7 @@ async function callGeminiVisionDirectRest(params: {
   );
   const perAttemptSec = Math.round(perAttemptTimeoutMs / 1000);
 
-  const MAX_RETRY_ROUNDS = 2;
-  let modelOrder: string[] = [...GEMINI_VISION_MODELS];
+  const activeModels = await getActiveGeminiModels(params.apiKey);
   const triedModels = new Set<string>();
   const unavailableModels = new Set<string>();
 
@@ -999,10 +1064,16 @@ async function callGeminiVisionDirectRest(params: {
   ): Promise<
     | { outcome: 'success'; data: Record<string, unknown>; modelUsed: string }
     | { outcome: 'fatal'; error: string }
-    | { outcome: 'retryable'; transient: boolean; notFound?: boolean; error: string }
+    | {
+        outcome: 'retryable';
+        transient: boolean;
+        notFound?: boolean;
+        suggestedModel?: string | null;
+        error: string;
+      }
   > => {
     triedModels.add(modelName);
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+    const endpoint = `${GEMINI_API_BASE_URL}/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
       params.apiKey
     )}`;
 
@@ -1052,10 +1123,12 @@ async function callGeminiVisionDirectRest(params: {
           /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
         ) {
           unavailableModels.add(modelName);
+          const suggestedModel = extractSuggestedModelFromError(apiMsg, modelName);
           return {
             outcome: 'retryable',
             transient: false,
             notFound: true,
+            suggestedModel,
             error: `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`,
           };
         }
@@ -1094,6 +1167,7 @@ async function callGeminiVisionDirectRest(params: {
         };
       }
 
+      promoteActiveGeminiModel(modelName, params.apiKey);
       return {
         outcome: 'success',
         data: parsed,
@@ -1123,32 +1197,46 @@ async function callGeminiVisionDirectRest(params: {
     }
   };
 
-  for (let round = 1; round <= MAX_RETRY_ROUNDS; round++) {
-    let sawTransientFailure = false;
-    const roundModels = modelOrder.filter((m) => !unavailableModels.has(m));
+  // Vòng 1: xoay vòng qua danh sách model sống lấy từ getActiveGeminiModels(apiKey)
+  // Nếu gặp 404 có chứa `models/<tên_mới>`, lập tức tách và đưa lên đầu hàng đợi gọi lại ngay!
+  const queue: string[] = [...activeModels.slice(0, 6)];
+  let sawTransientFailure = false;
 
-    for (let modelIdx = 0; modelIdx < roundModels.length; modelIdx++) {
-      const modelName = roundModels[modelIdx];
-      const hasNextModel = modelIdx < roundModels.length - 1;
-      const attempt = await trySingleModel(modelName, hasNextModel);
-      if (attempt.outcome === 'success') {
-        return { ok: true, data: attempt.data, modelUsed: attempt.modelUsed };
-      }
-      if (attempt.outcome === 'fatal') {
-        return { ok: false, error: attempt.error };
-      }
-      lastError = attempt.error;
-      if (attempt.transient) {
-        sawTransientFailure = true;
-      }
+  while (queue.length > 0) {
+    const modelName = queue.shift()!;
+    if (triedModels.has(modelName) || unavailableModels.has(modelName)) continue;
+
+    const attempt = await trySingleModel(modelName, queue.length > 0);
+    if (attempt.outcome === 'success') {
+      return { ok: true, data: attempt.data, modelUsed: attempt.modelUsed };
     }
+    if (attempt.outcome === 'fatal') {
+      return { ok: false, error: attempt.error };
+    }
+    lastError = attempt.error;
+    if (attempt.transient) {
+      sawTransientFailure = true;
+    }
+    if (
+      attempt.suggestedModel &&
+      !triedModels.has(attempt.suggestedModel) &&
+      !unavailableModels.has(attempt.suggestedModel)
+    ) {
+      promoteActiveGeminiModel(attempt.suggestedModel, params.apiKey);
+      queue.unshift(attempt.suggestedModel);
+    }
+  }
 
-    // Tự động dò model hoạt động từ GET /v1beta/models ngay sau vòng 1 nếu các model ưu tiên bị 404 hoặc không khả dụng
-    if (round === 1 && unavailableModels.size > 0) {
-      const discovered = await discoverActiveGeminiModels(params.apiKey, triedModels, false);
-      for (let dIdx = 0; dIdx < discovered.length; dIdx++) {
-        const dModel = discovered[dIdx];
-        const attempt = await trySingleModel(dModel, dIdx < discovered.length - 1);
+  // Vòng retry 2 nếu chỉ bị lỗi tạm thời (503/429/timeout) trên các model còn sống
+  if (sawTransientFailure) {
+    const retryPool = activeModels
+      .filter((m) => !unavailableModels.has(m))
+      .slice(0, 3);
+    if (retryPool.length > 0) {
+      await new Promise((r) => setTimeout(r, 500));
+      const rotated = retryPool.length > 1 ? [...retryPool.slice(1), retryPool[0]] : retryPool;
+      for (let i = 0; i < rotated.length; i++) {
+        const attempt = await trySingleModel(rotated[i], i < rotated.length - 1);
         if (attempt.outcome === 'success') {
           return { ok: true, data: attempt.data, modelUsed: attempt.modelUsed };
         }
@@ -1156,33 +1244,7 @@ async function callGeminiVisionDirectRest(params: {
           return { ok: false, error: attempt.error };
         }
         lastError = attempt.error;
-        if (attempt.transient) {
-          sawTransientFailure = true;
-        }
       }
-    }
-
-    if (!sawTransientFailure || round >= MAX_RETRY_ROUNDS) {
-      break;
-    }
-
-    // Vòng retry 2 ưu tiên dự phòng: gemini-3.8-flash -> gemini-3.5-flash -> gemini-3.5-flash-lite
-    modelOrder = ['gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
-    await new Promise((r) => setTimeout(r, 500));
-  }
-
-  // Dự phòng cuối cùng: nếu chưa dò live model lần nào, thử dò 1 lần nữa trước khi báo lỗi
-  if (unavailableModels.size === 0) {
-    const discovered = await discoverActiveGeminiModels(params.apiKey, triedModels, false);
-    for (let dIdx = 0; dIdx < Math.min(discovered.length, 2); dIdx++) {
-      const attempt = await trySingleModel(discovered[dIdx], dIdx < Math.min(discovered.length, 2) - 1);
-      if (attempt.outcome === 'success') {
-        return { ok: true, data: attempt.data, modelUsed: attempt.modelUsed };
-      }
-      if (attempt.outcome === 'fatal') {
-        return { ok: false, error: attempt.error };
-      }
-      lastError = attempt.error;
     }
   }
 
@@ -1403,7 +1465,7 @@ async function tryBackendExtractEndpoint(
 }
 
 /**
- * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (`gemini-3.5-flash-lite`, dự phòng `gemini-3.8-flash` / `gemini-3.5-flash`).
+ * Đọc dữ liệu từ ảnh CCCD (cả mẫu CCCD gắn chip cũ & Thẻ Căn cước mới) bằng Gemini Vision (tự động chọn model sống qua getActiveGeminiModels).
  * Tự động chuyển File mới chọn, chuỗi Base64 và URL Supabase Storage sang `inlineData`.
  * Hoạt động ổn định 100% trên cả Google AI Studio (backend proxy) lẫn Vercel (serverless hoặc VITE_GEMINI_API_KEY).
  */
@@ -2569,7 +2631,7 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
  * Bộ xử lý tài liệu trung tâm cho toàn bộ hệ thống Nikkoh ERP:
  * 1. Word (.docx/.rtf/.doc) & Excel (.xlsx/.xls/.csv): giải mã sạch < 0.5s tại trình duyệt, gửi textContent (2-4s).
  * 2. PDF (scan dấu đỏ / văn bản) & Ảnh dưới 12MB: chuyển trực tiếp sang Base64 inlineData gửi thẳng tới Gemini
- *    (timeout nhanh 45s/lần, tự nhảy dự phòng gemini-3.5-flash-lite -> gemini-3.8-flash -> gemini-3.5-flash + tự dò model hoạt động).
+ *    (timeout nhanh 45s/lần, tự động lấy danh sách model sống qua getActiveGeminiModels + bắt model mới từ lỗi 404).
  * 3. PDF / Ảnh thực sự nặng >= 12MB: dùng Resumable File API với giới hạn tối đa 15 giây chờ ACTIVE.
  */
 export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
@@ -2983,7 +3045,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
 
 /**
  * Đọc Báo giá tự động (PDF dung lượng lớn qua Resumable Upload / Ảnh chụp / Excel .xls/.xlsx / Word .docx/.rtf/.doc / URL Supabase Storage / Base64)
- * sử dụng bộ xử lý trung tâm analyzeAnyDocumentSmart -> /api/gemini-analyze (gemini-3.5-flash-lite -> gemini-3.8-flash -> gemini-3.5-flash).
+ * sử dụng bộ xử lý trung tâm analyzeAnyDocumentSmart -> /api/gemini-analyze (tự động chọn model sống qua getActiveGeminiModels).
  */
 export async function parseQuotationWithGeminiVision(
   source: File | string,

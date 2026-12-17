@@ -105,7 +105,7 @@ export function createImmediateSignedContractPatch(
  * Xử lý trọn vẹn quy trình upload Hợp đồng đã ký (Bước 3B):
  * 1) Lưu ngay tên file + thời gian lên Supabase.
  * 2) Tải file gốc lên Nikkoh Storage.
- * 3) Gọi AI đa định dạng (analyzeAnyDocumentSmart -> /api/gemini-analyze hoặc gemini-3.5-flash-lite -> gemini-3.8-flash -> gemini-3.5-flash)
+ * 3) Gọi AI đa định dạng (analyzeAnyDocumentSmart -> /api/gemini-analyze / getActiveGeminiModels)
  *    đọc cả chữ in, con dấu đỏ lẫn chữ viết tay sửa ngày ký.
  * 4) Điền thông tin Bước 3B & sinh checklist hồ sơ đề xuất cho Đợt 1 (Tạm ứng), Ô 02 (Thực hiện), Ô 03 (Kết thúc).
  * 5) Không nuốt lỗi im lặng: luôn trả thông báo lỗi tiếng Việt rõ ràng khi thất bại.
@@ -184,7 +184,7 @@ export async function handleSignedContractUpload(
       // Tiếp tục chạy AI
     }
 
-    // 4) Gọi AI đọc Hợp đồng đã ký qua analyzeAnyDocumentSmart (/api/gemini-analyze / gemini-3.5-flash-lite)
+    // 4) Gọi AI đọc Hợp đồng đã ký qua analyzeAnyDocumentSmart (/api/gemini-analyze / getActiveGeminiModels)
     const [rawSignedText, aiRes] = await Promise.all([
       extractTemplateTextFromFile(file).catch(() => ''),
       extractSignedContractTermsWithAi(file, project, (p) =>
