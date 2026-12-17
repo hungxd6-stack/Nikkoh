@@ -23,6 +23,7 @@ import {
   resolvePoFooterSignatures,
 } from '../utils/documentApprovals';
 import { isPoSettledOrCancelled } from '../utils/poAddendumWorkflow';
+import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
 import { AuditLogEntry, FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
 import { NikkohLogo } from './NikkohLogo';
@@ -166,8 +167,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       .trim()
       .slice(0, 60);
     document.title = `${cleanDate}.PO.NK-${safePartner}`;
+    const sheetEl = document.querySelector('[data-testid="po-pdf-print-modal"] .print-only-sheet') as HTMLElement | null;
+    const cleanupCompact = prepareAutoCompactPrint(sheetEl);
     const restore = () => {
       document.title = prevTitle;
+      cleanupCompact();
       window.removeEventListener('afterprint', restore);
     };
     window.addEventListener('afterprint', restore);
@@ -1057,7 +1061,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
           </div>
 
           {/* Blue Note */}
-          <div className="mt-2.5 text-[10.5px] italic text-sky-700 font-semibold leading-snug">
+          <div className="mt-2.5 text-[10.5px] italic text-sky-700 font-semibold leading-snug nikkoh-keep-with-next">
             <p>
               ****Chú ý: Vui lòng gửi kèm báo giá có xác nhận của Giám đốc hoặc trưởng bộ phận
             </p>
@@ -1067,7 +1071,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
           </div>
 
           {/* Date & Signatures */}
-          <div className="print-avoid-break mt-4">
+          <div className="nikkoh-signature-keep print-avoid-break mt-4">
             <div className="text-right pr-6 text-[11.5px]">
               <p className="font-semibold">
                 Ngày <span className="px-2">{dateParts.dd}</span> tháng{' '}

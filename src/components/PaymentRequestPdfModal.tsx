@@ -32,6 +32,7 @@ import {
   canUnlockPostPaymentAdjustment,
 } from '../utils/permissions';
 import { resolveLaborTncnRateForPo } from '../utils/purchaseOrders';
+import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
 import { CurrencyInput } from './CurrencyInput';
 import { NikkohLogo } from './NikkohLogo';
@@ -384,8 +385,11 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
       partnerName,
       requestDate,
     });
+    const sheetEl = document.querySelector('[data-testid="payment-request-pdf-modal"] .print-only-sheet') as HTMLElement | null;
+    const cleanupCompact = prepareAutoCompactPrint(sheetEl);
     const restore = () => {
       document.title = prevTitle;
+      cleanupCompact();
       window.removeEventListener('afterprint', restore);
     };
     window.addEventListener('afterprint', restore);
@@ -2512,92 +2516,95 @@ export const PaymentRequestPdfModal: React.FC<PaymentRequestPdfModalProps> = ({
               </tbody>
             </table>
 
-            {/* Date Line */}
-            <div className="text-right italic mb-4 text-[12.5px]">
-              <span className={`inline-flex items-start ${fieldHighlight('requestDate', true)}`}>
-                <span>Ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}</span>
-                {renderFieldPin('requestDate', 'Ngày lập ĐNTT')}
-              </span>
-            </div>
+            {/* Khóa chặt Dòng ngày tháng + Toàn bộ Khối 3 cột Chữ ký thành 1 khối bất khả tách */}
+            <div className="nikkoh-signature-keep print-avoid-break">
+              {/* Date Line */}
+              <div className="text-right italic mb-4 text-[12.5px]">
+                <span className={`inline-flex items-start ${fieldHighlight('requestDate', true)}`}>
+                  <span>Ngày {dateParts.dd} tháng {dateParts.mm} năm {dateParts.yyyy}</span>
+                  {renderFieldPin('requestDate', 'Ngày lập ĐNTT')}
+                </span>
+              </div>
 
-            {/* Balanced 3-Column Signature Section (NGƯỜI ĐỀ NGHỊ | PHÒNG KẾ TOÁN | GIÁM ĐỐC) */}
-            <div
-              data-testid="dntt-3col-signatures"
-              className="grid grid-cols-3 gap-4 text-center pt-1 print-avoid-break"
-            >
-              <div>
-                <p className="font-bold uppercase text-[12px]">NGƯỜI ĐỀ NGHỊ</p>
-                <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
-                <div className="h-[82px] flex items-center justify-center relative my-1">
-                  {requesterSigUrl && (
-                    <img
-                      src={requesterSigUrl}
-                      alt={`Chữ ký ${requesterName || 'Người đề nghị'}`}
-                      data-testid="dntt-sig-img-requester"
-                      className="max-h-[72px] max-w-[140px] object-contain select-none"
-                      style={{ mixBlendMode: 'multiply' }}
-                    />
-                  )}
-                </div>
-                <p className="font-semibold text-[12px]">
-                  {requesterName || (
-                    <span className="italic font-normal text-slate-400 print:hidden">
-                      Chờ Purchasing ký
-                    </span>
-                  )}
-                </p>
-              </div>
-              <div>
-                <p className="font-bold uppercase text-[12px]">PHÒNG KẾ TOÁN</p>
-                <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
-                <div className="h-[82px] flex items-center justify-center relative my-1">
-                  {acctSigUrl && (
-                    <img
-                      src={acctSigUrl}
-                      alt={`Chữ ký ${acctName || 'Kế toán'}`}
-                      data-testid="dntt-sig-img-accountant"
-                      className="max-h-[72px] max-w-[140px] object-contain select-none"
-                      style={{ mixBlendMode: 'multiply' }}
-                    />
-                  )}
-                </div>
-                <p className="font-semibold text-[12px]">
-                  {acctName || (
-                    <span className="italic font-normal text-slate-400 print:hidden">
-                      Chờ Kế toán xác nhận
-                    </span>
-                  )}
-                </p>
-              </div>
-              <div className="relative">
-                <p className="font-bold uppercase text-[12px]">GIÁM ĐỐC</p>
-                <p className="italic text-[11px] text-slate-600">(Ký duyệt, đóng dấu)</p>
-                <div className="h-[82px] flex items-center justify-center relative my-1">
-                  {dirSigUrl && (
-                    <img
-                      src={dirSigUrl}
-                      alt={`Chữ ký ${dirName}`}
-                      data-testid="dntt-sig-img-director"
-                      className="max-h-[72px] max-w-[140px] object-contain select-none relative z-10"
-                      style={{ mixBlendMode: 'multiply' }}
-                    />
-                  )}
-                  {showDirectorApprovedStamp && (
-                    <div className="absolute -top-2 -right-2 z-20 pointer-events-none">
-                      <ApprovedRedStamp
-                        approvedDate={directorApprovedDate}
-                        size="sm"
+              {/* Balanced 3-Column Signature Section (NGƯỜI ĐỀ NGHỊ | PHÒNG KẾ TOÁN | GIÁM ĐỐC) */}
+              <div
+                data-testid="dntt-3col-signatures"
+                className="grid grid-cols-3 gap-4 text-center pt-1"
+              >
+                <div>
+                  <p className="font-bold uppercase text-[12px]">NGƯỜI ĐỀ NGHỊ</p>
+                  <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-[82px] flex items-center justify-center relative my-1">
+                    {requesterSigUrl && (
+                      <img
+                        src={requesterSigUrl}
+                        alt={`Chữ ký ${requesterName || 'Người đề nghị'}`}
+                        data-testid="dntt-sig-img-requester"
+                        className="max-h-[72px] max-w-[140px] object-contain select-none"
+                        style={{ mixBlendMode: 'multiply' }}
                       />
-                    </div>
-                  )}
+                    )}
+                  </div>
+                  <p className="font-semibold text-[12px]">
+                    {requesterName || (
+                      <span className="italic font-normal text-slate-400 print:hidden">
+                        Chờ Purchasing ký
+                      </span>
+                    )}
+                  </p>
                 </div>
-                <p className="font-bold text-[12px]">
-                  {dirName || (
-                    <span className="italic font-normal text-slate-400 print:hidden">
-                      Chờ Giám đốc duyệt
-                    </span>
-                  )}
-                </p>
+                <div>
+                  <p className="font-bold uppercase text-[12px]">PHÒNG KẾ TOÁN</p>
+                  <p className="italic text-[11px] text-slate-600">(Ký, ghi rõ họ tên)</p>
+                  <div className="h-[82px] flex items-center justify-center relative my-1">
+                    {acctSigUrl && (
+                      <img
+                        src={acctSigUrl}
+                        alt={`Chữ ký ${acctName || 'Kế toán'}`}
+                        data-testid="dntt-sig-img-accountant"
+                        className="max-h-[72px] max-w-[140px] object-contain select-none"
+                        style={{ mixBlendMode: 'multiply' }}
+                      />
+                    )}
+                  </div>
+                  <p className="font-semibold text-[12px]">
+                    {acctName || (
+                      <span className="italic font-normal text-slate-400 print:hidden">
+                        Chờ Kế toán xác nhận
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="relative">
+                  <p className="font-bold uppercase text-[12px]">GIÁM ĐỐC</p>
+                  <p className="italic text-[11px] text-slate-600">(Ký duyệt, đóng dấu)</p>
+                  <div className="h-[82px] flex items-center justify-center relative my-1">
+                    {dirSigUrl && (
+                      <img
+                        src={dirSigUrl}
+                        alt={`Chữ ký ${dirName}`}
+                        data-testid="dntt-sig-img-director"
+                        className="max-h-[72px] max-w-[140px] object-contain select-none relative z-10"
+                        style={{ mixBlendMode: 'multiply' }}
+                      />
+                    )}
+                    {showDirectorApprovedStamp && (
+                      <div className="absolute -top-2 -right-2 z-20 pointer-events-none">
+                        <ApprovedRedStamp
+                          approvedDate={directorApprovedDate}
+                          size="sm"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <p className="font-bold text-[12px]">
+                    {dirName || (
+                      <span className="italic font-normal text-slate-400 print:hidden">
+                        Chờ Giám đốc duyệt
+                      </span>
+                    )}
+                  </p>
+                </div>
               </div>
             </div>
           </div>

@@ -28,6 +28,7 @@ import {
   getEffectiveContractReviewStatus,
 } from '../utils/purchaseOrders';
 import { canAccountantApproveContractPrint } from '../utils/permissions';
+import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { HdtcContractTemplate } from './contracts/HdtcContractTemplate';
 import { HdgktgContractTemplate } from './contracts/HdgktgContractTemplate';
 
@@ -321,8 +322,11 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
       hdgktgData: templateType === 'HDGKTG' ? hdgktgData : po.hdgktgData,
     });
     document.title = pdfFilename;
+    const sheetEl = document.querySelector('[data-testid="linked-contract-modal"] .print-only-sheet') as HTMLElement | null;
+    const cleanupCompact = prepareAutoCompactPrint(sheetEl);
     const restore = () => {
       document.title = prevTitle;
+      cleanupCompact();
       window.removeEventListener('afterprint', restore);
     };
     window.addEventListener('afterprint', restore);
