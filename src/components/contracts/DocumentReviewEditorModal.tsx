@@ -28,28 +28,35 @@ import {
   StageFormCheckIssue,
   UserAccount,
 } from '../../types/nikkoh';
+import { extractDocxTextWithJsZip } from '../../utils/aiDocumentParser';
 import { computeWordDiff } from '../../utils/contractTrackChanges';
 import { exportStandardDocumentToPdfPrint } from '../../utils/contractWorkflow';
 import { formatDateVN } from '../../utils/formatters';
 import {
   collectAllFormReplacements,
+  detectOfficeFormat,
   downloadRealRtfDocumentFile,
   exportCleanSpreadsheetFile,
   exportFormatPreservingOfficeFile,
   extractTrackChangeAuditEntries,
   inferReplacementsFromTextDiff,
+  resolveOriginalOfficeBuffer,
 } from '../../utils/formatPreservingExport';
 import {
   applyInlineIssueFix,
+  assignUniqueIssuesToLines,
   buildContextualReplacementPair,
   confirmInlineIssueValid,
   countPendingInlineIssues,
   extractQuickSuggestionValue,
-  findBestIssueLineIndex,
   findFlexibleSnippetRange,
   segmentDocumentWithHighlights,
 } from '../../utils/inlineFormHighlights';
-import { normalizeVietnameseNFC } from '../../utils/vietnameseNfc';
+import {
+  hasXmlGarbage,
+  normalizeVietnameseNFC,
+  stripXmlGarbageFromText,
+} from '../../utils/vietnameseNfc';
 
 export type ReviewViewMode = 'EDIT' | 'TRACK_CHANGES' | 'CLEAN';
 
@@ -192,23 +199,23 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   const normalizeIssueList = (list: StageFormCheckIssue[]): StageFormCheckIssue[] =>
     (list ?? []).map((iss) => ({
       ...iss,
-      location: normalizeVietnameseNFC(iss.location),
-      excerpt: normalizeVietnameseNFC(iss.excerpt),
-      originalSnippet: iss.originalSnippet ? normalizeVietnameseNFC(iss.originalSnippet) : iss.originalSnippet,
-      exactErrorPhrase: iss.exactErrorPhrase ? normalizeVietnameseNFC(iss.exactErrorPhrase) : iss.exactErrorPhrase,
+      location: stripXmlGarbageFromText(iss.location),
+      excerpt: stripXmlGarbageFromText(iss.excerpt),
+      originalSnippet: iss.originalSnippet ? stripXmlGarbageFromText(iss.originalSnippet) : iss.originalSnippet,
+      exactErrorPhrase: iss.exactErrorPhrase ? stripXmlGarbageFromText(iss.exactErrorPhrase) : iss.exactErrorPhrase,
       suggestedReplacement: iss.suggestedReplacement
         ? normalizeVietnameseNFC(iss.suggestedReplacement)
         : iss.suggestedReplacement,
-      suggestion: normalizeVietnameseNFC(iss.suggestion),
+      suggestion: stripXmlGarbageFromText(iss.suggestion),
       fixedValue: iss.fixedValue ? normalizeVietnameseNFC(iss.fixedValue) : iss.fixedValue,
     }));
 
   const normalizedInitialContent = useMemo(
-    () => normalizeVietnameseNFC(initialContent),
+    () => stripXmlGarbageFromText(initialContent),
     [initialContent]
   );
   const normalizedBaselineContent = useMemo(
-    () => normalizeVietnameseNFC(baselineContent || initialContent),
+    () => stripXmlGarbageFromText(baselineContent || initialContent),
     [baselineContent, initialContent]
   );
   const normalizedInitialIssues = useMemo(
@@ -289,12 +296,71 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     savedStandardAt,
   ]);
 
+  // Tự động phục hồi văn bản sạch bằng DOMParser từ file .docx gốc nếu dữ liệu cũ lưu trong Supabase còn dính rác XML (`xmlns:`, `w:body>`)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!hasXmlGarbage(initialContent) && !hasXmlGarbage(baselineContent)) return;
+    const fmt =
+      originalFileFormat ||
+      detectOfficeFormat(sourceFileName || linkedTemplate?.fileName, originalFileMimeType);
+    if (fmt !== 'docx') return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const buf = await resolveOriginalOfficeBuffer({
+          form: {
+            id: documentId,
+            templateId,
+            originalFileBase64,
+            sourceFileUrl,
+          },
+          template: linkedTemplate,
+        });
+        if (!buf || cancelled) return;
+        const cleanBaseline = await extractDocxTextWithJsZip(buf);
+        if (!cleanBaseline || cancelled) return;
+
+        let recoveredContent = cleanBaseline;
+        for (const rep of initialTextReplacements ?? []) {
+          const oldStr = normalizeVietnameseNFC(rep.oldText || '').trim();
+          const newStr = normalizeVietnameseNFC(rep.newText ?? '');
+          if (oldStr && newStr && oldStr !== newStr && recoveredContent.includes(oldStr)) {
+            recoveredContent = recoveredContent.split(oldStr).join(newStr);
+          }
+        }
+        setBaseline(cleanBaseline);
+        setContent(recoveredContent);
+        setLastSavedSnapshot(recoveredContent);
+      } catch {
+        // Đã có lớp stripXmlGarbageFromText làm sạch ngay lập tức
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    documentId,
+    initialContent,
+    baselineContent,
+    originalFileFormat,
+    sourceFileName,
+    originalFileMimeType,
+    templateId,
+    originalFileBase64,
+    sourceFileUrl,
+    linkedTemplate,
+    initialTextReplacements,
+  ]);
+
   const pendingCount = useMemo(() => countPendingInlineIssues(issues), [issues]);
   const isDirty = useMemo(
     () =>
       content !== lastSavedSnapshot ||
-      JSON.stringify(issues) !== JSON.stringify(initialIssues),
-    [content, lastSavedSnapshot, issues, initialIssues]
+      JSON.stringify(issues) !== JSON.stringify(normalizedInitialIssues),
+    [content, lastSavedSnapshot, issues, normalizedInitialIssues]
   );
 
   const wordDiff = useMemo(() => computeWordDiff(baseline, content), [baseline, content]);
@@ -311,10 +377,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
   const blocks = useMemo(() => parseDocumentBlocks(content), [content]);
 
-  // Gán đích danh 1 vị trí chính xác (lineIdx + cụm khớp) cho từng thẻ lỗi theo đúng chỉ số index [0..N-1]
+  // Gán đích danh 1 vị trí chính xác, riêng biệt (lineIdx + cụm khớp) cho từng thẻ lỗi theo đúng chỉ số index [0..N-1]
   const issueLineAssignments = useMemo(() => {
     const lines = content.replace(/\r\n/g, '\n').split('\n');
-    const byIndex: Array<{ lineIdx: number; matchedPhrase?: string; tier: number }> = [];
+    const byIndex = assignUniqueIssuesToLines(lines, issues);
     const byLine = new Map<
       number,
       Array<{ issue: StageFormCheckIssue; issueIdx: number; matchedPhrase?: string }>
@@ -324,9 +390,8 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
     issues.forEach((iss, idx) => {
       if (iss.id) byIssueId.set(iss.id, idx);
-      const found = findBestIssueLineIndex(lines, iss);
-      byIndex.push(found);
-      if (found.lineIdx >= 0) {
+      const found = byIndex[idx];
+      if (found && found.lineIdx >= 0) {
         matchedIndexSet.add(idx);
         const list = byLine.get(found.lineIdx) ?? [];
         list.push({ issue: iss, issueIdx: idx, matchedPhrase: found.matchedPhrase });
@@ -526,10 +591,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
     window.setTimeout(() => {
       const container = docPaneRef.current;
-      // Ưu tiên tuyệt đối ID duy nhất `review-issue-${index}` gắn trực tiếp theo đúng thứ tự thẻ lỗi bên phải
+      // Gọi chính xác ID riêng biệt `issue-anchor-${resolvedIdx}` tương ứng đúng thẻ lỗi thứ `idx` ở cột bên phải
       const byExactIndexEl =
         resolvedIdx >= 0
-          ? (document.getElementById(`review-issue-${resolvedIdx}`) as HTMLElement | null)
+          ? (document.getElementById(`issue-anchor-${resolvedIdx}`) as HTMLElement | null)
           : null;
       const refEl = resolvedId ? issueElementRefs.current[resolvedId] : null;
       const byDataIdEl = resolvedId
@@ -539,18 +604,29 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       const targetEl = byExactIndexEl || (refEl instanceof HTMLElement ? refEl : null) || byDataIdEl;
       if (targetEl) {
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        return;
-      }
-
-      // Dự phòng theo dòng đã tính toán sẵn trong issueLineAssignments
-      const assigned = resolvedIdx >= 0 ? issueLineAssignments.byIndex[resolvedIdx] : undefined;
-      if (container && assigned && assigned.lineIdx >= 0) {
-        const lineEl = container.querySelector(`[data-line-idx="${assigned.lineIdx}"]`);
-        if (lineEl instanceof HTMLElement) {
-          lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        const assigned = resolvedIdx >= 0 ? issueLineAssignments.byIndex[resolvedIdx] : undefined;
+        if (container && assigned && assigned.lineIdx >= 0) {
+          const lineEl = container.querySelector(`[data-line-idx="${assigned.lineIdx}"]`);
+          if (lineEl instanceof HTMLElement) {
+            lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
         }
       }
-    }, 70);
+
+      // Sau khi cuộn êm tới đúng vị trí, đặt con trỏ sửa trực tiếp ngay tại đoạn văn / cụm từ đó
+      window.setTimeout(() => {
+        const assigned = resolvedIdx >= 0 ? issueLineAssignments.byIndex[resolvedIdx] : undefined;
+        if (assigned && assigned.lineIdx >= 0) {
+          const lineEl = container?.querySelector(`[data-line-idx="${assigned.lineIdx}"]`) as HTMLElement | null;
+          if (lineEl && lineEl.tagName !== 'TR') {
+            const lines = content.replace(/\r\n/g, '\n').split('\n');
+            setEditingLineIdx(assigned.lineIdx);
+            setDraftEditValue(lines[assigned.lineIdx] ?? '');
+          }
+        }
+      }, 280);
+    }, 60);
   };
 
   const handleApplySuggestion = (issue: StageFormCheckIssue) => {
@@ -887,7 +963,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       const assignedLineForIssue =
         issueIdx >= 0 ? issueLineAssignments.byIndex[issueIdx]?.lineIdx : -1;
 
-      // Chỉ gắn `id="review-issue-${issueIdx}"` ĐÚNG 1 LẦN tại đúng dòng mục tiêu của thẻ lỗi đó
+      // Chỉ gắn `id="issue-anchor-${issueIdx}"` ĐÚNG 1 LẦN tại đúng dòng mục tiêu riêng biệt của thẻ lỗi đó
       let anchorId: string | undefined;
       if (
         issueIdx >= 0 &&
@@ -896,7 +972,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         (assignedLineForIssue === lineIdx || assignedLineForIssue === -1)
       ) {
         claimedAnchorIndices.add(issueIdx);
-        anchorId = `review-issue-${issueIdx}`;
+        anchorId = `issue-anchor-${issueIdx}`;
       }
 
       const status = iss.status ?? 'pending';
@@ -908,9 +984,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       const isEditingThisPhrase = editingInlineIssueKey === inlineKey;
 
       const pulseCls = isPulsing
-        ? 'animate-pulse ring-2 ring-rose-500 ring-offset-2 bg-rose-300/95 shadow-md'
+        ? 'ring-2 ring-rose-500 bg-rose-100 ring-offset-1 shadow-md animate-pulse'
         : isFocused
-        ? 'ring-2 ring-indigo-600 shadow-xs'
+        ? 'ring-2 ring-rose-500 bg-rose-100 shadow-xs'
         : '';
 
       const attachRef = (el: HTMLSpanElement | null) => {
@@ -1128,7 +1204,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         return (
           <span
             key={`anchor-${a.issueIdx}`}
-            id={`review-issue-${a.issueIdx}`}
+            id={`issue-anchor-${a.issueIdx}`}
             data-issue-id={a.issue.id}
             data-issue-index={a.issueIdx}
             className="scroll-mt-24"
@@ -1319,15 +1395,28 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
             const isEditingThisLine = withHighlights && editingLineIdx === blk.lineIdx;
             if (isEditingThisLine) {
+              const assignedForEditLine = issueLineAssignments.byLine.get(blk.lineIdx) ?? [];
+              const primaryEditAnchorId =
+                assignedForEditLine.length > 0 && !claimedAnchorIndices.has(assignedForEditLine[0].issueIdx)
+                  ? `issue-anchor-${assignedForEditLine[0].issueIdx}`
+                  : undefined;
+              if (primaryEditAnchorId) {
+                claimedAnchorIndices.add(assignedForEditLine[0].issueIdx);
+              }
               return (
                 <div
                   key={`ed-${blk.lineIdx}`}
+                  id={primaryEditAnchorId}
                   data-line-idx={blk.lineIdx}
                   contentEditable
                   suppressContentEditableWarning
                   ref={(el) => {
                     if (el && document.activeElement !== el) {
-                      el.focus();
+                      try {
+                        el.focus({ preventScroll: true });
+                      } catch {
+                        el.focus();
+                      }
                     }
                   }}
                   onBlur={(e) => commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text)}
@@ -1340,7 +1429,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                       commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text);
                     }
                   }}
-                  className={`${lineCls} rounded px-2 py-0.5 -mx-2 bg-indigo-50/50 ring-2 ring-indigo-500 outline-none cursor-text whitespace-pre-wrap`}
+                  className={`${lineCls} rounded px-2 py-0.5 -mx-2 bg-rose-100 ring-2 ring-rose-500 outline-none cursor-text whitespace-pre-wrap scroll-mt-24`}
                 >
                   {blk.text}
                 </div>

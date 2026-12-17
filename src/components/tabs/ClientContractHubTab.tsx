@@ -46,7 +46,16 @@ import {
   syncProjectBundleToAiTraining,
 } from '../../services/aiTrainingStore';
 import { exportAiTrainingTestOutput } from '../../services/contractAiService';
-import { detectOfficeFormat } from '../../utils/formatPreservingExport';
+import { extractDocxTextWithJsZip } from '../../utils/aiDocumentParser';
+import {
+  detectOfficeFormat,
+  resolveOriginalOfficeBuffer,
+} from '../../utils/formatPreservingExport';
+import {
+  hasXmlGarbage,
+  normalizeVietnameseNFC,
+  stripXmlGarbageFromText,
+} from '../../utils/vietnameseNfc';
 import { ConfirmWarrantyRecoveryPayload } from '../../utils/warranty';
 import { formatDateVN } from '../../utils/formatters';
 import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
@@ -248,9 +257,13 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
 
   const handleOpenProjectDocForReviewFromAiProfile = (doc: AiTrainingDocument) => {
     if (!activeAiProfile) return;
+    const cleanedDoc: AiTrainingDocument = {
+      ...doc,
+      extractedText: stripXmlGarbageFromText(doc.extractedText || ''),
+    };
     const dataset = buildDatasetFromProject(project);
     const { replacements, filledText } = buildDeterministicReplacementsForDocument(
-      doc,
+      cleanedDoc,
       activeAiProfile.fieldRules,
       dataset
     );
@@ -259,12 +272,56 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
       `⚡ Mẫu chuẩn AI Training (${activeAiProfile.packageType || 'Fit-out'})`
     );
     setQuickReviewDoc({
-      doc,
-      filledText: filledText || doc.extractedText || '',
-      baselineText: doc.extractedText || '',
+      doc: cleanedDoc,
+      filledText: stripXmlGarbageFromText(filledText || cleanedDoc.extractedText || ''),
+      baselineText: cleanedDoc.extractedText || '',
       replacements,
       issues: autoFilledIssues,
     });
+
+    // Nếu bản lưu cũ trong Supabase từng bị dính rác XML, tự động đọc lại trực tiếp từ file .docx gốc bằng DOMParser
+    if (
+      hasXmlGarbage(doc.extractedText) &&
+      detectOfficeFormat(doc.fileName, doc.mimeType) === 'docx'
+    ) {
+      void (async () => {
+        try {
+          const buf = await resolveOriginalOfficeBuffer({
+            form: {
+              id: doc.id,
+              originalFileBase64: doc.originalFileBase64,
+              sourceFileUrl: doc.fileUrl,
+            },
+          });
+          if (!buf) return;
+          const freshBaseline = await extractDocxTextWithJsZip(buf);
+          if (!freshBaseline) return;
+          const freshDoc: AiTrainingDocument = { ...doc, extractedText: freshBaseline };
+          const freshRes = buildDeterministicReplacementsForDocument(
+            freshDoc,
+            activeAiProfile.fieldRules,
+            dataset
+          );
+          const freshIssues = buildAutoFilledInlineIssues(
+            freshRes.replacements,
+            `⚡ Mẫu chuẩn AI Training (${activeAiProfile.packageType || 'Fit-out'})`
+          );
+          setQuickReviewDoc((curr) =>
+            curr && curr.doc.id === doc.id
+              ? {
+                  doc: freshDoc,
+                  filledText: normalizeVietnameseNFC(freshRes.filledText || freshBaseline),
+                  baselineText: freshBaseline,
+                  replacements: freshRes.replacements,
+                  issues: freshIssues,
+                }
+              : curr
+          );
+        } catch {
+          // Đã có bản đã lọc sạch XML hiển thị ngay lập tức
+        }
+      })();
+    }
   };
 
   const handleExportProjectDocFromAiProfile = async (doc: AiTrainingDocument) => {
