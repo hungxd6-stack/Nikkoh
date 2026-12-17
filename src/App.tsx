@@ -43,7 +43,7 @@ import {
   getEffectiveContractManagement,
 } from './utils/contractWorkflow';
 import { LaunchOrderBanner } from './components/LaunchOrderBanner';
-import { formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
+import { formatDateVN, formatVND, getRoleLabel, getRoleShortLabel } from './utils/formatters';
 import { COMPANY_LEGAL_NAME } from './utils/companyInfo';
 import {
   applyAccountantConfirmContractorContract,
@@ -359,7 +359,6 @@ import {
   GlobalPriorityTask,
   HudBottomActionBar,
   HudCrossProjectQueue,
-  HudGlobalRightDock,
   HudTasksMailPopupShell,
   HudTopLeftBar,
   HudTopRightBar,
@@ -368,6 +367,8 @@ import { ProjectListView } from './components/ProjectListView';
 import {
   DetailTab,
   ProjectDetailWorkspace,
+  type WorkspaceExternalNavCommand,
+  type WorkspaceStageId,
 } from './components/ProjectDetailWorkspace';
 import { AccountManagementView } from './components/AccountManagementView';
 import { BonusFundsView } from './components/BonusFundsView';
@@ -449,6 +450,33 @@ export default function App() {
   const [showMySignatureModal, setShowMySignatureModal] = useState(false);
   const [profileModalStaff, setProfileModalStaff] = useState<UserAccount | null>(null);
   const [activeToastNotif, setActiveToastNotif] = useState<AppNotification | null>(null);
+  const [isRefreshingHud, setIsRefreshingHud] = useState(false);
+  const [workspaceExternalNav, setWorkspaceExternalNav] =
+    useState<WorkspaceExternalNavCommand | null>(null);
+
+  type AppNavEntry = {
+    selectedProjectId: string | null;
+    activeGlobalPopup: GlobalHudPopupId;
+    showGlobalContractHub: boolean;
+    contractHubProjectId: string | null;
+    workspaceStage?: WorkspaceStageId;
+    workspaceTab?: DetailTab;
+    workspaceStage2ClientCashflow?: boolean;
+  };
+  const INITIAL_NAV_ENTRY: AppNavEntry = {
+    selectedProjectId: null,
+    activeGlobalPopup: null,
+    showGlobalContractHub: false,
+    contractHubProjectId: null,
+  };
+  const [navHistory, setNavHistory] = useState<AppNavEntry[]>([INITIAL_NAV_ENTRY]);
+  const [navIndex, setNavIndex] = useState(0);
+  const isApplyingNavHistoryRef = useRef(false);
+  const currentWorkspaceNavRef = useRef<{
+    stage: WorkspaceStageId;
+    tab: DetailTab;
+    stage2ShowClientCashflow: boolean;
+  }>({ stage: 'overview', tab: 'overview', stage2ShowClientCashflow: false });
 
   const isRemoteSyncRef = useRef(false);
   const lastTouchMsRef = useRef(0);
@@ -460,6 +488,120 @@ export default function App() {
   const recentNotifDispatchRef = useRef<Map<string, number>>(new Map());
   const latestProjectsByIdRef = useRef<Record<string, Project>>({});
   const currentUserRef = useRef<UserAccount | null>(null);
+
+  const isSameNavEntry = (a: AppNavEntry, b: AppNavEntry) =>
+    a.selectedProjectId === b.selectedProjectId &&
+    a.activeGlobalPopup === b.activeGlobalPopup &&
+    a.showGlobalContractHub === b.showGlobalContractHub &&
+    a.contractHubProjectId === b.contractHubProjectId &&
+    (a.workspaceStage ?? 'overview') === (b.workspaceStage ?? 'overview') &&
+    (a.workspaceTab ?? 'overview') === (b.workspaceTab ?? 'overview') &&
+    Boolean(a.workspaceStage2ClientCashflow) === Boolean(b.workspaceStage2ClientCashflow);
+
+  const pushNavEntry = (entry: AppNavEntry) => {
+    if (isApplyingNavHistoryRef.current) return;
+    setNavHistory((prev) => {
+      const current = prev[navIndex];
+      if (current && isSameNavEntry(current, entry)) return prev;
+      const truncated = prev.slice(0, navIndex + 1);
+      const next = [...truncated, entry].slice(-40);
+      setNavIndex(next.length - 1);
+      return next;
+    });
+  };
+
+  const applyNavEntry = (entry: AppNavEntry) => {
+    isApplyingNavHistoryRef.current = true;
+    setShowGlobalContractHub(entry.showGlobalContractHub);
+    setContractHubProjectId(entry.contractHubProjectId);
+    setActiveGlobalPopup(entry.activeGlobalPopup);
+    setSelectedProjectId(entry.selectedProjectId);
+    if (entry.selectedProjectId) {
+      const nextStage: WorkspaceStageId = entry.workspaceStage ?? 'overview';
+      const nextTab: DetailTab = entry.workspaceTab ?? 'overview';
+      setWorkspaceInitialTab(nextTab);
+      setWorkspaceExternalNav({
+        nonce: Date.now() + Math.random(),
+        stage: nextStage,
+        tab: nextTab,
+        stage2ShowClientCashflow: Boolean(entry.workspaceStage2ClientCashflow),
+      });
+    }
+    window.setTimeout(() => {
+      isApplyingNavHistoryRef.current = false;
+    }, 60);
+  };
+
+  const handleNavBack = () => {
+    if (navIndex <= 0) return;
+    const targetIdx = navIndex - 1;
+    const targetEntry = navHistory[targetIdx];
+    if (!targetEntry) return;
+    setNavIndex(targetIdx);
+    applyNavEntry(targetEntry);
+  };
+
+  const handleNavForward = () => {
+    if (navIndex >= navHistory.length - 1) return;
+    const targetIdx = navIndex + 1;
+    const targetEntry = navHistory[targetIdx];
+    if (!targetEntry) return;
+    setNavIndex(targetIdx);
+    applyNavEntry(targetEntry);
+  };
+
+  const buildProjectChangeSummary = (prev: Project, next: Project): string | null => {
+    const changes: string[] = [];
+    if (prev.startDate !== next.startDate || prev.endDate !== next.endDate) {
+      changes.push(
+        `Tiến độ ${formatDateVN(next.startDate)} – ${formatDateVN(next.endDate)}`
+      );
+    }
+    if (Math.round(prev.contractValue || 0) !== Math.round(next.contractValue || 0)) {
+      changes.push(`Giá trị HĐ ${formatVND(next.contractValue)}`);
+    }
+    if (prev.leadPmId !== next.leadPmId) {
+      const newPm = state.users.find((u) => u.id === next.leadPmId);
+      changes.push(`Đổi PM: ${newPm?.name || 'Mới'}`);
+    }
+    if (prev.name !== next.name || prev.client !== next.client || prev.location !== next.location) {
+      changes.push('Thông tin dự án');
+    }
+    const prevEst =
+      Math.round(prev.estimatedSubcontractorCost || 0) +
+      Math.round(prev.estimatedMaterialCost || 0) +
+      Math.round(prev.managementCost || 0) +
+      Math.round(prev.diplomaticCost || 0);
+    const nextEst =
+      Math.round(next.estimatedSubcontractorCost || 0) +
+      Math.round(next.estimatedMaterialCost || 0) +
+      Math.round(next.managementCost || 0) +
+      Math.round(next.diplomaticCost || 0);
+    if (prevEst !== nextEst) {
+      changes.push('Dự toán ban đầu');
+    }
+    return changes.length > 0 ? changes.slice(0, 2).join(' · ') : null;
+  };
+
+  const markProjectChangeSeen = (projectId: string) => {
+    const actor = currentUserRef.current;
+    if (!actor) return;
+    const target =
+      latestProjectsByIdRef.current[projectId] ??
+      state.projects.find((p) => p.id === projectId);
+    if (!target || !target.recentChangeSummary) return;
+    const seenIds = target.seenByUserIds ?? [];
+    if (seenIds.includes(actor.id)) return;
+    const updatedProject: Project = {
+      ...target,
+      seenByUserIds: Array.from(new Set([...seenIds, actor.id])),
+    };
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => (p.id === projectId ? updatedProject : p)),
+    }));
+    void updateDuAnDirect(updatedProject);
+  };
 
   const mergeAppNotifications = (
     prevList: AppNotification[],
@@ -1985,12 +2127,20 @@ export default function App() {
       }
     );
 
+    const changeSummary =
+      role === 'PM'
+        ? `Đổi PM phụ trách: ${incoming.name}`
+        : `Đổi Giám sát công trường: ${incoming.name}`;
     const updatedProj: Project = {
       ...target,
       teamMemberIds: nextTeam,
       leadPmId: role === 'PM' ? newUserId : target.leadPmId,
       customBonusShares: rebalanced.shares,
       customBonusReservePercent: rebalanced.reservePercent,
+      recentChangeSummary: changeSummary,
+      recentChangeAt: new Date().toISOString(),
+      recentChangeBy: currentUser.name,
+      seenByUserIds: [currentUser.id],
       bonusShareHistory: [
         ...(target.bonusShareHistory ?? []),
         createBonusShareHistoryEntry({
@@ -2008,6 +2158,17 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
+    dispatchAppNotification({
+      id: `n-role-change-${projectId}-${Date.now()}`,
+      title: `Cập nhật nhân sự dự án — ${updatedProj.code}`,
+      message: `${currentUser.name}: ${changeSummary}.`,
+      type: 'warning',
+      targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR', 'ACCOUNTANT', 'PURCHASING'],
+      targetUserIds: nextTeam,
+      projectId,
+      createdAt: new Date().toISOString(),
+      read: false,
+    });
   };
 
   const handleUpdateProjectBonusShares = (
@@ -2846,8 +3007,17 @@ export default function App() {
         };
 
     const rawUpdated = applyProjectInfoBudgetUpdate(target, safeUpdates);
+    const changeSummary = buildProjectChangeSummary(target, rawUpdated);
     const updatedProject: Project = {
       ...rawUpdated,
+      ...(changeSummary
+        ? {
+            recentChangeSummary: changeSummary,
+            recentChangeAt: new Date().toISOString(),
+            recentChangeBy: currentUser.name,
+            seenByUserIds: [currentUser.id],
+          }
+        : {}),
       kt02Entries: syncContractorsToKt02Entries(
         rawUpdated.contractors,
         rawUpdated.kt02Entries,
@@ -9220,11 +9390,22 @@ export default function App() {
     const target = state.projects.find((p) => p.id === projectId);
     if (!target) return { ok: false, error: 'Không tìm thấy dự án.' };
 
+    const nextStart = schedule.constructionStart || target.startDate;
+    const nextEnd = schedule.constructionEnd || target.endDate;
+    const scheduleDateChanged = nextStart !== target.startDate || nextEnd !== target.endDate;
     const updatedProj: Project = {
       ...target,
       preliminarySchedule: schedule,
-      startDate: schedule.constructionStart || target.startDate,
-      endDate: schedule.constructionEnd || target.endDate,
+      startDate: nextStart,
+      endDate: nextEnd,
+      ...(scheduleDateChanged
+        ? {
+            recentChangeSummary: `Tiến độ ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}`,
+            recentChangeAt: new Date().toISOString(),
+            recentChangeBy: currentUser.name,
+            seenByUserIds: [currentUser.id],
+          }
+        : {}),
     };
     const dbRes = await updateDuAnDirect(updatedProj);
     if (!dbRes.ok) {
@@ -9237,6 +9418,19 @@ export default function App() {
       ...prev,
       projects: prev.projects.map((p) => (p.id === projectId ? updatedProj : p)),
     }));
+    if (scheduleDateChanged) {
+      dispatchAppNotification({
+        id: `n-sched-change-${projectId}-${Date.now()}`,
+        title: `Cập nhật mốc tiến độ — ${updatedProj.code}`,
+        message: `${currentUser.name} đã cập nhật thời gian thi công: ${formatDateVN(nextStart)} – ${formatDateVN(nextEnd)}.`,
+        type: 'warning',
+        targetRoles: ['SUPER_ADMIN', 'PROJECT_DIRECTOR', 'PM', 'SITE_SUPERVISOR', 'PURCHASING', 'ACCOUNTANT'],
+        targetUserIds: updatedProj.teamMemberIds,
+        projectId,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+    }
     return { ok: true };
   };
 
@@ -10072,28 +10266,93 @@ export default function App() {
     (t) => t.actionItem?.tab === 'schedule'
   ).length;
 
+  const openProjectById = (
+    pid: string,
+    opts?: {
+      initialTab?: DetailTab;
+      deepLink?: NotificationDeepLinkRequest | null;
+      stage?: WorkspaceStageId;
+    }
+  ) => {
+    markProjectChangeSeen(pid);
+    const targetTab: DetailTab = opts?.initialTab ?? 'overview';
+    const targetStage: WorkspaceStageId =
+      opts?.stage ??
+      (targetTab === 'overview'
+        ? 'overview'
+        : targetTab === 'handover' || targetTab === 'warranty'
+        ? 'stage3_close'
+        : 'stage2_exec');
+    setShowGlobalContractHub(false);
+    setContractHubProjectId(null);
+    setActiveGlobalPopup(null);
+    setIsClientContractActive(false);
+    setNotificationDeepLink(opts?.deepLink ?? null);
+    setWorkspaceInitialTab(targetTab);
+    setSelectedProjectId(pid);
+    pushNavEntry({
+      selectedProjectId: pid,
+      activeGlobalPopup: null,
+      showGlobalContractHub: false,
+      contractHubProjectId: null,
+      workspaceStage: targetStage,
+      workspaceTab: targetTab,
+      workspaceStage2ClientCashflow: false,
+    });
+  };
+
   const handleOpenGlobalPopup = (id: Exclude<GlobalHudPopupId, null>) => {
     if (id === 'quest') {
       setProjectInitialTab('PENDING');
       setProjectTabNonce((n) => n + 1);
       setActiveGlobalPopup(null);
+      pushNavEntry({
+        selectedProjectId: null,
+        activeGlobalPopup: null,
+        showGlobalContractHub: false,
+        contractHubProjectId: null,
+      });
       return;
     }
-    setActiveGlobalPopup((prev) => (prev === id ? null : id));
+    const nextPopup: GlobalHudPopupId = activeGlobalPopup === id ? null : id;
+    setActiveGlobalPopup(nextPopup);
+    pushNavEntry({
+      selectedProjectId: null,
+      activeGlobalPopup: nextPopup,
+      showGlobalContractHub: false,
+      contractHubProjectId: null,
+    });
+  };
+
+  const handleNavRefresh = async () => {
+    if (isRefreshingHud) return;
+    setIsRefreshingHud(true);
+    try {
+      await refreshLatestProjectsFromSupabase(true);
+    } finally {
+      window.setTimeout(() => setIsRefreshingHud(false), 350);
+    }
   };
 
   const handleExecuteGlobalTask = (task: GlobalPriorityTask) => {
     if (task.kind === 'ROLE_ACTION' && task.actionItem) {
       const deepLink = buildDeepLinkFromRoleAction(task.project.id, task.actionItem);
-      setWorkspaceInitialTab(deepLink.targetTab);
-      setSelectedProjectId(task.project.id);
-      setNotificationDeepLink(deepLink);
+      openProjectById(task.project.id, {
+        initialTab: deepLink.targetTab,
+        deepLink,
+      });
       return;
     }
     setProjectInitialTab('PENDING');
     setProjectTabNonce((n) => n + 1);
     setActiveGlobalPopup(null);
     setSelectedProjectId(null);
+    pushNavEntry({
+      selectedProjectId: null,
+      activeGlobalPopup: null,
+      showGlobalContractHub: false,
+      contractHubProjectId: null,
+    });
   };
 
   const globalPopupTitle =
@@ -10269,13 +10528,19 @@ export default function App() {
 
   return (
     <div className="min-h-screen hud-shell-bg relative overflow-x-hidden">
-      {/* 1. TOP-LEFT FIXED HUD: Avatar + Name/Role + 2 Glossy Gradient Resource Bars */}
+      {/* 1. TOP-LEFT FIXED HUD: Avatar + Name/Role + Windows Back/Forward/Refresh */}
       <HudTopLeftBar
         currentUser={currentUser}
         users={state.users}
         projects={state.projects}
         selectedProject={selectedProject}
         globalActionCount={globalPriorityTasks.length}
+        canGoBack={navIndex > 0}
+        canGoForward={navIndex < navHistory.length - 1}
+        isRefreshing={isRefreshingHud}
+        onGoBack={handleNavBack}
+        onGoForward={handleNavForward}
+        onRefresh={() => void handleNavRefresh()}
         onSelectUserId={handleSelectUserId}
         onOpenChangePassword={() => setShowChangePasswordModal(true)}
         onOpenMySignature={() => setShowMySignatureModal(true)}
@@ -10288,10 +10553,12 @@ export default function App() {
           setSelectedProjectId(null);
           setShowGlobalContractHub(false);
           setContractHubProjectId(null);
+          setNavHistory([INITIAL_NAV_ENTRY]);
+          setNavIndex(0);
         }}
       />
 
-      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + HĐ & Thu CĐT + Thông báo Bell & Popover */}
+      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + Hợp đồng + Thông báo Bell & Popover */}
       <HudTopRightBar
         currentUser={currentUser}
         notifications={state.notifications}
@@ -10310,13 +10577,17 @@ export default function App() {
         onToggleClientContract={() => {
           setActiveGlobalPopup(null);
           setIsClientContractActive(false);
-          setShowGlobalContractHub((prev) => {
-            if (prev) {
-              setContractHubProjectId(null);
-              return false;
-            }
-            setContractHubProjectId(null);
-            return true;
+          const nextShow = !showGlobalContractHub;
+          setShowGlobalContractHub(nextShow);
+          setContractHubProjectId(null);
+          pushNavEntry({
+            selectedProjectId: nextShow ? selectedProjectId : selectedProjectId,
+            activeGlobalPopup: null,
+            showGlobalContractHub: nextShow,
+            contractHubProjectId: null,
+            workspaceStage: currentWorkspaceNavRef.current.stage,
+            workspaceTab: currentWorkspaceNavRef.current.tab,
+            workspaceStage2ClientCashflow: currentWorkspaceNavRef.current.stage2ShowClientCashflow,
           });
         }}
         onMarkNotificationRead={handleMarkNotificationRead}
@@ -10326,9 +10597,7 @@ export default function App() {
           const found = state.projects.find((p) => p.id === pid);
           if (found && canViewProject(found, currentUser)) {
             touchActivity();
-            setShowGlobalContractHub(false);
-            setContractHubProjectId(null);
-            setSelectedProjectId(pid);
+            openProjectById(pid);
           }
         }}
         onSelectNotification={(notif) => {
@@ -10338,14 +10607,13 @@ export default function App() {
             state.projects.find((p) => p.id === notif.projectId);
           if (!found || !canViewProject(found, currentUser)) return;
           touchActivity();
-          setShowGlobalContractHub(false);
-          setContractHubProjectId(null);
           const resolved = resolveNotificationNavigationTarget(notif, found);
-          setSelectedProjectId(found.id);
-          setWorkspaceInitialTab(resolved.targetTab as DetailTab);
-          setNotificationDeepLink({
-            nonce: Date.now(),
-            ...resolved,
+          openProjectById(found.id, {
+            initialTab: resolved.targetTab as DetailTab,
+            deepLink: {
+              nonce: Date.now(),
+              ...resolved,
+            },
           });
         }}
       />
@@ -10364,49 +10632,47 @@ export default function App() {
             state.projects.find((p) => p.id === notif.projectId);
           if (!found || !canViewProject(found, currentUser)) return;
           touchActivity();
-          setShowGlobalContractHub(false);
-          setContractHubProjectId(null);
           const resolved = resolveNotificationNavigationTarget(notif, found);
-          setSelectedProjectId(found.id);
-          setWorkspaceInitialTab(resolved.targetTab as DetailTab);
-          setNotificationDeepLink({
-            nonce: Date.now(),
-            ...resolved,
+          openProjectById(found.id, {
+            initialTab: resolved.targetTab as DetailTab,
+            deepLink: {
+              nonce: Date.now(),
+              ...resolved,
+            },
           });
         }}
       />
 
-      {/* 3. GLOBAL RIGHT FLOATING 3D BLUE ICON DOCK (only when not inside a project or Contract Hub) */}
-      {!selectedProject && !showGlobalContractHub && (
-        <HudGlobalRightDock
-          activePopup={activeGlobalPopup}
-          pendingProjectsBadge={globalAlertBadges.pendingProjectsBadge}
-          poActionCount={poActionCount}
-          expenseActionCount={expenseActionCount}
-          scheduleActionCount={scheduleActionCount}
-          openRequisitionsCount={openRequisitionsCount}
-          bonusFundsBadge={pendingBonusPayoutCount}
-          editedPartnersCount={editedPartnersCount}
-          onSelectPopup={handleOpenGlobalPopup}
-        />
-      )}
-
-      {/* 4. OPEN CENTER CANVAS (Standalone Contract Hub OR Tất cả Dự án OR Tasks/Mail Popup OR Project Workspace) */}
-      <main
-        className={`min-h-screen pt-16 sm:pt-20 pb-20 px-2.5 sm:px-5 ${
-          showGlobalContractHub || selectedProject ? 'md:px-6' : 'md:pl-8 md:pr-24'
-        } max-w-[1460px] w-full mx-auto`}
-      >
+      {/* 3. OPEN CENTER CANVAS (Không hiển thị dãy icon phải ở màn hình Tất cả Dự án — Mobile, Tablet & PC đều sạch thoáng) */}
+      <main className="min-h-screen pt-16 sm:pt-20 pb-20 px-2.5 sm:px-5 md:px-6 max-w-[1460px] w-full mx-auto">
         {showGlobalContractHub && canAccessClientContractHub(currentUser) ? (
           <ContractHubPortfolioView
             projects={state.projects.filter((p) => canViewProject(p, currentUser))}
             currentUser={currentUser}
             users={state.users}
             selectedProjectId={contractHubProjectId}
-            onSelectProjectId={setContractHubProjectId}
+            onSelectProjectId={(pid) => {
+              setContractHubProjectId(pid);
+              pushNavEntry({
+                selectedProjectId,
+                activeGlobalPopup: null,
+                showGlobalContractHub: true,
+                contractHubProjectId: pid,
+              });
+            }}
             onCloseHub={() => {
               setShowGlobalContractHub(false);
               setContractHubProjectId(null);
+              pushNavEntry({
+                selectedProjectId,
+                activeGlobalPopup: null,
+                showGlobalContractHub: false,
+                contractHubProjectId: null,
+                workspaceStage: currentWorkspaceNavRef.current.stage,
+                workspaceTab: currentWorkspaceNavRef.current.tab,
+                workspaceStage2ClientCashflow:
+                  currentWorkspaceNavRef.current.stage2ShowClientCashflow,
+              });
             }}
             onUpdateProjectInfo={handleUpdateProjectInfo}
             onUpdateProjectTaxConfig={handleUpdateProjectTaxConfig}
@@ -10430,6 +10696,12 @@ export default function App() {
             onBack={() => {
               setSelectedProjectId(null);
               setActiveGlobalPopup(null);
+              pushNavEntry({
+                selectedProjectId: null,
+                activeGlobalPopup: null,
+                showGlobalContractHub: false,
+                contractHubProjectId: null,
+              });
             }}
             onOpenStaffProfile={(staff) => setProfileModalStaff(staff)}
             onReplaceTeamRole={handleReplaceTeamRole}
@@ -10593,6 +10865,35 @@ export default function App() {
             clientContractToggleNonce={clientContractToggleNonce}
             onClientContractActiveChange={setIsClientContractActive}
             partnerDirectory={state.partnerDirectory ?? []}
+            onOpenCompanyWarehouse={() => {
+              setSelectedProjectId(null);
+              setShowGlobalContractHub(false);
+              setActiveGlobalPopup('warehouse');
+              pushNavEntry({
+                selectedProjectId: null,
+                activeGlobalPopup: 'warehouse',
+                showGlobalContractHub: false,
+                contractHubProjectId: null,
+              });
+            }}
+            onUpsertDirectoryPartner={handleUpsertDirectoryPartner}
+            onDeleteDirectoryPartner={handleDeleteDirectoryPartner}
+            onClearPartnerHighlights={handleClearPartnerHighlights}
+            onRescanPartnerDirectory={handleRescanPartnerDirectory}
+            onSyncAllBonusSettlements={handleSyncAllBonusSettlementsToSupabase}
+            externalNavCommand={workspaceExternalNav}
+            onWorkspaceNavChange={(nav) => {
+              currentWorkspaceNavRef.current = nav;
+              pushNavEntry({
+                selectedProjectId: selectedProject.id,
+                activeGlobalPopup: null,
+                showGlobalContractHub: false,
+                contractHubProjectId: null,
+                workspaceStage: nav.stage,
+                workspaceTab: nav.tab,
+                workspaceStage2ClientCashflow: nav.stage2ShowClientCashflow,
+              });
+            }}
           />
         ) : activeGlobalPopup === null ? (
           <div className="w-full max-w-[1220px] mx-auto space-y-4">
@@ -10601,9 +10902,7 @@ export default function App() {
               currentUser={currentUser}
               onAcknowledgeLaunchOrder={handleAcknowledgeLaunchOrder}
               onOpenProject={(pid) => {
-                setNotificationDeepLink(null);
-                setWorkspaceInitialTab('overview');
-                setSelectedProjectId(pid);
+                openProjectById(pid, { initialTab: 'overview' });
               }}
             />
             <ProjectListView
@@ -10614,15 +10913,14 @@ export default function App() {
               initialTab={projectInitialTab}
               tabSwitchNonce={projectTabNonce}
               onOpenProject={(pid) => {
-                setNotificationDeepLink(null);
-                setWorkspaceInitialTab('overview');
-                setSelectedProjectId(pid);
+                openProjectById(pid, { initialTab: 'overview' });
               }}
               onOpenProjectAction={(pid, item) => {
                 const deepLink = buildDeepLinkFromRoleAction(pid, item);
-                setWorkspaceInitialTab(deepLink.targetTab);
-                setSelectedProjectId(pid);
-                setNotificationDeepLink(deepLink);
+                openProjectById(pid, {
+                  initialTab: deepLink.targetTab,
+                  deepLink,
+                });
               }}
               onOpenCreateModal={() => setShowCreateProjectModal(true)}
               onEditProject={(pid) => setEditingProjectId(pid)}
@@ -10734,15 +11032,12 @@ export default function App() {
         )}
       </main>
 
-      {/* 5. BOTTOM ACTION HUD (+ Tạo mới | Dark #1 Priority Task) */}
+      {/* 5. BOTTOM ACTION HUD (+ Tạo mới tinh gọn cho màn hình Tất cả Dự án: chỉ Tạo Dự án mới & Kho KCT) */}
       {!selectedProject && !showGlobalContractHub && (
         <HudBottomActionBar
           currentUser={currentUser}
           priorityTasks={globalPriorityTasks}
           onOpenCreateProject={() => setShowCreateProjectModal(true)}
-          onQuickCreatePr={() => handleOpenGlobalPopup('poQueue')}
-          onQuickCreateDailyReport={() => handleOpenGlobalPopup('scheduleQueue')}
-          onQuickCreateExpense={() => handleOpenGlobalPopup('expenseQueue')}
           onOpenWarehouse={() => handleOpenGlobalPopup('warehouse')}
           onExecuteTask={handleExecuteGlobalTask}
         />

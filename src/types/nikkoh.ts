@@ -1073,6 +1073,11 @@ export interface Project {
   fieldPoProposals?: FieldPoProposal[];
   /** Bảng theo dõi Tạm ứng & Hoàn ứng Chi phí khác công trường */
   siteAdvances?: SiteAdvanceRequest[];
+  /** Cảnh báo thay đổi thông tin quan trọng của dự án hiển thị trên thẻ Dự án (tự ẩn khi nhân sự mở xem) */
+  recentChangeSummary?: string;
+  recentChangeAt?: string;
+  recentChangeBy?: string;
+  seenByUserIds?: string[];
   /** Bản đồ lưu trữ Phiếu ĐNTT của Chi phí khác & Hoàn ứng đồng bộ cùng bảng chi_phi */
   /** Các khoản Chi phí khác kèm ĐNTT lưu trong sample_header */
   otherExpenseDntts?: Record<string, OtherExpenseDnttData>;

@@ -379,6 +379,7 @@ export interface ClientPaymentStageScheduleRow {
   confirmedByName?: string;
   confirmedAt?: string;
   note?: string;
+  isNotApplicable?: boolean;
 }
 
 /**
@@ -845,40 +846,53 @@ export function calculateClientPaymentSchedule(
 
   const resolvedDates = resolveClientPaymentExpectedDates(project, todayStr);
 
+  const isAdv1NotApplicable = validation.advance1Percent <= 0 && !s1.received;
+  const isPay2NotApplicable = validation.payment2Percent <= 0 && !s2.received;
+
   const stages: ClientPaymentStageScheduleRow[] = [
     {
       stage: 'ADVANCE_1',
       label: getClientPaymentStageLabel('ADVANCE_1'),
       percent: validation.advance1Percent,
       expectedAmount: advance1Expected,
-      expectedDate: resolvedDates.ADVANCE_1.date,
-      expectedDateSource: resolvedDates.ADVANCE_1.source,
-      expectedDateSourceLabel: resolvedDates.ADVANCE_1.sourceLabel,
-      isExpectedDateAuto: resolvedDates.ADVANCE_1.isAutoCalculated,
-      expectedDateHint: resolvedDates.ADVANCE_1.detailHint,
+      expectedDate: isAdv1NotApplicable ? undefined : resolvedDates.ADVANCE_1.date,
+      expectedDateSource: isAdv1NotApplicable ? undefined : resolvedDates.ADVANCE_1.source,
+      expectedDateSourceLabel: isAdv1NotApplicable
+        ? undefined
+        : resolvedDates.ADVANCE_1.sourceLabel,
+      isExpectedDateAuto: isAdv1NotApplicable
+        ? false
+        : resolvedDates.ADVANCE_1.isAutoCalculated,
+      expectedDateHint: isAdv1NotApplicable ? undefined : resolvedDates.ADVANCE_1.detailHint,
       received: s1.received,
       actualAmount: s1.received ? s1.actualAmount : 0,
       receivedDate: s1.receivedDate,
       voucherNumber: s1.voucherNumber,
       confirmedByName: s1.confirmedByName,
       confirmedAt: s1.confirmedAt,
+      isNotApplicable: isAdv1NotApplicable,
     },
     {
       stage: 'PAYMENT_2',
       label: getClientPaymentStageLabel('PAYMENT_2'),
       percent: validation.payment2Percent,
       expectedAmount: payment2Expected,
-      expectedDate: resolvedDates.PAYMENT_2.date,
-      expectedDateSource: resolvedDates.PAYMENT_2.source,
-      expectedDateSourceLabel: resolvedDates.PAYMENT_2.sourceLabel,
-      isExpectedDateAuto: resolvedDates.PAYMENT_2.isAutoCalculated,
-      expectedDateHint: resolvedDates.PAYMENT_2.detailHint,
+      expectedDate: isPay2NotApplicable ? undefined : resolvedDates.PAYMENT_2.date,
+      expectedDateSource: isPay2NotApplicable ? undefined : resolvedDates.PAYMENT_2.source,
+      expectedDateSourceLabel: isPay2NotApplicable
+        ? undefined
+        : resolvedDates.PAYMENT_2.sourceLabel,
+      isExpectedDateAuto: isPay2NotApplicable
+        ? false
+        : resolvedDates.PAYMENT_2.isAutoCalculated,
+      expectedDateHint: isPay2NotApplicable ? undefined : resolvedDates.PAYMENT_2.detailHint,
       received: s2.received,
       actualAmount: s2.received ? s2.actualAmount : 0,
       receivedDate: s2.receivedDate,
       voucherNumber: s2.voucherNumber,
       confirmedByName: s2.confirmedByName,
       confirmedAt: s2.confirmedAt,
+      isNotApplicable: isPay2NotApplicable,
     },
     {
       stage: 'SETTLEMENT',
@@ -1462,6 +1476,7 @@ export interface ClientPaymentTimelineSegment {
   fillBackground: string;
   statusLabel: string;
   overdueLabel?: string;
+  isNotApplicable?: boolean;
 }
 
 export interface ClientPaymentTimelineBarEvaluation {
@@ -1541,6 +1556,19 @@ export function evaluateClientPaymentTimelineBar(
     actualAmount: number;
     receivedDate?: string;
   }): ClientPaymentTimelineSegment => {
+    if (params.percent <= 0 && !params.received) {
+      return {
+        ...params,
+        expectedDate: undefined,
+        status: 'UPCOMING',
+        daysOverdue: 0,
+        colorHex: '#E2E8F0',
+        fillBackground: '#E2E8F0',
+        statusLabel: 'N/A',
+        isNotApplicable: true,
+      };
+    }
+
     if (params.received) {
       return {
         ...params,
