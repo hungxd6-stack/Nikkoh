@@ -80,6 +80,7 @@ import {
   uploadFileToNikkohStorage,
 } from '../services/storageService';
 import { NikkohLogo } from './NikkohLogo';
+import { CircuitBrainIcon } from './tabs/AiTrainingTab';
 
 export type GlobalHudPopupId =
   | 'quest'
@@ -868,6 +869,9 @@ interface HudTopRightBarProps {
   showClientContractBtn?: boolean;
   isClientContractActive?: boolean;
   onToggleClientContract?: () => void;
+  showAiTrainingBtn?: boolean;
+  isAiTrainingActive?: boolean;
+  onToggleAiTraining?: () => void;
   onMarkNotificationRead: (id: string) => void;
   onMarkAllNotificationsRead?: (ids: string[]) => void;
   onCleanDuplicateNotifications?: () => Promise<number> | number | void;
@@ -885,6 +889,9 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
   showClientContractBtn,
   isClientContractActive,
   onToggleClientContract,
+  showAiTrainingBtn,
+  isAiTrainingActive,
+  onToggleAiTraining,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onCleanDuplicateNotifications,
@@ -1001,6 +1008,27 @@ export const HudTopRightBar: React.FC<HudTopRightBarProps> = ({
           customLogoUrl={companyLogoUrl}
         />
       </div>
+
+      {/* PC-only AI Training button (>= 1024px, Strictly SUPER_ADMIN & ACCOUNTANT, separate from Hợp đồng) */}
+      {showAiTrainingBtn &&
+        (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') &&
+        onToggleAiTraining && (
+          <button
+            type="button"
+            data-testid="hud-top-ai-training-btn"
+            onClick={onToggleAiTraining}
+            title="AI Training — Huấn luyện Bộ Hồ Sơ Mẫu Đối Tác (Chỉ hiển thị trên PC)"
+            aria-label="AI Training"
+            className={`hidden lg:inline-flex relative h-10 px-3 rounded-2xl border-2 shadow-lg items-center justify-center gap-1.5 text-xs font-extrabold text-white cursor-pointer transition-all ${
+              isAiTrainingActive
+                ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 ring-2 ring-amber-300/60'
+                : 'bg-gradient-to-b from-indigo-500 to-violet-700 border-indigo-200 hover:brightness-105'
+            }`}
+          >
+            <CircuitBrainIcon className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">AI Training</span>
+          </button>
+        )}
 
       {/* Compact Hợp đồng button (Strictly SUPER_ADMIN & ACCOUNTANT) */}
       {showClientContractBtn &&
