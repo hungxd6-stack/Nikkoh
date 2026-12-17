@@ -18,7 +18,6 @@ export const GEMINI_VISION_MODELS = [
   GEMINI_VISION_MODEL,
   GEMINI_VISION_FALLBACK_MODEL,
   GEMINI_VISION_TERTIARY_MODEL,
-  'gemini-2.5-pro',
 ] as const;
 
 export const MAX_AI_DOCUMENT_BYTES = 50 * 1024 * 1024; // Hỗ trợ hồ sơ tới 50MB (~300+ trang PDF)
