@@ -387,37 +387,66 @@ export default async function handler(
     let modelUsed = GEMINI_ANALYZE_MODELS[0] as string;
     let lastErr: unknown;
 
-    for (let i = 0; i < GEMINI_ANALYZE_MODELS.length; i++) {
-      const model = GEMINI_ANALYZE_MODELS[i];
-      modelUsed = model;
-      try {
-        const config: Record<string, unknown> = {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        };
-        if (/^gemini-2\.5-flash/i.test(model)) {
-          config.thinkingConfig = { thinkingBudget: 0 };
-        }
-        if (responseSchema) {
-          config.responseSchema = responseSchema;
-        }
-        response = await ai.models.generateContent({
-          model,
-          contents: { parts },
-          config: config as never,
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        const status = (err as { status?: number })?.status;
-        const msg = err instanceof Error ? err.message : '';
-        if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
-          throw err;
-        }
-        if (i === GEMINI_ANALYZE_MODELS.length - 1) {
-          throw lastErr;
+    // Ưu tiên chuẩn: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-3.8-flash
+    // Khi gặp 503 (UNAVAILABLE / high demand) hoặc 429: lập tức chuyển sang chuỗi dự phòng
+    // gemini-2.5-flash-lite -> gemini-2.5-flash -> gemini-3.8-flash và tự động thử lại tối đa 3 vòng.
+    const isTransientOverload = (status?: number, msg = ''): boolean =>
+      status === 503 ||
+      status === 429 ||
+      /503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|temporarily unavailable/i.test(
+        msg
+      );
+
+    const MAX_RETRY_ROUNDS = 3;
+    let modelOrder: string[] = [...GEMINI_ANALYZE_MODELS];
+
+    outerLoop: for (let round = 1; round <= MAX_RETRY_ROUNDS; round++) {
+      let sawTransientOverload = false;
+
+      for (let i = 0; i < modelOrder.length; i++) {
+        const model = modelOrder[i];
+        modelUsed = model;
+        try {
+          const config: Record<string, unknown> = {
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+          };
+          if (/^gemini-2\.5-flash/i.test(model)) {
+            config.thinkingConfig = { thinkingBudget: 0 };
+          }
+          if (responseSchema) {
+            config.responseSchema = responseSchema;
+          }
+          response = await ai.models.generateContent({
+            model,
+            contents: { parts },
+            config: config as never,
+          });
+          break outerLoop;
+        } catch (err) {
+          lastErr = err;
+          const status = (err as { status?: number })?.status;
+          const msg = err instanceof Error ? err.message : '';
+          if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+            throw err;
+          }
+          if (isTransientOverload(status, msg)) {
+            sawTransientOverload = true;
+            // Chuyển ngay sang model dự phòng tiếp theo không chờ đợi
+            continue;
+          }
+          // Lỗi 404 model không khả dụng hoặc lỗi khác -> thử model kế tiếp
+          continue;
         }
       }
+
+      if (!sawTransientOverload || round >= MAX_RETRY_ROUNDS) {
+        throw lastErr;
+      }
+
+      // Vòng retry sau khi gặp 503/429: ưu tiên nhảy ngay vào gemini-2.5-flash-lite -> gemini-2.5-flash -> gemini-3.8-flash
+      modelOrder = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash'];
+      await new Promise((r) => setTimeout(r, 650 * round));
     }
 
     const parsed = parseJsonResponse(response?.text ?? '{}');
@@ -447,10 +476,23 @@ export default async function handler(
       });
       return;
     }
+    if (
+      status === 503 ||
+      /503|UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(message)
+    ) {
+      res.status(503).json({
+        ok: false,
+        code: 'AI_OVERLOADED',
+        error:
+          'Máy chủ Gemini đang tạm quá tải (503 UNAVAILABLE) sau 3 lần tự động thử lại các model dự phòng. Tệp đã được lưu giữ — vui lòng bấm "Quét & Huấn luyện AI" sau ít giây.',
+      });
+      return;
+    }
     if (status === 429 || /RESOURCE_EXHAUSTED/i.test(message)) {
       res.status(429).json({
         ok: false,
-        error: 'Hệ thống AI tạm quá tải hạn mức. Vui lòng thử lại sau vài giây.',
+        code: 'AI_RATE_LIMITED',
+        error: 'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây.',
       });
       return;
     }
