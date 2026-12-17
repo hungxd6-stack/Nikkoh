@@ -501,12 +501,12 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p>20.7 Sự chuyển nhượng và hợp đồng thầu phụ: Bên B sẽ không chuyển nhượng và/ hoặc ký hợp đồng thầu phụ đối với toàn bộ hoặc bất kỳ phần nào của Công việc, trừ trường hợp có sự đồng ý trước bằng văn bản của Bên A.</p>
         <p>20.8 Ngôn ngữ: Hợp đồng này được lập thành hai (02) bản gốc có hiệu lực như nhau, mỗi Bên giữ một (01) bản.</p>
 
-        <p>
+        <p className="nikkoh-keep-with-next">
           <strong>ĐỂ CHỨNG MINH,</strong> Các Bên ký kết Hợp đồng này thông qua những đại diện được ủy quyền vào ngày tháng năm được ghi ở trên và có hiệu lực kể từ ngày ký cho đến ngày Các Bên hoàn tất mọi nghĩa vụ quy định trong Hợp đồng.
         </p>
 
         {/* Signature Block */}
-        <table className="print-avoid-break w-full border-collapse border border-slate-900 mt-4 text-[11.5px]">
+        <table className="nikkoh-signature-keep print-avoid-break w-full border-collapse border border-slate-900 mt-4 text-[11.5px]">
           <tbody>
             <tr>
               <td className="border border-slate-900 p-3 w-1/2 font-bold align-top">

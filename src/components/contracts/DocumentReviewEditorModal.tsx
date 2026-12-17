@@ -45,9 +45,11 @@ import {
   confirmInlineIssueValid,
   countPendingInlineIssues,
   extractQuickSuggestionValue,
+  findBestIssueLineIndex,
   findFlexibleSnippetRange,
   segmentDocumentWithHighlights,
 } from '../../utils/inlineFormHighlights';
+import { normalizeVietnameseNFC } from '../../utils/vietnameseNfc';
 
 export type ReviewViewMode = 'EDIT' | 'TRACK_CHANGES' | 'CLEAN';
 
@@ -187,10 +189,37 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   aiSummary,
   onSaveRevision,
 }) => {
-  const [content, setContent] = useState(initialContent);
-  const [baseline, setBaseline] = useState(baselineContent || initialContent);
-  const [lastSavedSnapshot, setLastSavedSnapshot] = useState(initialContent);
-  const [issues, setIssues] = useState<StageFormCheckIssue[]>(initialIssues);
+  const normalizeIssueList = (list: StageFormCheckIssue[]): StageFormCheckIssue[] =>
+    (list ?? []).map((iss) => ({
+      ...iss,
+      location: normalizeVietnameseNFC(iss.location),
+      excerpt: normalizeVietnameseNFC(iss.excerpt),
+      originalSnippet: iss.originalSnippet ? normalizeVietnameseNFC(iss.originalSnippet) : iss.originalSnippet,
+      exactErrorPhrase: iss.exactErrorPhrase ? normalizeVietnameseNFC(iss.exactErrorPhrase) : iss.exactErrorPhrase,
+      suggestedReplacement: iss.suggestedReplacement
+        ? normalizeVietnameseNFC(iss.suggestedReplacement)
+        : iss.suggestedReplacement,
+      suggestion: normalizeVietnameseNFC(iss.suggestion),
+      fixedValue: iss.fixedValue ? normalizeVietnameseNFC(iss.fixedValue) : iss.fixedValue,
+    }));
+
+  const normalizedInitialContent = useMemo(
+    () => normalizeVietnameseNFC(initialContent),
+    [initialContent]
+  );
+  const normalizedBaselineContent = useMemo(
+    () => normalizeVietnameseNFC(baselineContent || initialContent),
+    [baselineContent, initialContent]
+  );
+  const normalizedInitialIssues = useMemo(
+    () => normalizeIssueList(initialIssues),
+    [initialIssues]
+  );
+
+  const [content, setContent] = useState(normalizedInitialContent);
+  const [baseline, setBaseline] = useState(normalizedBaselineContent);
+  const [lastSavedSnapshot, setLastSavedSnapshot] = useState(normalizedInitialContent);
+  const [issues, setIssues] = useState<StageFormCheckIssue[]>(normalizedInitialIssues);
   const [trackHistory, setTrackHistory] = useState<DocumentTrackChangeEntry[]>(
     initialTrackChangesHistory ?? []
   );
@@ -202,6 +231,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   const [sidebarTab, setSidebarTab] = useState<'ISSUES' | 'HISTORY'>('ISSUES');
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
   const [pulsingIssueId, setPulsingIssueId] = useState<string | null>(null);
+  const [pulsingIssueIndex, setPulsingIssueIndex] = useState<number | null>(null);
   const [editingInlineIssueKey, setEditingInlineIssueKey] = useState<string | null>(null);
   const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
   const [editingCell, setEditingCell] = useState<{ lineIdx: number; colIdx: number } | null>(null);
@@ -230,10 +260,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
   useEffect(() => {
     if (!isOpen) return;
-    setContent(initialContent);
-    setBaseline(baselineContent || initialContent);
-    setLastSavedSnapshot(initialContent);
-    setIssues(initialIssues);
+    setContent(normalizedInitialContent);
+    setBaseline(normalizedBaselineContent);
+    setLastSavedSnapshot(normalizedInitialContent);
+    setIssues(normalizedInitialIssues);
     setTrackHistory(initialTrackChangesHistory ?? []);
     setTextReplacements(initialTextReplacements ?? []);
     setLocalSavedAt(savedStandardAt);
@@ -245,14 +275,15 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     setEditingInlineIssueKey(null);
     setActiveIssueId(null);
     setPulsingIssueId(null);
+    setPulsingIssueIndex(null);
     setOpenCardFixId(null);
     setStatusNotice(null);
   }, [
     isOpen,
     documentId,
-    initialContent,
-    baselineContent,
-    initialIssues,
+    normalizedInitialContent,
+    normalizedBaselineContent,
+    normalizedInitialIssues,
     initialTrackChangesHistory,
     initialTextReplacements,
     savedStandardAt,
@@ -280,18 +311,30 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
 
   const blocks = useMemo(() => parseDocumentBlocks(content), [content]);
 
-  const matchedIdsInDoc = useMemo(() => {
-    const segResult = segmentDocumentWithHighlights(content, issues);
-    const matchedSet = new Set<string>();
-    for (const seg of segResult.segments) {
-      if (seg.type === 'highlight' && seg.issue?.id) {
-        matchedSet.add(seg.issue.id);
+  // Gán đích danh 1 vị trí chính xác (lineIdx + cụm khớp) cho từng thẻ lỗi theo đúng chỉ số index [0..N-1]
+  const issueLineAssignments = useMemo(() => {
+    const lines = content.replace(/\r\n/g, '\n').split('\n');
+    const byIndex: Array<{ lineIdx: number; matchedPhrase?: string; tier: number }> = [];
+    const byLine = new Map<
+      number,
+      Array<{ issue: StageFormCheckIssue; issueIdx: number; matchedPhrase?: string }>
+    >();
+    const byIssueId = new Map<string, number>();
+    const matchedIndexSet = new Set<number>();
+
+    issues.forEach((iss, idx) => {
+      if (iss.id) byIssueId.set(iss.id, idx);
+      const found = findBestIssueLineIndex(lines, iss);
+      byIndex.push(found);
+      if (found.lineIdx >= 0) {
+        matchedIndexSet.add(idx);
+        const list = byLine.get(found.lineIdx) ?? [];
+        list.push({ issue: iss, issueIdx: idx, matchedPhrase: found.matchedPhrase });
+        byLine.set(found.lineIdx, list);
       }
-    }
-    return {
-      matchedSet,
-      unmatched: segResult.unmatchedIssues,
-    };
+    });
+
+    return { byIndex, byLine, byIssueId, matchedIndexSet };
   }, [content, issues]);
 
   if (!isOpen) return null;
@@ -453,9 +496,18 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     }
   };
 
-  const handleScrollToIssue = (issueId?: string) => {
-    if (!issueId) return;
-    setActiveIssueId(issueId);
+  const handleScrollToIssue = (issueIdOrKey?: string, explicitIdx?: number) => {
+    const resolvedIdx =
+      typeof explicitIdx === 'number' && explicitIdx >= 0
+        ? explicitIdx
+        : issueIdOrKey
+        ? issues.findIndex((i) => i.id === issueIdOrKey)
+        : -1;
+    const resolvedId =
+      issueIdOrKey || (resolvedIdx >= 0 ? issues[resolvedIdx]?.id : undefined) || (resolvedIdx >= 0 ? String(resolvedIdx) : '');
+    if (!resolvedId && resolvedIdx < 0) return;
+
+    setActiveIssueId(resolvedId);
     if (viewMode !== 'EDIT') setViewMode('EDIT');
     if (rawContinuousEdit) setRawContinuousEdit(false);
     setEditingLineIdx(null);
@@ -465,38 +517,40 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     if (pulseTimerRef.current) {
       window.clearTimeout(pulseTimerRef.current);
     }
-    setPulsingIssueId(issueId);
+    setPulsingIssueId(resolvedId);
+    setPulsingIssueIndex(resolvedIdx >= 0 ? resolvedIdx : null);
     pulseTimerRef.current = window.setTimeout(() => {
-      setPulsingIssueId((curr) => (curr === issueId ? null : curr));
-    }, 2000);
+      setPulsingIssueId((curr) => (curr === resolvedId ? null : curr));
+      setPulsingIssueIndex((curr) => (curr === resolvedIdx ? null : curr));
+    }, 2400);
 
     window.setTimeout(() => {
-      const refEl = issueElementRefs.current[issueId];
       const container = docPaneRef.current;
-      const targetEl =
-        (refEl instanceof HTMLElement ? refEl : null) ||
-        (container?.querySelector(`#doc-issue-${CSS.escape(issueId)}`) as HTMLElement | null) ||
-        (container?.querySelector(`[data-issue-id="${issueId}"]`) as HTMLElement | null);
+      // Ưu tiên tuyệt đối ID duy nhất `review-issue-${index}` gắn trực tiếp theo đúng thứ tự thẻ lỗi bên phải
+      const byExactIndexEl =
+        resolvedIdx >= 0
+          ? (document.getElementById(`review-issue-${resolvedIdx}`) as HTMLElement | null)
+          : null;
+      const refEl = resolvedId ? issueElementRefs.current[resolvedId] : null;
+      const byDataIdEl = resolvedId
+        ? (container?.querySelector(`[data-issue-id="${CSS.escape(resolvedId)}"]`) as HTMLElement | null)
+        : null;
 
+      const targetEl = byExactIndexEl || (refEl instanceof HTMLElement ? refEl : null) || byDataIdEl;
       if (targetEl) {
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         return;
       }
 
-      // Dự phòng nếu snippet nằm trải dài/khác dòng: tìm dòng chứa originalSnippet bằng khớp linh hoạt và cuộn tới đúng dòng đó
-      const iss = issues.find((i) => i.id === issueId);
-      const snippet = (iss?.exactErrorPhrase || iss?.originalSnippet || iss?.excerpt || '').trim();
-      if (container && snippet) {
-        const lines = content.replace(/\r\n/g, '\n').split('\n');
-        const foundLineIdx = lines.findIndex((ln) => Boolean(findFlexibleSnippetRange(ln, snippet)));
-        if (foundLineIdx >= 0) {
-          const lineEl = container.querySelector(`[data-line-idx="${foundLineIdx}"]`);
-          if (lineEl instanceof HTMLElement) {
-            lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
+      // Dự phòng theo dòng đã tính toán sẵn trong issueLineAssignments
+      const assigned = resolvedIdx >= 0 ? issueLineAssignments.byIndex[resolvedIdx] : undefined;
+      if (container && assigned && assigned.lineIdx >= 0) {
+        const lineEl = container.querySelector(`[data-line-idx="${assigned.lineIdx}"]`);
+        if (lineEl instanceof HTMLElement) {
+          lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
       }
-    }, 65);
+    }, 70);
   };
 
   const handleApplySuggestion = (issue: StageFormCheckIssue) => {
@@ -507,7 +561,8 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     const chosenVal = manualInput || quick;
     if (!chosenVal) {
       // Cuộn tới đúng cụm từ bị lỗi và bật chế độ sửa inline ngay trên văn bản
-      handleScrollToIssue(issue.id);
+      const idx = issues.findIndex((i) => i.id === issue.id);
+      handleScrollToIssue(issue.id, idx);
       setOpenCardFixId(issue.id);
       setCardFixInputs((prev) => ({
         ...prev,
@@ -781,30 +836,85 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     text: string,
     allowIssueScope = true,
     lineIdx?: number,
-    colIdx?: number
+    colIdx?: number,
+    claimedAnchorIndices?: Set<number>
   ) => {
     if (!allowIssueScope) return <span>{text}</span>;
-    const { segments } = segmentDocumentWithHighlights(text, issues);
+
+    // Ưu tiên tuyệt đối các lỗi đã được gán đích danh vào đúng dòng `lineIdx` (được phép dùng keyword fallback),
+    // các lỗi ở dòng khác chỉ tô sáng nếu khớp trực tiếp Tier-1 (tránh cướp vị trí hoặc nhảy sai dòng).
+    const assignedEntries =
+      typeof lineIdx === 'number' ? issueLineAssignments.byLine.get(lineIdx) ?? [] : [];
+    const assignedIdSet = new Set(assignedEntries.map((e) => e.issue));
+    const orderedIssues =
+      assignedEntries.length > 0
+        ? [
+            ...assignedEntries.map((e) => e.issue),
+            ...issues.filter((it) => !assignedIdSet.has(it)),
+          ]
+        : issues;
+
+    // Bước 1: Thử tô sáng cho nhóm lỗi được gán đúng dòng (cho phép từ khóa đặc trưng)
+    const primaryRes =
+      assignedEntries.length > 0
+        ? segmentDocumentWithHighlights(
+            text,
+            assignedEntries.map((e) => e.issue),
+            { allowKeywordFallback: true }
+          )
+        : null;
+
+    const hasPrimaryHighlight = Boolean(
+      primaryRes?.segments.some((s) => s.type === 'highlight')
+    );
+
+    const { segments } = hasPrimaryHighlight
+      ? primaryRes!
+      : segmentDocumentWithHighlights(text, orderedIssues, {
+          allowKeywordFallback: assignedEntries.length > 0,
+        });
+
     if (segments.length === 0) return <span>{text}</span>;
+
     return segments.map((seg, sIdx) => {
       if (seg.type === 'text' || !seg.issue) {
         return <React.Fragment key={sIdx}>{seg.text}</React.Fragment>;
       }
       const iss = seg.issue;
+      const issueIdx =
+        (iss.id ? issueLineAssignments.byIssueId.get(iss.id) : undefined) ??
+        issues.indexOf(iss);
+      const assignedLineForIssue =
+        issueIdx >= 0 ? issueLineAssignments.byIndex[issueIdx]?.lineIdx : -1;
+
+      // Chỉ gắn `id="review-issue-${issueIdx}"` ĐÚNG 1 LẦN tại đúng dòng mục tiêu của thẻ lỗi đó
+      let anchorId: string | undefined;
+      if (
+        issueIdx >= 0 &&
+        claimedAnchorIndices &&
+        !claimedAnchorIndices.has(issueIdx) &&
+        (assignedLineForIssue === lineIdx || assignedLineForIssue === -1)
+      ) {
+        claimedAnchorIndices.add(issueIdx);
+        anchorId = `review-issue-${issueIdx}`;
+      }
+
       const status = iss.status ?? 'pending';
-      const isFocused = activeIssueId === iss.id;
-      const isPulsing = pulsingIssueId === iss.id;
-      const inlineKey = `${iss.id || sIdx}-${lineIdx ?? 'x'}-${colIdx ?? 'x'}-${sIdx}`;
+      const isFocused = activeIssueId === (iss.id || String(issueIdx));
+      const isPulsing =
+        (issueIdx >= 0 && pulsingIssueIndex === issueIdx) ||
+        Boolean(iss.id && pulsingIssueId === iss.id);
+      const inlineKey = `${iss.id || issueIdx}-${lineIdx ?? 'x'}-${colIdx ?? 'x'}-${sIdx}`;
       const isEditingThisPhrase = editingInlineIssueKey === inlineKey;
 
       const pulseCls = isPulsing
-        ? 'animate-pulse ring-2 ring-rose-500 ring-offset-1 shadow-md'
+        ? 'animate-pulse ring-2 ring-rose-500 ring-offset-2 bg-rose-300/95 shadow-md'
         : isFocused
         ? 'ring-2 ring-indigo-600 shadow-xs'
         : '';
 
       const attachRef = (el: HTMLSpanElement | null) => {
-        if (iss.id && el) {
+        if (iss.id && el && anchorId) {
           issueElementRefs.current[iss.id] = el;
         }
       };
@@ -813,8 +923,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         return (
           <span
             key={sIdx}
-            id={iss.id ? `doc-issue-${iss.id}` : undefined}
+            id={anchorId}
             data-issue-id={iss.id}
+            data-issue-index={issueIdx >= 0 ? issueIdx : undefined}
             ref={(el) => {
               attachRef(el);
               if (el && document.activeElement !== el) {
@@ -859,8 +970,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         return (
           <span
             key={sIdx}
-            id={iss.id ? `doc-issue-${iss.id}` : undefined}
+            id={anchorId}
             data-issue-id={iss.id}
+            data-issue-index={issueIdx >= 0 ? issueIdx : undefined}
             ref={attachRef}
             title={`⚡ AI tự động điền (${iss.location}) — Bấm trực tiếp để sửa tại chỗ`}
             onClick={(e) => {
@@ -870,7 +982,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               if (iss.id) setActiveIssueId(iss.id);
               setEditingInlineIssueKey(inlineKey);
             }}
-            className={`bg-sky-100/90 border-b-2 border-sky-500 text-sky-950 rounded-xs px-1 font-semibold cursor-text hover:bg-sky-200/80 transition-all ${pulseCls}`}
+            className={`bg-sky-100/90 border-b-2 border-sky-500 text-sky-950 rounded-xs px-1 font-semibold cursor-text hover:bg-sky-200/80 transition-all scroll-mt-24 ${pulseCls}`}
           >
             {seg.text}
           </span>
@@ -881,8 +993,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         return (
           <span
             key={sIdx}
-            id={iss.id ? `doc-issue-${iss.id}` : undefined}
+            id={anchorId}
             data-issue-id={iss.id}
+            data-issue-index={issueIdx >= 0 ? issueIdx : undefined}
             ref={attachRef}
             title={`✓ Đã xác nhận hợp lệ (${iss.resolvedByName || 'Kế toán'}) — Bấm để sửa trực tiếp`}
             onClick={(e) => {
@@ -892,7 +1005,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               if (iss.id) setActiveIssueId(iss.id);
               setEditingInlineIssueKey(inlineKey);
             }}
-            className={`cursor-text hover:bg-emerald-50/80 transition-all ${pulseCls}`}
+            className={`cursor-text hover:bg-emerald-50/80 transition-all scroll-mt-24 ${pulseCls}`}
           >
             {seg.text}
           </span>
@@ -903,8 +1016,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         return (
           <span
             key={sIdx}
-            id={iss.id ? `doc-issue-${iss.id}` : undefined}
+            id={anchorId}
             data-issue-id={iss.id}
+            data-issue-index={issueIdx >= 0 ? issueIdx : undefined}
             ref={attachRef}
             title={`✓ Đã sửa (${iss.suggestion}) — Bấm trực tiếp để chỉnh thêm`}
             onClick={(e) => {
@@ -914,7 +1028,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               if (iss.id) setActiveIssueId(iss.id);
               setEditingInlineIssueKey(inlineKey);
             }}
-            className={`bg-emerald-50 border-b-2 border-emerald-500 text-emerald-900 rounded-xs px-1 font-medium cursor-text hover:bg-emerald-100 transition-all ${pulseCls}`}
+            className={`bg-emerald-50 border-b-2 border-emerald-500 text-emerald-900 rounded-xs px-1 font-medium cursor-text hover:bg-emerald-100 transition-all scroll-mt-24 ${pulseCls}`}
           >
             {seg.text}
           </span>
@@ -929,8 +1043,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       return (
         <span
           key={sIdx}
-          id={iss.id ? `doc-issue-${iss.id}` : undefined}
+          id={anchorId}
           data-issue-id={iss.id}
+          data-issue-index={issueIdx >= 0 ? issueIdx : undefined}
           ref={attachRef}
           title={`[${iss.location}] ${iss.suggestion} — Bấm trực tiếp vào chữ này để đặt con trỏ sửa ngay tại chỗ`}
           onClick={(e) => {
@@ -943,7 +1058,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
             }
             setEditingInlineIssueKey(inlineKey);
           }}
-          className={`${pendingCls} rounded-xs px-1 font-semibold cursor-text hover:brightness-95 transition-all ${pulseCls}`}
+          className={`${pendingCls} rounded-xs px-1 font-semibold cursor-text hover:brightness-95 transition-all scroll-mt-24 ${pulseCls}`}
         >
           {seg.text}
         </span>
@@ -1001,199 +1116,273 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     </div>
   );
 
-  const renderStandardFormDoc = (withHighlights: boolean) => (
-    <div className="bg-white border border-slate-300 shadow-sm rounded-lg px-6 py-7 sm:px-10 sm:py-9 font-serif text-[14px] leading-relaxed text-slate-900">
-      <div className="mb-5 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] text-slate-500">
-        <div>
-          Dự án: <strong className="text-slate-800">{project.code} — {project.name}</strong> · CĐT:{' '}
-          <strong className="text-slate-800">{project.client}</strong>
-        </div>
-        <div>
-          {withHighlights
-            ? 'Bấm trực tiếp vào bất kỳ dòng chữ, điều khoản hoặc ô bảng nào để chỉnh sửa tự do'
-            : 'Bản xem trước sạch hoàn chỉnh (không highlight, không gạch xóa)'}
-        </div>
-      </div>
+  const renderStandardFormDoc = (withHighlights: boolean) => {
+    const claimedAnchorIndices = new Set<number>();
+    const renderLineFallbackAnchors = (lineIdx: number) => {
+      if (!withHighlights) return null;
+      const assigned = issueLineAssignments.byLine.get(lineIdx) ?? [];
+      const unclaimed = assigned.filter((a) => !claimedAnchorIndices.has(a.issueIdx));
+      if (unclaimed.length === 0) return null;
+      return unclaimed.map((a) => {
+        claimedAnchorIndices.add(a.issueIdx);
+        return (
+          <span
+            key={`anchor-${a.issueIdx}`}
+            id={`review-issue-${a.issueIdx}`}
+            data-issue-id={a.issue.id}
+            data-issue-index={a.issueIdx}
+            className="scroll-mt-24"
+          />
+        );
+      });
+    };
 
-      <div className="space-y-1.5">
-        {blocks.map((blk, bIdx) => {
-          if (blk.kind === 'table') {
-            const headers = blk.rows[0]?.cells ?? [];
-            const dataRows = blk.rows.slice(1);
-            return (
-              <div key={`tbl-${bIdx}`} className="my-4 overflow-x-auto">
-                <table className="w-full border-collapse border border-slate-400 text-[12.5px]">
-                  {headers.length > 0 && (
-                    <thead>
-                      <tr className="bg-slate-100">
-                        {headers.map((cell, cIdx) => {
-                          const rowLineIdx = blk.rows[0].lineIdx;
-                          const isEditing =
-                            withHighlights &&
-                            editingCell?.lineIdx === rowLineIdx &&
-                            editingCell?.colIdx === cIdx;
-                          return (
-                            <th
-                              key={cIdx}
-                              onClick={() => {
-                                if (!withHighlights) return;
-                                setEditingLineIdx(null);
-                                setEditingCell({ lineIdx: rowLineIdx, colIdx: cIdx });
-                                setDraftEditValue(cell);
-                              }}
-                              className={`border border-slate-400 px-2.5 py-2 text-center font-bold text-slate-900 ${
-                                withHighlights ? 'cursor-text hover:bg-indigo-50/70' : ''
-                              }`}
-                            >
-                              {isEditing ? (
-                                <input
-                                  autoFocus
-                                  value={draftEditValue}
-                                  onChange={(e) => setDraftEditValue(e.target.value)}
-                                  onBlur={() => commitCellEdit(rowLineIdx, cIdx, draftEditValue)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      commitCellEdit(rowLineIdx, cIdx, draftEditValue);
-                                    } else if (e.key === 'Escape') {
-                                      setEditingCell(null);
-                                    }
+    const isLinePulsing = (lineIdx: number) => {
+      if (!withHighlights || pulsingIssueIndex === null) return false;
+      return issueLineAssignments.byIndex[pulsingIssueIndex]?.lineIdx === lineIdx;
+    };
+
+    return (
+      <div className="bg-white border border-slate-300 shadow-sm rounded-lg px-6 py-7 sm:px-10 sm:py-9 font-serif text-[14px] leading-relaxed text-slate-900">
+        <div className="mb-5 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] text-slate-500">
+          <div>
+            Dự án: <strong className="text-slate-800">{project.code} — {project.name}</strong> · CĐT:{' '}
+            <strong className="text-slate-800">{project.client}</strong>
+          </div>
+          <div>
+            {withHighlights
+              ? 'Bấm trực tiếp vào bất kỳ dòng chữ, điều khoản hoặc ô bảng nào để chỉnh sửa tự do'
+              : 'Bản xem trước sạch hoàn chỉnh (không highlight, không gạch xóa)'}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          {blocks.map((blk, bIdx) => {
+            if (blk.kind === 'table') {
+              const headers = blk.rows[0]?.cells ?? [];
+              const dataRows = blk.rows.slice(1);
+              const headerLineIdx = blk.rows[0]?.lineIdx ?? -1;
+              return (
+                <div key={`tbl-${bIdx}`} className="my-4 overflow-x-auto">
+                  <table className="w-full border-collapse border border-slate-400 text-[12.5px]">
+                    {headers.length > 0 && (
+                      <thead>
+                        <tr
+                          data-line-idx={headerLineIdx}
+                          className={`bg-slate-100 ${
+                            isLinePulsing(headerLineIdx)
+                              ? 'ring-2 ring-rose-500 bg-rose-100/90 animate-pulse'
+                              : ''
+                          }`}
+                        >
+                          {headers.map((cell, cIdx) => {
+                            const rowLineIdx = blk.rows[0].lineIdx;
+                            const isEditing =
+                              withHighlights &&
+                              editingCell?.lineIdx === rowLineIdx &&
+                              editingCell?.colIdx === cIdx;
+                            const cellRendered = renderHighlightedSegments(
+                              cell,
+                              withHighlights,
+                              rowLineIdx,
+                              cIdx,
+                              claimedAnchorIndices
+                            );
+                            return (
+                              <th
+                                key={cIdx}
+                                onClick={() => {
+                                  if (!withHighlights) return;
+                                  setEditingLineIdx(null);
+                                  setEditingCell({ lineIdx: rowLineIdx, colIdx: cIdx });
+                                  setDraftEditValue(cell);
+                                }}
+                                className={`border border-slate-400 px-2.5 py-2 text-center font-bold text-slate-900 ${
+                                  withHighlights ? 'cursor-text hover:bg-indigo-50/70' : ''
+                                }`}
+                              >
+                                {cIdx === 0 && renderLineFallbackAnchors(rowLineIdx)}
+                                {isEditing ? (
+                                  <input
+                                    autoFocus
+                                    value={draftEditValue}
+                                    onChange={(e) => setDraftEditValue(e.target.value)}
+                                    onBlur={() => commitCellEdit(rowLineIdx, cIdx, draftEditValue)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        commitCellEdit(rowLineIdx, cIdx, draftEditValue);
+                                      } else if (e.key === 'Escape') {
+                                        setEditingCell(null);
+                                      }
+                                    }}
+                                    className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans font-semibold focus:outline-none"
+                                  />
+                                ) : (
+                                  cellRendered
+                                )}
+                              </th>
+                            );
+                          })}
+                        </tr>
+                      </thead>
+                    )}
+                    <tbody>
+                      {dataRows.map((row, rIdx) => {
+                        const rowPulsing = isLinePulsing(row.lineIdx);
+                        const renderedCells = row.cells.map((cell, cIdx) =>
+                          renderHighlightedSegments(
+                            cell,
+                            withHighlights,
+                            row.lineIdx,
+                            cIdx,
+                            claimedAnchorIndices
+                          )
+                        );
+                        const rowFallbackAnchors = renderLineFallbackAnchors(row.lineIdx);
+                        return (
+                          <tr
+                            key={`r-${row.lineIdx}-${rIdx}`}
+                            data-line-idx={row.lineIdx}
+                            className={`hover:bg-slate-50/60 transition-colors ${
+                              rowPulsing ? 'ring-2 ring-rose-500 bg-rose-100/80 animate-pulse' : ''
+                            }`}
+                          >
+                            {row.cells.map((cell, cIdx) => {
+                              const isEditing =
+                                withHighlights &&
+                                editingCell?.lineIdx === row.lineIdx &&
+                                editingCell?.colIdx === cIdx;
+                              const isNumeric = /^[\d.,\s%₫đ-]+$/.test(cell) && /\d/.test(cell);
+                              return (
+                                <td
+                                  key={cIdx}
+                                  onClick={() => {
+                                    if (!withHighlights) return;
+                                    setEditingInlineIssueKey(null);
+                                    setEditingLineIdx(null);
+                                    setEditingCell({ lineIdx: row.lineIdx, colIdx: cIdx });
+                                    setDraftEditValue(cell);
                                   }}
-                                  className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans font-semibold focus:outline-none"
-                                />
-                              ) : (
-                                renderHighlightedSegments(cell, withHighlights, rowLineIdx, cIdx)
-                              )}
-                            </th>
-                          );
-                        })}
-                      </tr>
-                    </thead>
-                  )}
-                  <tbody>
-                    {dataRows.map((row, rIdx) => (
-                      <tr key={`r-${row.lineIdx}-${rIdx}`} data-line-idx={row.lineIdx} className="hover:bg-slate-50/60">
-                        {row.cells.map((cell, cIdx) => {
-                          const isEditing =
-                            withHighlights &&
-                            editingCell?.lineIdx === row.lineIdx &&
-                            editingCell?.colIdx === cIdx;
-                          const isNumeric = /^[\d.,\s%₫đ-]+$/.test(cell) && /\d/.test(cell);
-                          return (
-                            <td
-                              key={cIdx}
-                              onClick={() => {
-                                if (!withHighlights) return;
-                                setEditingInlineIssueKey(null);
-                                setEditingLineIdx(null);
-                                setEditingCell({ lineIdx: row.lineIdx, colIdx: cIdx });
-                                setDraftEditValue(cell);
-                              }}
-                              className={`border border-slate-400 px-2.5 py-1.5 align-top ${
-                                isNumeric ? 'text-right tabular-nums' : 'text-left'
-                              } ${
-                                withHighlights
-                                  ? 'cursor-text hover:bg-indigo-50/70 transition-colors'
-                                  : ''
-                              }`}
-                            >
-                              {isEditing ? (
-                                <input
-                                  autoFocus
-                                  value={draftEditValue}
-                                  onChange={(e) => setDraftEditValue(e.target.value)}
-                                  onBlur={() => commitCellEdit(row.lineIdx, cIdx, draftEditValue)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      commitCellEdit(row.lineIdx, cIdx, draftEditValue);
-                                    } else if (e.key === 'Escape') {
-                                      setEditingCell(null);
-                                    }
-                                  }}
-                                  className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans focus:outline-none"
-                                />
-                              ) : (
-                                renderHighlightedSegments(cell, withHighlights, row.lineIdx, cIdx)
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                                  className={`border border-slate-400 px-2.5 py-1.5 align-top ${
+                                    isNumeric ? 'text-right tabular-nums' : 'text-left'
+                                  } ${
+                                    withHighlights
+                                      ? 'cursor-text hover:bg-indigo-50/70 transition-colors'
+                                      : ''
+                                  }`}
+                                >
+                                  {cIdx === 0 && rowFallbackAnchors}
+                                  {isEditing ? (
+                                    <input
+                                      autoFocus
+                                      value={draftEditValue}
+                                      onChange={(e) => setDraftEditValue(e.target.value)}
+                                      onBlur={() => commitCellEdit(row.lineIdx, cIdx, draftEditValue)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          commitCellEdit(row.lineIdx, cIdx, draftEditValue);
+                                        } else if (e.key === 'Escape') {
+                                          setEditingCell(null);
+                                        }
+                                      }}
+                                      className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans focus:outline-none"
+                                    />
+                                  ) : (
+                                    renderedCells[cIdx]
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            }
+
+            if (blk.kind === 'spacer') {
+              return <div key={`sp-${blk.lineIdx}`} className="h-2.5" />;
+            }
+
+            const lineCls =
+              blk.kind === 'motto'
+                ? 'text-center font-bold text-slate-900'
+                : blk.kind === 'title'
+                ? 'text-center font-bold text-[16px] uppercase tracking-wide text-slate-900 pt-2 pb-1'
+                : blk.kind === 'section'
+                ? 'font-bold text-slate-900 pt-2'
+                : 'text-justify text-slate-900';
+
+            const isEditingThisLine = withHighlights && editingLineIdx === blk.lineIdx;
+            if (isEditingThisLine) {
+              return (
+                <div
+                  key={`ed-${blk.lineIdx}`}
+                  data-line-idx={blk.lineIdx}
+                  contentEditable
+                  suppressContentEditableWarning
+                  ref={(el) => {
+                    if (el && document.activeElement !== el) {
+                      el.focus();
+                    }
+                  }}
+                  onBlur={(e) => commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingLineIdx(null);
+                    } else if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text);
+                    }
+                  }}
+                  className={`${lineCls} rounded px-2 py-0.5 -mx-2 bg-indigo-50/50 ring-2 ring-indigo-500 outline-none cursor-text whitespace-pre-wrap`}
+                >
+                  {blk.text}
+                </div>
+              );
+            }
+
+            const renderedLine = renderHighlightedSegments(
+              blk.text,
+              withHighlights,
+              blk.lineIdx,
+              undefined,
+              claimedAnchorIndices
             );
-          }
+            const fallbackAnchors = renderLineFallbackAnchors(blk.lineIdx);
+            const linePulsing = isLinePulsing(blk.lineIdx);
 
-          if (blk.kind === 'spacer') {
-            return <div key={`sp-${blk.lineIdx}`} className="h-2.5" />;
-          }
-
-          const lineCls =
-            blk.kind === 'motto'
-              ? 'text-center font-bold text-slate-900'
-              : blk.kind === 'title'
-              ? 'text-center font-bold text-[16px] uppercase tracking-wide text-slate-900 pt-2 pb-1'
-              : blk.kind === 'section'
-              ? 'font-bold text-slate-900 pt-2'
-              : 'text-justify text-slate-900';
-
-          const isEditingThisLine = withHighlights && editingLineIdx === blk.lineIdx;
-          if (isEditingThisLine) {
             return (
               <div
-                key={`ed-${blk.lineIdx}`}
+                key={`ln-${blk.lineIdx}`}
                 data-line-idx={blk.lineIdx}
-                contentEditable
-                suppressContentEditableWarning
-                ref={(el) => {
-                  if (el && document.activeElement !== el) {
-                    el.focus();
-                  }
+                onClick={() => {
+                  if (!withHighlights) return;
+                  setEditingInlineIssueKey(null);
+                  setEditingCell(null);
+                  setEditingLineIdx(blk.lineIdx);
+                  setDraftEditValue(blk.text);
                 }}
-                onBlur={(e) => commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    e.preventDefault();
-                    setEditingLineIdx(null);
-                  } else if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text);
-                  }
-                }}
-                className={`${lineCls} rounded px-2 py-0.5 -mx-2 bg-indigo-50/50 ring-2 ring-indigo-500 outline-none cursor-text whitespace-pre-wrap`}
+                className={`${lineCls} ${
+                  withHighlights
+                    ? 'cursor-text rounded px-1.5 py-0.5 -mx-1.5 hover:bg-indigo-50/60 transition-colors'
+                    : 'py-0.5'
+                } ${linePulsing ? 'ring-2 ring-rose-500 bg-rose-100/80 animate-pulse' : ''}`}
               >
-                {blk.text}
+                {fallbackAnchors}
+                {renderedLine}
               </div>
             );
-          }
-
-          return (
-            <div
-              key={`ln-${blk.lineIdx}`}
-              data-line-idx={blk.lineIdx}
-              onClick={() => {
-                if (!withHighlights) return;
-                setEditingInlineIssueKey(null);
-                setEditingCell(null);
-                setEditingLineIdx(blk.lineIdx);
-                setDraftEditValue(blk.text);
-              }}
-              className={`${lineCls} ${
-                withHighlights
-                  ? 'cursor-text rounded px-1.5 py-0.5 -mx-1.5 hover:bg-indigo-50/60 transition-colors'
-                  : 'py-0.5'
-              }`}
-            >
-              {renderHighlightedSegments(blk.text, withHighlights, blk.lineIdx)}
-            </div>
-          );
-        })}
+          })}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const combinedHistoryCount = livePendingEntries.length + trackHistory.length;
 
@@ -1433,18 +1622,16 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                   issues.map((iss, idx) => {
                     const status = iss.status ?? 'pending';
                     const isAutoFilled = iss.kind === 'auto_filled';
-                    const isMatchedInDoc = iss.id ? matchedIdsInDoc.matchedSet.has(iss.id) : false;
+                    const isMatchedInDoc = issueLineAssignments.matchedIndexSet.has(idx);
                     const quickVal =
                       iss.suggestedReplacement?.trim() ||
                       extractQuickSuggestionValue(iss.suggestion);
                     const isCardFixOpen = openCardFixId === iss.id;
-                    const isFocused = activeIssueId === iss.id;
+                    const isFocused = activeIssueId === (iss.id || String(idx));
                     return (
                       <div
                         key={iss.id || idx}
-                        onClick={() => {
-                          if (iss.id) handleScrollToIssue(iss.id);
-                        }}
+                        onClick={() => handleScrollToIssue(iss.id || String(idx), idx)}
                         className={`rounded-xl border p-3 text-xs space-y-2 transition-all cursor-pointer ${
                           isAutoFilled
                             ? 'border-sky-300 bg-sky-50/70'

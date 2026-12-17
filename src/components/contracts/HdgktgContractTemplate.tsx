@@ -530,7 +530,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         <p>13.2. Tranh chấp được ưu tiên giải quyết bằng thương lượng trong 15 ngày kể từ khi một bên nhận thông báo tranh chấp. Nếu không giải quyết được, mỗi bên có quyền khởi kiện tại Tòa án có thẩm quyền theo pháp luật tố tụng dân sự.</p>
         <p>13.3. Hợp đồng, Phụ lục 01, Biên bản nghiệm thu và các sửa đổi có chữ ký/xác nhận hợp lệ tạo thành toàn bộ thỏa thuận. Nếu có mâu thuẫn: phụ lục sửa đổi ký sau được ưu tiên; tiếp đến Hợp đồng; sau đó là Phụ lục 01.</p>
         <p>13.4. Nếu một điều khoản vô hiệu hoặc không thể thực hiện, các điều khoản còn lại vẫn có hiệu lực; hai bên thay thế điều khoản đó bằng thỏa thuận hợp pháp gần nhất với mục đích ban đầu.</p>
-        <p>
+        <p className="nikkoh-keep-with-next">
           13.5. Hợp đồng có hiệu lực từ ngày{' '}
           <strong className={slotClass()}>
             {dateParts.dd}/{dateParts.mm}/{dateParts.yyyy}
@@ -539,7 +539,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </p>
 
         {/* TRANG KÝ KẾT */}
-        <div className="print-avoid-break text-center pt-4 space-y-2">
+        <div className="nikkoh-signature-keep print-avoid-break text-center pt-4 space-y-2">
           <p className="font-bold uppercase text-sm">TRANG KÝ KẾT</p>
           <p className="font-semibold">
             Các bên đã đọc, hiểu rõ quyền, nghĩa vụ, hậu quả pháp lý và ký xác nhận dưới đây.
@@ -718,7 +718,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         {/* Khung ký xác nhận 2 bên cuối Phụ lục 01 */}
         <div
           data-testid="hdgktg-appendix-signatures"
-          className="grid grid-cols-2 gap-6 pt-8 text-center print-avoid-break"
+          className="grid grid-cols-2 gap-6 pt-8 text-center nikkoh-signature-keep print-avoid-break"
         >
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
@@ -855,7 +855,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           </tbody>
         </table>
 
-        <div className="print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
+        <div className="nikkoh-signature-keep print-avoid-break grid grid-cols-2 gap-6 text-center pt-5">
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
             <p className="italic text-[11px]">(Ký, ghi rõ họ tên)</p>
@@ -1009,11 +1009,11 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           </strong>{' '}
           chậm nhất ngày {formatDateVN(data.liquidationPaymentDeadline || po.endDate)} sau khi thực hiện khấu trừ thuế theo quy định.
         </p>
-        <p>
+        <p className="nikkoh-keep-with-next">
           2.3. Sau khi hoàn tất khoản 2.2, các bên xác nhận đã quyết toán nghĩa vụ thông thường. Nghĩa vụ thuế, bảo mật, dữ liệu, sở hữu trí tuệ, lỗi ẩn và trách nhiệm do vi phạm xảy ra trước thanh lý vẫn tiếp tục theo Hợp đồng và pháp luật.
         </p>
 
-        <div className="print-avoid-break grid grid-cols-2 gap-6 text-center pt-4">
+        <div className="nikkoh-signature-keep print-avoid-break grid grid-cols-2 gap-6 text-center pt-4">
           <div>
             <p className="font-bold uppercase">ĐẠI DIỆN BÊN A</p>
             <p className="italic text-[11px]">(Ký, ghi rõ họ tên, chức vụ, đóng dấu)</p>
