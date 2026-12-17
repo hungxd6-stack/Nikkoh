@@ -8,7 +8,7 @@ export type QuotationOcrResult = QuotationVisionParseResult;
 
 /**
  * Đọc báo giá tự động (PDF dung lượng lớn tới 50MB / Ảnh chụp / Excel / Base64 / URL Supabase Storage)
- * qua bộ xử lý trung tâm analyzeAnyDocumentSmart -> /api/gemini-analyze (gemini-2.5-flash).
+ * qua bộ xử lý trung tâm analyzeAnyDocumentSmart -> /api/gemini-analyze (gemini-3.5-flash-lite).
  */
 export async function extractQuotationFromFile(
   file: File | string,

@@ -3490,7 +3490,7 @@ function inferFieldMetaFromHighlightText(
  * Đọc tài liệu nạp vào phân hệ AI Training (Word .docx/.rtf, Excel .xlsx/.xls/.csv, PDF văn bản & PDF scan dấu đỏ/ảnh):
  * - Word (.docx): JSZip đọc word/document.xml + header/footer và phát hiện chính xác mọi cụm tô màu <w:highlight> / <w:shd>.
  * - Excel (.xlsx/.xls/.csv): giữ cấu trúc cột, công thức và các ô tô màu nền highlight để học Form BOQ / Quyết toán / Nghiệm thu.
- * - PDF / Scan dấu đỏ / Ảnh: tải trực tiếp qua Google Gemini Resumable Upload API lấy fileUri, chờ ACTIVE và đọc bằng gemini-2.5-flash.
+ * - PDF / Scan dấu đỏ / Ảnh: gửi trực tiếp inlineData Base64 (< 12MB) hoặc Resumable Upload API (>= 12MB) và đọc bằng gemini-3.5-flash-lite (dự phòng gemini-3.8-flash / gemini-3.5-flash + tự dò model hoạt động).
  */
 export async function extractTrainingDocumentWithHighlights(params: {
   file: File;
