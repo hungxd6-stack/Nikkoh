@@ -33,6 +33,8 @@ import {
   extractLegacyDocRawText,
   extractRtfRawText,
   extractSpreadsheetWithHighlights,
+  GEMINI_PER_ATTEMPT_TIMEOUT_MS,
+  INLINE_DATA_MAX_BYTES,
   SCANNED_PDF_TIMEOUT_MS,
   type SmartAiProgress,
 } from '../utils/aiDocumentParser';
@@ -126,11 +128,17 @@ async function fileToAiInput(
       message: 'Đang giải mã nhanh tài liệu Office (< 1s)...',
       percent: 25,
     });
+  } else if (file.size < INLINE_DATA_MAX_BYTES) {
+    onProgress?.({
+      stage: 'extracting',
+      message: 'Đang mã hóa trực tiếp tệp gửi AI (nhanh 4–7s)...',
+      percent: 22,
+    });
   } else {
     onProgress?.({
       stage: 'uploading',
-      message: 'Đang chuẩn bị tải hồ sơ lên AI (1/3)...',
-      percent: 5,
+      message: 'Tệp lớn (>= 12MB) — đang tải lên Google File API (1/3)...',
+      percent: 8,
     });
   }
 
@@ -144,7 +152,7 @@ async function fileToAiInput(
   };
 }
 
-const DEFAULT_AI_TIMEOUT_MS = 120000;
+const DEFAULT_AI_TIMEOUT_MS = GEMINI_PER_ATTEMPT_TIMEOUT_MS;
 
 const ISSUE_ITEM_REST_SCHEMA = {
   type: 'OBJECT',
@@ -860,11 +868,17 @@ async function callAnalyzeDocumentApi<T>(payload: {
     Boolean(payload.useGeminiFileApi) ||
     payload.filePayload?.mimeType.trim().toLowerCase() === 'application/pdf';
 
+  const shouldUseFileApi = Boolean(
+    payload.useGeminiFileApi &&
+      payload.rawFile &&
+      payload.rawFile.size >= INLINE_DATA_MAX_BYTES
+  );
+
   const result = await analyzeAnyDocumentSmart<T>({
-    file: payload.useGeminiFileApi ? payload.rawFile : undefined,
+    file: shouldUseFileApi ? payload.rawFile : !payload.filePayload && !payload.documentText ? payload.rawFile : undefined,
     fileName: payload.fileName,
     documentText: payload.documentText,
-    filePayload: payload.useGeminiFileApi ? undefined : payload.filePayload,
+    filePayload: shouldUseFileApi ? undefined : payload.filePayload,
     prompt,
     responseSchema,
     fastMode: payload.fastMode,
@@ -3622,7 +3636,9 @@ export async function extractTrainingDocumentWithHighlights(params: {
       };
     }
 
-    // 4. PDF văn bản / PDF scan dấu đỏ / Ảnh chụp -> Google Gemini Resumable Upload API -> fileUri -> ACTIVE -> gemini-2.5-flash
+    // 4. PDF văn bản / PDF scan dấu đỏ / Ảnh chụp:
+    // - File < 12MB: chuyển thẳng sang Base64 inlineData gửi trực tiếp Gemini (4–7s, bỏ qua File API)
+    // - File >= 12MB: mới dùng Resumable File API (giới hạn 15s chờ ACTIVE)
     if (
       lower.endsWith('.pdf') ||
       mime === 'application/pdf' ||
@@ -3632,7 +3648,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
       const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
         file,
         fileName: file.name,
-        timeoutMs: SCANNED_PDF_TIMEOUT_MS,
+        timeoutMs: GEMINI_PER_ATTEMPT_TIMEOUT_MS,
         onProgress,
         prompt: `Bạn là hệ thống OCR & trích xuất cấu trúc tài liệu chuyên sâu của Nikkoh ERP.
 Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao gồm chữ in, con dấu đỏ, chữ viết tay sửa đè, bảng biểu và đặc biệt chú ý các cụm từ đang được TÔ MÀU BÔI SÁNG / HIGHLIGHT trên trang):
@@ -3669,7 +3685,7 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
           extractedText: '',
           detectedHighlights: [],
           columnRules: [],
-          error: smartRes.error || `Không thể đọc tệp PDF/Ảnh "${file.name}" qua Gemini File API.`,
+          error: smartRes.error || `Không thể đọc tệp PDF/Ảnh "${file.name}" bằng AI.`,
         };
       }
 
@@ -3905,7 +3921,7 @@ export async function trainAiPartnerPackWithAi(
   const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
     documentText: combinedPackText,
     fileName: `AI_Training_${profile.partnerName}.txt`,
-    timeoutMs: 120000,
+    timeoutMs: GEMINI_PER_ATTEMPT_TIMEOUT_MS,
     onProgress,
     prompt: `Bạn là Kỹ sư trưởng Hệ thống AI ERP của Công ty Cổ phần Xây dựng và Thương mại Nikkoh Việt Nam.
 Người dùng vừa nạp bộ hồ sơ mẫu hoàn thiện (Hợp đồng bản Tiếng Việt, bản Tiếng Anh hoặc song ngữ VN-EN + các form Giai đoạn 1, 2, 3 + Phụ lục + Form BOQ / Quyết toán / Nghiệm thu) của đối tác "${profile.partnerName}" (gói thầu "${profile.packageType}").
@@ -4281,7 +4297,7 @@ export async function runAiTrainingFormTest(params: {
   const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
     documentText: sourceText.slice(0, 120000),
     fileName: sourceFileName,
-    timeoutMs: 90000,
+    timeoutMs: GEMINI_PER_ATTEMPT_TIMEOUT_MS,
     onProgress,
     prompt: `Bạn là AI Kế toán Dự án Nikkoh Việt Nam đang thực hiện TEST ĐIỀN FORM TỰ ĐỘNG cho đối tác "${profile.partnerName}" (${profile.packageType}).
 NGÔN NGỮ CỦA FORM CẦN ĐIỀN: ${

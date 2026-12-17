@@ -21,8 +21,11 @@ export const GEMINI_VISION_MODELS = [
 ] as const;
 
 export const MAX_AI_DOCUMENT_BYTES = 50 * 1024 * 1024; // Hỗ trợ hồ sơ tới 50MB (~300+ trang PDF)
-const DIRECT_VISION_TIMEOUT_MS = 120000;
-export const SCANNED_PDF_TIMEOUT_MS = 180000;
+export const INLINE_DATA_MAX_BYTES = 12 * 1024 * 1024; // File PDF / Ảnh < 12MB gửi thẳng inlineData Base64 (nhanh 4-7s, bỏ File API)
+export const GEMINI_PER_ATTEMPT_TIMEOUT_MS = 45_000; // Timeout nhanh 45 giây / lần gọi model
+const FILE_ACTIVE_POLL_MAX_WAIT_MS = 15_000; // Giới hạn tối đa 15 giây chờ ACTIVE cho file >= 12MB
+const DIRECT_VISION_TIMEOUT_MS = GEMINI_PER_ATTEMPT_TIMEOUT_MS;
+export const SCANNED_PDF_TIMEOUT_MS = GEMINI_PER_ATTEMPT_TIMEOUT_MS;
 
 export type SmartAiStage = 'extracting' | 'uploading' | 'analyzing' | 'done';
 
@@ -60,6 +63,7 @@ export interface FastDocumentExtractResult {
   useGeminiFileApi?: boolean;
   isScannedPdf?: boolean;
   extractedBy:
+    | 'pdf-inline'
     | 'pdf-file-api'
     | 'excel'
     | 'docx'
@@ -409,8 +413,8 @@ export interface SmartAnalyzeResult<T = Record<string, unknown>> {
 async function pollGeminiFileUntilActiveClient(
   fileName: string,
   apiKey: string,
-  maxWaitMs = 45000
-): Promise<{ ok: boolean; state: string; error?: string }> {
+  maxWaitMs = FILE_ACTIVE_POLL_MAX_WAIT_MS
+): Promise<{ ok: boolean; state: string; timedOut?: boolean; error?: string }> {
   const cleanName = (fileName || '').trim().replace(/^\/+/, '');
   if (!cleanName || !apiKey) return { ok: true, state: 'ACTIVE' };
   const statusUrl = `https://generativelanguage.googleapis.com/v1beta/${cleanName}?key=${encodeURIComponent(
@@ -420,8 +424,10 @@ async function pollGeminiFileUntilActiveClient(
   let state = 'PROCESSING';
 
   while (Date.now() < deadline) {
+    const controller = new AbortController();
+    const pollTimer = setTimeout(() => controller.abort(), Math.min(5000, Math.max(1000, deadline - Date.now())));
     try {
-      const checkRes = await fetch(statusUrl, { method: 'GET' });
+      const checkRes = await fetch(statusUrl, { method: 'GET', signal: controller.signal });
       if (!checkRes.ok) break;
       const checkJson = (await checkRes.json().catch(() => null)) as {
         state?: string;
@@ -438,11 +444,43 @@ async function pollGeminiFileUntilActiveClient(
         };
       }
     } catch {
-      break;
+      if (Date.now() >= deadline) break;
+    } finally {
+      clearTimeout(pollTimer);
     }
-    await new Promise((r) => setTimeout(r, 800));
+    await new Promise((r) => setTimeout(r, 700));
   }
-  return { ok: true, state };
+  return {
+    ok: false,
+    state,
+    timedOut: true,
+    error: 'Quá 15 giây chờ Google File API chuyển trạng thái ACTIVE cho tệp lớn.',
+  };
+}
+
+/**
+ * Fallback trích xuất văn bản thô cục bộ từ file PDF lớn (>= 12MB) khi Google File API quá 15 giây chờ ACTIVE.
+ */
+function extractBasicPdfTextFallback(buf: ArrayBuffer): string {
+  try {
+    const raw = new TextDecoder('latin1').decode(new Uint8Array(buf));
+    const matches = raw.match(/\(([^()\\]{4,180})\)/g) ?? [];
+    const lines: string[] = [];
+    for (const m of matches) {
+      const inner = m
+        .slice(1, -1)
+        .replace(/[^\x20-\x7E\u00A0-\u00FF]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (inner.length >= 4 && /[A-Za-z0-9]{3,}/.test(inner)) {
+        lines.push(inner);
+      }
+      if (lines.length >= 2500) break;
+    }
+    return lines.join('\n').trim().slice(0, 120000);
+  } catch {
+    return '';
+  }
 }
 
 function sendBinaryWithProgress(
@@ -788,7 +826,7 @@ export async function uploadFileToGemini(
     }
 
     if (state === 'PROCESSING' && fileName) {
-      const polled = await pollGeminiFileUntilActiveClient(fileName, apiKey, 35000);
+      const polled = await pollGeminiFileUntilActiveClient(fileName, apiKey, FILE_ACTIVE_POLL_MAX_WAIT_MS);
       if (!polled.ok) {
         return { ok: false, error: polled.error };
       }
@@ -845,29 +883,24 @@ export async function deleteGeminiUploadedFile(
 async function callGeminiVisionDirectRest(params: {
   apiKey: string;
   parts: GeminiRestPart[];
-  responseSchema: Record<string, unknown>;
+  responseSchema?: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string; modelUsed?: string }> {
   let lastError = 'Không thể kết nối Gemini Vision API.';
-  const totalBudgetMs = params.timeoutMs ?? DIRECT_VISION_TIMEOUT_MS;
-  const totalBudgetSec = Math.round(totalBudgetMs / 1000);
-  const startedAtMs = Date.now();
+  // Mỗi lần gọi model giới hạn cứng tối đa 45 giây (45000 ms) — quá 45s lập tức chuyển sang model dự phòng kế tiếp
+  const perAttemptTimeoutMs = Math.min(
+    Math.max(params.timeoutMs ?? GEMINI_PER_ATTEMPT_TIMEOUT_MS, 15_000),
+    GEMINI_PER_ATTEMPT_TIMEOUT_MS
+  );
+  const perAttemptSec = Math.round(perAttemptTimeoutMs / 1000);
 
-  const MAX_RETRY_ROUNDS = 3;
+  const MAX_RETRY_ROUNDS = 2;
   let modelOrder: string[] = [...GEMINI_VISION_MODELS];
 
   for (let round = 1; round <= MAX_RETRY_ROUNDS; round++) {
-    let sawOverload = false;
+    let sawTransientFailure = false;
 
     for (let modelIdx = 0; modelIdx < modelOrder.length; modelIdx++) {
-      const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-      if (remainingMs <= 1500) {
-        return {
-          ok: false,
-          error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
-        };
-      }
-
       const modelName = modelOrder[modelIdx];
       const hasNextModel = modelIdx < modelOrder.length - 1;
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
@@ -876,15 +909,17 @@ async function callGeminiVisionDirectRest(params: {
 
       const generationConfig: Record<string, unknown> = {
         responseMimeType: 'application/json',
-        responseSchema: params.responseSchema,
         temperature: 0.1,
       };
+      if (params.responseSchema && Object.keys(params.responseSchema).length > 0) {
+        generationConfig.responseSchema = params.responseSchema;
+      }
       if (/^gemini-2\.5-flash/i.test(modelName)) {
         generationConfig.thinkingConfig = { thinkingBudget: 0 };
       }
 
       const controller = new AbortController();
-      const timerId = setTimeout(() => controller.abort(), remainingMs);
+      const timerId = setTimeout(() => controller.abort(), perAttemptTimeoutMs);
 
       try {
         const res = await fetch(endpoint, {
@@ -929,7 +964,7 @@ async function callGeminiVisionDirectRest(params: {
             res.status === 429 ||
             /503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(apiMsg)
           ) {
-            sawOverload = true;
+            sawTransientFailure = true;
             lastError =
               res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)
                 ? 'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây.'
@@ -962,13 +997,12 @@ async function callGeminiVisionDirectRest(params: {
         const isAbort =
           err instanceof Error &&
           (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
+        sawTransientFailure = true;
         if (isAbort) {
-          return {
-            ok: false,
-            error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
-          };
+          lastError = `Model ${modelName} quá thời gian chờ (${perAttemptSec} giây) — đã tự chuyển sang model dự phòng.`;
+          // KHÔNG dừng cứng: lập tức chuyển sang model dự phòng tiếp theo!
+          continue;
         }
-        sawOverload = true;
         lastError =
           err instanceof Error
             ? `Lỗi kết nối Gemini Vision (${modelName}): ${err.message}`
@@ -979,13 +1013,13 @@ async function callGeminiVisionDirectRest(params: {
       }
     }
 
-    if (!sawOverload || round >= MAX_RETRY_ROUNDS) {
+    if (!sawTransientFailure || round >= MAX_RETRY_ROUNDS) {
       break;
     }
 
-    // Nhảy ngay vào thứ tự dự phòng ưu tiên nhẹ/nhanh khi 503: gemini-2.5-flash-lite -> gemini-2.5-flash -> gemini-3.8-flash
-    modelOrder = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash'];
-    await new Promise((r) => setTimeout(r, 700 * round));
+    // Vòng retry 2 ưu tiên ngay model nhẹ/nhanh: gemini-2.5-flash-lite -> gemini-3.8-flash -> gemini-2.5-flash
+    modelOrder = ['gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+    await new Promise((r) => setTimeout(r, 500));
   }
 
   return { ok: false, error: lastError };
@@ -997,28 +1031,21 @@ interface BackendCallOutcome {
   data?: Record<string, unknown>;
   error?: string;
   missingKey?: boolean;
+  payloadTooLarge?: boolean;
 }
 
 async function tryBackendGeminiAnalyze(
   body: Record<string, unknown>,
-  timeoutMs = 90000
+  timeoutMs = GEMINI_PER_ATTEMPT_TIMEOUT_MS
 ): Promise<BackendCallOutcome & { modelUsed?: string }> {
-  const MAX_BACKEND_RETRIES = 3;
-  const startedAt = Date.now();
+  const MAX_BACKEND_RETRIES = 2;
+  // Server có thể tự fallback giữa 2-3 model (mỗi model tối đa 45s), nên mỗi lượt gọi backend cho phép 55s trước khi retry
+  const perAttemptMs = Math.max(Math.min(timeoutMs, GEMINI_PER_ATTEMPT_TIMEOUT_MS), 45_000) + 10_000;
   let lastError = 'Không thể xử lý yêu cầu phân tích AI lúc này.';
 
   for (let attempt = 1; attempt <= MAX_BACKEND_RETRIES; attempt++) {
-    const remainingMs = timeoutMs - (Date.now() - startedAt);
-    if (remainingMs <= 1500) {
-      return {
-        handled: true,
-        ok: false,
-        error: 'Quá thời gian chờ máy chủ AI phản hồi. Vui lòng thử lại.',
-      };
-    }
-
     const controller = new AbortController();
-    const timerId = setTimeout(() => controller.abort(), remainingMs);
+    const timerId = setTimeout(() => controller.abort(), perAttemptMs);
     try {
       const res = await fetch('/api/gemini-analyze', {
         method: 'POST',
@@ -1027,13 +1054,22 @@ async function tryBackendGeminiAnalyze(
         body: JSON.stringify(body),
       });
 
+      if (res.status === 413) {
+        return {
+          handled: false,
+          ok: false,
+          payloadTooLarge: true,
+          error: 'Dung lượng tệp vượt giới hạn request serverless.',
+        };
+      }
+
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.status === 404 || res.status === 405 || (res.ok && !contentType.includes('application/json'))) {
         return { handled: false, ok: false };
       }
       if (!contentType.includes('application/json')) {
-        if ((res.status === 503 || res.status === 429) && attempt < MAX_BACKEND_RETRIES) {
-          await new Promise((r) => setTimeout(r, 700 * attempt));
+        if ((res.status === 503 || res.status === 504 || res.status === 429) && attempt < MAX_BACKEND_RETRIES) {
+          await new Promise((r) => setTimeout(r, 600 * attempt));
           continue;
         }
         if (res.status !== 503 && resolveGeminiApiKey()) {
@@ -1056,7 +1092,7 @@ async function tryBackendGeminiAnalyze(
 
       if (!json) {
         if (res.status >= 500 && attempt < MAX_BACKEND_RETRIES) {
-          await new Promise((r) => setTimeout(r, 700 * attempt));
+          await new Promise((r) => setTimeout(r, 600 * attempt));
           continue;
         }
         return res.status >= 500 && !resolveGeminiApiKey()
@@ -1079,16 +1115,18 @@ async function tryBackendGeminiAnalyze(
 
       const isTransientOverload =
         res.status === 503 ||
+        res.status === 504 ||
         res.status === 429 ||
         json.code === 'AI_OVERLOADED' ||
         json.code === 'AI_RATE_LIMITED' ||
-        /503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(json.error || '');
+        json.code === 'AI_TIMEOUT' ||
+        /503|504|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|timeout/i.test(json.error || '');
 
       if (isTransientOverload) {
         lastError =
-          json.error || 'Hệ thống AI tạm quá tải (503 UNAVAILABLE). Vui lòng thử lại sau giây lát.';
+          json.error || 'Hệ thống AI tạm quá tải hoặc phản hồi chậm. Vui lòng thử lại sau giây lát.';
         if (attempt < MAX_BACKEND_RETRIES) {
-          await new Promise((r) => setTimeout(r, 850 * attempt));
+          await new Promise((r) => setTimeout(r, 700 * attempt));
           continue;
         }
         return {
@@ -1117,15 +1155,23 @@ async function tryBackendGeminiAnalyze(
         err instanceof Error &&
         (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
       if (isAbort) {
+        lastError = 'Hết thời gian chờ AI phản hồi (45 giây/lượt). Vui lòng thử lại.';
+        if (attempt < MAX_BACKEND_RETRIES) {
+          continue;
+        }
+        // Nếu có client API key trên trình duyệt, trả handled: false để tự fallback thẳng sang REST direct
+        if (resolveGeminiApiKey()) {
+          return { handled: false, ok: false, error: lastError };
+        }
         return {
           handled: true,
           ok: false,
-          error: 'Quá thời gian chờ máy chủ AI phản hồi. Vui lòng thử lại.',
+          error: lastError,
         };
       }
       lastError = err instanceof Error ? err.message : 'Lỗi kết nối máy chủ AI.';
       if (attempt < MAX_BACKEND_RETRIES) {
-        await new Promise((r) => setTimeout(r, 650 * attempt));
+        await new Promise((r) => setTimeout(r, 500 * attempt));
         continue;
       }
       return { handled: false, ok: false };
@@ -2230,10 +2276,10 @@ export function arrayBufferToSpreadsheetText(buf: ArrayBuffer): string {
 
 /**
  * Bộ tiền xử lý văn bản đa định dạng siêu tốc ngay trên trình duyệt:
- * - PDF (.pdf): gửi thẳng file nhị phân qua Google Gemini File API (upload/v1beta/files -> fileData) — 0 lỗi Worker trên Vercel.
- * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn & sheet tham khảo, lấy tối đa 3 sheet hợp lệ, bỏ dòng trống thừa.
+ * - PDF / Ảnh (< 12MB): chuyển thẳng sang Base64 inlineData gửi trực tiếp Gemini (4-7s, KHÔNG dùng upload/v1beta/files).
+ * - PDF / Ảnh (>= 12MB): chỉ dùng Google Gemini Resumable File API khi tệp thực sự lớn (>= 12MB, giới hạn 15s chờ ACTIVE).
+ * - Excel (.xlsx, .xls, .csv): lọc sheet ẩn & sheet tham khảo, lấy tối đa 8 sheet hợp lệ, bỏ dòng trống thừa.
  * - Word (.docx bằng JSZip, .rtf giải mã Unicode tiếng Việt, .doc trích xuất UTF-16LE/Windows-1258).
- * - Ảnh (.png, .jpg, .jpeg, .webp): gửi trực tiếp Gemini Vision (Base64 hoặc File API nếu ảnh lớn > 4MB).
  */
 export async function extractDocumentTextFast(file: File): Promise<FastDocumentExtractResult> {
   const lower = (file.name || '').toLowerCase();
@@ -2244,7 +2290,7 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
     mime.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(lower)
   ) {
-    if (file.size > 4 * 1024 * 1024) {
+    if (file.size >= INLINE_DATA_MAX_BYTES) {
       return {
         rawFile: file,
         useGeminiFileApi: true,
@@ -2255,6 +2301,7 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
     return {
       filePayload: payload ?? undefined,
       rawFile: file,
+      useGeminiFileApi: false,
       extractedBy: 'image',
     };
   }
@@ -2321,8 +2368,23 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
     };
   }
 
-  // 6. PDF (.pdf): gửi trực tiếp file nhị phân qua Google Gemini File API (upload/v1beta/files)
+  // 6. PDF (.pdf):
+  // - Dưới 12 MB: chuyển thẳng sang inlineData Base64 (nhanh 4-7s, bỏ qua Google File API upload + ACTIVE polling)
+  // - Từ 12 MB trở lên: mới dùng Resumable File API (giới hạn 15s chờ ACTIVE)
   if (lower.endsWith('.pdf') || mime === 'application/pdf') {
+    if (file.size < INLINE_DATA_MAX_BYTES) {
+      const buf = await file.arrayBuffer();
+      return {
+        filePayload: {
+          mimeType: 'application/pdf',
+          data: arrayBufferToBase64Fast(buf),
+        },
+        rawFile: file,
+        useGeminiFileApi: false,
+        isScannedPdf: true,
+        extractedBy: 'pdf-inline',
+      };
+    }
     return {
       rawFile: file,
       useGeminiFileApi: true,
@@ -2341,10 +2403,10 @@ export async function extractDocumentTextFast(file: File): Promise<FastDocumentE
 
 /**
  * Bộ xử lý tài liệu trung tâm cho toàn bộ hệ thống Nikkoh ERP:
- * 1. Word (.docx/.rtf/.doc) & Excel (.xlsx/.xls/.csv): giải mã sạch < 0.5s tại trình duyệt, gửi textContent lên /api/gemini-analyze (2-4s).
- * 2. PDF (chữ/scan dấu đỏ/hàng trăm trang tới 50MB) & Ảnh lớn (>4MB): Google Gemini Resumable Upload 2 bước
- *    -> nhận fileUri -> /api/gemini-analyze (chờ ACTIVE, gọi gemini-2.5-flash thinkingBudget=0, tự xóa file tạm).
- * 3. Ảnh nhỏ (<=4MB): gửi inlineData qua /api/gemini-analyze (có fallback trực tiếp khi deploy static).
+ * 1. Word (.docx/.rtf/.doc) & Excel (.xlsx/.xls/.csv): giải mã sạch < 0.5s tại trình duyệt, gửi textContent (2-4s).
+ * 2. PDF (scan dấu đỏ / văn bản) & Ảnh dưới 12MB: chuyển trực tiếp sang Base64 inlineData gửi thẳng tới Gemini
+ *    (thinkingBudget=0, timeout nhanh 45s/lần, tự nhảy dự phòng gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-3.8-flash).
+ * 3. PDF / Ảnh thực sự nặng >= 12MB: dùng Resumable File API với giới hạn tối đa 15 giây chờ ACTIVE.
  */
 export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
   params: SmartAnalyzeParams
@@ -2365,9 +2427,15 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     explicitFileName ||
     (typeof File !== 'undefined' && file instanceof File ? file.name : 'document');
 
+  const effectiveAttemptTimeoutMs = Math.min(
+    Math.max(timeoutMs ?? GEMINI_PER_ATTEMPT_TIMEOUT_MS, 15_000),
+    GEMINI_PER_ATTEMPT_TIMEOUT_MS
+  );
+
   let extractedText = typeof explicitText === 'string' ? explicitText.trim() : '';
   let filePayload: InlineDocumentPayload | undefined = explicitPayload;
   let binaryFileForResumable: File | Blob | undefined;
+  let rawFileForOverflowFallback: File | Blob | undefined;
   let isBinaryVisualInput = Boolean(explicitPayload);
 
   if (file) {
@@ -2398,11 +2466,17 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
           message: 'Đang giải mã nhanh tài liệu Office (1/2)...',
           percent: 35,
         });
+      } else if (file.size < INLINE_DATA_MAX_BYTES) {
+        onProgress?.({
+          stage: 'extracting',
+          message: `Đang mã hóa trực tiếp tệp ${(file.size / (1024 * 1024)).toFixed(1)}MB gửi AI (không qua File API)...`,
+          percent: 28,
+        });
       } else {
         onProgress?.({
           stage: 'uploading',
-          message: 'Đang chuẩn bị tải hồ sơ lên AI (1/3)...',
-          percent: 5,
+          message: 'Tệp lớn (>= 12MB) — đang tải lên Google File API (1/3)...',
+          percent: 8,
         });
       }
 
@@ -2410,14 +2484,26 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
       if (fast.documentText) {
         extractedText = fast.documentText;
       }
-      if (fast.useGeminiFileApi && fast.rawFile) {
+      if (fast.useGeminiFileApi && fast.rawFile && fast.rawFile.size >= INLINE_DATA_MAX_BYTES) {
         binaryFileForResumable = fast.rawFile;
         isBinaryVisualInput = true;
       } else if (fast.filePayload) {
         filePayload = fast.filePayload;
-        binaryFileForResumable = fast.rawFile;
+        rawFileForOverflowFallback = fast.rawFile;
         isBinaryVisualInput = true;
       }
+    } else if (file.size < INLINE_DATA_MAX_BYTES) {
+      // Raw Blob < 12MB -> chuyển thẳng sang inlineData Base64 (bỏ File API)
+      const buf = await file.arrayBuffer();
+      const inferredMime =
+        (file.type || '').trim() ||
+        inferMimeTypeFromUrlOrName(resolvedName, 'application/pdf');
+      filePayload = {
+        mimeType: inferredMime,
+        data: arrayBufferToBase64Fast(buf),
+      };
+      rawFileForOverflowFallback = file;
+      isBinaryVisualInput = true;
     } else {
       binaryFileForResumable = file;
       isBinaryVisualInput = true;
@@ -2435,12 +2521,12 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     ? `${prompt}\n\n${SCAN_HANDWRITING_AND_STAMP_NOTE}`
     : prompt;
 
-  // Trường hợp A: PDF (kể cả scan dấu đỏ hàng trăm trang tới 50MB) hoặc Ảnh nặng (>4MB) -> Resumable Upload
+  // Trường hợp A: Chỉ khi PDF/Ảnh thực sự lớn (>= 12MB) mới dùng Resumable File API (giới hạn 15s chờ ACTIVE)
   if (binaryFileForResumable) {
     const uploadRes = await uploadFileToGeminiResumable(binaryFileForResumable, {
       fileName: resolvedName,
       mimeType: binaryFileForResumable.type || inferMimeTypeFromUrlOrName(resolvedName, 'application/pdf'),
-      timeoutMs: timeoutMs ?? 120000,
+      timeoutMs: effectiveAttemptTimeoutMs,
       onProgress,
     });
 
@@ -2462,106 +2548,166 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
           prompt: finalPrompt,
           responseSchema,
         },
-        timeoutMs ?? SCANNED_PDF_TIMEOUT_MS
+        effectiveAttemptTimeoutMs
       );
 
       if (backendRes.handled) {
-        if (!backendRes.ok || !backendRes.data) {
+        if (backendRes.ok && backendRes.data) {
+          onProgress?.({
+            stage: 'done',
+            message: 'AI đã đọc & phân tích hoàn tất 100% tài liệu.',
+            percent: 100,
+          });
+          return {
+            ok: true,
+            data: backendRes.data as T,
+            extractedText: extractedText || undefined,
+            modelUsed: backendRes.modelUsed,
+          };
+        }
+        // Nếu quá 15 giây chờ ACTIVE trên tệp lớn -> thử bóc text cục bộ để không treo
+        if (/15 giây|ACTIVE/i.test(backendRes.error || '')) {
+          const fallbackText = extractBasicPdfTextFallback(
+            await binaryFileForResumable.arrayBuffer()
+          );
+          if (fallbackText.length >= 80) {
+            extractedText = fallbackText;
+          } else {
+            return { ok: false, error: backendRes.error || 'Tệp quá lớn và chờ ACTIVE quá 15 giây.' };
+          }
+        } else {
           return { ok: false, error: backendRes.error || 'AI không thể phân tích tệp này.' };
         }
-        onProgress?.({
-          stage: 'done',
-          message: 'AI đã đọc & phân tích hoàn tất 100% tài liệu.',
-          percent: 100,
-        });
-        return {
-          ok: true,
-          data: backendRes.data as T,
-          extractedText: extractedText || undefined,
-          modelUsed: backendRes.modelUsed,
-        };
-      }
+      } else {
+        // Fallback trực tiếp nếu chạy bản tĩnh không có /api/gemini-analyze
+        const apiKey = resolveGeminiApiKey();
+        if (!apiKey) {
+          return { ok: false, error: MISSING_GEMINI_KEY_MESSAGE };
+        }
 
-      // Fallback trực tiếp nếu chạy bản tĩnh không có /api/gemini-analyze
-      const apiKey = resolveGeminiApiKey();
-      if (!apiKey) {
-        return { ok: false, error: MISSING_GEMINI_KEY_MESSAGE };
-      }
+        try {
+          if (uploaded.state === 'PROCESSING' && uploaded.name) {
+            const activeCheck = await pollGeminiFileUntilActiveClient(
+              uploaded.name,
+              apiKey,
+              FILE_ACTIVE_POLL_MAX_WAIT_MS
+            );
+            if (!activeCheck.ok) {
+              if (activeCheck.timedOut) {
+                const fallbackText = extractBasicPdfTextFallback(
+                  await binaryFileForResumable.arrayBuffer()
+                );
+                if (fallbackText.length >= 80) {
+                  extractedText = fallbackText;
+                } else {
+                  return {
+                    ok: false,
+                    error:
+                      'Tệp >= 12MB chờ xử lý quá 15 giây trên Google File API. Vui lòng tách nhỏ file dưới 12MB để AI đọc tức thì trong 4–7 giây.',
+                  };
+                }
+              } else {
+                return { ok: false, error: activeCheck.error };
+              }
+            }
+          }
 
-      try {
-        if (uploaded.state === 'PROCESSING' && uploaded.name) {
-          const activeCheck = await pollGeminiFileUntilActiveClient(uploaded.name, apiKey);
-          if (!activeCheck.ok) {
-            return { ok: false, error: activeCheck.error };
+          if (!extractedText) {
+            const parts: GeminiRestPart[] = [
+              { text: `Tài liệu đính kèm cần đọc 100% nội dung (${resolvedName}):` },
+              { fileData: { mimeType: uploaded.mimeType, fileUri: uploaded.uri } },
+              { text: finalPrompt },
+            ];
+
+            const direct = await callGeminiVisionDirectRest({
+              apiKey,
+              parts,
+              responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
+              timeoutMs: effectiveAttemptTimeoutMs,
+            });
+
+            if (!direct.ok || !direct.data) {
+              return { ok: false, error: direct.error };
+            }
+            onProgress?.({
+              stage: 'done',
+              message: 'AI đã đọc & phân tích hoàn tất 100% tài liệu.',
+              percent: 100,
+            });
+            return {
+              ok: true,
+              data: direct.data as T,
+              extractedText: extractedText || undefined,
+              modelUsed: direct.modelUsed,
+            };
+          }
+        } finally {
+          if (uploaded.name) {
+            void deleteGeminiUploadedFile(uploaded.name, apiKey);
           }
         }
-        const parts: GeminiRestPart[] = [
-          { text: `Tài liệu đính kèm cần đọc 100% nội dung (${resolvedName}):` },
-          { fileData: { mimeType: uploaded.mimeType, fileUri: uploaded.uri } },
-        ];
-        if (extractedText) {
-          parts.push({ text: `Nội dung văn bản bổ sung (${resolvedName}):\n${extractedText}` });
-        }
-        parts.push({ text: finalPrompt });
-
-        const direct = await callGeminiVisionDirectRest({
-          apiKey,
-          parts,
-          responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
-          timeoutMs: timeoutMs ?? SCANNED_PDF_TIMEOUT_MS,
-        });
-
-        if (!direct.ok || !direct.data) {
-          return { ok: false, error: direct.error };
-        }
-        onProgress?.({
-          stage: 'done',
-          message: 'AI đã đọc & phân tích hoàn tất 100% tài liệu.',
-          percent: 100,
-        });
-        return {
-          ok: true,
-          data: direct.data as T,
-          extractedText: extractedText || undefined,
-          modelUsed: direct.modelUsed,
-        };
-      } finally {
-        if (uploaded.name) {
-          void deleteGeminiUploadedFile(uploaded.name, apiKey);
-        }
       }
-    }
-
-    // Nếu Resumable Upload lỗi và tệp <= 12MB -> fallback sang inlineData Base64
-    if (binaryFileForResumable.size <= 12 * 1024 * 1024) {
-      if (!filePayload) {
-        const buf = await binaryFileForResumable.arrayBuffer();
-        filePayload = {
-          mimeType:
-            binaryFileForResumable.type ||
-            inferMimeTypeFromUrlOrName(resolvedName, 'application/pdf'),
-          data: arrayBufferToBase64Fast(buf),
-        };
-      }
-    } else {
+    } else if (!extractedText) {
       return {
         ok: false,
         error:
           uploadRes.error ||
-          'Không thể tải hồ sơ dung lượng lớn lên Google Gemini File API. Vui lòng thử lại.',
+          'Không thể tải hồ sơ dung lượng lớn (>= 12MB) lên Google Gemini File API. Vui lòng thử lại hoặc tách nhỏ tệp dưới 12MB.',
       };
     }
   }
 
-  // Trường hợp B: Word/Excel textContent (2-4s) hoặc Ảnh nhỏ inlineData
+  // Trường hợp B: PDF / Ảnh < 12MB (inlineData Base64 trực tiếp, hoàn tất 4-7s) hoặc Word/Excel textContent (2-4s)
   onProgress?.({
     stage: 'analyzing',
     message: filePayload
-      ? 'AI đang đọc & đối chiếu hình ảnh chứng từ...'
+      ? 'AI đang đọc trực tiếp inlineData (4–7 giây)...'
       : 'AI đang đọc & đối chiếu 100% nội dung (2/2)...',
-    percent: 72,
+    percent: 68,
   });
 
+  // Nếu trình duyệt đã có VITE_GEMINI_API_KEY và tệp là inlineData PDF/Ảnh (< 12MB):
+  // Gửi thẳng inlineData tới Gemini REST (bỏ qua giới hạn 4.5MB Vercel Serverless & bỏ qua File API)
+  const clientApiKey = resolveGeminiApiKey();
+  if (filePayload && clientApiKey) {
+    const directParts: GeminiRestPart[] = [
+      { text: `Tệp chứng từ đính kèm (${resolvedName}):` },
+      { inlineData: filePayload },
+    ];
+    if (extractedText) {
+      directParts.push({
+        text: `Nội dung văn bản / bảng tính (${resolvedName}):\n${extractedText.slice(0, 250000)}`,
+      });
+    }
+    directParts.push({ text: finalPrompt });
+
+    const directInline = await callGeminiVisionDirectRest({
+      apiKey: clientApiKey,
+      parts: directParts,
+      responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
+      timeoutMs: effectiveAttemptTimeoutMs,
+    });
+
+    if (directInline.ok && directInline.data) {
+      onProgress?.({
+        stage: 'done',
+        message: 'AI đã đọc & phân tích hoàn tất.',
+        percent: 100,
+      });
+      return {
+        ok: true,
+        data: directInline.data as T,
+        extractedText: extractedText || undefined,
+        modelUsed: directInline.modelUsed,
+      };
+    }
+    return {
+      ok: false,
+      error: directInline.error || 'AI không thể phân tích tệp này lúc này.',
+    };
+  }
+
+  // Gọi server proxy /api/gemini-analyze với inlineData trực tiếp (không upload File API)
   const backendRes = await tryBackendGeminiAnalyze(
     {
       textContent: extractedText || undefined,
@@ -2570,7 +2716,7 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
       prompt: finalPrompt,
       responseSchema,
     },
-    timeoutMs ?? (fastMode ? 60000 : DIRECT_VISION_TIMEOUT_MS)
+    fastMode ? Math.min(effectiveAttemptTimeoutMs, 35_000) : effectiveAttemptTimeoutMs
   );
 
   if (backendRes.handled) {
@@ -2590,9 +2736,48 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
     };
   }
 
+  // Fallback cuối nếu Vercel Serverless trả HTTP 413 (tệp 4-12MB khi chỉ có key phía server)
+  if (backendRes.payloadTooLarge && rawFileForOverflowFallback && !clientApiKey) {
+    const overflowUpload = await uploadFileToGeminiResumable(rawFileForOverflowFallback, {
+      fileName: resolvedName,
+      mimeType:
+        rawFileForOverflowFallback.type ||
+        inferMimeTypeFromUrlOrName(resolvedName, 'application/pdf'),
+      timeoutMs: effectiveAttemptTimeoutMs,
+      onProgress,
+    });
+    if (overflowUpload.ok && overflowUpload.file) {
+      const retryBackend = await tryBackendGeminiAnalyze(
+        {
+          fileUri: overflowUpload.file.uri,
+          fileResourceName: overflowUpload.file.name,
+          mimeType: overflowUpload.file.mimeType,
+          fileName: resolvedName,
+          textContent: extractedText || undefined,
+          prompt: finalPrompt,
+          responseSchema,
+        },
+        effectiveAttemptTimeoutMs
+      );
+      if (retryBackend.ok && retryBackend.data) {
+        onProgress?.({
+          stage: 'done',
+          message: 'AI đã đọc & phân tích hoàn tất.',
+          percent: 100,
+        });
+        return {
+          ok: true,
+          data: retryBackend.data as T,
+          extractedText: extractedText || undefined,
+          modelUsed: retryBackend.modelUsed,
+        };
+      }
+      return { ok: false, error: retryBackend.error || 'AI không thể phân tích tài liệu này.' };
+    }
+  }
+
   // Fallback trực tiếp qua REST nếu chạy static preview không có serverless route
-  const apiKey = resolveGeminiApiKey();
-  if (!apiKey) {
+  if (!clientApiKey) {
     return { ok: false, error: MISSING_GEMINI_KEY_MESSAGE };
   }
 
@@ -2609,10 +2794,10 @@ export async function analyzeAnyDocumentSmart<T = Record<string, unknown>>(
   parts.push({ text: finalPrompt });
 
   const direct = await callGeminiVisionDirectRest({
-    apiKey,
+    apiKey: clientApiKey,
     parts,
     responseSchema: responseSchema ?? { type: 'OBJECT', properties: {} },
-    timeoutMs: timeoutMs ?? DIRECT_VISION_TIMEOUT_MS,
+    timeoutMs: effectiveAttemptTimeoutMs,
   });
 
   if (!direct.ok || !direct.data) {
