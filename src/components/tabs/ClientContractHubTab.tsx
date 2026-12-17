@@ -3,12 +3,16 @@ import {
   Building2,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FileCheck2,
   FileSignature,
+  Loader2,
   Lock,
   ShieldAlert,
+  Sparkles,
 } from 'lucide-react';
 import {
+  AiTrainingDocument,
   PartnerKnowledgeProfile,
   Project,
   ProjectContractManagement,
@@ -28,11 +32,21 @@ import {
   getEffectiveContractManagement,
   PARTNER_KB_UPDATED_EVENT,
 } from '../../utils/contractWorkflow';
+import {
+  AI_TRAINING_UPDATED_EVENT,
+  buildDatasetFromProject,
+  buildDeterministicReplacementsForDocument,
+  buildProjectContractArtifactsFromAiTraining,
+  fetchAiTrainingProfilesFromSupabase,
+  findMatchingFinalizedAiTrainingProfiles,
+} from '../../services/aiTrainingStore';
+import { exportAiTrainingTestOutput } from '../../services/contractAiService';
 import { ConfirmWarrantyRecoveryPayload } from '../../utils/warranty';
 import { formatDateVN } from '../../utils/formatters';
 import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
 import { ContractStage1PrepPanel } from '../contracts/ContractStage1PrepPanel';
 import { PartnerProfileModal } from '../contracts/PartnerProfileModal';
+import { CircuitBrainIcon } from './AiTrainingTab';
 
 export type ContractHubTileId = 'stage1' | 'stage2' | 'stage3';
 
@@ -107,12 +121,24 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
   );
 
   const [kbRefreshTick, setKbRefreshTick] = useState(0);
+  const [aiTrainingTick, setAiTrainingTick] = useState(0);
   const [partnerModalOpen, setPartnerModalOpen] = useState(false);
+  const [selectedAiProfileId, setSelectedAiProfileId] = useState<string>('');
+  const [applyingAiProfile, setApplyingAiProfile] = useState(false);
+  const [exportingAiDocId, setExportingAiDocId] = useState<string | null>(null);
+  const [showAiDocExports, setShowAiDocExports] = useState(false);
+  const [aiApplyNotice, setAiApplyNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const onKbUpdated = () => setKbRefreshTick((v) => v + 1);
+    const onAiTrainingUpdated = () => setAiTrainingTick((v) => v + 1);
     window.addEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
-    return () => window.removeEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
+    window.addEventListener(AI_TRAINING_UPDATED_EVENT, onAiTrainingUpdated);
+    void fetchAiTrainingProfilesFromSupabase().then(() => setAiTrainingTick((v) => v + 1));
+    return () => {
+      window.removeEventListener(PARTNER_KB_UPDATED_EVENT, onKbUpdated);
+      window.removeEventListener(AI_TRAINING_UPDATED_EVENT, onAiTrainingUpdated);
+    };
   }, []);
 
   const matchedPartner = useMemo(
@@ -120,6 +146,102 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [kbRefreshTick, project.client, cm.clientTaxCode]
   );
+
+  const matchedAiProfiles = useMemo(
+    () => findMatchingFinalizedAiTrainingProfiles(project.client, project.name),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [aiTrainingTick, project.client, project.name]
+  );
+
+  const activeAiProfile = useMemo(() => {
+    if (matchedAiProfiles.length === 0) return null;
+    if (selectedAiProfileId) {
+      const picked = matchedAiProfiles.find((p) => p.id === selectedAiProfileId);
+      if (picked) return picked;
+    }
+    if (cm.appliedAiTrainingProfileId) {
+      const applied = matchedAiProfiles.find((p) => p.id === cm.appliedAiTrainingProfileId);
+      if (applied) return applied;
+    }
+    return matchedAiProfiles[0];
+  }, [matchedAiProfiles, selectedAiProfileId, cm.appliedAiTrainingProfileId]);
+
+  const handleApplyAiTrainingProfile = async () => {
+    if (!activeAiProfile) return;
+    setApplyingAiProfile(true);
+    setAiApplyNotice(null);
+    try {
+      const artifacts = buildProjectContractArtifactsFromAiTraining(
+        activeAiProfile,
+        project,
+        currentUser.name
+      );
+      const mergedTemplates = [
+        ...artifacts.templates,
+        ...(cm.templates ?? []).filter(
+          (e) => !artifacts.templates.some((t) => t.id === e.id || t.fileName === e.fileName)
+        ),
+      ];
+      const mergedForms = [
+        ...artifacts.stageForms,
+        ...(cm.stageForms ?? []).filter(
+          (e) => !artifacts.stageForms.some((f) => f.id === e.id || f.title === e.title)
+        ),
+      ];
+      const legal = activeAiProfile.partnerLegal;
+      await onSaveContractManagement(project.id, {
+        ...cm,
+        clientTaxCode: cm.clientTaxCode || legal?.taxCode,
+        clientAddress: cm.clientAddress || legal?.address,
+        clientRepresentative: cm.clientRepresentative || legal?.representative,
+        clientBankAccount: cm.clientBankAccount || legal?.bankAccount,
+        clientBankName: cm.clientBankName || legal?.bankName,
+        partnerLegalSnapshot: cm.partnerLegalSnapshot ?? legal,
+        templates: mergedTemplates,
+        stageForms: mergedForms,
+        appliedAiTrainingProfileId: activeAiProfile.id,
+        appliedAiTrainingProfileName: `${activeAiProfile.partnerName} — ${activeAiProfile.packageType}`,
+        appliedAiTrainingAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      });
+      setAiApplyNotice(
+        `Đã áp dụng Bộ mẫu chuẩn "${activeAiProfile.partnerName} (${activeAiProfile.packageType})" và tự điền dữ liệu Hợp đồng / BOQ / Quyết toán cho ${artifacts.stageForms.length} biểu mẫu giai đoạn.`
+      );
+    } finally {
+      setApplyingAiProfile(false);
+    }
+  };
+
+  const handleExportProjectDocFromAiProfile = async (doc: AiTrainingDocument) => {
+    if (!activeAiProfile) return;
+    setExportingAiDocId(doc.id);
+    try {
+      const dataset = buildDatasetFromProject(project);
+      const { replacements, filledText } = buildDeterministicReplacementsForDocument(
+        doc,
+        activeAiProfile.fieldRules,
+        dataset
+      );
+      const res = await exportAiTrainingTestOutput({
+        exportType: 'ORIGINAL',
+        fileName: doc.fileName,
+        docId: doc.id,
+        fileUrl: doc.fileUrl,
+        originalFileBase64: doc.originalFileBase64,
+        replacements,
+        filledText,
+        projectCode: project.code,
+      });
+      if (res.ok) {
+        setAiApplyNotice(
+          `Đã xuất "${res.downloadedFileName}" tự điền ${replacements.length} trường từ dự án ${project.code} (giữ nguyên 100% format gốc).`
+        );
+      }
+    } finally {
+      setExportingAiDocId(null);
+    }
+  };
 
   // Mặc định mở đúng Ô giai đoạn hiện tại khi chuyển dự án (không tự nhảy tab khi user đang thao tác ở Ô 01)
   const [selectedTile, setSelectedTile] = useState<ContractHubTileId>(metrics.activeStageId);
@@ -273,6 +395,109 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
           </div>
         </div>
       </div>
+
+      {/* PHẦN 4: Tự động nhận diện & đề xuất Bộ Mẫu Chuẩn từ AI Training cho đúng Chủ đầu tư / Tổng thầu */}
+      {activeAiProfile && (
+        <div
+          className="rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 shadow-xs space-y-2.5"
+          data-testid="ai-training-matched-banner"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
+                <CircuitBrainIcon className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold text-indigo-950">
+                    AI Training đã nhận diện Bộ Mẫu Chuẩn: {activeAiProfile.partnerName}
+                  </span>
+                  <span className="rounded bg-white px-2 py-0.5 text-[11px] font-bold text-indigo-700 border border-indigo-200">
+                    {activeAiProfile.packageType}
+                  </span>
+                  {cm.appliedAiTrainingProfileId === activeAiProfile.id && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Đã áp dụng
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Gồm <strong className="font-mono">{activeAiProfile.documents.length}</strong> tệp mẫu gốc (Word/Excel/PDF) &amp;{' '}
+                  <strong className="font-mono">{activeAiProfile.fieldRules.length}</strong> quy tắc ánh xạ — Tự điền dữ liệu từ Hợp đồng, BOQ &amp; Quyết toán, giữ nguyên 100% định dạng gốc.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {matchedAiProfiles.length > 1 && (
+                <select
+                  value={activeAiProfile.id}
+                  onChange={(e) => setSelectedAiProfileId(e.target.value)}
+                  aria-label="Chọn gói thầu AI Training"
+                  className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                >
+                  {matchedAiProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Gói thầu: {p.packageType} ({p.documents.length} mẫu)
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowAiDocExports((v) => !v)}
+                className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+              >
+                {showAiDocExports ? 'Ẩn tải nhanh mẫu' : `Tải nhanh Form (${activeAiProfile.documents.length})`}
+              </button>
+
+              <button
+                type="button"
+                disabled={applyingAiProfile}
+                onClick={handleApplyAiTrainingProfile}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60 cursor-pointer"
+              >
+                {applyingAiProfile ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                {cm.appliedAiTrainingProfileId === activeAiProfile.id
+                  ? 'Đồng bộ lại dữ liệu vào Form'
+                  : 'Áp dụng Bộ Mẫu & Tự điền'}
+              </button>
+            </div>
+          </div>
+
+          {aiApplyNotice && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
+              {aiApplyNotice}
+            </div>
+          )}
+
+          {showAiDocExports && activeAiProfile.documents.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 border-t border-indigo-200/70">
+              {activeAiProfile.documents.map((doc) => (
+                <button
+                  key={doc.id}
+                  type="button"
+                  disabled={exportingAiDocId === doc.id}
+                  onClick={() => handleExportProjectDocFromAiProfile(doc)}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white px-2.5 py-2 text-left text-xs hover:border-indigo-400 hover:bg-indigo-50/40 cursor-pointer"
+                >
+                  <span className="truncate font-semibold text-slate-800">{doc.fileName}</span>
+                  {exportingAiDocId === doc.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 shrink-0" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3 Ô QUẢN LÝ CHÍNH CÂN ĐỐI: 01. Chuẩn bị | 02. Thực hiện | 03. Kết thúc */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
