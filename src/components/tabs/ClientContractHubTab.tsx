@@ -10,14 +10,17 @@ import {
   Lock,
   ShieldAlert,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import {
   AiTrainingDocument,
+  DocumentTextReplacement,
   PartnerKnowledgeProfile,
   Project,
   ProjectContractManagement,
   ProjectInfoBudgetUpdate,
   ProjectPaymentStageForm,
+  StageFormCheckIssue,
   UserAccount,
 } from '../../types/nikkoh';
 import {
@@ -34,17 +37,21 @@ import {
 } from '../../utils/contractWorkflow';
 import {
   AI_TRAINING_UPDATED_EVENT,
+  buildAutoFilledInlineIssues,
   buildDatasetFromProject,
   buildDeterministicReplacementsForDocument,
   buildProjectContractArtifactsFromAiTraining,
   fetchAiTrainingProfilesFromSupabase,
   findMatchingFinalizedAiTrainingProfiles,
+  syncProjectBundleToAiTraining,
 } from '../../services/aiTrainingStore';
 import { exportAiTrainingTestOutput } from '../../services/contractAiService';
+import { detectOfficeFormat } from '../../utils/formatPreservingExport';
 import { ConfirmWarrantyRecoveryPayload } from '../../utils/warranty';
 import { formatDateVN } from '../../utils/formatters';
 import { StageDocumentFormsPanel } from '../StageDocumentFormsPanel';
 import { ContractStage1PrepPanel } from '../contracts/ContractStage1PrepPanel';
+import { DocumentReviewEditorModal } from '../contracts/DocumentReviewEditorModal';
 import { PartnerProfileModal } from '../contracts/PartnerProfileModal';
 import { CircuitBrainIcon } from './AiTrainingTab';
 
@@ -128,6 +135,14 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
   const [exportingAiDocId, setExportingAiDocId] = useState<string | null>(null);
   const [showAiDocExports, setShowAiDocExports] = useState(false);
   const [aiApplyNotice, setAiApplyNotice] = useState<string | null>(null);
+  const [syncingBundleToAi, setSyncingBundleToAi] = useState(false);
+  const [quickReviewDoc, setQuickReviewDoc] = useState<{
+    doc: AiTrainingDocument;
+    filledText: string;
+    baselineText: string;
+    replacements: DocumentTextReplacement[];
+    issues: StageFormCheckIssue[];
+  } | null>(null);
 
   useEffect(() => {
     const onKbUpdated = () => setKbRefreshTick((v) => v + 1);
@@ -148,9 +163,27 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
   );
 
   const matchedAiProfiles = useMemo(
-    () => findMatchingFinalizedAiTrainingProfiles(project.client, project.name),
+    () =>
+      findMatchingFinalizedAiTrainingProfiles(
+        project.client,
+        project.packageType || project.name
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [aiTrainingTick, project.client, project.name]
+    [aiTrainingTick, project.client, project.packageType, project.name]
+  );
+
+  const hasUploadedContractOrForms = useMemo(
+    () =>
+      Boolean(
+        cm.signedFileName ||
+          cm.signedFileUrl ||
+          cm.draftWorkspace?.fileName ||
+          (cm.draftWorkspace?.content && cm.draftWorkspace.content.trim().length > 20) ||
+          (cm.templates && cm.templates.length > 0) ||
+          (cm.stageForms && cm.stageForms.length > 0) ||
+          cm.appliedAiTrainingProfileId
+      ),
+    [cm]
   );
 
   const activeAiProfile = useMemo(() => {
@@ -213,6 +246,27 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
     }
   };
 
+  const handleOpenProjectDocForReviewFromAiProfile = (doc: AiTrainingDocument) => {
+    if (!activeAiProfile) return;
+    const dataset = buildDatasetFromProject(project);
+    const { replacements, filledText } = buildDeterministicReplacementsForDocument(
+      doc,
+      activeAiProfile.fieldRules,
+      dataset
+    );
+    const autoFilledIssues = buildAutoFilledInlineIssues(
+      replacements,
+      `⚡ Mẫu chuẩn AI Training (${activeAiProfile.packageType || 'Fit-out'})`
+    );
+    setQuickReviewDoc({
+      doc,
+      filledText: filledText || doc.extractedText || '',
+      baselineText: doc.extractedText || '',
+      replacements,
+      issues: autoFilledIssues,
+    });
+  };
+
   const handleExportProjectDocFromAiProfile = async (doc: AiTrainingDocument) => {
     if (!activeAiProfile) return;
     setExportingAiDocId(doc.id);
@@ -240,6 +294,26 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
       }
     } finally {
       setExportingAiDocId(null);
+    }
+  };
+
+  const handleSyncProjectBundleToAiTraining = async () => {
+    setSyncingBundleToAi(true);
+    setAiApplyNotice(null);
+    try {
+      const res = await syncProjectBundleToAiTraining(project, currentUser.name);
+      if (res.ok) {
+        setAiTrainingTick((v) => v + 1);
+        setAiApplyNotice(
+          `📤 Đã lưu ${res.addedDocsCount} tệp hồ sơ vào AI Training (${res.profileName})${
+            res.syncedToCloud ? ' & đồng bộ Supabase thành công!' : '.'
+          }`
+        );
+      } else {
+        setAiApplyNotice(res.error || 'Chưa có tệp hợp đồng/biểu mẫu để lưu vào AI Training.');
+      }
+    } finally {
+      setSyncingBundleToAi(false);
     }
   };
 
@@ -375,6 +449,24 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
               </span>
             </button>
 
+            {hasUploadedContractOrForms && (
+              <button
+                type="button"
+                disabled={syncingBundleToAi}
+                onClick={() => void handleSyncProjectBundleToAiTraining()}
+                data-testid="save-bundle-to-ai-training-btn"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 px-3 py-2 text-xs font-bold text-emerald-100 transition-colors cursor-pointer"
+                title="Lưu trọn bộ Hợp đồng & Biểu mẫu của dự án này vào kho AI Training của Chủ đầu tư"
+              >
+                {syncingBundleToAi ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                )}
+                <span>Lưu bộ hồ sơ này vào AI Training</span>
+              </button>
+            )}
+
             <div className="text-right">
               <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
                 Trạng thái Hợp đồng
@@ -396,8 +488,14 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
         </div>
       </div>
 
-      {/* PHẦN 4: Tự động nhận diện & đề xuất Bộ Mẫu Chuẩn từ AI Training cho đúng Chủ đầu tư / Tổng thầu */}
-      {activeAiProfile && (
+      {aiApplyNotice && (!activeAiProfile || !hasUploadedContractOrForms) && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800">
+          {aiApplyNotice}
+        </div>
+      )}
+
+      {/* CHỈ hiển thị thanh liên thông Bộ Mẫu Chuẩn AI Training sau khi đã tải Hợp đồng / có đầu mục hồ sơ thực tế của dự án (tránh đoán mò gây nhiễu) */}
+      {activeAiProfile && hasUploadedContractOrForms && (
         <div
           className="rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 shadow-xs space-y-2.5"
           data-testid="ai-training-matched-banner"
@@ -479,20 +577,32 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
           {showAiDocExports && activeAiProfile.documents.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 border-t border-indigo-200/70">
               {activeAiProfile.documents.map((doc) => (
-                <button
+                <div
                   key={doc.id}
-                  type="button"
-                  disabled={exportingAiDocId === doc.id}
-                  onClick={() => handleExportProjectDocFromAiProfile(doc)}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white px-2.5 py-2 text-left text-xs hover:border-indigo-400 hover:bg-indigo-50/40 cursor-pointer"
+                  className="flex items-center justify-between gap-1.5 rounded-lg border border-indigo-200/80 bg-white px-2.5 py-2 text-xs hover:border-indigo-400 hover:bg-indigo-50/40"
                 >
-                  <span className="truncate font-semibold text-slate-800">{doc.fileName}</span>
-                  {exportingAiDocId === doc.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 shrink-0" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                  )}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenProjectDocForReviewFromAiProfile(doc)}
+                    className="flex-1 min-w-0 text-left font-semibold text-slate-800 hover:text-indigo-700 truncate cursor-pointer"
+                    title="Mở xem & chỉnh sửa trực tiếp toàn văn trước khi xuất bản gốc"
+                  >
+                    ⚡ {doc.fileName}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingAiDocId === doc.id}
+                    onClick={() => void handleExportProjectDocFromAiProfile(doc)}
+                    className="p-1 rounded hover:bg-indigo-100 text-indigo-600 shrink-0 cursor-pointer"
+                    title="Tải xuống nhanh giữ nguyên 100% định dạng gốc"
+                  >
+                    {exportingAiDocId === doc.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -635,6 +745,47 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
         onSaved={(saved) => void handlePartnerModalSaved(saved)}
         onDeleted={() => setKbRefreshTick((v) => v + 1)}
       />
+
+      {/* Modal Xem & Chỉnh sửa trực tiếp biểu mẫu AI Training trước khi xuất (bảo toàn 100% định dạng gốc) */}
+      {quickReviewDoc && (
+        <DocumentReviewEditorModal
+          isOpen={Boolean(quickReviewDoc)}
+          onClose={() => setQuickReviewDoc(null)}
+          documentId={quickReviewDoc.doc.id}
+          documentTitle={quickReviewDoc.doc.fileName.replace(/\.[^.]+$/, '')}
+          documentSubtitle={`⚡ Mẫu chuẩn AI Training · Đã tự điền ${quickReviewDoc.replacements.length} trường (Bấm bất kỳ dòng nào để sửa trực tiếp)`}
+          project={project}
+          currentUser={currentUser}
+          initialContent={quickReviewDoc.filledText}
+          baselineContent={quickReviewDoc.baselineText}
+          initialIssues={quickReviewDoc.issues}
+          initialTextReplacements={quickReviewDoc.replacements}
+          sourceFileName={quickReviewDoc.doc.fileName}
+          sourceFileUrl={quickReviewDoc.doc.fileUrl}
+          originalFileBase64={quickReviewDoc.doc.originalFileBase64}
+          originalFileMimeType={quickReviewDoc.doc.mimeType}
+          originalFileFormat={
+            detectOfficeFormat(quickReviewDoc.doc.fileName, quickReviewDoc.doc.mimeType) ??
+            undefined
+          }
+          aiSummary={`Đã tự động điền ${quickReviewDoc.replacements.length} trường từ dữ liệu thực tế dự án ${project.code}. Các vị trí màu xanh lam là dữ liệu AI tự điền — bấm trực tiếp vào bất kỳ dòng nào để chỉnh sửa trước khi tải xuống.`}
+          onSaveRevision={async (payload) => {
+            setQuickReviewDoc((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    filledText: payload.content,
+                    replacements: payload.textReplacements,
+                    issues: payload.inlineIssues,
+                  }
+                : null
+            );
+            setAiApplyNotice(
+              `Đã lưu chỉnh sửa cho biểu mẫu "${quickReviewDoc.doc.fileName}" — sẵn sàng tải xuống bản gốc (.docx/.xlsx/PDF).`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

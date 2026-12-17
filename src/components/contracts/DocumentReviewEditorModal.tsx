@@ -45,6 +45,7 @@ import {
   confirmInlineIssueValid,
   countPendingInlineIssues,
   extractQuickSuggestionValue,
+  findFlexibleSnippetRange,
   segmentDocumentWithHighlights,
 } from '../../utils/inlineFormHighlights';
 
@@ -194,12 +195,14 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     initialTrackChangesHistory ?? []
   );
   const [textReplacements, setTextReplacements] = useState<DocumentTextReplacement[]>(
-    (initialTextReplacements ?? []).filter((r) => r.source !== 'ai')
+    initialTextReplacements ?? []
   );
   const [viewMode, setViewMode] = useState<ReviewViewMode>('EDIT');
   const [rawContinuousEdit, setRawContinuousEdit] = useState(false);
   const [sidebarTab, setSidebarTab] = useState<'ISSUES' | 'HISTORY'>('ISSUES');
   const [activeIssueId, setActiveIssueId] = useState<string | null>(null);
+  const [pulsingIssueId, setPulsingIssueId] = useState<string | null>(null);
+  const [editingInlineIssueKey, setEditingInlineIssueKey] = useState<string | null>(null);
   const [editingLineIdx, setEditingLineIdx] = useState<number | null>(null);
   const [editingCell, setEditingCell] = useState<{ lineIdx: number; colIdx: number } | null>(null);
   const [draftEditValue, setDraftEditValue] = useState('');
@@ -214,6 +217,16 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   const [localSavedAt, setLocalSavedAt] = useState<string | undefined>(savedStandardAt);
 
   const docPaneRef = useRef<HTMLDivElement | null>(null);
+  const issueElementRefs = useRef<Record<string, HTMLElement | null>>({});
+  const pulseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current) {
+        window.clearTimeout(pulseTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -222,14 +235,16 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     setLastSavedSnapshot(initialContent);
     setIssues(initialIssues);
     setTrackHistory(initialTrackChangesHistory ?? []);
-    setTextReplacements((initialTextReplacements ?? []).filter((r) => r.source !== 'ai'));
+    setTextReplacements(initialTextReplacements ?? []);
     setLocalSavedAt(savedStandardAt);
     setViewMode('EDIT');
     setRawContinuousEdit(false);
     setSidebarTab('ISSUES');
     setEditingLineIdx(null);
     setEditingCell(null);
+    setEditingInlineIssueKey(null);
     setActiveIssueId(null);
+    setPulsingIssueId(null);
     setOpenCardFixId(null);
     setStatusNotice(null);
   }, [
@@ -351,39 +366,155 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     setEditingCell(null);
   };
 
+  /** Sửa trực tiếp đúng cụm từ đang highlight (inline contentEditable) mà không phải gõ lại cả câu */
+  const commitInlinePhraseEdit = (
+    iss: StageFormCheckIssue,
+    oldPhraseText: string,
+    nextPhraseText: string,
+    lineIdx?: number,
+    colIdx?: number
+  ) => {
+    setEditingInlineIssueKey(null);
+    const cleanNext = nextPhraseText.replace(/\r?\n/g, ' ').trim();
+    if (!cleanNext || cleanNext === oldPhraseText.trim()) return;
+
+    const nowIso = new Date().toISOString();
+    let nextContent = content;
+
+    if (typeof lineIdx === 'number') {
+      const lines = content.replace(/\r\n/g, '\n').split('\n');
+      const rawLine = lines[lineIdx] ?? '';
+      if (typeof colIdx === 'number') {
+        const hasLeadingPipe = rawLine.trim().startsWith('|');
+        const hasTrailingPipe = rawLine.trim().endsWith('|');
+        const cells = rawLine
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+        const cellVal = cells[colIdx] ?? '';
+        const range = findFlexibleSnippetRange(cellVal, oldPhraseText);
+        if (range) {
+          cells[colIdx] = (
+            cellVal.slice(0, range.start) +
+            cleanNext.replace(/\|/g, '/') +
+            cellVal.slice(range.end)
+          ).trim();
+          lines[lineIdx] = `${hasLeadingPipe ? '| ' : ''}${cells.join(' | ')}${
+            hasTrailingPipe ? ' |' : ''
+          }`;
+          nextContent = lines.join('\n');
+        }
+      } else {
+        const range = findFlexibleSnippetRange(rawLine, oldPhraseText);
+        if (range) {
+          lines[lineIdx] =
+            rawLine.slice(0, range.start) + cleanNext + rawLine.slice(range.end);
+          nextContent = lines.join('\n');
+        }
+      }
+    } else {
+      const range = findFlexibleSnippetRange(content, oldPhraseText);
+      if (range) {
+        nextContent =
+          content.slice(0, range.start) + cleanNext + content.slice(range.end);
+      }
+    }
+
+    if (nextContent !== content) {
+      setContent(nextContent);
+      const contextPair = buildContextualReplacementPair(content, oldPhraseText, cleanNext);
+      if (contextPair && contextPair.oldText !== contextPair.newText) {
+        setTextReplacements((prev) => [
+          ...prev,
+          { oldText: contextPair.oldText, newText: contextPair.newText, source: 'user' },
+        ]);
+      }
+      if (iss.id) {
+        setIssues((prev) =>
+          prev.map((it) =>
+            it.id === iss.id
+              ? {
+                  ...it,
+                  status: 'fixed' as const,
+                  fixedValue: cleanNext,
+                  resolvedAt: nowIso,
+                  resolvedByName: currentUser.name,
+                }
+              : it
+          )
+        );
+      }
+      setStatusNotice({
+        type: 'success',
+        message: `✓ Đã sửa trực tiếp tại chỗ: "${oldPhraseText.slice(0, 40)}" → "${cleanNext.slice(0, 40)}" (đã ghi Track-Changes).`,
+      });
+    }
+  };
+
   const handleScrollToIssue = (issueId?: string) => {
     if (!issueId) return;
     setActiveIssueId(issueId);
     if (viewMode !== 'EDIT') setViewMode('EDIT');
     if (rawContinuousEdit) setRawContinuousEdit(false);
+    setEditingLineIdx(null);
+    setEditingCell(null);
+    setEditingInlineIssueKey(null);
+
+    if (pulseTimerRef.current) {
+      window.clearTimeout(pulseTimerRef.current);
+    }
+    setPulsingIssueId(issueId);
+    pulseTimerRef.current = window.setTimeout(() => {
+      setPulsingIssueId((curr) => (curr === issueId ? null : curr));
+    }, 2000);
+
     window.setTimeout(() => {
+      const refEl = issueElementRefs.current[issueId];
       const container = docPaneRef.current;
-      if (!container) return;
-      const el = container.querySelector(`[data-issue-id="${issueId}"]`);
-      if (el instanceof HTMLElement) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const targetEl =
+        (refEl instanceof HTMLElement ? refEl : null) ||
+        (container?.querySelector(`#doc-issue-${CSS.escape(issueId)}`) as HTMLElement | null) ||
+        (container?.querySelector(`[data-issue-id="${issueId}"]`) as HTMLElement | null);
+
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
       }
-    }, 60);
+
+      // Dự phòng nếu snippet nằm trải dài/khác dòng: tìm dòng chứa originalSnippet bằng khớp linh hoạt và cuộn tới đúng dòng đó
+      const iss = issues.find((i) => i.id === issueId);
+      const snippet = (iss?.exactErrorPhrase || iss?.originalSnippet || iss?.excerpt || '').trim();
+      if (container && snippet) {
+        const lines = content.replace(/\r\n/g, '\n').split('\n');
+        const foundLineIdx = lines.findIndex((ln) => Boolean(findFlexibleSnippetRange(ln, snippet)));
+        if (foundLineIdx >= 0) {
+          const lineEl = container.querySelector(`[data-line-idx="${foundLineIdx}"]`);
+          if (lineEl instanceof HTMLElement) {
+            lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }
+      }
+    }, 65);
   };
 
   const handleApplySuggestion = (issue: StageFormCheckIssue) => {
     if (!issue.id) return;
-    const quick = extractQuickSuggestionValue(issue.suggestion);
+    const quick =
+      issue.suggestedReplacement?.trim() || extractQuickSuggestionValue(issue.suggestion);
     const manualInput = (cardFixInputs[issue.id] ?? '').trim();
     const chosenVal = manualInput || quick;
     if (!chosenVal) {
+      // Cuộn tới đúng cụm từ bị lỗi và bật chế độ sửa inline ngay trên văn bản
+      handleScrollToIssue(issue.id);
       setOpenCardFixId(issue.id);
       setCardFixInputs((prev) => ({
         ...prev,
-        [issue.id!]: prev[issue.id!] ?? issue.excerpt ?? '',
+        [issue.id!]: prev[issue.id!] ?? issue.exactErrorPhrase ?? issue.excerpt ?? '',
       }));
-      handleScrollToIssue(issue.id);
       return;
     }
-
-    const contextPair = issue.excerpt
-      ? buildContextualReplacementPair(content, issue.excerpt, chosenVal)
-      : null;
 
     const res = applyInlineIssueFix({
       content,
@@ -392,11 +523,17 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       newValue: chosenVal,
       actorName: currentUser.name,
     });
+    const oldPhraseForContext =
+      res.replacedOldText || issue.exactErrorPhrase || issue.excerpt || issue.originalSnippet || '';
+    const contextPair = oldPhraseForContext
+      ? buildContextualReplacementPair(content, oldPhraseForContext, chosenVal)
+      : null;
+
     setContent(res.content);
     setIssues(res.issues);
     if (contextPair && contextPair.oldText !== contextPair.newText) {
       setTextReplacements((prev) => [
-        ...prev.filter((r) => r.source !== 'ai'),
+        ...prev,
         { oldText: contextPair.oldText, newText: contextPair.newText, source: 'user' },
       ]);
     }
@@ -404,8 +541,8 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     setStatusNotice({
       type: 'success',
       message: res.allResolved
-        ? '✓ Đã xử lý xong toàn bộ điểm cảnh báo! Hãy bấm [Lưu bản chỉnh sửa] để chốt & mở khóa xuất file.'
-        : `Đã cập nhật sửa đổi. Còn ${res.remainingCount} điểm cần rà soát.`,
+        ? '✓ Đã thay đúng cụm từ gợi ý & xử lý xong toàn bộ điểm cảnh báo! Hãy bấm [Lưu bản chỉnh sửa] để xuất file.'
+        : `✓ Đã thay đúng cụm từ gợi ý (giữ nguyên câu xung quanh). Còn ${res.remainingCount} điểm cần rà soát.`,
     });
   };
 
@@ -437,13 +574,12 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           })
         : [];
     const mergedHistory = [...newEntries, ...trackHistory];
-    const userOnlyReplacements = textReplacements.filter((r) => r.source !== 'ai');
     const diffReps =
       baseline && content !== baseline
         ? inferReplacementsFromTextDiff(baseline, content, 'user')
         : [];
     const mergedReps = collectAllFormReplacements({
-      textReplacements: [...userOnlyReplacements, ...diffReps],
+      textReplacements: [...textReplacements, ...diffReps],
       inlineIssues: issues,
       baselineContent: baseline,
       content,
@@ -641,7 +777,12 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     }
   };
 
-  const renderHighlightedSegments = (text: string, allowIssueScope = true) => {
+  const renderHighlightedSegments = (
+    text: string,
+    allowIssueScope = true,
+    lineIdx?: number,
+    colIdx?: number
+  ) => {
     if (!allowIssueScope) return <span>{text}</span>;
     const { segments } = segmentDocumentWithHighlights(text, issues);
     if (segments.length === 0) return <span>{text}</span>;
@@ -652,54 +793,157 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
       const iss = seg.issue;
       const status = iss.status ?? 'pending';
       const isFocused = activeIssueId === iss.id;
+      const isPulsing = pulsingIssueId === iss.id;
+      const inlineKey = `${iss.id || sIdx}-${lineIdx ?? 'x'}-${colIdx ?? 'x'}-${sIdx}`;
+      const isEditingThisPhrase = editingInlineIssueKey === inlineKey;
+
+      const pulseCls = isPulsing
+        ? 'animate-pulse ring-2 ring-rose-500 ring-offset-1 shadow-md'
+        : isFocused
+        ? 'ring-2 ring-indigo-600 shadow-xs'
+        : '';
+
+      const attachRef = (el: HTMLSpanElement | null) => {
+        if (iss.id && el) {
+          issueElementRefs.current[iss.id] = el;
+        }
+      };
+
+      if (isEditingThisPhrase) {
+        return (
+          <span
+            key={sIdx}
+            id={iss.id ? `doc-issue-${iss.id}` : undefined}
+            data-issue-id={iss.id}
+            ref={(el) => {
+              attachRef(el);
+              if (el && document.activeElement !== el) {
+                el.focus();
+                try {
+                  const sel = window.getSelection();
+                  const range = document.createRange();
+                  range.selectNodeContents(el);
+                  range.collapse(false);
+                  sel?.removeAllRanges();
+                  sel?.addRange(range);
+                } catch {
+                  // ignore selection error
+                }
+              }
+            }}
+            contentEditable
+            suppressContentEditableWarning
+            onClick={(e) => e.stopPropagation()}
+            onBlur={(e) => {
+              const nextVal = e.currentTarget.textContent ?? seg.text;
+              commitInlinePhraseEdit(iss, seg.text, nextVal, lineIdx, colIdx);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const nextVal = e.currentTarget.textContent ?? seg.text;
+                commitInlinePhraseEdit(iss, seg.text, nextVal, lineIdx, colIdx);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditingInlineIssueKey(null);
+              }
+            }}
+            className="inline-block min-w-[2ch] bg-white border-b-2 border-indigo-600 ring-2 ring-indigo-500/70 rounded-xs px-1.5 text-slate-950 font-semibold outline-none cursor-text"
+          >
+            {seg.text}
+          </span>
+        );
+      }
+
+      if (iss.kind === 'auto_filled') {
+        return (
+          <span
+            key={sIdx}
+            id={iss.id ? `doc-issue-${iss.id}` : undefined}
+            data-issue-id={iss.id}
+            ref={attachRef}
+            title={`⚡ AI tự động điền (${iss.location}) — Bấm trực tiếp để sửa tại chỗ`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingLineIdx(null);
+              setEditingCell(null);
+              if (iss.id) setActiveIssueId(iss.id);
+              setEditingInlineIssueKey(inlineKey);
+            }}
+            className={`bg-sky-100/90 border-b-2 border-sky-500 text-sky-950 rounded-xs px-1 font-semibold cursor-text hover:bg-sky-200/80 transition-all ${pulseCls}`}
+          >
+            {seg.text}
+          </span>
+        );
+      }
+
       if (status === 'confirmed_valid') {
         return (
           <span
             key={sIdx}
+            id={iss.id ? `doc-issue-${iss.id}` : undefined}
             data-issue-id={iss.id}
-            title={`✓ Đã xác nhận hợp lệ (${iss.resolvedByName || 'Kế toán'})`}
-            className={`transition-all ${
-              isFocused ? 'ring-2 ring-emerald-500 rounded-xs bg-emerald-50/70 px-0.5' : ''
-            }`}
+            ref={attachRef}
+            title={`✓ Đã xác nhận hợp lệ (${iss.resolvedByName || 'Kế toán'}) — Bấm để sửa trực tiếp`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingLineIdx(null);
+              setEditingCell(null);
+              if (iss.id) setActiveIssueId(iss.id);
+              setEditingInlineIssueKey(inlineKey);
+            }}
+            className={`cursor-text hover:bg-emerald-50/80 transition-all ${pulseCls}`}
           >
             {seg.text}
           </span>
         );
       }
+
       if (status === 'fixed') {
         return (
           <span
             key={sIdx}
+            id={iss.id ? `doc-issue-${iss.id}` : undefined}
             data-issue-id={iss.id}
-            title={`✓ Đã sửa: ${iss.suggestion}`}
-            className={`bg-emerald-50 border-b-2 border-emerald-500 text-emerald-900 rounded-xs px-1 font-medium ${
-              isFocused ? 'ring-2 ring-emerald-500' : ''
-            }`}
+            ref={attachRef}
+            title={`✓ Đã sửa (${iss.suggestion}) — Bấm trực tiếp để chỉnh thêm`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingLineIdx(null);
+              setEditingCell(null);
+              if (iss.id) setActiveIssueId(iss.id);
+              setEditingInlineIssueKey(inlineKey);
+            }}
+            className={`bg-emerald-50 border-b-2 border-emerald-500 text-emerald-900 rounded-xs px-1 font-medium cursor-text hover:bg-emerald-100 transition-all ${pulseCls}`}
           >
             {seg.text}
           </span>
         );
       }
+
       const pendingCls =
         iss.kind === 'missing'
-          ? 'bg-amber-200/80 border-b-2 border-amber-500 text-slate-900'
-          : 'bg-rose-200/80 border-b-2 border-rose-500 text-slate-900';
+          ? 'bg-amber-200/85 border-b-2 border-amber-500 text-slate-900'
+          : 'bg-rose-200/85 border-b-2 border-rose-500 text-slate-900';
+
       return (
         <span
           key={sIdx}
+          id={iss.id ? `doc-issue-${iss.id}` : undefined}
           data-issue-id={iss.id}
-          title={`[${iss.location}] ${iss.suggestion}`}
+          ref={attachRef}
+          title={`[${iss.location}] ${iss.suggestion} — Bấm trực tiếp vào chữ này để đặt con trỏ sửa ngay tại chỗ`}
           onClick={(e) => {
             e.stopPropagation();
+            setEditingLineIdx(null);
+            setEditingCell(null);
             if (iss.id) {
               setActiveIssueId(iss.id);
-              setOpenCardFixId(iss.id);
               setSidebarTab('ISSUES');
             }
+            setEditingInlineIssueKey(inlineKey);
           }}
-          className={`${pendingCls} rounded-xs px-1 font-semibold cursor-pointer hover:brightness-95 transition-all ${
-            isFocused ? 'ring-2 ring-indigo-600 shadow-sm' : ''
-          }`}
+          className={`${pendingCls} rounded-xs px-1 font-semibold cursor-text hover:brightness-95 transition-all ${pulseCls}`}
         >
           {seg.text}
         </span>
@@ -818,7 +1062,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                                   className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans font-semibold focus:outline-none"
                                 />
                               ) : (
-                                renderHighlightedSegments(cell, withHighlights)
+                                renderHighlightedSegments(cell, withHighlights, rowLineIdx, cIdx)
                               )}
                             </th>
                           );
@@ -828,7 +1072,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                   )}
                   <tbody>
                     {dataRows.map((row, rIdx) => (
-                      <tr key={`r-${row.lineIdx}-${rIdx}`} className="hover:bg-slate-50/60">
+                      <tr key={`r-${row.lineIdx}-${rIdx}`} data-line-idx={row.lineIdx} className="hover:bg-slate-50/60">
                         {row.cells.map((cell, cIdx) => {
                           const isEditing =
                             withHighlights &&
@@ -840,6 +1084,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                               key={cIdx}
                               onClick={() => {
                                 if (!withHighlights) return;
+                                setEditingInlineIssueKey(null);
                                 setEditingLineIdx(null);
                                 setEditingCell({ lineIdx: row.lineIdx, colIdx: cIdx });
                                 setDraftEditValue(cell);
@@ -869,7 +1114,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                                   className="w-full px-1.5 py-0.5 text-xs bg-white border border-indigo-400 rounded font-sans focus:outline-none"
                                 />
                               ) : (
-                                renderHighlightedSegments(cell, withHighlights)
+                                renderHighlightedSegments(cell, withHighlights, row.lineIdx, cIdx)
                               )}
                             </td>
                           );
@@ -886,30 +1131,6 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
             return <div key={`sp-${blk.lineIdx}`} className="h-2.5" />;
           }
 
-          const isEditingThisLine = withHighlights && editingLineIdx === blk.lineIdx;
-          if (isEditingThisLine) {
-            return (
-              <div key={`ed-${blk.lineIdx}`} className="my-1">
-                <textarea
-                  autoFocus
-                  rows={Math.max(1, Math.ceil(draftEditValue.length / 85))}
-                  value={draftEditValue}
-                  onChange={(e) => setDraftEditValue(e.target.value)}
-                  onBlur={() => commitLineEdit(blk.lineIdx, draftEditValue)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setEditingLineIdx(null);
-                    } else if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      commitLineEdit(blk.lineIdx, draftEditValue);
-                    }
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded border-2 border-indigo-500 bg-indigo-50/30 font-serif text-[14px] text-slate-900 focus:outline-none"
-                />
-              </div>
-            );
-          }
-
           const lineCls =
             blk.kind === 'motto'
               ? 'text-center font-bold text-slate-900'
@@ -919,11 +1140,43 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               ? 'font-bold text-slate-900 pt-2'
               : 'text-justify text-slate-900';
 
+          const isEditingThisLine = withHighlights && editingLineIdx === blk.lineIdx;
+          if (isEditingThisLine) {
+            return (
+              <div
+                key={`ed-${blk.lineIdx}`}
+                data-line-idx={blk.lineIdx}
+                contentEditable
+                suppressContentEditableWarning
+                ref={(el) => {
+                  if (el && document.activeElement !== el) {
+                    el.focus();
+                  }
+                }}
+                onBlur={(e) => commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setEditingLineIdx(null);
+                  } else if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    commitLineEdit(blk.lineIdx, e.currentTarget.textContent ?? blk.text);
+                  }
+                }}
+                className={`${lineCls} rounded px-2 py-0.5 -mx-2 bg-indigo-50/50 ring-2 ring-indigo-500 outline-none cursor-text whitespace-pre-wrap`}
+              >
+                {blk.text}
+              </div>
+            );
+          }
+
           return (
             <div
               key={`ln-${blk.lineIdx}`}
+              data-line-idx={blk.lineIdx}
               onClick={() => {
                 if (!withHighlights) return;
+                setEditingInlineIssueKey(null);
                 setEditingCell(null);
                 setEditingLineIdx(blk.lineIdx);
                 setDraftEditValue(blk.text);
@@ -934,7 +1187,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                   : 'py-0.5'
               }`}
             >
-              {renderHighlightedSegments(blk.text, withHighlights)}
+              {renderHighlightedSegments(blk.text, withHighlights, blk.lineIdx)}
             </div>
           );
         })}
@@ -1179,38 +1432,45 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                 ) : (
                   issues.map((iss, idx) => {
                     const status = iss.status ?? 'pending';
+                    const isAutoFilled = iss.kind === 'auto_filled';
                     const isMatchedInDoc = iss.id ? matchedIdsInDoc.matchedSet.has(iss.id) : false;
-                    const quickVal = extractQuickSuggestionValue(iss.suggestion);
+                    const quickVal =
+                      iss.suggestedReplacement?.trim() ||
+                      extractQuickSuggestionValue(iss.suggestion);
                     const isCardFixOpen = openCardFixId === iss.id;
                     const isFocused = activeIssueId === iss.id;
                     return (
                       <div
                         key={iss.id || idx}
                         onClick={() => {
-                          if (iss.id && isMatchedInDoc) handleScrollToIssue(iss.id);
+                          if (iss.id) handleScrollToIssue(iss.id);
                         }}
-                        className={`rounded-xl border p-3 text-xs space-y-2 transition-all ${
-                          status === 'pending'
+                        className={`rounded-xl border p-3 text-xs space-y-2 transition-all cursor-pointer ${
+                          isAutoFilled
+                            ? 'border-sky-300 bg-sky-50/70'
+                            : status === 'pending'
                             ? iss.kind === 'missing'
                               ? 'border-amber-300 bg-amber-50/70'
                               : 'border-rose-300 bg-rose-50/70'
                             : 'border-emerald-200 bg-emerald-50/50'
-                        } ${isFocused ? 'ring-2 ring-indigo-500 shadow-sm' : ''} ${
-                          isMatchedInDoc ? 'cursor-pointer' : ''
-                        }`}
+                        } ${isFocused ? 'ring-2 ring-indigo-500 shadow-sm' : ''}`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
                               className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
-                                status === 'pending'
+                                isAutoFilled
+                                  ? 'bg-sky-200 text-sky-900'
+                                  : status === 'pending'
                                   ? iss.kind === 'missing'
                                     ? 'bg-amber-200 text-amber-900'
                                     : 'bg-rose-200 text-rose-900'
                                   : 'bg-emerald-200 text-emerald-900'
                               }`}
                             >
-                              {status === 'fixed'
+                              {isAutoFilled
+                                ? '⚡ AI tự động điền'
+                                : status === 'fixed'
                                 ? '✓ Đã sửa'
                                 : status === 'confirmed_valid'
                                 ? '✓ Hợp lệ'
@@ -1232,11 +1492,9 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                               </span>
                             )}
                           </div>
-                          {isMatchedInDoc && (
-                            <span className="text-[10px] text-indigo-700 font-semibold">
-                              Bấm để cuộn tới ↗
-                            </span>
-                          )}
+                          <span className="text-[10px] text-indigo-700 font-semibold">
+                            {isMatchedInDoc ? 'Bấm để cuộn & nháy sáng ↗' : 'Tìm vị trí ↗'}
+                          </span>
                         </div>
 
                         <div className="font-semibold text-slate-900">

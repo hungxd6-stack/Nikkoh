@@ -65,6 +65,10 @@ import {
   segmentDocumentWithHighlights,
 } from '../../utils/inlineFormHighlights';
 import {
+  enrichProposedFormsWithAiTraining,
+  syncUploadedDocumentToAiTraining,
+} from '../../services/aiTrainingStore';
+import {
   arrayBufferToBase64,
   cacheOriginalFileBuffer,
   detectOfficeFormat,
@@ -687,6 +691,26 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
       }
 
+      if (params.file) {
+        void syncUploadedDocumentToAiTraining({
+          clientName: project.client,
+          partnerType: matchedPartnerProfile?.partnerType ?? 'CLIENT',
+          packageType:
+            project.packageType ||
+            aiRes.data.extractedPartner?.workCategory ||
+            scopeOfWork.trim() ||
+            'Fit-out',
+          slot: 'CONTRACT',
+          fileName: params.file.name,
+          mimeType: params.file.type || undefined,
+          fileUrl: nextWorkspace.fileUrl,
+          originalFileBase64: nextWorkspace.originalFileBase64,
+          extractedText: verbatimContent,
+          actorName: currentUser.name,
+          partnerLegal: aiRes.data.extractedPartner?.partnerLegal,
+        });
+      }
+
       // Tự động đề xuất danh mục hồ sơ thanh quyết toán 3 giai đoạn từ Điều 3.2 của Hợp đồng mẫu
       const terms = aiRes.data.contractTerms;
       let checklistPatch: Partial<ProjectContractManagement> = {};
@@ -708,15 +732,23 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
           });
         }
+        const projectWithTerms: Project = { ...project, clientPaymentTerms: nextTerms };
         const proposed = buildProposedStageFormsFromContractTerms({
-          project: { ...project, clientPaymentTerms: nextTerms },
+          project: projectWithTerms,
           existingForms: cm.stageForms,
           clientTemplates: cm.templates,
           terms,
           actorName: currentUser.name,
         });
+        const aiEnriched = enrichProposedFormsWithAiTraining(
+          projectWithTerms,
+          proposed.mergedForms,
+          cm.templates,
+          currentUser.name
+        );
         checklistPatch = {
-          stageForms: proposed.mergedForms,
+          templates: aiEnriched.templates,
+          stageForms: aiEnriched.forms,
           paymentScenario: terms.paymentScenario,
           extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
           contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
@@ -725,7 +757,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
         if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
         if (proposed.proposedCount > 0) {
-          checklistMsg = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${proposed.matchedWarehouseCount} khớp sẵn kho CĐT)`;
+          const matchLabel =
+            aiEnriched.matchedAiTrainingCount > 0
+              ? `⚡ ${aiEnriched.matchedAiTrainingCount} mẫu chuẩn AI Training`
+              : `${proposed.matchedWarehouseCount} khớp sẵn kho CĐT`;
+          checklistMsg = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${matchLabel})`;
         }
       }
 
@@ -1056,6 +1092,24 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
       };
       setDraftManualText(rawText);
 
+      void syncUploadedDocumentToAiTraining({
+        clientName: project.client,
+        partnerType: res.data.extractedPartner?.partnerType ?? matchedPartnerProfile?.partnerType ?? 'CLIENT',
+        packageType:
+          project.packageType ||
+          res.data.extractedPartner?.workCategory ||
+          scopeOfWork.trim() ||
+          'Fit-out',
+        slot: 'CONTRACT',
+        fileName: file.name,
+        mimeType: file.type || undefined,
+        fileUrl,
+        originalFileBase64,
+        extractedText: rawText,
+        actorName: currentUser.name,
+        partnerLegal: res.data.extractedPartner?.partnerLegal,
+      });
+
       // Tự động đề xuất danh mục hồ sơ thanh quyết toán 3 giai đoạn từ Điều 3.2 Hợp đồng
       const terms = res.data.contractTerms;
       let checklistPatch: Partial<ProjectContractManagement> = {};
@@ -1077,15 +1131,23 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
               terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
           });
         }
+        const projectWithTerms: Project = { ...project, clientPaymentTerms: nextTerms };
         const proposed = buildProposedStageFormsFromContractTerms({
-          project: { ...project, clientPaymentTerms: nextTerms },
+          project: projectWithTerms,
           existingForms: cm.stageForms,
           clientTemplates: cm.templates,
           terms,
           actorName: currentUser.name,
         });
+        const aiEnriched = enrichProposedFormsWithAiTraining(
+          projectWithTerms,
+          proposed.mergedForms,
+          cm.templates,
+          currentUser.name
+        );
         checklistPatch = {
-          stageForms: proposed.mergedForms,
+          templates: aiEnriched.templates,
+          stageForms: aiEnriched.forms,
           paymentScenario: terms.paymentScenario,
           extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
           contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
@@ -1094,7 +1156,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
         if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
         if (proposed.proposedCount > 0) {
-          checklistNote = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${proposed.matchedWarehouseCount} khớp sẵn kho CĐT).`;
+          const matchLabel =
+            aiEnriched.matchedAiTrainingCount > 0
+              ? `⚡ ${aiEnriched.matchedAiTrainingCount} mẫu chuẩn AI Training`
+              : `${proposed.matchedWarehouseCount} khớp sẵn kho CĐT`;
+          checklistNote = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${matchLabel}).`;
         }
       }
 
