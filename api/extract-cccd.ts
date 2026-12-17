@@ -18,10 +18,9 @@ interface ImagePayloadInput {
 }
 
 const GEMINI_VISION_MODELS = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-3-flash-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-3.8-flash',
 ] as const;
 
 const MISSING_GEMINI_KEY_MESSAGE =
@@ -168,6 +167,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
           contents: { parts },
           config: {
             responseMimeType: 'application/json',
+            ...(/^gemini-2\.5-flash/i.test(model)
+              ? { thinkingConfig: { thinkingBudget: 0 } }
+              : {}),
             responseSchema: {
               type: Type.OBJECT,
               properties: {
