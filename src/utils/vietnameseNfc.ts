@@ -117,11 +117,13 @@ export function normalizeVietnameseNFC(input: string | null | undefined): string
     '$1$2'
   );
 
-  // 3. Gộp dấu huyền rời (`) sau nguyên âm tiếng Việt (vd: hợp đô`ng -> hợp đồng, tiê`n -> tiền, o` -> ò)
-  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])`/g, '$1\u0300');
+  // 3. Gộp dấu huyền rời (` hoặc ˋ hoặc ‘ sau nguyên âm có mũ/móc) sau nguyên âm tiếng Việt
+  // (vd: hợp đô`ng -> hợp đồng, HỢP ĐÔ`NG -> HỢP ĐỒNG, THÂ`U -> THẦU, tiê`n -> tiền)
+  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[`\u02CB]/g, '$1\u0300');
+  text = text.replace(/([ăâêôơưĂÂÊÔƠƯ])\u2018/g, '$1\u0300');
 
-  // 4. Gộp dấu sắc rời (´) sau nguyên âm tiếng Việt
-  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])´/g, '$1\u0301');
+  // 4. Gộp dấu sắc rời (´ hoặc ˊ) sau nguyên âm tiếng Việt
+  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[´\u02CA]/g, '$1\u0301');
 
   // 5. Gộp dấu ngã rời (~ hoặc ˜) sau nguyên âm tiếng Việt (vd: a~ -> ã, hô~ -> hỗ)
   text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[~˜]/g, '$1\u0303');
@@ -178,6 +180,60 @@ export function normalizeVietnameseNFC(input: string | null | undefined): string
 
   // 10. Chuẩn hóa NFC lần cuối để mọi cặp nguyên âm + dấu kết hợp đều thành 1 ký tự Unicode liền dấu duy nhất
   return text.normalize('NFC');
+}
+
+const XML_GARBAGE_DETECT_RE =
+  /(?:xmlns:[a-z0-9_-]+=|mc:Ignorable=|\bw:(?:body|document|sectPr|bookmarkEnd|bookmarkStart|pPr|rPr|tblPr|trPr|tcPr|fldChar|proofErr|pgSz|pgMar|cols|docGrid)\b|<\?xml\b|<\/?w:[a-zA-Z0-9]+)/i;
+
+const XML_GARBAGE_LINE_RE =
+  /^(?:<\?xml\b|xmlns:[a-z0-9_-]+=|mc:Ignorable=|<\/?w:[a-zA-Z0-9]+|w:(?:body|document|sectPr|bookmarkEnd|bookmarkStart|pPr|rPr|tblPr|trPr|tcPr|fldChar|proofErr|pgSz|pgMar|cols|docGrid)\b|http:\/\/schemas\.(?:openxmlformats|microsoft)\.org\/)/i;
+
+/**
+ * Kiểm tra xem văn bản đã lưu cũ trong state/Supabase có bị dính mã rác XML Word
+ * (`xmlns:cx1=`, `xmlns:w=`, `w:body>`, `w:bookmarkEnd...`) hay không.
+ */
+export function hasXmlGarbage(input: string | null | undefined): boolean {
+  if (!input) return false;
+  return XML_GARBAGE_DETECT_RE.test(input);
+}
+
+/**
+ * Lọc sạch triệt để mọi dòng/chuỗi rác XML Word (`xmlns:...`, `w:body>`, `w:bookmarkEnd w:id="0"/>`,
+ * `http://schemas.openxmlformats.org/...`) nếu dữ liệu cũ từng lưu trong Supabase bị nhiễm rác XML,
+ * đồng thời chuẩn hóa tiếng Việt liền dấu Unicode NFC.
+ */
+export function stripXmlGarbageFromText(input: string | null | undefined): string {
+  if (!input) return '';
+  let text = String(input);
+
+  if (XML_GARBAGE_DETECT_RE.test(text)) {
+    // 1. Xóa các thẻ XML đầy đủ hoặc bị cắt đầu/đuôi (<w:...>, </w:...>, <?xml ...?>)
+    text = text
+      .replace(/<\?xml[\s\S]*?\?>/gi, '')
+      .replace(/<\/?[a-z0-9_-]+:[a-zA-Z0-9_-]+(?:\s[^>\n]*)?\/?>/g, '')
+      // Xóa chuỗi rác bắt đầu bằng w:document / w:body> / w:bookmarkEnd .../> bị cắt mất dấu '<'
+      .replace(/\bw:(?:document|body|sectPr|bookmarkEnd|bookmarkStart|pPr|rPr|tblPr|trPr|tcPr|fldChar|proofErr|pgSz|pgMar|cols|docGrid)\b[^>\n]*\/?>/gi, '')
+      // Xóa các cặp thuộc tính namespace xmlns:xxx="..." và mc:Ignorable="..."
+      .replace(/\b(?:xmlns(?::[a-z0-9_-]+)?|mc:Ignorable|w:[a-zA-Z0-9_-]+)="[^"\n]*"/gi, '')
+      .replace(/\b(?:xmlns(?::[a-z0-9_-]+)?|mc:Ignorable|w:[a-zA-Z0-9_-]+)='[^'\n]*'/gi, '');
+
+    // 2. Loại bỏ các dòng chỉ còn lại mảnh rác XML / schema URI / dấu ngoặc nhọn đơn lẻ
+    const cleanLines = text
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .filter((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return true;
+        if (XML_GARBAGE_LINE_RE.test(trimmed)) return false;
+        if (/^[/>"'\s]+$/.test(trimmed)) return false;
+        if (/^schemas\.(?:openxmlformats|microsoft)\.org/i.test(trimmed)) return false;
+        return true;
+      });
+
+    text = cleanLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  return normalizeVietnameseNFC(text);
 }
 
 /**

@@ -236,27 +236,68 @@ export function findFlexibleSnippetRange(
 const STOP_KEYWORDS = new Set([
   'của', 'và', 'hoặc', 'theo', 'trong', 'cho', 'với', 'các', 'một', 'này', 'được', 'không', 'có',
   'là', 'tại', 'về', 'đến', 'từ', 'khi', 'sau', 'trước', 'bên', 'bằng', 'như', 'trên', 'dưới',
+  'nhưng', 'nếu', 'cần', 'phải', 'nên', 'vào', 'ra', 'lại', 'hơn', 'rất', 'cũng', 'đã', 'sẽ', 'đang',
   'hợp đồng', 'điều khoản', 'nội dung', 'thông tin', 'cần rà soát', 'sai lệch', 'thiếu thông tin',
-  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'shall', 'contract', 'agreement',
+  'bổ sung', 'kiểm tra', 'chỉnh sửa', 'xác nhận', 'ghi rõ', 'điền đầy đủ', 'theo quy định',
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'shall', 'contract', 'agreement', 'must', 'should',
 ]);
+
+function isBlankPlaceholderOnly(s: string): boolean {
+  return /^[.\s_…\-–—\[\]()/,:;]+$/.test((s || '').trim());
+}
+
+function isBareYearOnly(s: string): boolean {
+  return /^(?:19|20)\d{2}$/.test((s || '').trim());
+}
+
+function stripOuterEllipsis(s: string): string {
+  return normalizeVietnameseNFC(s || '')
+    .replace(/^(?:\.{2,}|…+)\s*/, '')
+    .replace(/\s*(?:\.{2,}|…+)$/, '')
+    .trim();
+}
+
+function tokenizeMeaningfulWords(input: string): string[] {
+  const norm = normalizeForIssueMatch(input);
+  if (!norm) return [];
+  const rawTokens = norm
+    .replace(/[^a-z0-9àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]+/g, ' ')
+    .trim()
+    .split(/\s+/);
+  const out: string[] = [];
+  for (const tk of rawTokens) {
+    if (!tk || tk.length < 2) continue;
+    if (STOP_KEYWORDS.has(tk)) continue;
+    if (isBareYearOnly(tk)) continue;
+    out.push(tk);
+  }
+  return out;
+}
 
 /**
  * Trích xuất các từ khóa đặc trưng theo thứ tự ưu tiên từ cao xuống thấp để luôn tìm đúng vị trí lỗi:
  * 1. Cụm song ngữ/số ngày trong ngoặc (vd: `03 (five) working days`)
- * 2. Chuỗi trong ngoặc kép / nháy đơn (vd: `"35.974.800"`)
- * 3. Con số tiền / mã số thuế / ngày tháng / tỷ lệ % đặc trưng (vd: `35.974.800`, `10%`, `28/02/2026`)
- * 4. Số Điều / Khoản / Mục / Phụ lục (vd: `Điều 3.3`, `Article 4.2`)
- * 5. Cụm 4 / 3 / 2 từ liên tiếp đặc trưng cắt từ `exactErrorPhrase` / `excerpt` / `originalSnippet`.
+ * 2. Con số tiền / mã số thuế / ngày tháng / tỷ lệ % đặc trưng (vd: `35.974.800`, `10%`, `28/02/2026` — loại bỏ năm đơn lẻ 2026)
+ * 3. Chuỗi trong ngoặc kép / nháy đơn
+ * 4. Cụm tiêu đề Mục / Điều / chủ đề đặc trưng từ `location` (vd: `Nội dung công việc`, `phạt trễ khai trương`)
+ * 5. Cụm 5 / 4 / 3 / 2 từ đặc trưng cắt từ `exactErrorPhrase` / `excerpt` / `originalSnippet` (đã loại dấu chấm `...`)
+ * 6. Số Điều / Khoản / Mục / Article / Phụ lục.
  */
 export function extractDistinctiveIssueKeywords(issue: StageFormCheckIssue): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
+  const isDateIssue = /(ngày|tháng|năm|date|hiệu lực|ký kết)/i.test(
+    `${issue.location || ''} ${issue.excerpt || ''} ${issue.originalSnippet || ''}`
+  );
+
   const push = (raw?: string | null) => {
-    const clean = normalizeVietnameseNFC(raw || '')
+    const clean = stripOuterEllipsis(raw || '')
       .replace(/^["'“”‘’«»`]+|["'“”‘’«»`]+$/g, '')
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean || clean.length < 3) return;
+    if (isBlankPlaceholderOnly(clean)) return;
+    if (isBareYearOnly(clean) && !isDateIssue) return;
     const key = clean.toLowerCase();
     if (STOP_KEYWORDS.has(key) || seen.has(key)) return;
     seen.add(key);
@@ -269,11 +310,12 @@ export function extractDistinctiveIssueKeywords(issue: StageFormCheckIssue): str
     issue.originalSnippet,
   ]
     .filter(Boolean)
-    .map((s) => normalizeVietnameseNFC(s!));
+    .map((s) => stripOuterEllipsis(s!))
+    .filter((s) => s && !isBlankPlaceholderOnly(s));
 
-  const secondaryPool = [issue.location, issue.suggestion]
-    .filter(Boolean)
-    .map((s) => normalizeVietnameseNFC(s!));
+  const locationClean = normalizeVietnameseNFC(issue.location || '').trim();
+  const suggestionClean = normalizeVietnameseNFC(issue.suggestion || '').trim();
+  const secondaryPool = [locationClean, suggestionClean].filter(Boolean);
 
   // 1. Cụm số + chữ trong ngoặc (vd: `03 (five) working days`, `05 (ba) ngày làm việc`)
   for (const src of [...primaryPool, ...secondaryPool]) {
@@ -300,24 +342,42 @@ export function extractDistinctiveIssueKeywords(issue: StageFormCheckIssue): str
     }
   }
 
-  // 4. Trích cụm 4 -> 3 -> 2 từ đặc trưng từ chính excerpt / originalSnippet (bỏ dấu câu rìa)
-  for (const src of primaryPool) {
-    const cleaned = src.replace(/[|•▪]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const words = cleaned.split(' ').filter((w) => w.length >= 1);
-    for (const win of [5, 4, 3, 2]) {
-      if (words.length < win) continue;
-      for (let i = 0; i <= words.length - win; i++) {
-        const chunk = words.slice(i, i + win).join(' ').replace(/^[,.;:()\-–—]+|[,.;:()\-–—]+$/g, '').trim();
-        if (chunk.length >= 6 && !STOP_KEYWORDS.has(chunk.toLowerCase())) {
-          push(chunk);
-        }
-        if (out.length >= 18) break;
-      }
-      if (out.length >= 18) break;
+  // 4. Cụm chủ đề cụ thể ngay trong `location` (vd: "Điều 5 - Phạt trễ khai trương" -> "Phạt trễ khai trương", "Mục Nội dung công việc" -> "Nội dung công việc")
+  if (locationClean) {
+    const strippedLoc = locationClean
+      .replace(/^(?:Mục|Phần|Điều\s+\d+(?:\.\d+)*|Khoản\s+\d+(?:\.\d+)*|Article\s+\d+(?:\.\d+)*)\s*[:.\-–—]?\s*/i, '')
+      .trim();
+    if (strippedLoc.length >= 4 && !STOP_KEYWORDS.has(strippedLoc.toLowerCase())) {
+      push(strippedLoc);
+    }
+    const locParts = locationClean.split(/[-–—:/|()]/).map((p) => p.trim());
+    for (const part of locParts) {
+      if (part.length >= 5) push(part);
     }
   }
 
-  // 5. Số Điều / Khoản / Mục / Article / Phụ lục (dùng để định vị đúng mục nếu câu văn thay đổi nhiều)
+  // 5. Trích cụm 5 -> 4 -> 3 -> 2 từ đặc trưng từ chính excerpt / originalSnippet (đã bỏ dấu chấm rỗng)
+  for (const src of primaryPool) {
+    const cleaned = src.replace(/[|•▪]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const words = cleaned.split(' ').filter((w) => w.length >= 1 && !isBlankPlaceholderOnly(w));
+    for (const win of [5, 4, 3, 2]) {
+      if (words.length < win) continue;
+      for (let i = 0; i <= words.length - win; i++) {
+        const chunk = words
+          .slice(i, i + win)
+          .join(' ')
+          .replace(/^[,.;:()\-–—]+|[,.;:()\-–—]+$/g, '')
+          .trim();
+        if (chunk.length >= 6 && !isBlankPlaceholderOnly(chunk) && !STOP_KEYWORDS.has(chunk.toLowerCase())) {
+          push(chunk);
+        }
+        if (out.length >= 20) break;
+      }
+      if (out.length >= 20) break;
+    }
+  }
+
+  // 6. Số Điều / Khoản / Mục / Article / Phụ lục
   for (const src of [...primaryPool, ...secondaryPool]) {
     const clauseMatches = src.match(
       /\b(?:Điều|Khoản|Mục|Phụ lục|Chương|Article|Clause|Section|Appendix)\s+[0-9IVX]+(?:\.[0-9]+)*/gi
@@ -329,12 +389,55 @@ export function extractDistinctiveIssueKeywords(issue: StageFormCheckIssue): str
 }
 
 /**
+ * Tính điểm khớp ngữ nghĩa (word + bigram overlap) giữa một thẻ lỗi và một dòng văn bản (có tính cả ngữ cảnh dòng kề trên).
+ */
+function scoreSemanticLineOverlap(
+  lines: string[],
+  lineIdx: number,
+  issueTokensWeighted: Map<string, number>,
+  issueBigrams: Set<string>
+): number {
+  const lnTokens = tokenizeMeaningfulWords(lines[lineIdx] || '');
+  if (lnTokens.length === 0) return 0;
+
+  const lineTokenSet = new Set(lnTokens);
+  let score = 0;
+  for (const [tk, weight] of issueTokensWeighted.entries()) {
+    if (lineTokenSet.has(tk)) {
+      score += weight;
+    }
+  }
+
+  // Thưởng mạnh cho cặp 2 từ liên tiếp (bigram) khớp chính xác (vd: "trễ khai", "khai trương", "nội dung", "công việc")
+  for (let i = 0; i < lnTokens.length - 1; i++) {
+    const bg = `${lnTokens[i]} ${lnTokens[i + 1]}`;
+    if (issueBigrams.has(bg)) {
+      score += 14;
+    }
+  }
+
+  // Kiểm tra dòng ngay phía trên (thường là nhãn mục / tiêu đề điều khoản cho dòng dấu chấm phía dưới)
+  if (lineIdx > 0) {
+    const prevTokens = new Set(tokenizeMeaningfulWords(lines[lineIdx - 1] || ''));
+    for (const [tk, weight] of issueTokensWeighted.entries()) {
+      if (prevTokens.has(tk)) {
+        score += weight * 0.35;
+      }
+    }
+  }
+
+  return score;
+}
+
+/**
  * Tìm chỉ số dòng khớp tốt nhất trong danh sách các dòng văn bản cho một thẻ lỗi cụ thể,
- * kết hợp khớp trực tiếp (Tier 1), từ khóa đặc trưng (Tier 2) và ngữ cảnh tiêu đề Điều/Khoản gần nhất.
+ * kết hợp khớp trực tiếp (Tier 1), từ khóa đặc trưng (Tier 2), ngữ nghĩa từ/cụm từ (Tier 2.5),
+ * và chống trùng dồn nhiều thẻ lỗi về cùng một dòng dấu chấm (`.................. 2026`).
  */
 export function findBestIssueLineIndex(
   lines: string[],
-  issue: StageFormCheckIssue
+  issue: StageFormCheckIssue,
+  usedLineCounts?: Map<number, number>
 ): { lineIdx: number; matchedPhrase?: string; tier: 1 | 2 | 3 | 0 } {
   if (!lines.length) return { lineIdx: -1, tier: 0 };
 
@@ -344,27 +447,82 @@ export function findBestIssueLineIndex(
   );
   const targetClause = clauseMatch ? clauseMatch[0] : '';
 
-  // Xác định dòng tiêu đề chứa Điều/Khoản (nếu có) để ưu tiên các kết quả nằm trong đúng Điều đó
   let clauseStartLine = -1;
   if (targetClause) {
-    clauseStartLine = lines.findIndex((ln) => {
-      const lnNorm = normalizeForIssueMatch(ln);
-      return lnNorm.includes(targetClause);
-    });
+    clauseStartLine = lines.findIndex((ln) =>
+      normalizeForIssueMatch(ln).includes(targetClause)
+    );
   }
 
-  const tier1Candidates: string[] = [];
+  // Chuẩn bị bộ token + bigram ngữ nghĩa từ chính thẻ lỗi (dùng để phân biệt khi có nhiều dòng khớp hoặc khi AI tóm tắt)
+  const issueTokensWeighted = new Map<string, number>();
+  const issueBigrams = new Set<string>();
+  const addTokenSource = (text: string | undefined, weight: number) => {
+    if (!text) return;
+    const tks = tokenizeMeaningfulWords(text);
+    for (let i = 0; i < tks.length; i++) {
+      const curr = issueTokensWeighted.get(tks[i]) ?? 0;
+      if (weight > curr) issueTokensWeighted.set(tks[i], weight);
+      if (i < tks.length - 1) {
+        issueBigrams.add(`${tks[i]} ${tks[i + 1]}`);
+      }
+    }
+  };
+  addTokenSource(issue.exactErrorPhrase, 9);
+  addTokenSource(issue.originalSnippet, 8);
+  addTokenSource(issue.excerpt, 8);
+  addTokenSource(issue.location, 7);
+  addTokenSource(issue.suggestion, 3.5);
+
+  const pickBestAmongCandidates = (matchedLines: number[]): number => {
+    if (matchedLines.length === 1) return matchedLines[0];
+    let bestLine = matchedLines[0];
+    let bestScore = -Infinity;
+    for (const idx of matchedLines) {
+      let sc = scoreSemanticLineOverlap(lines, idx, issueTokensWeighted, issueBigrams);
+      if (clauseStartLine >= 0) {
+        const dist = idx - clauseStartLine;
+        if (dist >= 0 && dist <= 35) sc += 20;
+      }
+      const prevClaims = usedLineCounts?.get(idx) ?? 0;
+      sc -= prevClaims * 45;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestLine = idx;
+      }
+    }
+    return bestLine;
+  };
+
+  const rawTier1: string[] = [];
   if ((issue.status === 'fixed' || issue.kind === 'auto_filled') && issue.fixedValue) {
-    tier1Candidates.push(issue.fixedValue);
+    rawTier1.push(issue.fixedValue);
   }
-  if (issue.exactErrorPhrase) tier1Candidates.push(issue.exactErrorPhrase);
-  if (issue.excerpt) tier1Candidates.push(issue.excerpt);
+  if (issue.exactErrorPhrase) rawTier1.push(issue.exactErrorPhrase);
+  if (issue.excerpt) rawTier1.push(issue.excerpt);
   if (issue.originalSnippet && issue.originalSnippet !== issue.excerpt) {
-    tier1Candidates.push(issue.originalSnippet);
+    rawTier1.push(issue.originalSnippet);
   }
 
-  // Tier 1: Khớp chính xác/linh hoạt trên từng dòng
-  for (const cand of tier1Candidates) {
+  // Tách ứng viên có nội dung thực (không phải chỉ toàn dấu chấm `........`) ra trước
+  const meaningfulTier1: string[] = [];
+  const blankOnlyTier1: string[] = [];
+  for (const raw of rawTier1) {
+    const trimmed = normalizeVietnameseNFC(raw).trim();
+    if (!trimmed || trimmed.length < 2) continue;
+    if (isBlankPlaceholderOnly(trimmed)) {
+      blankOnlyTier1.push(trimmed);
+    } else {
+      meaningfulTier1.push(trimmed);
+      const stripped = stripOuterEllipsis(trimmed);
+      if (stripped && stripped !== trimmed && stripped.length >= 4 && !isBlankPlaceholderOnly(stripped)) {
+        meaningfulTier1.push(stripped);
+      }
+    }
+  }
+
+  // Tier 1: Khớp chính xác/linh hoạt trên từng dòng cho chuỗi có chữ/số thực
+  for (const cand of meaningfulTier1) {
     const matchedLines: number[] = [];
     for (let i = 0; i < lines.length; i++) {
       if (findFlexibleSnippetRange(lines[i], cand)) {
@@ -372,28 +530,25 @@ export function findBestIssueLineIndex(
       }
     }
     if (matchedLines.length > 0) {
-      // Nếu có nhiều dòng khớp, ưu tiên dòng nằm gần (và sau) tiêu đề Điều/Khoản nhất
-      if (clauseStartLine >= 0 && matchedLines.length > 1) {
-        const inClause = matchedLines.find((idx) => idx >= clauseStartLine);
-        if (inClause !== undefined) {
-          return { lineIdx: inClause, matchedPhrase: cand, tier: 1 };
-        }
-      }
-      return { lineIdx: matchedLines[0], matchedPhrase: cand, tier: 1 };
+      return { lineIdx: pickBestAmongCandidates(matchedLines), matchedPhrase: cand, tier: 1 };
     }
   }
 
-  // Tier 1b: Khớp trải dài 2 dòng liền kề (trường hợp snippet bị xuống dòng)
-  for (const cand of tier1Candidates) {
+  // Tier 1b: Khớp trải dài 2 dòng liền kề
+  for (const cand of meaningfulTier1) {
+    const matchedLines: number[] = [];
     for (let i = 0; i < lines.length - 1; i++) {
       const joinedTwo = `${lines[i]} ${lines[i + 1]}`;
       if (findFlexibleSnippetRange(joinedTwo, cand)) {
-        return { lineIdx: i, matchedPhrase: cand, tier: 1 };
+        matchedLines.push(i);
       }
+    }
+    if (matchedLines.length > 0) {
+      return { lineIdx: pickBestAmongCandidates(matchedLines), matchedPhrase: cand, tier: 1 };
     }
   }
 
-  // Tier 2: Khớp theo từ khóa đặc trưng (số tiền, số ngày song ngữ, chuỗi trong ngoặc, cụm từ đặc trưng)
+  // Tier 2: Khớp kết hợp từ khóa đặc trưng + ngữ nghĩa (word/bigram overlap) + chống trùng dòng
   const keywords = extractDistinctiveIssueKeywords(issue);
   let bestIdx = -1;
   let bestScore = 0;
@@ -408,19 +563,37 @@ export function findBestIssueLineIndex(
     for (let kIdx = 0; kIdx < keywords.length; kIdx++) {
       const kw = keywords[kIdx];
       if (findFlexibleSnippetRange(ln, kw)) {
-        // Từ khóa xuất hiện sớm hơn (số tiền, song ngữ, cụm dài) được điểm cao hơn
         const weight =
           /\d{1,3}[.,]\d{3}/.test(kw) || /\d+\s*\([^)]+\)/.test(kw)
-            ? 30
-            : Math.max(4, 20 - kIdx);
-        score += weight + Math.min(kw.length, 24) * 0.25;
+            ? 32
+            : Math.max(6, 22 - kIdx);
+        score += weight + Math.min(kw.length, 28) * 0.3;
         if (!topPhrase) topPhrase = kw;
+      }
+    }
+
+    // Cộng điểm khớp ngữ nghĩa từ & cặp từ (rất hiệu quả cho lỗi kiểu "phạt trễ khai trương", "Mục Nội dung công việc"...)
+    const semanticScore = scoreSemanticLineOverlap(lines, i, issueTokensWeighted, issueBigrams);
+    score += semanticScore;
+
+    // Nếu là lỗi chỗ trống (blankOnlyTier1), chỉ cộng thêm điểm cho dòng có chứa dấu chấm/ô trống
+    if (blankOnlyTier1.length > 0 && /(\.{3,}|_{3,}|\[[^\[\]]{1,30}\])/.test(ln)) {
+      score += semanticScore > 0 ? 18 : 2;
+      if (!topPhrase) {
+        const m = ln.match(/(\.{3,}|_{3,}|\[[^\[\]]{1,30}\])/);
+        if (m) topPhrase = m[1];
       }
     }
 
     if (score > 0 && clauseStartLine >= 0) {
       const dist = i - clauseStartLine;
-      if (dist >= 0 && dist <= 35) score += 12;
+      if (dist >= 0 && dist <= 35) score += 16;
+    }
+
+    // Phạt mạnh nếu dòng này đã bị thẻ lỗi trước đó chiếm chỗ (tránh mọi thẻ lỗi nhảy dồn về cùng 1 dòng `.... 2026`)
+    const prevClaims = usedLineCounts?.get(i) ?? 0;
+    if (prevClaims > 0 && score > 0) {
+      score -= prevClaims * 24;
     }
 
     if (score > bestScore) {
@@ -430,7 +603,7 @@ export function findBestIssueLineIndex(
     }
   }
 
-  if (bestIdx >= 0) {
+  if (bestIdx >= 0 && bestScore >= 7) {
     return { lineIdx: bestIdx, matchedPhrase: bestPhrase, tier: 2 };
   }
 
@@ -439,7 +612,47 @@ export function findBestIssueLineIndex(
     return { lineIdx: clauseStartLine, matchedPhrase: targetClause, tier: 3 };
   }
 
+  // Tier 3b: Nếu là lỗi ô trống không rõ nhãn, chọn dòng dấu chấm CHƯA bị thẻ lỗi trước chiếm
+  if (blankOnlyTier1.length > 0) {
+    const dottedLines: number[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (findFlexibleSnippetRange(lines[i], blankOnlyTier1[0])) {
+        dottedLines.push(i);
+      }
+    }
+    if (dottedLines.length > 0) {
+      return {
+        lineIdx: pickBestAmongCandidates(dottedLines),
+        matchedPhrase: blankOnlyTier1[0],
+        tier: 3,
+      };
+    }
+  }
+
+  // Nếu vẫn tìm được điểm ngữ nghĩa yếu nhất (> 0), trả về đúng dòng đó thay vì bỏ trống
+  if (bestIdx >= 0) {
+    return { lineIdx: bestIdx, matchedPhrase: bestPhrase, tier: 3 };
+  }
+
   return { lineIdx: -1, tier: 0 };
+}
+
+/**
+ * Gán đích danh 1 dòng + cụm khớp duy nhất cho từng thẻ lỗi theo đúng thứ tự `issues[0..N-1]`,
+ * đảm bảo không bao giờ xảy ra hiện tượng mọi thẻ lỗi cùng nhảy về 1 dòng dấu chấm cố định.
+ */
+export function assignUniqueIssuesToLines(
+  lines: string[],
+  issues: StageFormCheckIssue[]
+): Array<{ lineIdx: number; matchedPhrase?: string; tier: 1 | 2 | 3 | 0 }> {
+  const usedLineCounts = new Map<number, number>();
+  return issues.map((iss) => {
+    const found = findBestIssueLineIndex(lines, iss, usedLineCounts);
+    if (found.lineIdx >= 0) {
+      usedLineCounts.set(found.lineIdx, (usedLineCounts.get(found.lineIdx) ?? 0) + 1);
+    }
+    return found;
+  });
 }
 
 /**

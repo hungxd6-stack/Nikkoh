@@ -1613,61 +1613,252 @@ function decodeXmlEntitiesSimple(input: string): string {
     .replace(/&amp;/g, '&');
 }
 
-function extractTextFromWordParagraphXml(pXml: string): string {
-  const prepared = pXml
-    .replace(/<w:tab\b[^>]*\/>/g, '\t')
-    .replace(/<w:br\b[^>]*\/>/g, '\n')
-    .replace(/<w:cr\b[^>]*\/>/g, '\n');
-  const stripped = prepared.replace(/<[^>]+>/g, '');
+const WORD_XML_SKIP_ELEMENTS = new Set([
+  'del',
+  'moveFrom',
+  'instrText',
+  'pPr',
+  'rPr',
+  'tblPr',
+  'tblGrid',
+  'trPr',
+  'tcPr',
+  'fldChar',
+  'bookmarkStart',
+  'bookmarkEnd',
+  'proofErr',
+  'commentRangeStart',
+  'commentRangeEnd',
+  'commentReference',
+  'Fallback',
+]);
+
+function getXmlLocalName(node: Node): string {
+  if (node.nodeType !== 1) return '';
+  const el = node as Element;
+  if (el.localName) return el.localName;
+  const idx = el.nodeName.indexOf(':');
+  return idx >= 0 ? el.nodeName.slice(idx + 1) : el.nodeName;
+}
+
+/**
+ * Thu thập duy nhất văn bản trong các thẻ <w:t> (kèm <w:tab>, <w:br>, <w:cr>) bên trong một phần tử <w:p>
+ * qua DOM XML chuẩn, ghép liền mọi <w:t> trước rồi mới chuẩn hóa NFC để tuyệt đối không tách dấu tiếng Việt.
+ */
+function extractParagraphTextFromDom(pEl: Element): string {
+  const parts: string[] = [];
+
+  const walk = (node: Node) => {
+    const children = node.childNodes;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType !== 1) continue;
+      const local = getXmlLocalName(child);
+      if (WORD_XML_SKIP_ELEMENTS.has(local)) continue;
+      // Không đọc lại bảng/đoạn con nằm trong text box khi đang gom text 1 đoạn chính (tránh trùng hoặc dính chuỗi)
+      if (local === 't') {
+        parts.push(child.textContent ?? '');
+      } else if (local === 'tab') {
+        parts.push('\t');
+      } else if (local === 'br' || local === 'cr') {
+        parts.push('\n');
+      } else if (local === 'noBreakHyphen') {
+        parts.push('-');
+      } else {
+        walk(child);
+      }
+    }
+  };
+
+  walk(pEl);
   return normalizeVietnameseNFC(
-    decodeXmlEntitiesSimple(stripped)
+    parts
+      .join('')
       .replace(/[ \t]+/g, ' ')
+      .replace(/ *\n */g, '\n')
       .trim()
   );
 }
 
 /**
- * Chuyển XML trong file .docx (word/document.xml, header, footer) sang văn bản sạch
- * bảo toàn cấu trúc bảng biểu (<w:tbl> -> dòng/cột ngăn bởi " | ") và đoạn văn (<w:p>).
+ * Trích xuất các dòng của một bảng <w:tbl> bằng DOM XML (bảo toàn dòng/cột ngăn bởi " | ").
  */
-function wordXmlToStructuredText(xml: string): string {
-  const cleanedXml = xml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
-  const withTablesReplaced = cleanedXml.replace(
-    /<w:tbl\b[\s\S]*?<\/w:tbl>/g,
-    (tableXml) => {
-      const rowMatches = tableXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) ?? [];
-      const rowLines: string[] = [];
-      for (const rowXml of rowMatches) {
-        const cellMatches = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) ?? [];
-        const cellTexts = cellMatches.map((cellXml) => {
-          const pMatches = cellXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
-          const joined = pMatches
-            .map((p) => extractTextFromWordParagraphXml(p))
-            .filter(Boolean)
-            .join(' ');
-          return joined.replace(/\s+/g, ' ').trim();
-        });
+function extractTableLinesFromDom(tblEl: Element): string[] {
+  const rowLines: string[] = [];
+
+  const collectRows = (container: Element) => {
+    const children = container.childNodes;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child.nodeType !== 1) continue;
+      const el = child as Element;
+      const local = getXmlLocalName(el);
+      if (local === 'tr') {
+        const cellTexts: string[] = [];
+        const trChildren = el.childNodes;
+        for (let c = 0; c < trChildren.length; c++) {
+          const tcNode = trChildren[c];
+          if (tcNode.nodeType !== 1) continue;
+          const tcEl = tcNode as Element;
+          if (getXmlLocalName(tcEl) !== 'tc') continue;
+          const pTexts: string[] = [];
+          const collectCellContent = (cellContainer: Element) => {
+            const cNodes = cellContainer.childNodes;
+            for (let k = 0; k < cNodes.length; k++) {
+              const cn = cNodes[k];
+              if (cn.nodeType !== 1) continue;
+              const cel = cn as Element;
+              const clocal = getXmlLocalName(cel);
+              if (clocal === 'p') {
+                const t = extractParagraphTextFromDom(cel);
+                if (t) pTexts.push(t);
+              } else if (clocal === 'tbl') {
+                const nested = extractTableLinesFromDom(cel);
+                if (nested.length > 0) pTexts.push(nested.join(' ; '));
+              } else if (clocal === 'sdt' || clocal === 'sdtContent') {
+                collectCellContent(cel);
+              }
+            }
+          };
+          collectCellContent(tcEl);
+          cellTexts.push(pTexts.join(' ').replace(/\s+/g, ' ').trim());
+        }
         while (cellTexts.length > 0 && !cellTexts[cellTexts.length - 1]) {
           cellTexts.pop();
         }
         if (cellTexts.some(Boolean)) {
           rowLines.push(cellTexts.join(' | '));
         }
+      } else if (local === 'sdt' || local === 'sdtContent') {
+        collectRows(el);
       }
-      return rowLines.length > 0 ? `\n${rowLines.join('\n')}\n` : '\n';
     }
-  );
+  };
 
-  const outputLines: string[] = [];
-  const tokenRegex = /<w:p\b[\s\S]*?<\/w:p>|[^\n<]+/g;
-  const tokens = withTablesReplaced.match(tokenRegex) ?? [];
-  for (const token of tokens) {
-    if (token.startsWith('<w:p')) {
-      const pText = extractTextFromWordParagraphXml(token);
-      if (pText) outputLines.push(pText);
+  collectRows(tblEl);
+  return rowLines;
+}
+
+/**
+ * Fallback an toàn (chỉ dùng khi chạy ngoài trình duyệt không có DOMParser):
+ * chỉ trích xuất nội dung nằm bên trong <w:t> của từng <w:p> — tuyệt đối không bao giờ lọt chuỗi xmlns:/w:body>.
+ */
+function extractTextFromWordParagraphXml(pXml: string): string {
+  const cleaned = pXml
+    .replace(/<w:del\b[\s\S]*?<\/w:del>/g, '')
+    .replace(/<w:instrText\b[\s\S]*?<\/w:instrText>/g, '');
+  const parts: string[] = [];
+  const tokenRe = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:(?:br|cr)\b[^>]*\/>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(cleaned)) !== null) {
+    if (m[1] !== undefined) {
+      parts.push(decodeXmlEntitiesSimple(m[1]));
+    } else if (m[0].startsWith('<w:tab')) {
+      parts.push('\t');
     } else {
-      const plain = decodeXmlEntitiesSimple(token).trim();
-      if (plain) outputLines.push(plain);
+      parts.push('\n');
+    }
+  }
+  return normalizeVietnameseNFC(
+    parts
+      .join('')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/ *\n */g, '\n')
+      .trim()
+  );
+}
+
+/**
+ * Chuyển XML trong file .docx (`word/document.xml`, `header*.xml`, `footer*.xml`) sang văn bản sạch
+ * bằng `DOMParser().parseFromString(xml, 'text/xml')`:
+ * - Duyệt trực tiếp qua từng `<w:p>` và `<w:tbl>`, chỉ lấy văn bản bên trong `<w:t>`.
+ * - Ghép liền các `<w:t>` trong cùng đoạn rồi mới chạy `normalizeVietnameseNFC()` (NFC liền dấu 100%).
+ * - Tuyệt đối không bao giờ lọt rác XML (`xmlns:...`, `w:body>`, `w:bookmarkEnd...`).
+ */
+function wordXmlToStructuredText(xml: string): string {
+  if (!xml) return '';
+
+  if (typeof DOMParser !== 'undefined') {
+    try {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(xml, 'text/xml');
+      const hasParseError = xmlDoc.getElementsByTagName('parsererror').length > 0;
+      if (!hasParseError && xmlDoc.documentElement) {
+        const bodyList = xmlDoc.getElementsByTagNameNS('*', 'body');
+        const rootContainer: Element =
+          (bodyList.length > 0 ? bodyList[0] : xmlDoc.documentElement);
+
+        const outputLines: string[] = [];
+        const walkBlockContainer = (container: Element) => {
+          const children = container.childNodes;
+          for (let i = 0; i < children.length; i++) {
+            const child = children[i];
+            if (child.nodeType !== 1) continue;
+            const el = child as Element;
+            const local = getXmlLocalName(el);
+            if (WORD_XML_SKIP_ELEMENTS.has(local)) continue;
+            if (local === 'p') {
+              const pText = extractParagraphTextFromDom(el);
+              if (pText) outputLines.push(pText);
+            } else if (local === 'tbl') {
+              const rows = extractTableLinesFromDom(el);
+              if (rows.length > 0) {
+                outputLines.push(...rows);
+              }
+            } else if (
+              local === 'sdt' ||
+              local === 'sdtContent' ||
+              local === 'txbxContent' ||
+              local === 'Choice'
+            ) {
+              walkBlockContainer(el);
+            }
+          }
+        };
+
+        walkBlockContainer(rootContainer);
+        return normalizeVietnameseNFC(
+          outputLines
+            .join('\n')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim()
+        );
+      }
+    } catch {
+      // Fall through to strict <w:t>-only parser below
+    }
+  }
+
+  // Fallback chỉ đọc đúng <w:tbl> và <w:p> -> <w:t> (tuyệt đối không dùng [^\n<]+ bắt rác XML)
+  const cleanedXml = xml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
+  const outputLines: string[] = [];
+  const blockRe = /<w:tbl\b[\s\S]*?<\/w:tbl>|<w:p\b[\s\S]*?<\/w:p>/g;
+  const blocks = cleanedXml.match(blockRe) ?? [];
+  for (const block of blocks) {
+    if (block.startsWith('<w:tbl')) {
+      const rowMatches = block.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) ?? [];
+      for (const rowXml of rowMatches) {
+        const cellMatches = rowXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) ?? [];
+        const cellTexts = cellMatches.map((cellXml) => {
+          const pMatches = cellXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+          return pMatches
+            .map((p) => extractTextFromWordParagraphXml(p))
+            .filter(Boolean)
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        });
+        while (cellTexts.length > 0 && !cellTexts[cellTexts.length - 1]) {
+          cellTexts.pop();
+        }
+        if (cellTexts.some(Boolean)) {
+          outputLines.push(cellTexts.join(' | '));
+        }
+      }
+    } else {
+      const pText = extractTextFromWordParagraphXml(block);
+      if (pText) outputLines.push(pText);
     }
   }
 
@@ -1682,7 +1873,7 @@ function wordXmlToStructuredText(xml: string): string {
 
 /**
  * Giải nén .docx bằng JSZip để đọc word/header*.xml, word/document.xml, word/footer*.xml
- * giữ nguyên thứ tự đoạn văn & bảng biểu (<w:tbl>).
+ * bằng DOMParser giữ nguyên thứ tự đoạn văn & bảng biểu (<w:tbl>) và chuẩn hóa NFC 100%.
  */
 export async function extractDocxTextWithJsZip(arrayBuffer: ArrayBuffer): Promise<string> {
   const zip = await JSZip.loadAsync(arrayBuffer);
@@ -1718,7 +1909,7 @@ export async function extractDocxTextWithJsZip(arrayBuffer: ArrayBuffer): Promis
     if (text) parts.push(text);
   }
 
-  return parts.join('\n\n').trim().slice(0, 250000);
+  return normalizeVietnameseNFC(parts.join('\n\n').trim()).slice(0, 250000);
 }
 
 export interface RawDetectedHighlight {
@@ -1777,7 +1968,143 @@ function detectWordRunHighlightColor(rPrXml: string): string | null {
   return null;
 }
 
+function detectWordHighlightColorFromPrElement(prEl: Element | null): string | null {
+  if (!prEl) return null;
+  const children = prEl.childNodes;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child.nodeType !== 1) continue;
+    const el = child as Element;
+    const local = getXmlLocalName(el);
+    if (local === 'highlight') {
+      const val = (el.getAttribute('w:val') || el.getAttribute('val') || '').trim().toLowerCase();
+      if (val && val !== 'none' && val !== 'white' && val !== 'auto') {
+        return val;
+      }
+    } else if (local === 'shd') {
+      const fill = (el.getAttribute('w:fill') || el.getAttribute('fill') || '').trim().toUpperCase();
+      if (
+        fill &&
+        fill !== 'AUTO' &&
+        fill !== 'FFFFFF' &&
+        fill !== '000000' &&
+        fill !== 'NONE' &&
+        fill !== 'CLEAR'
+      ) {
+        return `#${fill}`;
+      }
+    }
+  }
+  return null;
+}
+
 function extractHighlightsFromWordXml(xml: string): RawDetectedHighlight[] {
+  if (!xml) return [];
+
+  if (typeof DOMParser !== 'undefined') {
+    try {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(xml, 'text/xml');
+      const hasParseError = xmlDoc.getElementsByTagName('parsererror').length > 0;
+      if (!hasParseError && xmlDoc.documentElement) {
+        const results: RawDetectedHighlight[] = [];
+        const seen = new Set<string>();
+        const paragraphs = xmlDoc.getElementsByTagNameNS('*', 'p');
+
+        for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+          const pEl = paragraphs[pIdx];
+          const fullParaText = extractParagraphTextFromDom(pEl);
+          if (!fullParaText) continue;
+
+          let pPrEl: Element | null = null;
+          for (let i = 0; i < pEl.childNodes.length; i++) {
+            const cn = pEl.childNodes[i];
+            if (cn.nodeType === 1 && getXmlLocalName(cn) === 'pPr') {
+              pPrEl = cn as Element;
+              break;
+            }
+          }
+          const paraFill = detectWordHighlightColorFromPrElement(pPrEl);
+
+          let activeColor: string | null = null;
+          let activeBuffer = '';
+
+          const flush = () => {
+            const text = normalizeVietnameseNFC(activeBuffer.replace(/[ \t]+/g, ' ').trim());
+            if (text.length >= 2 && activeColor) {
+              const key = `${text.toLowerCase()}::${fullParaText.slice(0, 60).toLowerCase()}`;
+              if (!seen.has(key)) {
+                seen.add(key);
+                results.push({
+                  text,
+                  color: activeColor,
+                  contextExcerpt: fullParaText.slice(0, 220),
+                });
+              }
+            }
+            activeBuffer = '';
+            activeColor = null;
+          };
+
+          const walkRuns = (container: Node) => {
+            const cNodes = container.childNodes;
+            for (let i = 0; i < cNodes.length; i++) {
+              const cn = cNodes[i];
+              if (cn.nodeType !== 1) continue;
+              const el = cn as Element;
+              const local = getXmlLocalName(el);
+              if (WORD_XML_SKIP_ELEMENTS.has(local)) continue;
+              if (local === 'r') {
+                let rPrEl: Element | null = null;
+                const runTextParts: string[] = [];
+                let hasBreakOrTab = false;
+                for (let j = 0; j < el.childNodes.length; j++) {
+                  const rn = el.childNodes[j];
+                  if (rn.nodeType !== 1) continue;
+                  const rel = rn as Element;
+                  const rlocal = getXmlLocalName(rel);
+                  if (rlocal === 'rPr') rPrEl = rel;
+                  else if (rlocal === 't') runTextParts.push(rel.textContent ?? '');
+                  else if (rlocal === 'tab' || rlocal === 'br' || rlocal === 'cr') hasBreakOrTab = true;
+                }
+                const runColor = detectWordHighlightColorFromPrElement(rPrEl) || paraFill;
+                const runText = runTextParts.join('');
+                if (!runText) {
+                  if (hasBreakOrTab) flush();
+                  continue;
+                }
+                if (runColor) {
+                  if (activeColor === runColor) {
+                    activeBuffer += runText;
+                  } else {
+                    flush();
+                    activeColor = runColor;
+                    activeBuffer = runText;
+                  }
+                } else {
+                  if (activeColor && /^\s+$/.test(runText)) {
+                    activeBuffer += runText;
+                  } else {
+                    flush();
+                  }
+                }
+              } else if (local === 'ins' || local === 'hyperlink' || local === 'smartTag' || local === 'sdt' || local === 'sdtContent') {
+                walkRuns(el);
+              }
+            }
+          };
+
+          walkRuns(pEl);
+          flush();
+        }
+
+        return results;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
   const cleanedXml = xml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
   const results: RawDetectedHighlight[] = [];
   const seen = new Set<string>();
@@ -1787,7 +2114,6 @@ function extractHighlightsFromWordXml(xml: string): RawDetectedHighlight[] {
     const fullParaText = extractTextFromWordParagraphXml(pXml);
     if (!fullParaText) continue;
 
-    // Kiểm tra tô nền cả đoạn văn (<w:pPr><w:shd .../>)
     const pPrMatch = pXml.match(/<w:pPr\b[\s\S]*?<\/w:pPr>/);
     const paraFill = pPrMatch ? detectWordRunHighlightColor(pPrMatch[0]) : null;
 
@@ -1796,7 +2122,7 @@ function extractHighlightsFromWordXml(xml: string): RawDetectedHighlight[] {
     let activeBuffer = '';
 
     const flush = () => {
-      const text = activeBuffer.replace(/[ \t]+/g, ' ').trim();
+      const text = normalizeVietnameseNFC(activeBuffer.replace(/[ \t]+/g, ' ').trim());
       if (text.length >= 2 && activeColor) {
         const key = `${text.toLowerCase()}::${fullParaText.slice(0, 60).toLowerCase()}`;
         if (!seen.has(key)) {
@@ -1836,7 +2162,6 @@ function extractHighlightsFromWordXml(xml: string): RawDetectedHighlight[] {
           activeBuffer = runText;
         }
       } else {
-        // Nếu chỉ là khoảng trắng giữa 2 run highlight cùng màu thì không tách vỡ tiếng Việt
         if (activeColor && /^\s+$/.test(runText)) {
           activeBuffer += runText;
         } else {
