@@ -130,9 +130,54 @@
     overflow: visible !important;
   }
 
-  .print-avoid-break {
+  .print-avoid-break,
+  .nikkoh-signature-keep {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .nikkoh-keep-with-next {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  p,
+  li {
+    orphans: 3;
+    widows: 3;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  tr {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  .nikkoh-print-compact,
+  .nikkoh-print-compact-active .print-only-sheet {
+    line-height: 1.32 !important;
+    font-size: 94% !important;
+  }
+
+  .nikkoh-print-compact table td,
+  .nikkoh-print-compact table th,
+  .nikkoh-print-compact-active .print-only-sheet table td,
+  .nikkoh-print-compact-active .print-only-sheet table th {
+    padding-top: 3px !important;
+    padding-bottom: 3px !important;
+  }
+
+  .nikkoh-print-compact .nikkoh-signature-keep,
+  .nikkoh-print-compact-active .nikkoh-signature-keep {
+    margin-top: 8px !important;
+    padding-top: 4px !important;
   }
 
   .nikkoh-print-page-break-both {

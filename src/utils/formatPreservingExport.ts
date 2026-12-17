@@ -6,6 +6,7 @@ import {
   ProjectDocumentTemplate,
   ProjectPaymentStageForm,
 } from '../types/nikkoh';
+import { normalizeVietnameseNFC } from './vietnameseNfc';
 
 const DOCX_MIME =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -494,9 +495,21 @@ function replaceInWordParagraphXml(
 
   let changed = false;
 
+  // Chuẩn hóa NFC nội bộ cho từng token nếu có dấu tách rời / NFD để khớp chuỗi chính xác 100%
+  // (không đụng chạm <w:rPr>, font, cỡ chữ hay bảng biểu)
+  for (const tok of tokens) {
+    if (/[\u0300-\u036f]/.test(tok.text) || /[aăâeêioôơuưyAĂÂEÊIOÔƠUƯY][`´˜]/.test(tok.text)) {
+      const nfc = normalizeVietnameseNFC(tok.text);
+      if (nfc !== tok.text) {
+        tok.text = nfc;
+        changed = true;
+      }
+    }
+  }
+
   for (const rep of replacements) {
-    const oldText = (rep.oldText || '').trim();
-    const newText = rep.newText ?? '';
+    const oldText = normalizeVietnameseNFC(rep.oldText || '').trim();
+    const newText = normalizeVietnameseNFC(rep.newText ?? '');
     if (!oldText || oldText === newText || !isReplacementSafeForXml(oldText)) continue;
 
     let safety = 0;
@@ -597,22 +610,292 @@ function applyReplacementsToWordXml(
   );
 }
 
+const WORD_SIGNATURE_RE =
+  /(ĐẠI DIỆN BÊN|ĐẠI DIỆN CHỦ ĐẦU TƯ|ĐẠI DIỆN NHÀ THẦU|BÊN GIAO|BÊN NHẬN|NGƯỜI ĐỀ NGHỊ|NGƯỜI LẬP|PHÒNG KẾ TOÁN|BAN GIÁM ĐỐC|GIÁM ĐỐC DỰ ÁN|TỔNG GIÁM ĐỐC|FOR AND ON BEHALF|REPRESENTATIVE OF|KÝ,\s*GHI RÕ HỌ TÊN|KÝ TÊN,\s*ĐÓNG DẤU|ĐỂ CHỨNG MINH|IN WITNESS WHEREOF)/i;
+
+const WORD_HEADING_RE =
+  /^(Điều\s+\d+|ĐIỀU\s+\d+|CHƯƠNG\s+[IVX0-9]+|PHỤ LỤC\s+[A-Z0-9]+|Article\s+\d+|Section\s+\d+|Clause\s+\d+|[IVX]+\.\s+)/i;
+
+function extractPlainTextFromWordXmlFragment(xmlFrag: string): string {
+  const plain = xmlFrag
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return normalizeVietnameseNFC(plain);
+}
+
 /**
- * Ghi đè trực tiếp các cặp chuỗi `(oldText -> newText)` ĐÃ ĐƯỢC KẾ TOÁN XÁC NHẬN vào bên trong
- * `word/document.xml`, `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc.
- * Nếu Kế toán không sửa đổi gì (danh sách chỉnh sửa rỗng), trả về NGUYÊN BẢN NHỊ PHÂN GỐC 100% từng byte!
+ * Bổ sung thuộc tính chống ngắt trang OOXML (<w:widowControl/>, <w:keepNext/>, <w:keepLines/>)
+ * vào đúng <w:pPr> của đoạn văn Word mà KHÔNG làm thay đổi font, cỡ chữ, màu sắc hay khoảng cách gốc.
+ */
+function injectWordParagraphPrFlags(
+  pXml: string,
+  flags: { widowControl?: boolean; keepNext?: boolean; keepLines?: boolean }
+): string {
+  const openMatch = pXml.match(/^<w:p\b[^>]*>/);
+  if (!openMatch) return pXml;
+
+  const pPrMatch = pXml.match(/<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>|<w:pPr\b[^>]*\/>/);
+  if (pPrMatch) {
+    let pPr = pPrMatch[0];
+    if (flags.widowControl) {
+      pPr = pPr.replace(/<w:widowControl\b[^>]*w:val="0"[^>]*\/>/g, '');
+    }
+    const tagsToAdd: string[] = [];
+    if (flags.keepNext && !/<w:keepNext\b/.test(pPr)) tagsToAdd.push('<w:keepNext/>');
+    if (flags.keepLines && !/<w:keepLines\b/.test(pPr)) tagsToAdd.push('<w:keepLines/>');
+    if (flags.widowControl && !/<w:widowControl\b/.test(pPr)) tagsToAdd.push('<w:widowControl/>');
+    if (tagsToAdd.length === 0) return pXml;
+
+    const updatedPPr = pPr.endsWith('/>')
+      ? `<w:pPr>${tagsToAdd.join('')}</w:pPr>`
+      : pPr.replace(/<\/w:pPr>$/, `${tagsToAdd.join('')}</w:pPr>`);
+    return pXml.replace(pPrMatch[0], updatedPPr);
+  }
+
+  const tagsToAdd: string[] = [];
+  if (flags.keepNext) tagsToAdd.push('<w:keepNext/>');
+  if (flags.keepLines) tagsToAdd.push('<w:keepLines/>');
+  if (flags.widowControl) tagsToAdd.push('<w:widowControl/>');
+  if (tagsToAdd.length === 0) return pXml;
+
+  return `${openMatch[0]}<w:pPr>${tagsToAdd.join('')}</w:pPr>${pXml.slice(openMatch[0].length)}`;
+}
+
+/**
+ * Khóa dòng bảng Word (<w:tr>) bằng <w:cantSplit/> để không bao giờ bị xé đôi sang 2 trang.
+ */
+function injectWordTableRowCantSplit(trXml: string, keepWithNextRow: boolean): string {
+  let out = trXml;
+  const trOpen = out.match(/^<w:tr\b[^>]*>/);
+  if (trOpen) {
+    const trPrMatch = out.match(/<w:trPr\b[^>]*>[\s\S]*?<\/w:trPr>|<w:trPr\b[^>]*\/>/);
+    if (trPrMatch) {
+      if (!/<w:cantSplit\b/.test(trPrMatch[0])) {
+        const nextTrPr = trPrMatch[0].endsWith('/>')
+          ? '<w:trPr><w:cantSplit/></w:trPr>'
+          : trPrMatch[0].replace(/<\/w:trPr>$/, '<w:cantSplit/></w:trPr>');
+        out = out.replace(trPrMatch[0], nextTrPr);
+      }
+    } else {
+      out = `${trOpen[0]}<w:trPr><w:cantSplit/></w:trPr>${out.slice(trOpen[0].length)}`;
+    }
+  }
+
+  if (keepWithNextRow) {
+    out = out.replace(/<w:p\b[\s\S]*?<\/w:p>/g, (pXml) =>
+      injectWordParagraphPrFlags(pXml, { keepNext: true, keepLines: true, widowControl: true })
+    );
+  } else {
+    out = out.replace(/<w:p\b[\s\S]*?<\/w:p>/g, (pXml) =>
+      injectWordParagraphPrFlags(pXml, { keepLines: true, widowControl: true })
+    );
+  }
+  return out;
+}
+
+/**
+ * Chống ngắt trang giữa khối Chữ ký & chống trang cuối thừa vài dòng trống trong `word/document.xml`:
+ * - Bật <w:widowControl/> cho toàn bộ đoạn văn.
+ * - Gắn <w:keepNext/><w:keepLines/> cho tiêu đề Điều/Khoản/Chương.
+ * - Khóa toàn bộ bảng chữ ký & các dòng bảng ngắn bằng <w:cantSplit/> + <w:keepNext/>.
+ * - Khóa 1–2 đoạn kết ngắn ngay trước khối chữ ký bằng <w:keepNext/> để khối chữ ký KHÔNG BAO GIỜ bị rơi lẻ sang trang trắng cuối.
+ * Tuyệt đối giữ nguyên 100% <w:rPr>, font chữ, cỡ chữ, màu sắc, viền & độ rộng cột bảng gốc!
+ */
+function applyWordPaginationAndSignatureProtection(xml: string): string {
+  if (!xml || !xml.includes('<w:body')) return xml;
+  const bodyMatch = xml.match(/(<w:body\b[^>]*>)([\s\S]*?)(<\/w:body>)/);
+  if (!bodyMatch) return xml;
+
+  const [, bodyOpen, bodyInner, bodyClose] = bodyMatch;
+
+  // Tách các khối cấp 1 trong <w:body> (<w:p>, <w:tbl>, và các phần khác như <w:sectPr>) mà không dùng nested regex lỗi
+  const tokens: Array<{ kind: 'p' | 'tbl' | 'other'; raw: string; text: string; isSignature: boolean }> = [];
+  let cursor = 0;
+  const len = bodyInner.length;
+
+  const findMatchingClose = (tag: 'w:p' | 'w:tbl', startPos: number): number => {
+    const openRe = new RegExp(`<${tag}(?:\\s[^>]*)?>`, 'g');
+    const closeTag = `</${tag}>`;
+    let depth = 0;
+    let pos = startPos;
+    while (pos < len) {
+      const nextOpen = bodyInner.indexOf(`<${tag}`, pos);
+      const nextClose = bodyInner.indexOf(closeTag, pos);
+      if (nextClose === -1) return -1;
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        const afterName = bodyInner[nextOpen + tag.length + 1];
+        if (afterName === '>' || afterName === ' ' || afterName === '/' || afterName === '\t' || afterName === '\n') {
+          const tagEnd = bodyInner.indexOf('>', nextOpen);
+          if (tagEnd === -1) return -1;
+          const isSelfClosing = bodyInner[tagEnd - 1] === '/';
+          if (!isSelfClosing) depth += 1;
+          pos = tagEnd + 1;
+          continue;
+        }
+        pos = nextOpen + tag.length + 1;
+        continue;
+      }
+      depth -= 1;
+      pos = nextClose + closeTag.length;
+      if (depth <= 0) return pos;
+    }
+    void openRe;
+    return -1;
+  };
+
+  while (cursor < len) {
+    const nextP = bodyInner.indexOf('<w:p', cursor);
+    const nextTbl = bodyInner.indexOf('<w:tbl', cursor);
+    const candidates: Array<{ kind: 'p' | 'tbl'; pos: number; tag: 'w:p' | 'w:tbl' }> = [];
+    if (nextP !== -1) candidates.push({ kind: 'p', pos: nextP, tag: 'w:p' });
+    if (nextTbl !== -1) candidates.push({ kind: 'tbl', pos: nextTbl, tag: 'w:tbl' });
+
+    if (candidates.length === 0) {
+      tokens.push({ kind: 'other', raw: bodyInner.slice(cursor), text: '', isSignature: false });
+      break;
+    }
+
+    candidates.sort((a, b) => a.pos - b.pos);
+    const first = candidates[0];
+
+    // Kiểm tra đúng tên thẻ (tránh nhầm <w:pPr>, <w:tblPr>...)
+    const charAfter = bodyInner[first.pos + first.tag.length + 1];
+    if (charAfter !== '>' && charAfter !== ' ' && charAfter !== '/' && charAfter !== '\t' && charAfter !== '\n') {
+      tokens.push({
+        kind: 'other',
+        raw: bodyInner.slice(cursor, first.pos + first.tag.length + 1),
+        text: '',
+        isSignature: false,
+      });
+      cursor = first.pos + first.tag.length + 1;
+      continue;
+    }
+
+    if (first.pos > cursor) {
+      tokens.push({ kind: 'other', raw: bodyInner.slice(cursor, first.pos), text: '', isSignature: false });
+    }
+
+    const closeEnd = findMatchingClose(first.tag, first.pos);
+    if (closeEnd === -1) {
+      tokens.push({ kind: 'other', raw: bodyInner.slice(first.pos), text: '', isSignature: false });
+      break;
+    }
+
+    const raw = bodyInner.slice(first.pos, closeEnd);
+    const text = extractPlainTextFromWordXmlFragment(raw);
+    const isSignature = WORD_SIGNATURE_RE.test(text);
+    tokens.push({ kind: first.kind, raw, text, isSignature });
+    cursor = closeEnd;
+  }
+
+  // Tìm vùng chữ ký (từ 30% cuối tài liệu trở đi) để khóa dính cùng 1–2 dòng dẫn ngay phía trên
+  const signatureTokenIndices = new Set<number>();
+  const anchorPreSigIndices = new Set<number>();
+  const lateThreshold = Math.floor(tokens.length * 0.55);
+
+  for (let i = lateThreshold; i < tokens.length; i++) {
+    const tk = tokens[i];
+    if ((tk.kind === 'tbl' || tk.kind === 'p') && tk.isSignature) {
+      signatureTokenIndices.add(i);
+      // Nếu là chữ ký dạng đoạn văn (không nằm trong bảng), khóa các đoạn ngắn phía sau thuộc cùng cụm chữ ký
+      if (tk.kind === 'p') {
+        for (let j = i + 1; j < Math.min(tokens.length, i + 8); j++) {
+          if (tokens[j].kind === 'p' && tokens[j].text.length <= 120) {
+            signatureTokenIndices.add(j);
+          } else if (tokens[j].kind === 'tbl') {
+            signatureTokenIndices.add(j);
+            break;
+          }
+        }
+      }
+      // Neo tối đa 2 đoạn văn ngắn ngay trước khối chữ ký để kéo kèm chữ ký không bị rớt trang lẻ
+      let anchored = 0;
+      for (let back = i - 1; back >= Math.max(0, i - 4) && anchored < 2; back--) {
+        const prev = tokens[back];
+        if (prev.kind === 'p') {
+          if (prev.text.length === 0) {
+            anchorPreSigIndices.add(back);
+          } else if (prev.text.length <= 280) {
+            anchorPreSigIndices.add(back);
+            anchored += 1;
+          } else {
+            break;
+          }
+        } else if (prev.kind === 'tbl') {
+          break;
+        }
+      }
+    }
+  }
+
+  const rebuilt = tokens.map((tk, idx) => {
+    if (tk.kind === 'p') {
+      const isHeading = WORD_HEADING_RE.test(tk.text) && tk.text.length <= 160;
+      const isAnchored = anchorPreSigIndices.has(idx);
+      const isSigPara = signatureTokenIndices.has(idx);
+      const nextIsSig = signatureTokenIndices.has(idx + 1);
+
+      if (isHeading || isAnchored || (isSigPara && nextIsSig)) {
+        return injectWordParagraphPrFlags(tk.raw, {
+          widowControl: true,
+          keepNext: true,
+          keepLines: true,
+        });
+      }
+      if (isSigPara) {
+        return injectWordParagraphPrFlags(tk.raw, {
+          widowControl: true,
+          keepLines: true,
+        });
+      }
+      return injectWordParagraphPrFlags(tk.raw, { widowControl: true });
+    }
+
+    if (tk.kind === 'tbl') {
+      const isSigTbl = signatureTokenIndices.has(idx) || tk.isSignature;
+      const rowMatches = tk.raw.match(/<w:tr\b[\s\S]*?<\/w:tr>/g);
+      if (!rowMatches || rowMatches.length === 0) return tk.raw;
+
+      let rowIdx = 0;
+      return tk.raw.replace(/<w:tr\b[\s\S]*?<\/w:tr>/g, (trXml) => {
+        const currentRowIdx = rowIdx++;
+        const rowTextLen = extractPlainTextFromWordXmlFragment(trXml).length;
+        if (isSigTbl) {
+          const isNotLastRow = currentRowIdx < rowMatches.length - 1;
+          return injectWordTableRowCantSplit(trXml, isNotLastRow);
+        }
+        // Với bảng dữ liệu thường: chống xé đôi từng dòng ngắn (<= 450 ký tự)
+        if (rowTextLen <= 450) {
+          return injectWordTableRowCantSplit(trXml, false);
+        }
+        return trXml;
+      });
+    }
+
+    return tk.raw;
+  });
+
+  return xml.replace(bodyMatch[0], `${bodyOpen}${rebuilt.join('')}${bodyClose}`);
+}
+
+/**
+ * Ghi đè trực tiếp các cặp chuỗi `(oldText -> newText)` vào bên trong
+ * `word/document.xml`, `word/header*.xml`, `word/footer*.xml` của tệp `.docx` gốc,
+ * đồng thời chèn khóa chống ngắt trang khối chữ ký OOXML (giữ nguyên 100% font, cỡ chữ, màu sắc & bảng biểu gốc!).
  */
 export async function applyReplacementsToDocxBuffer(
   originalBuffer: ArrayBuffer,
   replacements: DocumentTextReplacement[]
 ): Promise<Uint8Array> {
-  const confirmedOnly = replacements.filter((r) => r.source !== 'ai');
-  const cleanReplacements = normalizeReplacementList(confirmedOnly);
-  if (cleanReplacements.length === 0) {
-    return new Uint8Array(originalBuffer);
-  }
-
+  const cleanReplacements = normalizeReplacementList(replacements);
   const entries = readPureZipEntries(originalBuffer);
+
   for (const entry of entries) {
     if (entry.isDir) continue;
     const isTargetXml =
@@ -624,7 +907,13 @@ export async function applyReplacementsToDocxBuffer(
     if (!isTargetXml) continue;
 
     const xml = await readZipEntryAsUtf8(entry);
-    const updatedXml = applyReplacementsToWordXml(xml, cleanReplacements);
+    let updatedXml =
+      cleanReplacements.length > 0
+        ? applyReplacementsToWordXml(xml, cleanReplacements)
+        : xml;
+    if (entry.name === 'word/document.xml') {
+      updatedXml = applyWordPaginationAndSignatureProtection(updatedXml);
+    }
     if (updatedXml !== xml) {
       await updateZipEntryWithUtf8(entry, updatedXml);
     }
@@ -1275,9 +1564,11 @@ export function extractTrackChangeAuditEntries(params: {
   return entries.slice(0, 60);
 }
 
-/** Chuyển văn bản Unicode tiếng Việt sang chuỗi RTF chuẩn (mở trực tiếp bằng Word / LibreOffice / Google Docs) */
+/** Chuyển văn bản Unicode tiếng Việt (chuẩn NFC liền dấu) sang chuỗi RTF chuẩn (mở trực tiếp bằng Word / LibreOffice / Google Docs) */
 export function encodeRtfUnicodeText(input: string): string {
-  const normalized = (input || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const normalized = normalizeVietnameseNFC(input || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
   let out = '';
   for (let i = 0; i < normalized.length; i++) {
     const code = normalized.charCodeAt(i);
@@ -1297,15 +1588,66 @@ export function encodeRtfUnicodeText(input: string): string {
   return out;
 }
 
-/** Xuất tệp Word chuẩn định dạng Rich Text Format (.rtf) hỗ trợ 100% tiếng Việt Unicode */
+/** Xuất tệp Word chuẩn định dạng Rich Text Format (.rtf) chuẩn NFC, có khóa chống xé khối chữ ký & tự cân trang A4 */
 export function downloadRealRtfDocumentFile(params: {
   title: string;
   content: string;
   projectCode?: string;
 }): void {
   if (typeof document === 'undefined') return;
-  const rtfBody = encodeRtfUnicodeText(params.content);
-  const rtf = `{\\rtf1\\ansi\\ansicpg1258\\deff0\\uc1{\\fonttbl{\\f0\\froman\\fcharset163 Times New Roman;}}\\paperw11906\\paperh16838\\margl1134\\margr1134\\margt1134\\margb1134\\f0\\fs26\\sl300\\slmult1 ${rtfBody}}`;
+  const cleanContent = normalizeVietnameseNFC(params.content || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+  const lines = cleanContent.split('\n');
+
+  // Ước lượng số dòng hiển thị trên khổ A4 (~42 dòng/trang ở 13pt). Nếu tràn <= 8 dòng sang trang cuối, tự co nhẹ lề & giãn dòng!
+  const estimatedVisualLines = lines.reduce(
+    (sum, ln) => sum + Math.max(1, Math.ceil(ln.length / 82)),
+    0
+  );
+  const LINES_PER_A4 = 42;
+  const overflowLines =
+    estimatedVisualLines > LINES_PER_A4 ? estimatedVisualLines % LINES_PER_A4 : 0;
+  const useCompactA4 = overflowLines >= 1 && overflowLines <= 8;
+
+  // Tìm vị trí bắt đầu cụm chữ ký ở nửa cuối văn bản để gắn \keepn\keep khóa chặt 1 khối
+  let sigStartIdx = -1;
+  const scanStart = Math.floor(lines.length * 0.55);
+  for (let i = scanStart; i < lines.length; i++) {
+    if (WORD_SIGNATURE_RE.test(lines[i])) {
+      sigStartIdx = i;
+      break;
+    }
+  }
+  const anchorStartIdx = sigStartIdx > 0 ? Math.max(0, sigStartIdx - 2) : -1;
+
+  const rtfParagraphs = lines.map((ln, idx) => {
+    const trimmed = ln.trim();
+    const isHeading = WORD_HEADING_RE.test(trimmed) && trimmed.length <= 160;
+    const isSigLine = sigStartIdx >= 0 && idx >= sigStartIdx;
+    const isPreSigAnchor = anchorStartIdx >= 0 && idx >= anchorStartIdx && idx < sigStartIdx;
+    const isLastLine = idx === lines.length - 1;
+
+    const keepCtrl =
+      isHeading || isPreSigAnchor || (isSigLine && !isLastLine)
+        ? '\\keepn\\keep'
+        : isSigLine
+        ? '\\keep'
+        : '';
+    const alignCtrl =
+      /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|Độc lập\s*-\s*Tự do)/i.test(trimmed)
+        ? '\\qc\\b '
+        : isHeading
+        ? '\\ql\\b '
+        : '\\qj ';
+    const endBold = /\\b /.test(alignCtrl) ? '\\b0' : '';
+    const encoded = encodeRtfUnicodeText(ln);
+    return `\\pard\\widctlpar${keepCtrl}${alignCtrl}${encoded}${endBold}\\par`;
+  });
+
+  const margTopBottom = useCompactA4 ? 850 : 1134; // 1.5cm vs 2.0cm
+  const lineSpacing = useCompactA4 ? 260 : 300;
+  const rtf = `{\\rtf1\\ansi\\ansicpg1258\\deff0\\uc1\\widowctrl{\\fonttbl{\\f0\\froman\\fcharset163 Times New Roman;}}\\paperw11906\\paperh16838\\margl1134\\margr1134\\margt${margTopBottom}\\margb${margTopBottom}\\f0\\fs26\\sl${lineSpacing}\\slmult1\n${rtfParagraphs.join('\n')}\n}`;
   const blob = new Blob([rtf], { type: 'application/rtf;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

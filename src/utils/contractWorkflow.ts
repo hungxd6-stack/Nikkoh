@@ -23,6 +23,7 @@ import {
   normalizeClientPaymentTerms,
 } from './clientPayments';
 import { findStrictMatchingClientTemplate } from './inlineFormHighlights';
+import { normalizeVietnameseNFC } from './vietnameseNfc';
 
 // ============================================================================
 // 1. PHÂN QUYỀN NGHIÊM NGẶT (RBAC) CHO HỢP ĐỒNG CĐT, CẢNH BÁO & GIAO VIỆC
@@ -1304,6 +1305,8 @@ export function downloadQaErrorReportFile(params: {
 
 /**
  * Xuất in PDF chuẩn A4 (qua iframe ẩn — tương thích 100% trong iframe AI Studio & Vercel).
+ * Chuẩn hóa tiếng Việt NFC liền dấu, tự động khóa khối Chữ ký không bao giờ bị xé đôi hay rớt lẻ sang trang trắng,
+ * và tự co nhẹ mật độ A4 nếu tràn 1–8 dòng sang trang cuối.
  */
 export function exportStandardDocumentToPdfPrint(params: {
   title: string;
@@ -1314,105 +1317,164 @@ export function exportStandardDocumentToPdfPrint(params: {
 }): void {
   if (typeof document === 'undefined') return;
   const esc = (s: string) =>
-    (s || '')
+    normalizeVietnameseNFC(s || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
 
-  const formatStructuredBodyHtml = (rawContent: string): string => {
-    const lines = (rawContent || '').replace(/\r\n/g, '\n').split('\n');
-    const chunks: string[] = [];
-    let tableRows: string[][] = [];
+  const SIGNATURE_LINE_RE =
+    /(ĐẠI DIỆN BÊN|ĐẠI DIỆN CHỦ ĐẦU TƯ|ĐẠI DIỆN NHÀ THẦU|BÊN GIAO|BÊN NHẬN|NGƯỜI ĐỀ NGHỊ|NGƯỜI LẬP|PHÒNG KẾ TOÁN|BAN GIÁM ĐỐC|GIÁM ĐỐC DỰ ÁN|TỔNG GIÁM ĐỐC|FOR AND ON BEHALF|REPRESENTATIVE OF|KÝ,\s*GHI RÕ HỌ TÊN|KÝ TÊN,\s*ĐÓNG DẤU|ĐỂ CHỨNG MINH|IN WITNESS WHEREOF)/i;
 
-    const flushTable = () => {
-      if (tableRows.length === 0) return;
-      const filtered = tableRows.filter(
-        (cells) => !cells.every((c) => /^[-:\s]+$/.test(c))
-      );
-      if (filtered.length > 0) {
-        const headerCells = filtered[0]
-          .map((c) => `<th>${esc(c)}</th>`)
-          .join('');
-        const bodyRows = filtered
-          .slice(1)
-          .map(
-            (r) =>
-              `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`
-          )
-          .join('');
-        chunks.push(
-          `<table class="std-table"><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table>`
-        );
-      }
-      tableRows = [];
-    };
+  const formatStructuredBodyHtml = (rawContent: string): { html: string; hasEmbeddedSignature: boolean } => {
+    const cleanContent = normalizeVietnameseNFC(rawContent || '').replace(/\r\n/g, '\n');
+    const lines = cleanContent.split('\n');
 
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.includes('|') && trimmed.split('|').length >= 3) {
-        const cells = trimmed
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim());
-        tableRows.push(cells);
-        continue;
-      }
-      flushTable();
-      if (!trimmed) {
-        chunks.push('<div class="spacer"></div>');
-      } else if (
-        /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|SOCIALIST REPUBLIC OF VIETNAM|Độc lập\s*-\s*Tự do\s*-\s*Hạnh phúc|Independence\s*-\s*Freedom\s*-\s*Happiness)/i.test(
-          trimmed
-        )
-      ) {
-        chunks.push(`<p class="motto">${esc(trimmed)}</p>`);
-      } else if (
-        trimmed === trimmed.toUpperCase() &&
-        trimmed.length >= 6 &&
-        trimmed.length <= 95 &&
-        !/^(SỐ|MST|ĐỊA CHỈ|NGÂN HÀNG)/i.test(trimmed)
-      ) {
-        chunks.push(`<h3 class="doc-title">${esc(trimmed)}</h3>`);
-      } else if (/^(Điều\s+\d+|ĐIỀU\s+\d+|CHƯƠNG\s+[IVX0-9]+|[IVX]+\.\s+)/i.test(trimmed)) {
-        chunks.push(`<p class="section-heading">${esc(trimmed)}</p>`);
-      } else {
-        chunks.push(`<p class="para">${esc(trimmed)}</p>`);
+    // Xác định vùng chữ ký có sẵn ở cuối văn bản (nếu có) để khóa trọn 1 khối `.sig-keep`
+    let sigStartIdx = -1;
+    const lateStart = Math.floor(lines.length * 0.55);
+    for (let i = lateStart; i < lines.length; i++) {
+      if (SIGNATURE_LINE_RE.test(lines[i])) {
+        sigStartIdx = i;
+        break;
       }
     }
-    flushTable();
-    return chunks.join('');
+
+    const renderRange = (rangeLines: string[], anchorTailCount = 0): string => {
+      const chunks: string[] = [];
+      let tableRows: string[][] = [];
+
+      const flushTable = () => {
+        if (tableRows.length === 0) return;
+        const filtered = tableRows.filter(
+          (cells) => !cells.every((c) => /^[-:\s]+$/.test(c))
+        );
+        if (filtered.length > 0) {
+          const headerCells = filtered[0]
+            .map((c) => `<th>${esc(c)}</th>`)
+            .join('');
+          const bodyRows = filtered
+            .slice(1)
+            .map(
+              (r) =>
+                `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`
+            )
+            .join('');
+          chunks.push(
+            `<table class="std-table"><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table>`
+          );
+        }
+        tableRows = [];
+      };
+
+      // Tìm index các dòng không rỗng cuối cùng để gắn `keep-with-next` kéo dính khối chữ ký
+      const nonEmptyTailIndices = new Set<number>();
+      if (anchorTailCount > 0) {
+        for (let i = rangeLines.length - 1; i >= 0 && nonEmptyTailIndices.size < anchorTailCount; i--) {
+          if (rangeLines[i].trim() && !rangeLines[i].includes('|')) {
+            nonEmptyTailIndices.add(i);
+          } else if (rangeLines[i].includes('|')) {
+            break;
+          }
+        }
+      }
+
+      rangeLines.forEach((line, idx) => {
+        const trimmed = line.trim();
+        if (trimmed.includes('|') && trimmed.split('|').length >= 3) {
+          const cells = trimmed
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split('|')
+            .map((c) => c.trim());
+          tableRows.push(cells);
+          return;
+        }
+        flushTable();
+        const anchorCls = nonEmptyTailIndices.has(idx) ? ' keep-with-next' : '';
+        if (!trimmed) {
+          chunks.push('<div class="spacer"></div>');
+        } else if (
+          /^(CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM|SOCIALIST REPUBLIC OF VIETNAM|Độc lập\s*-\s*Tự do\s*-\s*Hạnh phúc|Independence\s*-\s*Freedom\s*-\s*Happiness)/i.test(
+            trimmed
+          )
+        ) {
+          chunks.push(`<p class="motto${anchorCls}">${esc(trimmed)}</p>`);
+        } else if (
+          trimmed === trimmed.toUpperCase() &&
+          trimmed.length >= 6 &&
+          trimmed.length <= 95 &&
+          !/^(SỐ|MST|ĐỊA CHỈ|NGÂN HÀNG)/i.test(trimmed)
+        ) {
+          chunks.push(`<h3 class="doc-title${anchorCls}">${esc(trimmed)}</h3>`);
+        } else if (/^(Điều\s+\d+|ĐIỀU\s+\d+|CHƯƠNG\s+[IVX0-9]+|Article\s+\d+|[IVX]+\.\s+)/i.test(trimmed)) {
+          chunks.push(`<p class="section-heading${anchorCls}">${esc(trimmed)}</p>`);
+        } else {
+          chunks.push(`<p class="para${anchorCls}">${esc(trimmed)}</p>`);
+        }
+      });
+      flushTable();
+      return chunks.join('');
+    };
+
+    if (sigStartIdx >= 0) {
+      const bodyPart = renderRange(lines.slice(0, sigStartIdx), 2);
+      const sigPart = renderRange(lines.slice(sigStartIdx), 0);
+      return {
+        html: `${bodyPart}<div class="sig-keep">${sigPart}</div>`,
+        hasEmbeddedSignature: true,
+      };
+    }
+
+    return {
+      html: renderRange(lines, 2),
+      hasEmbeddedSignature: false,
+    };
   };
 
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';
-  iframe.style.width = '0';
+  iframe.style.width = '210mm';
   iframe.style.height = '0';
+  iframe.style.opacity = '0';
+  iframe.style.pointerEvents = 'none';
   iframe.style.border = '0';
   document.body.appendChild(iframe);
   const doc = iframe.contentWindow?.document;
   if (doc) {
-    const htmlBody = formatStructuredBodyHtml(params.content);
+    const { html: htmlBody, hasEmbeddedSignature } = formatStructuredBodyHtml(params.content);
     doc.open();
     doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(params.title)}</title>
       <style>
-        @page { size: A4; margin: 18mm 16mm; }
-        body { font-family: 'Times New Roman', serif; font-size: 12.5pt; line-height: 1.55; color: #111; padding: 6mm; }
-        .meta { font-size: 9.5pt; color: #475569; border-bottom: 1px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 16px; }
+        @page { size: A4 portrait; margin: 16mm 15mm; }
+        body { font-family: 'Times New Roman', serif; font-size: 12.5pt; line-height: 1.5; color: #111; margin: 0; padding: 0; }
+        p, li { orphans: 3; widows: 3; }
+        h1, h2, h3, .section-heading, .keep-with-next { break-after: avoid; page-break-after: avoid; }
+        .meta { font-size: 9.5pt; color: #475569; border-bottom: 1px solid #cbd5e1; padding-bottom: 6px; margin-bottom: 14px; }
         .badge { display: inline-block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 9pt; }
         .motto { text-align: center; font-weight: bold; margin: 2px 0; }
-        .doc-title { text-align: center; font-weight: bold; font-size: 14pt; margin: 12px 0 8px; text-transform: uppercase; }
+        .doc-title { text-align: center; font-weight: bold; font-size: 14pt; margin: 10px 0 8px; text-transform: uppercase; }
         .section-heading { font-weight: bold; margin: 10px 0 4px; }
         .para { margin: 2px 0; text-align: justify; }
         .spacer { height: 6px; }
-        .std-table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 11pt; page-break-inside: auto; }
-        .std-table tr { page-break-inside: avoid; }
+        .std-table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; font-size: 11pt; page-break-inside: auto; }
+        .std-table thead { display: table-header-group; }
+        .std-table tr { break-inside: avoid; page-break-inside: avoid; }
         .std-table th, .std-table td { border: 1px solid #334155; padding: 5px 7px; vertical-align: top; }
         .std-table th { background: #f1f5f9; font-weight: bold; text-align: center; }
-        .sig { margin-top: 38px; display: flex; justify-content: space-between; font-weight: bold; page-break-inside: avoid; }
-        .sig div { width: 45%; text-align: center; }
+        .sig-keep { break-inside: avoid !important; page-break-inside: avoid !important; margin-top: 10px; }
+        .sig { margin-top: 28px; display: flex; justify-content: space-between; font-weight: bold; break-inside: avoid !important; page-break-inside: avoid !important; }
+        .sig div { width: 46%; text-align: center; }
+        /* Tự động co nhẹ mật độ A4 khi tràn 1–8 dòng sang trang cuối */
+        body.compact-a4 { font-size: 11.6pt; line-height: 1.34; }
+        body.compact-a4 .meta { margin-bottom: 8px; padding-bottom: 4px; }
+        body.compact-a4 .doc-title { margin: 6px 0 5px; font-size: 13pt; }
+        body.compact-a4 .section-heading { margin: 6px 0 2px; }
+        body.compact-a4 .spacer { height: 3px; }
+        body.compact-a4 .std-table { margin: 5px 0 8px; font-size: 10.3pt; }
+        body.compact-a4 .std-table th, body.compact-a4 .std-table td { padding: 3px 5px; }
+        body.compact-a4 .sig { margin-top: 16px; }
       </style></head><body>
       <div class="meta">
         <span class="badge">✓ BẢN CHUẨN ĐẠT 0 LỖI AI</span> &nbsp;
@@ -1420,12 +1482,27 @@ export function exportStandardDocumentToPdfPrint(params: {
         ${params.subtitle ? ` · ${esc(params.subtitle)}` : ''} · Kiểm định: ${esc(formatDateVN(params.verifiedAt))}
       </div>
       <div class="content">${htmlBody}</div>
-      <div class="sig">
-        <div>ĐẠI DIỆN CHỦ ĐẦU TƯ<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small></div>
-        <div>ĐẠI DIỆN CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small></div>
-      </div>
+      ${
+        hasEmbeddedSignature
+          ? ''
+          : `<div class="sig sig-keep">
+        <div>ĐẠI DIỆN CHỦ ĐẦU TƯ<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:68px"></div></div>
+        <div>ĐẠI DIỆN CÔNG TY CỔ PHẦN NIKKOH VIỆT NAM<br/><small>(Ký, ghi rõ họ tên và đóng dấu)</small><div style="height:68px"></div></div>
+      </div>`
+      }
     </body></html>`);
     doc.close();
+
+    // Đo chiều cao thực tế trên khổ rộng 210mm: nếu tràn nhẹ 1–8 dòng (10px..235px) sang trang cuối thì kích hoạt compact-a4
+    const A4_PRINT_PAGE_PX = 1002; // 297mm - 32mm margins at 96dpi
+    const bodyHeight = doc.body?.scrollHeight ?? 0;
+    if (bodyHeight > A4_PRINT_PAGE_PX) {
+      const remainder = bodyHeight % A4_PRINT_PAGE_PX;
+      if (remainder >= 10 && remainder <= 235) {
+        doc.body.classList.add('compact-a4');
+      }
+    }
+
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     window.setTimeout(() => {

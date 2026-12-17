@@ -10,6 +10,7 @@ import {
   type ExtractedQuotationData,
   sanitizeExtractedQuotationData,
 } from './quotationOcr.ts';
+import { decodeRtfHexByte, normalizeVietnameseNFC } from './vietnameseNfc.ts';
 
 const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
 const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache danh sách model sống trong 30 phút
@@ -1618,9 +1619,11 @@ function extractTextFromWordParagraphXml(pXml: string): string {
     .replace(/<w:br\b[^>]*\/>/g, '\n')
     .replace(/<w:cr\b[^>]*\/>/g, '\n');
   const stripped = prepared.replace(/<[^>]+>/g, '');
-  return decodeXmlEntitiesSimple(stripped)
-    .replace(/[ \t]+/g, ' ')
-    .trim();
+  return normalizeVietnameseNFC(
+    decodeXmlEntitiesSimple(stripped)
+      .replace(/[ \t]+/g, ' ')
+      .trim()
+  );
 }
 
 /**
@@ -1668,11 +1671,13 @@ function wordXmlToStructuredText(xml: string): string {
     }
   }
 
-  return outputLines
-    .join('\n')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return normalizeVietnameseNFC(
+    outputLines
+      .join('\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
 }
 
 /**
@@ -1888,16 +1893,21 @@ export async function extractDocxHighlightsWithJsZip(arrayBuffer: ArrayBuffer): 
     const txt = wordXmlToStructuredText(xml);
     if (txt) textParts.push(txt);
     for (const hl of extractHighlightsFromWordXml(xml)) {
-      const k = `${hl.text.toLowerCase()}::${hl.contextExcerpt.slice(0, 50).toLowerCase()}`;
+      const normalizedHl: RawDetectedHighlight = {
+        ...hl,
+        text: normalizeVietnameseNFC(hl.text),
+        contextExcerpt: normalizeVietnameseNFC(hl.contextExcerpt),
+      };
+      const k = `${normalizedHl.text.toLowerCase()}::${normalizedHl.contextExcerpt.slice(0, 50).toLowerCase()}`;
       if (!dedup.has(k)) {
         dedup.add(k);
-        allHighlights.push(hl);
+        allHighlights.push(normalizedHl);
       }
     }
   }
 
   return {
-    text: textParts.join('\n\n').trim().slice(0, 250000),
+    text: normalizeVietnameseNFC(textParts.join('\n\n').trim()).slice(0, 250000),
     highlights: allHighlights,
   };
 }
@@ -2136,6 +2146,7 @@ export function extractRtfRawText(rtf: string): string {
   const len = rtf.length;
   const out: string[] = [];
   const stack: Array<{ uc: number; skip: boolean }> = [{ uc: 1, skip: false }];
+  const isWindows1258 = /\\ansicpg1258\b|\\fcharset163\b/i.test(rtf.slice(0, 8192));
   let i = 0;
 
   const current = () => stack[stack.length - 1];
@@ -2200,7 +2211,7 @@ export function extractRtfRawText(rtf: string): string {
       const hex = rtf.slice(i + 1, i + 3);
       if (/^[0-9a-fA-F]{2}$/.test(hex)) {
         const byte = parseInt(hex, 16);
-        if (!current().skip) out.push(String.fromCharCode(byte));
+        if (!current().skip) out.push(decodeRtfHexByte(byte, isWindows1258));
         i += 3;
         continue;
       }
@@ -2279,12 +2290,13 @@ export function extractRtfRawText(rtf: string): string {
     }
   }
 
-  return out
-    .join('')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-    .slice(0, 250000);
+  return normalizeVietnameseNFC(
+    out
+      .join('')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  ).slice(0, 250000);
 }
 
 const OLE_NOISE_REGEX =
@@ -2326,18 +2338,19 @@ export function extractLegacyDocRawText(arrayBuffer: ArrayBuffer): string {
   }
   if (/^\s*<(?:!doctype|html|xml|\?xml)/i.test(headText)) {
     const htmlStr = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-    return decodeXmlEntitiesSimple(
-      htmlStr
-        .replace(/<style[\s\S]*?<\/style>/gi, '')
-        .replace(/<script[\s\S]*?<\/script>/gi, '')
-        .replace(/<\/(?:p|div|tr|li|h[1-6]|br)>/gi, '\n')
-        .replace(/<\/t[dh]>/gi, ' | ')
-        .replace(/<[^>]+>/g, '')
-    )
-      .replace(/[ \t]+\n/g, '\n')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .slice(0, 140000);
+    return normalizeVietnameseNFC(
+      decodeXmlEntitiesSimple(
+        htmlStr
+          .replace(/<style[\s\S]*?<\/style>/gi, '')
+          .replace(/<script[\s\S]*?<\/script>/gi, '')
+          .replace(/<\/(?:p|div|tr|li|h[1-6]|br)>/gi, '\n')
+          .replace(/<\/t[dh]>/gi, ' | ')
+          .replace(/<[^>]+>/g, '')
+      )
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+    ).slice(0, 140000);
   }
 
   // Quét chuỗi UTF-16LE (chứa toàn bộ tiếng Việt có dấu của Word 97-2003)
@@ -2410,11 +2423,13 @@ export function extractLegacyDocRawText(arrayBuffer: ArrayBuffer): string {
   }
   flushAscii();
 
-  const combined = [utf16Text, asciiRuns.join('\n')]
-    .filter(Boolean)
-    .join('\n\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const combined = normalizeVietnameseNFC(
+    [utf16Text, asciiRuns.join('\n')]
+      .filter(Boolean)
+      .join('\n\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
 
   return combined.slice(0, 250000);
 }
