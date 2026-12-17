@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cloud,
   Download,
+  Eye,
   FileSpreadsheet,
   FileText,
   FlaskConical,
@@ -24,6 +25,7 @@ import {
   AiTrainingDocument,
   AiTrainingFieldRule,
   AiTrainingHighlightSpan,
+  AiTrainingLanguage,
   AiTrainingProfile,
   AiTrainingSlotKey,
   AiTrainingSpecialSheetSubType,
@@ -36,15 +38,18 @@ import {
   AI_TRAINING_UPDATED_EVENT,
   buildDatasetFromProject,
   deleteAiTrainingProfile,
+  detectDocumentLanguage,
   fetchAiTrainingProfilesFromSupabase,
   loadAiTrainingProfiles,
   persistOriginalTrainingFile,
+  stripVietnameseDiacritics,
   upsertAiTrainingProfile,
 } from '../../services/aiTrainingStore';
 import {
   AiTestFillResult,
   exportAiTrainingTestOutput,
   extractTrainingDocumentWithHighlights,
+  rescanTrainingDocumentFromStored,
   runAiTrainingFormTest,
   trainAiPartnerPackWithAi,
 } from '../../services/contractAiService';
@@ -108,28 +113,28 @@ const UPLOAD_SLOTS: Array<{
     key: 'CONTRACT',
     indexLabel: '01',
     title: 'Hợp đồng Mẫu Hoàn Thiện',
-    hint: 'Word (.docx, .rtf), PDF văn bản hoặc PDF scan có dấu đỏ',
+    hint: 'Word (.docx, .rtf), PDF văn bản/scan dấu đỏ — hỗ trợ nạp đồng thời bản Tiếng Việt + Tiếng Anh hoặc 1 file Song ngữ',
     accept: '.docx,.doc,.rtf,.pdf,.png,.jpg,.jpeg',
   },
   {
     key: 'STAGE_1_ADVANCE',
     indexLabel: '02',
     title: 'Giai đoạn 1 — Tạm ứng',
-    hint: 'ĐNTT Tạm ứng, Bảo lãnh tạm ứng, Công văn đề nghị...',
+    hint: 'ĐNTT Tạm ứng, Bảo lãnh tạm ứng, Công văn đề nghị (VN / EN / Song ngữ)...',
     accept: '.docx,.doc,.rtf,.xlsx,.xls,.pdf,.png,.jpg,.jpeg',
   },
   {
     key: 'STAGE_2_INTERIM',
     indexLabel: '03',
     title: 'Giai đoạn 2 — Thanh toán theo giai đoạn',
-    hint: 'Nghiệm thu khối lượng, Nghiệm thu đợt 70%, ĐNTT Đợt 2...',
+    hint: 'Nghiệm thu khối lượng, Nghiệm thu đợt 70%, ĐNTT Đợt 2 (VN / EN / Song ngữ)...',
     accept: '.docx,.doc,.rtf,.xlsx,.xls,.pdf,.png,.jpg,.jpeg',
   },
   {
     key: 'STAGE_3_SETTLEMENT',
     indexLabel: '04',
     title: 'Giai đoạn 3 — Quyết toán',
-    hint: 'Biên bản bàn giao, ĐNTT Quyết toán, Thanh lý Hợp đồng...',
+    hint: 'Biên bản bàn giao, ĐNTT Quyết toán, Thanh lý Hợp đồng (VN / EN / Song ngữ)...',
     accept: '.docx,.doc,.rtf,.xlsx,.xls,.pdf,.png,.jpg,.jpeg',
   },
   {
@@ -155,27 +160,71 @@ const SPECIAL_SHEET_SUBTYPES: Array<{ value: AiTrainingSpecialSheetSubType; labe
   { value: 'OTHER', label: 'Bảng tính khác' },
 ];
 
-const STANDARD_FIELD_OPTIONS: Array<{ key: string; label: string }> = [
-  { key: 'contractNumber', label: 'Số Hợp đồng' },
-  { key: 'signedDate', label: 'Ngày ký Hợp đồng' },
-  { key: 'projectName', label: 'Tên dự án / Công trình' },
-  { key: 'projectCode', label: 'Mã dự án' },
-  { key: 'clientName', label: 'Tên Chủ đầu tư / Tổng thầu' },
-  { key: 'clientTaxCode', label: 'Mã số thuế' },
-  { key: 'clientAddress', label: 'Địa chỉ đối tác' },
-  { key: 'clientRepresentative', label: 'Người đại diện ký' },
-  { key: 'signatoryTitle', label: 'Chức vụ người ký' },
-  { key: 'clientBankAccount', label: 'Số tài khoản ngân hàng' },
-  { key: 'clientBankName', label: 'Tên Ngân hàng' },
-  { key: 'contractValue', label: 'Tổng giá trị Hợp đồng' },
-  { key: 'vatPercent', label: 'Thuế suất VAT (%)' },
-  { key: 'advanceAmount', label: 'Giá trị Đợt 1 (Tạm ứng)' },
-  { key: 'stage2Amount', label: 'Giá trị Đợt 2 (Theo tiến độ)' },
-  { key: 'settlementValue', label: 'Tổng giá trị Quyết toán' },
-  { key: 'variationAmount', label: 'Giá trị Phát sinh' },
-  { key: 'warrantyRetentionAmount', label: 'Tiền giữ lại bảo hành' },
-  { key: 'constructionStartDate', label: 'Ngày bắt đầu thi công' },
-  { key: 'constructionEndDate', label: 'Ngày hoàn thành / Bàn giao' },
+const LANGUAGE_BADGES: Record<
+  AiTrainingLanguage,
+  { short: string; label: string; badgeClass: string }
+> = {
+  VN: {
+    short: 'VN',
+    label: 'Tiếng Việt (bấm để đổi ngôn ngữ)',
+    badgeClass: 'border-rose-200 bg-rose-50 text-rose-700',
+  },
+  EN: {
+    short: 'EN',
+    label: 'Tiếng Anh (bấm để đổi ngôn ngữ)',
+    badgeClass: 'border-sky-200 bg-sky-50 text-sky-700',
+  },
+  BILINGUAL: {
+    short: 'VN+EN',
+    label: 'Song ngữ Việt - Anh (bấm để đổi ngôn ngữ)',
+    badgeClass: 'border-violet-200 bg-violet-50 text-violet-700',
+  },
+};
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function inferFileFormatFromName(fileName: string): AiTrainingDocument['fileFormat'] {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.docx')) return 'docx';
+  if (lower.endsWith('.rtf')) return 'rtf';
+  if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) return 'xlsx';
+  if (lower.endsWith('.pdf')) return 'pdf';
+  return 'other';
+}
+
+const STANDARD_FIELD_OPTIONS: Array<{ key: string; label: string; defaultLang?: AiTrainingLanguage }> = [
+  { key: 'contractNumber', label: 'Số Hợp đồng', defaultLang: 'BILINGUAL' },
+  { key: 'signedDate', label: 'Ngày ký Hợp đồng', defaultLang: 'VN' },
+  { key: 'projectName', label: 'Tên dự án / Công trình (VN)', defaultLang: 'VN' },
+  { key: 'projectNameEn', label: 'Tên dự án / Công trình (EN)', defaultLang: 'EN' },
+  { key: 'projectCode', label: 'Mã dự án', defaultLang: 'BILINGUAL' },
+  { key: 'clientName', label: 'Tên CĐT / Tổng thầu (VN)', defaultLang: 'VN' },
+  { key: 'clientNameEn', label: 'Tên CĐT / Tổng thầu (EN)', defaultLang: 'EN' },
+  { key: 'clientTaxCode', label: 'Mã số thuế', defaultLang: 'BILINGUAL' },
+  { key: 'clientAddress', label: 'Địa chỉ đối tác (VN)', defaultLang: 'VN' },
+  { key: 'clientAddressEn', label: 'Địa chỉ đối tác (EN)', defaultLang: 'EN' },
+  { key: 'clientRepresentative', label: 'Người đại diện ký (VN)', defaultLang: 'VN' },
+  { key: 'clientRepresentativeEn', label: 'Người đại diện ký (EN)', defaultLang: 'EN' },
+  { key: 'signatoryTitle', label: 'Chức vụ người ký (VN)', defaultLang: 'VN' },
+  { key: 'signatoryTitleEn', label: 'Chức vụ người ký (EN)', defaultLang: 'EN' },
+  { key: 'clientBankAccount', label: 'Số tài khoản ngân hàng', defaultLang: 'BILINGUAL' },
+  { key: 'clientBankName', label: 'Tên Ngân hàng', defaultLang: 'VN' },
+  { key: 'contractValue', label: 'Tổng giá trị Hợp đồng', defaultLang: 'BILINGUAL' },
+  { key: 'contractValueWords', label: 'Số tiền bằng chữ (VN)', defaultLang: 'VN' },
+  { key: 'contractValueWordsEn', label: 'Số tiền bằng chữ (EN)', defaultLang: 'EN' },
+  { key: 'vatPercent', label: 'Thuế suất VAT (%)', defaultLang: 'BILINGUAL' },
+  { key: 'advanceAmount', label: 'Giá trị Đợt 1 (Tạm ứng)', defaultLang: 'BILINGUAL' },
+  { key: 'stage2Amount', label: 'Giá trị Đợt 2 (Theo tiến độ)', defaultLang: 'BILINGUAL' },
+  { key: 'settlementValue', label: 'Tổng giá trị Quyết toán', defaultLang: 'BILINGUAL' },
+  { key: 'variationAmount', label: 'Giá trị Phát sinh', defaultLang: 'BILINGUAL' },
+  { key: 'warrantyRetentionAmount', label: 'Tiền giữ lại bảo hành', defaultLang: 'BILINGUAL' },
+  { key: 'constructionStartDate', label: 'Ngày bắt đầu thi công', defaultLang: 'VN' },
+  { key: 'constructionEndDate', label: 'Ngày hoàn thành / Bàn giao', defaultLang: 'VN' },
 ];
 
 const SLOT_SHORT_LABELS: Record<AiTrainingSlotKey, string> = {
@@ -207,6 +256,9 @@ function createEmptyProfile(actorName: string): AiTrainingProfile {
 
 function buildSimulatedTestDataset(profile: AiTrainingProfile): AiTrainingTestDataset {
   const partnerLabel = profile.partnerName.trim() || 'Công ty TNHH Đối Tác Mẫu Việt Nam';
+  const partnerLabelEn =
+    profile.partnerLegal?.companyNameEn ||
+    stripVietnameseDiacritics(profile.partnerLegal?.companyName || partnerLabel);
   const pkgLabel = profile.packageType.trim() || 'Fit-out';
   const today = new Date();
   const yyyy = today.getFullYear();
@@ -217,19 +269,28 @@ function buildSimulatedTestDataset(profile: AiTrainingProfile): AiTrainingTestDa
   const contractVal = 1_650_000_000;
   const variationVal = 145_000_000;
   const settlementVal = contractVal + variationVal;
+  const repVn = profile.partnerLegal?.representative || 'Ông Nguyễn Minh Quân';
+  const repEn = `Mr. ${stripVietnameseDiacritics(repVn.replace(/^(Ông|Bà)\s+/i, ''))}`;
 
   return {
     projectName: `Dự án ${pkgLabel} — ${partnerLabel} (Chi nhánh Q.1)`,
+    projectNameEn: `${stripVietnameseDiacritics(pkgLabel)} Project — ${partnerLabelEn} (District 1 Branch)`,
     projectCode: `NK-${yyyy}-${mm}08`,
     contractNumber: `08/${yyyy}/HĐTC-NIKKOH`,
     signedDate: `${yyyy}-${mm}-${dd}`,
     clientName: profile.partnerLegal?.companyName || partnerLabel,
+    clientNameEn: partnerLabelEn,
     clientTaxCode: profile.partnerLegal?.taxCode || '0316889922',
     clientAddress:
       profile.partnerLegal?.address || 'Tầng 12, Tòa nhà Saigon Centre, 65 Lê Lợi, Quận 1, TP.HCM',
-    clientRepresentative: profile.partnerLegal?.representative || 'Ông Nguyễn Minh Quân',
+    clientAddressEn:
+      profile.partnerLegal?.addressEn ||
+      '12th Floor, Saigon Centre Tower, 65 Le Loi Street, District 1, Ho Chi Minh City, Vietnam',
+    clientRepresentative: repVn,
+    clientRepresentativeEn: repEn,
     clientBankAccount: profile.partnerLegal?.bankAccount || '19036888999018',
     clientBankName: profile.partnerLegal?.bankName || 'Ngân hàng TMCP Kỹ Thương Việt Nam (Techcombank)',
+    clientBankNameEn: 'Vietnam Technological and Commercial Joint Stock Bank (Techcombank)',
     contractValue: contractVal,
     vatPercent: 8,
     advanceAmount: Math.round(contractVal * 0.3),
@@ -237,8 +298,10 @@ function buildSimulatedTestDataset(profile: AiTrainingProfile): AiTrainingTestDa
     settlementValue: settlementVal,
     variationAmount: variationVal,
     warrantyRetentionAmount: Math.round(settlementVal * 0.05),
-    signatoryName: profile.partnerLegal?.representative || 'Ông Nguyễn Minh Quân',
+    signatoryName: repVn,
+    signatoryNameEn: repEn,
     signatoryTitle: profile.partnerLegal?.title || 'Giám đốc Dự án',
+    signatoryTitleEn: profile.partnerLegal?.titleEn || 'Project Director',
     constructionStartDate: `${yyyy}-${mm}-${dd}`,
     constructionEndDate: endIso,
   };
@@ -273,6 +336,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
   // Upload & AI progress states
   const [uploadingSlot, setUploadingSlot] = useState<AiTrainingSlotKey | null>(null);
   const [uploadProgress, setUploadProgress] = useState<SmartAiProgress | null>(null);
+  const [rescanningDocId, setRescanningDocId] = useState<string | null>(null);
   const [trainingBusy, setTrainingBusy] = useState(false);
   const [trainingProgress, setTrainingProgress] = useState<SmartAiProgress | null>(null);
   const [syncingCloud, setSyncingCloud] = useState(false);
@@ -288,11 +352,19 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
   // Quick preview of a Col 2 document
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
 
-  // Add manual rule inline state
+  // Add manual rule inline state + language filter
   const [showAddRuleRow, setShowAddRuleRow] = useState(false);
   const [newRuleKey, setNewRuleKey] = useState('contractNumber');
   const [newRuleLabel, setNewRuleLabel] = useState('Số Hợp đồng');
   const [newRuleSample, setNewRuleSample] = useState('');
+  const [newRuleLanguage, setNewRuleLanguage] = useState<AiTrainingLanguage>('BILINGUAL');
+  const [ruleLangFilter, setRuleLangFilter] = useState<'ALL' | AiTrainingLanguage>('ALL');
+
+  // Keep a ref synced with activeProfile to avoid stale closures during multi-file async uploads
+  const activeProfileRef = useRef<AiTrainingProfile>(activeProfile);
+  useEffect(() => {
+    activeProfileRef.current = activeProfile;
+  }, [activeProfile]);
 
   // Column 3: Live Testing states
   const [testMode, setTestMode] = useState<'FROM_SAMPLE' | 'UPLOADED_BLANK'>('FROM_SAMPLE');
@@ -412,6 +484,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
     successText?: string
   ): Promise<void> => {
     setSavingProfile(true);
+    activeProfileRef.current = next;
     setActiveProfile(next);
     try {
       const res = await upsertAiTrainingProfile({
@@ -438,6 +511,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
   };
 
   const handleSelectProfile = (p: AiTrainingProfile) => {
+    activeProfileRef.current = p;
     setActiveProfile(p);
     setTestResult(null);
     setPreviewDocId(null);
@@ -448,6 +522,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
 
   const handleCreateNewProfile = () => {
     const fresh = createEmptyProfile(currentUser.name);
+    activeProfileRef.current = fresh;
     setActiveProfile(fresh);
     setTestResult(null);
     setPreviewDocId(null);
@@ -466,6 +541,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
     setPendingDeleteId(null);
     if (activeProfile.id === profileId) {
       const fallback = remaining[0] ?? createEmptyProfile(currentUser.name);
+      activeProfileRef.current = fallback;
       setActiveProfile(fallback);
       setTestResult(null);
     }
@@ -487,105 +563,273 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
   };
 
   // Upload files into any of the 6 structured zones in Column 2
+  // CRITICAL: Immediately add & display every selected file in the list FIRST;
+  // NEVER drop a file if downstream AI scanning fails.
   const handleUploadFilesToSlot = async (
     slot: AiTrainingSlotKey,
     fileList: FileList | null
   ) => {
     if (!fileList || fileList.length === 0) return;
-    if (!activeProfile.partnerName.trim()) {
-      setStatusNotice({
-        type: 'error',
-        text: 'Vui lòng nhập tên Chủ đầu tư / Tổng thầu ở Cột 1 trước khi nạp hồ sơ mẫu.',
-      });
-      return;
-    }
 
-    setUploadingSlot(slot);
-    setStatusNotice(null);
     const files = Array.from(fileList);
-    const addedDocs: AiTrainingDocument[] = [];
-    const errors: string[] = [];
+    const nowIso = new Date().toISOString();
+    const baseProfile = activeProfileRef.current;
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    // Step 1: Create & immediately mount all selected files in the UI + header counter
+    const stagedPairs: Array<{ file: File; stub: AiTrainingDocument }> = files.map((file, i) => {
       const docId = `doc-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
-      setUploadProgress({
-        stage: 'extracting',
-        message: `(${i + 1}/${files.length}) Đang đọc ${file.name}...`,
-        percent: Math.round(((i + 0.3) / files.length) * 100),
-      });
-
-      const [extractRes, storedMeta] = await Promise.all([
-        extractTrainingDocumentWithHighlights({
-          file,
-          slot,
-          docId,
-          subType: slot === 'SPECIAL_SHEETS' ? specialSheetSubType : undefined,
-          onProgress: (p) => setUploadProgress(p),
-        }),
-        persistOriginalTrainingFile(docId, file, activeProfile.id),
-      ]);
-
-      if (!extractRes.ok) {
-        errors.push(extractRes.error || `Không đọc được tệp ${file.name}`);
-        continue;
-      }
-
-      addedDocs.push({
+      const stub: AiTrainingDocument = {
         id: docId,
         slot,
         subType: slot === 'SPECIAL_SHEETS' ? specialSheetSubType : undefined,
         fileName: file.name,
-        fileFormat: extractRes.fileFormat,
+        fileFormat: inferFileFormatFromName(file.name),
         mimeType: file.type || undefined,
         fileSize: file.size,
-        fileUrl: storedMeta.fileUrl,
-        originalFileBase64: storedMeta.originalFileBase64,
-        extractedText: extractRes.extractedText,
-        detectedHighlights: extractRes.detectedHighlights,
-        columnRules: extractRes.columnRules,
-        uploadedAt: new Date().toISOString(),
+        language: detectDocumentLanguage(file.name, ''),
+        parseStatus: 'PARSING',
+        extractedText: '',
+        detectedHighlights: [],
+        uploadedAt: nowIso,
         uploadedByName: currentUser.name,
+      };
+      return { file, stub };
+    });
+
+    const immediateProfile: AiTrainingProfile = {
+      ...baseProfile,
+      documents: [...(baseProfile.documents ?? []), ...stagedPairs.map((p) => p.stub)],
+    };
+    activeProfileRef.current = immediateProfile;
+    setActiveProfile(immediateProfile);
+    // Persist immediately so header count & file list are safely stored even before AI finishes
+    void upsertAiTrainingProfile({
+      ...immediateProfile,
+      updatedByName: currentUser.name,
+    }).then(() => setProfiles(loadAiTrainingProfiles()));
+
+    setUploadingSlot(slot);
+    setStatusNotice(
+      !baseProfile.partnerName.trim()
+        ? {
+            type: 'info',
+            text: `Đã thêm ngay ${files.length} tệp vào danh sách (đang quét AI...). Nhớ điền tên Đối tác ở Cột 1 trước khi chốt bộ mẫu.`,
+          }
+        : null
+    );
+
+    let readyCount = 0;
+    let totalHlFound = 0;
+    const scanErrors: string[] = [];
+
+    // Step 2: Persist raw binary buffer first, then run AI extraction per file.
+    // On AI failure, KEEP the file in the list with parseStatus = 'NEEDS_RESCAN'.
+    for (let i = 0; i < stagedPairs.length; i++) {
+      const { file, stub } = stagedPairs[i];
+      setUploadProgress({
+        stage: 'extracting',
+        message: `(${i + 1}/${stagedPairs.length}) Đang lưu gốc & quét AI: ${file.name}...`,
+        percent: Math.round(((i + 0.25) / stagedPairs.length) * 100),
       });
+
+      const storedMeta = await persistOriginalTrainingFile(
+        stub.id,
+        file,
+        activeProfileRef.current.id
+      );
+
+      // Attach persisted binary metadata immediately so rescan works even if extraction fails
+      const withStoredProfile: AiTrainingProfile = {
+        ...activeProfileRef.current,
+        documents: (activeProfileRef.current.documents ?? []).map((d) =>
+          d.id === stub.id
+            ? {
+                ...d,
+                fileUrl: storedMeta.fileUrl,
+                originalFileBase64: storedMeta.originalFileBase64,
+              }
+            : d
+        ),
+      };
+      activeProfileRef.current = withStoredProfile;
+      setActiveProfile(withStoredProfile);
+
+      const extractRes = await extractTrainingDocumentWithHighlights({
+        file,
+        slot,
+        docId: stub.id,
+        subType: stub.subType,
+        onProgress: (p) => setUploadProgress(p),
+      });
+
+      if (extractRes.ok) {
+        readyCount += 1;
+        totalHlFound += extractRes.detectedHighlights.length;
+        const current = activeProfileRef.current;
+        const nextCols = [
+          ...(current.boqColumnSchema ?? []),
+          ...(extractRes.columnRules ?? []),
+        ];
+        const updatedProfile: AiTrainingProfile = {
+          ...current,
+          documents: (current.documents ?? []).map((d) =>
+            d.id === stub.id
+              ? {
+                  ...d,
+                  fileFormat: extractRes.fileFormat,
+                  fileUrl: storedMeta.fileUrl,
+                  originalFileBase64: storedMeta.originalFileBase64,
+                  extractedText: extractRes.extractedText,
+                  detectedHighlights: extractRes.detectedHighlights,
+                  columnRules: extractRes.columnRules,
+                  language: extractRes.language,
+                  parseStatus: 'READY',
+                  parseError: undefined,
+                }
+              : d
+          ),
+          boqColumnSchema: nextCols,
+        };
+        activeProfileRef.current = updatedProfile;
+        setActiveProfile(updatedProfile);
+      } else {
+        const errMsg =
+          extractRes.error || `AI tạm bận khi đọc "${file.name}" — tệp vẫn được giữ an toàn.`;
+        scanErrors.push(`${file.name}: ${errMsg}`);
+        const current = activeProfileRef.current;
+        const keptWithRetryProfile: AiTrainingProfile = {
+          ...current,
+          documents: (current.documents ?? []).map((d) =>
+            d.id === stub.id
+              ? {
+                  ...d,
+                  fileUrl: storedMeta.fileUrl,
+                  originalFileBase64: storedMeta.originalFileBase64,
+                  parseStatus: 'NEEDS_RESCAN',
+                  parseError: errMsg,
+                }
+              : d
+          ),
+        };
+        activeProfileRef.current = keptWithRetryProfile;
+        setActiveProfile(keptWithRetryProfile);
+      }
     }
 
     setUploadingSlot(null);
     setUploadProgress(null);
 
-    if (addedDocs.length > 0) {
-      const nextCols = [
-        ...(activeProfile.boqColumnSchema ?? []),
-        ...addedDocs.flatMap((d) => d.columnRules ?? []),
-      ];
-      const nextProfile: AiTrainingProfile = {
-        ...activeProfile,
-        documents: [...(activeProfile.documents ?? []), ...addedDocs],
-        boqColumnSchema: nextCols,
-      };
-      const hlFound = addedDocs.reduce((s, d) => s + d.detectedHighlights.length, 0);
-      await persistProfile(
-        nextProfile,
-        `Đã nạp ${addedDocs.length} tệp (nhận diện ${hlFound} vùng Highlight)`
-      );
-    }
+    await persistProfile(activeProfileRef.current);
 
-    if (errors.length > 0) {
+    if (scanErrors.length === 0) {
+      setStatusNotice({
+        type: 'success',
+        text: `Đã nạp & quét xong ${readyCount} tệp (nhận diện ${totalHlFound} vùng Highlight).`,
+      });
+    } else if (readyCount > 0) {
+      setStatusNotice({
+        type: 'info',
+        text: `Đã lưu an toàn cả ${stagedPairs.length} tệp (${readyCount} tệp quét xong, ${scanErrors.length} tệp chờ quét lại — bấm "Quét lại" hoặc "Quét & Huấn luyện AI" mà không cần tải lại file).`,
+      });
+    } else {
       setStatusNotice({
         type: 'error',
-        text: errors.join(' | '),
+        text: `Đã lưu an toàn ${stagedPairs.length} tệp vào danh sách (chưa quét AI được do máy chủ bận). Bấm "Quét lại" trên tệp hoặc "Quét & Huấn luyện AI" bất cứ lúc nào — ${scanErrors[0]}`,
       });
     }
   };
 
+  // Rescan a single already-uploaded file directly from stored buffer/URL (no re-upload needed)
+  const handleRescanSingleDoc = async (doc: AiTrainingDocument) => {
+    setRescanningDocId(doc.id);
+    setStatusNotice(null);
+    const markingProfile: AiTrainingProfile = {
+      ...activeProfileRef.current,
+      documents: (activeProfileRef.current.documents ?? []).map((d) =>
+        d.id === doc.id ? { ...d, parseStatus: 'PARSING', parseError: undefined } : d
+      ),
+    };
+    activeProfileRef.current = markingProfile;
+    setActiveProfile(markingProfile);
+
+    try {
+      const res = await rescanTrainingDocumentFromStored(doc, (p) => setUploadProgress(p));
+      if (res.ok) {
+        const current = activeProfileRef.current;
+        const nextCols = [
+          ...(current.boqColumnSchema ?? []),
+          ...(res.columnRules ?? []),
+        ];
+        const nextProfile: AiTrainingProfile = {
+          ...current,
+          documents: (current.documents ?? []).map((d) =>
+            d.id === doc.id
+              ? {
+                  ...d,
+                  fileFormat: res.fileFormat,
+                  extractedText: res.extractedText,
+                  detectedHighlights: res.detectedHighlights,
+                  columnRules: res.columnRules,
+                  language: res.language,
+                  parseStatus: 'READY',
+                  parseError: undefined,
+                }
+              : d
+          ),
+          boqColumnSchema: nextCols,
+        };
+        await persistProfile(
+          nextProfile,
+          `Đã quét lại thành công "${doc.fileName}" (${res.detectedHighlights.length} vùng Highlight)`
+        );
+      } else {
+        const errMsg = res.error || 'Chưa quét được tệp — vui lòng thử lại sau vài giây.';
+        const keptProfile: AiTrainingProfile = {
+          ...activeProfileRef.current,
+          documents: (activeProfileRef.current.documents ?? []).map((d) =>
+            d.id === doc.id
+              ? { ...d, parseStatus: 'NEEDS_RESCAN', parseError: errMsg }
+              : d
+          ),
+        };
+        await persistProfile(keptProfile);
+        setStatusNotice({
+          type: 'error',
+          text: `Tệp "${doc.fileName}" vẫn được giữ an toàn trong danh sách: ${errMsg}`,
+        });
+      }
+    } finally {
+      setRescanningDocId(null);
+      setUploadProgress(null);
+    }
+  };
+
+  // Quick 1-click language cycle (VN -> EN -> VN+EN) per uploaded file
+  const handleCycleDocLanguage = async (docId: string) => {
+    const order: AiTrainingLanguage[] = ['VN', 'EN', 'BILINGUAL'];
+    const current = activeProfileRef.current;
+    const nextProfile: AiTrainingProfile = {
+      ...current,
+      documents: (current.documents ?? []).map((d) => {
+        if (d.id !== docId) return d;
+        const currLang: AiTrainingLanguage = d.language || 'VN';
+        const nextLang = order[(order.indexOf(currLang) + 1) % order.length];
+        return { ...d, language: nextLang };
+      }),
+    };
+    await persistProfile(nextProfile);
+  };
+
   const handleRemoveDoc = async (docId: string) => {
-    const nextDocs = (activeProfile.documents ?? []).filter((d) => d.id !== docId);
-    const nextAlerts = (activeProfile.missingHighlightAlerts ?? []).filter(
+    const current = activeProfileRef.current;
+    const nextDocs = (current.documents ?? []).filter((d) => d.id !== docId);
+    const nextAlerts = (current.missingHighlightAlerts ?? []).filter(
       (a) => a.sourceDocId !== docId
     );
     if (previewDocId === docId) setPreviewDocId(null);
     await persistProfile(
       {
-        ...activeProfile,
+        ...current,
         documents: nextDocs,
         missingHighlightAlerts: nextAlerts,
       },
@@ -593,16 +837,17 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
     );
   };
 
-  // Run full-pack AI training + cross-check + missing highlight detection
+  // Run full-pack AI training + auto-rescan any pending/failed docs + bilingual cross-check
   const handleRunFullAiTraining = async () => {
-    if (!activeProfile.partnerName.trim()) {
+    const base = activeProfileRef.current;
+    if (!base.partnerName.trim()) {
       setStatusNotice({
         type: 'error',
         text: 'Vui lòng nhập tên Chủ đầu tư / Tổng thầu ở Cột 1.',
       });
       return;
     }
-    if ((activeProfile.documents ?? []).length === 0) {
+    if ((base.documents ?? []).length === 0) {
       setStatusNotice({
         type: 'error',
         text: 'Vui lòng tải ít nhất 1 tệp (Hợp đồng hoặc Form biểu) trước khi chạy AI học.',
@@ -612,28 +857,108 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
 
     setTrainingBusy(true);
     setStatusNotice(null);
-    setTrainingProgress({
-      stage: 'analyzing',
-      message: 'AI đang đọc toàn bộ 100% văn bản, đối chiếu chéo & soi highlight bị thiếu...',
-      percent: 25,
-    });
 
     try {
-      const res = await trainAiPartnerPackWithAi(activeProfile, (p) => setTrainingProgress(p));
-      if (!res.ok || !res.data) {
+      let workingProfile = activeProfileRef.current;
+
+      // Step 1: Automatically re-scan any docs still marked NEEDS_RESCAN or lacking extractedText
+      const docsNeedingScan = (workingProfile.documents ?? []).filter(
+        (d) => d.parseStatus === 'NEEDS_RESCAN' || !d.extractedText.trim()
+      );
+      if (docsNeedingScan.length > 0) {
+        for (let i = 0; i < docsNeedingScan.length; i++) {
+          const target = docsNeedingScan[i];
+          setTrainingProgress({
+            stage: 'extracting',
+            message: `Đang tự động quét lại tệp (${i + 1}/${docsNeedingScan.length}): ${target.fileName}...`,
+            percent: Math.round(((i + 0.5) / (docsNeedingScan.length + 1)) * 40),
+          });
+          const rescan = await rescanTrainingDocumentFromStored(target, (p) =>
+            setTrainingProgress({
+              ...p,
+              percent: Math.min(42, Math.round((p.percent ?? 20) * 0.4)),
+            })
+          );
+          if (rescan.ok) {
+            workingProfile = {
+              ...workingProfile,
+              documents: workingProfile.documents.map((d) =>
+                d.id === target.id
+                  ? {
+                      ...d,
+                      fileFormat: rescan.fileFormat,
+                      extractedText: rescan.extractedText,
+                      detectedHighlights: rescan.detectedHighlights,
+                      columnRules: rescan.columnRules,
+                      language: rescan.language,
+                      parseStatus: 'READY',
+                      parseError: undefined,
+                    }
+                  : d
+              ),
+              boqColumnSchema: [
+                ...(workingProfile.boqColumnSchema ?? []),
+                ...(rescan.columnRules ?? []),
+              ],
+            };
+          } else {
+            workingProfile = {
+              ...workingProfile,
+              documents: workingProfile.documents.map((d) =>
+                d.id === target.id
+                  ? {
+                      ...d,
+                      parseStatus: 'NEEDS_RESCAN',
+                      parseError: rescan.error || 'Chưa quét được văn bản.',
+                    }
+                  : d
+              ),
+            };
+          }
+          activeProfileRef.current = workingProfile;
+          setActiveProfile(workingProfile);
+        }
+      }
+
+      const readyDocs = (workingProfile.documents ?? []).filter(
+        (d) => d.extractedText.trim().length > 0
+      );
+      if (readyDocs.length === 0) {
+        await persistProfile(workingProfile);
         setStatusNotice({
           type: 'error',
-          text: res.error || 'Quá trình huấn luyện AI thất bại.',
+          text: 'Các tệp vẫn được giữ an toàn trong danh sách nhưng máy chủ AI đang quá tải nên chưa đọc được nội dung. Vui lòng bấm "Quét & Huấn luyện AI" lại sau vài giây.',
+        });
+        return;
+      }
+
+      setTrainingProgress({
+        stage: 'analyzing',
+        message: 'AI đang đọc toàn bộ 100% văn bản (VN & EN), đối chiếu chéo & soi highlight bị thiếu...',
+        percent: 50,
+      });
+
+      const res = await trainAiPartnerPackWithAi(workingProfile, (p) =>
+        setTrainingProgress({
+          ...p,
+          percent: Math.max(50, p.percent ?? 50),
+        })
+      );
+      if (!res.ok || !res.data) {
+        await persistProfile(workingProfile);
+        setStatusNotice({
+          type: 'error',
+          text: res.error || 'Quá trình huấn luyện AI thất bại (các tệp mẫu vẫn được giữ an toàn).',
         });
         return;
       }
 
       const nextProfile: AiTrainingProfile = {
-        ...activeProfile,
+        ...workingProfile,
         fieldRules: res.data.fieldRules,
         missingHighlightAlerts: res.data.missingHighlightAlerts,
         boqColumnSchema: res.data.boqColumnSchema,
-        partnerLegal: res.data.partnerLegal ?? activeProfile.partnerLegal,
+        partnerLegal: res.data.partnerLegal ?? workingProfile.partnerLegal,
         learnedSummary: res.data.learnedSummary,
         lastScannedAt: new Date().toISOString(),
       };
@@ -654,7 +979,9 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
       a.id === alert.id ? { ...a, confirmed: true } : a
     );
     const alreadyExists = (activeProfile.fieldRules ?? []).some(
-      (r) => r.sampleValue.trim().toLowerCase() === alert.text.trim().toLowerCase()
+      (r) =>
+        r.sampleValue.trim().toLowerCase() === alert.text.trim().toLowerCase() &&
+        (r.language || 'VN') === (alert.language || 'VN')
     );
     const nextRules: AiTrainingFieldRule[] = alreadyExists
       ? activeProfile.fieldRules
@@ -665,6 +992,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
             fieldLabel: alert.fieldLabel || 'Thông tin động bổ sung',
             sampleValue: alert.text.trim(),
             mappedAcrossSlots: [alert.slot],
+            language: alert.language || 'VN',
             sourceType: 'AI_DETECTED_MISSING',
             confirmed: true,
             note: alert.reason || `Bổ sung từ cảnh báo highlight thiếu trên ${alert.sourceDocName}`,
@@ -698,19 +1026,24 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
   const handleConfirmAllMissingAlerts = async () => {
     if (pendingMissingAlerts.length === 0) return;
     const existingSamples = new Set(
-      (activeProfile.fieldRules ?? []).map((r) => r.sampleValue.trim().toLowerCase())
+      (activeProfile.fieldRules ?? []).map(
+        (r) => `${r.language || 'VN'}::${r.sampleValue.trim().toLowerCase()}`
+      )
     );
     const addedRules: AiTrainingFieldRule[] = [];
     for (const alert of pendingMissingAlerts) {
       const sample = alert.text.trim();
-      if (!sample || existingSamples.has(sample.toLowerCase())) continue;
-      existingSamples.add(sample.toLowerCase());
+      const lang = alert.language || 'VN';
+      const dedupKey = `${lang}::${sample.toLowerCase()}`;
+      if (!sample || existingSamples.has(dedupKey)) continue;
+      existingSamples.add(dedupKey);
       addedRules.push({
         id: `rule-miss-${Date.now()}-${addedRules.length}`,
         fieldKey: alert.fieldKey || 'customField',
         fieldLabel: alert.fieldLabel || 'Thông tin động bổ sung',
         sampleValue: sample,
         mappedAcrossSlots: [alert.slot],
+        language: lang,
         sourceType: 'AI_DETECTED_MISSING',
         confirmed: true,
         note: alert.reason,
@@ -779,6 +1112,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
       fieldLabel: newRuleLabel.trim() || newRuleKey,
       sampleValue: newRuleSample.trim(),
       mappedAcrossSlots: ['CONTRACT', 'STAGE_1_ADVANCE', 'STAGE_2_INTERIM', 'STAGE_3_SETTLEMENT'],
+      language: newRuleLanguage,
       sourceType: 'MANUAL',
       confirmed: true,
       note: `Thêm thủ công bởi ${currentUser.name}`,
@@ -1491,54 +1825,117 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                           {slotDocs.map((doc) => {
                             const isPreview = previewDocId === doc.id;
                             const isExcel = doc.fileFormat === 'xlsx';
+                            const lang: AiTrainingLanguage = doc.language || 'VN';
+                            const langInfo = LANGUAGE_BADGES[lang];
+                            const isParsing =
+                              doc.parseStatus === 'PARSING' || rescanningDocId === doc.id;
+                            const needsRescan =
+                              !isParsing &&
+                              (doc.parseStatus === 'NEEDS_RESCAN' || !doc.extractedText.trim());
+                            const sizeLabel = formatFileSize(doc.fileSize);
+
                             return (
                               <div
                                 key={doc.id}
-                                className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                                className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                                  needsRescan
+                                    ? 'border-amber-300 bg-amber-50/60'
+                                    : 'border-slate-200 bg-white'
+                                }`}
                               >
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewDocId(isPreview ? null : doc.id)
-                                  }
-                                  className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-                                >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
                                   {isExcel ? (
                                     <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                                   ) : (
                                     <FileText className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
                                   )}
-                                  <span className="font-medium text-slate-800 truncate">
-                                    {doc.fileName}
-                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewDocId(isPreview ? null : doc.id)
+                                    }
+                                    className="min-w-0 flex-1 text-left cursor-pointer"
+                                    title={doc.fileName}
+                                  >
+                                    <span className="font-medium text-slate-800 truncate block">
+                                      {doc.fileName}
+                                    </span>
+                                  </button>
+                                  {sizeLabel && (
+                                    <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                                      {sizeLabel}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCycleDocLanguage(doc.id)}
+                                    title={langInfo.label}
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold shrink-0 cursor-pointer hover:opacity-80 ${langInfo.badgeClass}`}
+                                  >
+                                    {langInfo.short}
+                                  </button>
                                   {doc.subType && (
                                     <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 shrink-0">
                                       {SPECIAL_SHEET_SUBTYPES.find((s) => s.value === doc.subType)
                                         ?.label || doc.subType}
                                     </span>
                                   )}
-                                </button>
+                                </div>
 
-                                <div className="flex items-center gap-2 shrink-0 text-[11px] font-mono tabular-nums">
-                                  <span
-                                    className={
-                                      doc.detectedHighlights.length > 0
-                                        ? 'text-amber-700 font-semibold'
-                                        : 'text-slate-400'
-                                    }
-                                    title="Số vùng Highlight nhận diện tự động"
-                                  >
-                                    {doc.detectedHighlights.length} HL
-                                  </span>
-                                  {doc.columnRules && doc.columnRules.length > 0 && (
-                                    <span className="text-emerald-700 font-semibold">
-                                      {doc.columnRules.length} cột
+                                <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                                  {isParsing ? (
+                                    <span className="inline-flex items-center gap-1 text-indigo-600 font-medium">
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      Đang quét
                                     </span>
+                                  ) : needsRescan ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRescanSingleDoc(doc)}
+                                      title={doc.parseError || 'AI tạm bận — bấm để quét lại tệp này'}
+                                      className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                                    >
+                                      <RefreshCw className="h-2.5 w-2.5" />
+                                      Quét lại
+                                    </button>
+                                  ) : (
+                                    <>
+                                      <span
+                                        className={`font-mono tabular-nums ${
+                                          doc.detectedHighlights.length > 0
+                                            ? 'text-amber-700 font-semibold'
+                                            : 'text-slate-400'
+                                        }`}
+                                        title="Số vùng Highlight nhận diện tự động"
+                                      >
+                                        {doc.detectedHighlights.length} HL
+                                      </span>
+                                      {doc.columnRules && doc.columnRules.length > 0 && (
+                                        <span className="font-mono tabular-nums text-emerald-700 font-semibold">
+                                          {doc.columnRules.length} cột
+                                        </span>
+                                      )}
+                                    </>
                                   )}
                                   <button
                                     type="button"
+                                    onClick={() =>
+                                      setPreviewDocId(isPreview ? null : doc.id)
+                                    }
+                                    className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium cursor-pointer ${
+                                      isPreview
+                                        ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                    title="Xem nội dung trích xuất"
+                                  >
+                                    <Eye className="h-3 w-3" />
+                                    Xem
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => handleRemoveDoc(doc.id)}
-                                    className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                    className="text-slate-400 hover:text-rose-600 cursor-pointer p-0.5"
                                     title="Xóa tệp khỏi bộ mẫu"
                                   >
                                     <X className="h-3.5 w-3.5" />
@@ -1558,9 +1955,18 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
               {previewDoc && (
                 <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
                   <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
-                    <span className="text-xs font-bold text-slate-800 truncate">
-                      Xem trích xuất: {previewDoc.fileName}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs font-bold text-slate-800 truncate">
+                        Xem trích xuất: {previewDoc.fileName}
+                      </span>
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
+                          LANGUAGE_BADGES[previewDoc.language || 'VN'].badgeClass
+                        }`}
+                      >
+                        {LANGUAGE_BADGES[previewDoc.language || 'VN'].short}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setPreviewDocId(null)}
@@ -1569,6 +1975,26 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
+                  {(previewDoc.parseStatus === 'NEEDS_RESCAN' || !previewDoc.extractedText.trim()) && (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                      <span className="truncate">
+                        {previewDoc.parseError || 'Tệp chưa được AI trích xuất văn bản — tệp gốc vẫn lưu an toàn.'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={rescanningDocId === previewDoc.id}
+                        onClick={() => handleRescanSingleDoc(previewDoc)}
+                        className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {rescanningDocId === previewDoc.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        Quét lại ngay
+                      </button>
+                    </div>
+                  )}
                   {previewDoc.detectedHighlights.length > 0 && (
                     <div className="mt-2">
                       <div className="text-[11px] font-semibold text-amber-800 mb-1">
@@ -1587,7 +2013,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                     </div>
                   )}
                   <pre className="mt-2 max-h-36 overflow-y-auto whitespace-pre-wrap rounded border border-slate-200 bg-white p-2 text-[11px] text-slate-700 font-sans">
-                    {previewDoc.extractedText.slice(0, 3000) || '(Không có nội dung văn bản)'}
+                    {previewDoc.extractedText.slice(0, 3000) || '(Chưa có văn bản trích xuất — bấm "Quét lại ngay" để AI đọc tệp gốc)'}
                   </pre>
                 </div>
               )}
@@ -1611,6 +2037,11 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                 </p>
                 {activeProfile.partnerLegal && (
                   <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 border-t border-indigo-100 pt-2 text-[11px] text-slate-600">
+                    {activeProfile.partnerLegal.companyNameEn && (
+                      <div className="col-span-2 truncate">
+                        Tên EN: <strong className="text-slate-800">{activeProfile.partnerLegal.companyNameEn}</strong>
+                      </div>
+                    )}
                     {activeProfile.partnerLegal.taxCode && (
                       <div>
                         MST: <strong className="font-mono text-slate-800">{activeProfile.partnerLegal.taxCode}</strong>
@@ -1652,57 +2083,65 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                   </button>
                 </div>
                 <p className="mt-1.5 text-[11px] text-amber-900">
-                  AI soi toàn văn bộ hồ sơ và phát hiện các thông tin động quan trọng chưa được tô màu highlight. Bấm <strong>Xác nhận bổ sung</strong> để đưa vào bộ quy tắc tự điền:
+                  AI soi toàn văn bộ hồ sơ (cả bản Tiếng Việt & Tiếng Anh) và phát hiện các thông tin động quan trọng chưa được tô màu highlight. Bấm <strong>Xác nhận bổ sung</strong> để đưa vào bộ quy tắc tự điền:
                 </p>
 
                 <div className="mt-2.5 max-h-64 space-y-2 overflow-y-auto pr-0.5">
-                  {pendingMissingAlerts.map((alert) => (
-                    <div
-                      key={alert.id}
-                      className="rounded-lg border border-amber-200 bg-white p-2.5 text-xs"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold text-slate-900">
-                              {alert.fieldLabel || 'Thông tin động'}
-                            </span>
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-900">
-                              {alert.text}
-                            </span>
+                  {pendingMissingAlerts.map((alert) => {
+                    const alertLang = LANGUAGE_BADGES[alert.language || 'VN'];
+                    return (
+                      <div
+                        key={alert.id}
+                        className="rounded-lg border border-amber-200 bg-white p-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`rounded border px-1 py-0.5 text-[10px] font-bold ${alertLang.badgeClass}`}
+                              >
+                                {alertLang.short}
+                              </span>
+                              <span className="font-semibold text-slate-900">
+                                {alert.fieldLabel || 'Thông tin động'}
+                              </span>
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-900">
+                                {alert.text}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              Tệp: {alert.sourceDocName} ({SLOT_SHORT_LABELS[alert.slot]})
+                            </div>
                           </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500">
-                            Tệp: {alert.sourceDocName} ({SLOT_SHORT_LABELS[alert.slot]})
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmMissingAlert(alert)}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                            >
+                              <Check className="h-3 w-3" />
+                              Xác nhận bổ sung
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDismissMissingAlert(alert.id)}
+                              className="rounded-md border border-slate-200 px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Bỏ qua
+                            </button>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmMissingAlert(alert)}
-                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                          >
-                            <Check className="h-3 w-3" />
-                            Xác nhận bổ sung
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDismissMissingAlert(alert.id)}
-                            className="rounded-md border border-slate-200 px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100 cursor-pointer"
-                          >
-                            Bỏ qua
-                          </button>
-                        </div>
+                        {alert.contextExcerpt && (
+                          <div className="mt-1.5 rounded bg-slate-50 px-2 py-1 text-[11px] text-slate-700 border border-slate-100">
+                            “{alert.contextExcerpt}”
+                          </div>
+                        )}
+                        {alert.reason && (
+                          <div className="mt-1 text-[11px] text-amber-800">{alert.reason}</div>
+                        )}
                       </div>
-                      {alert.contextExcerpt && (
-                        <div className="mt-1.5 rounded bg-slate-50 px-2 py-1 text-[11px] text-slate-700 border border-slate-100">
-                          “{alert.contextExcerpt}”
-                        </div>
-                      )}
-                      {alert.reason && (
-                        <div className="mt-1 text-[11px] text-amber-800">{alert.reason}</div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1710,13 +2149,37 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
             {/* Learned Field Rules Table */}
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs">
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                  Quy tắc ánh xạ trường dữ liệu ({activeProfile.fieldRules.length})
-                </h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                    Quy tắc ánh xạ trường dữ liệu ({activeProfile.fieldRules.length})
+                  </h3>
+                  {activeProfile.fieldRules.length > 0 && (
+                    <div className="inline-flex rounded-md border border-slate-200 overflow-hidden text-[10px]">
+                      {(['ALL', 'VN', 'EN', 'BILINGUAL'] as const).map((langKey) => (
+                        <button
+                          key={langKey}
+                          type="button"
+                          onClick={() => setRuleLangFilter(langKey)}
+                          className={`px-1.5 py-0.5 font-semibold cursor-pointer ${
+                            ruleLangFilter === langKey
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-white text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {langKey === 'ALL'
+                            ? 'Tất cả'
+                            : langKey === 'BILINGUAL'
+                            ? 'VN+EN'
+                            : langKey}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowAddRuleRow((prev) => !prev)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
                 >
                   <Plus className="h-3 w-3" />
                   Thêm quy tắc
@@ -1731,9 +2194,12 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                       const val = e.target.value;
                       setNewRuleKey(val);
                       const found = STANDARD_FIELD_OPTIONS.find((f) => f.key === val);
-                      if (found) setNewRuleLabel(found.label);
+                      if (found) {
+                        setNewRuleLabel(found.label);
+                        if (found.defaultLang) setNewRuleLanguage(found.defaultLang);
+                      }
                     }}
-                    className="col-span-5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800"
+                    className="col-span-4 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800"
                   >
                     {STANDARD_FIELD_OPTIONS.map((f) => (
                       <option key={f.key} value={f.key}>
@@ -1741,12 +2207,22 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                       </option>
                     ))}
                   </select>
+                  <select
+                    value={newRuleLanguage}
+                    onChange={(e) => setNewRuleLanguage(e.target.value as AiTrainingLanguage)}
+                    aria-label="Ngôn ngữ quy tắc"
+                    className="col-span-2 rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] font-semibold text-slate-700"
+                  >
+                    <option value="VN">VN</option>
+                    <option value="EN">EN</option>
+                    <option value="BILINGUAL">VN+EN</option>
+                  </select>
                   <input
                     type="text"
                     value={newRuleSample}
                     onChange={(e) => setNewRuleSample(e.target.value)}
                     placeholder="Giá trị mẫu gốc trong tài liệu..."
-                    className="col-span-5 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900"
+                    className="col-span-4 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-900"
                   />
                   <button
                     type="button"
@@ -1760,7 +2236,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
 
               {activeProfile.fieldRules.length === 0 ? (
                 <div className="mt-2.5 rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-                  Bấm <strong>Quét & Huấn luyện AI</strong> sau khi tải bộ hồ sơ để AI tự tổng hợp quy tắc ánh xạ.
+                  Bấm <strong>Quét & Huấn luyện AI</strong> sau khi tải bộ hồ sơ để AI tự tổng hợp quy tắc ánh xạ (tách riêng Tiếng Việt & Tiếng Anh).
                 </div>
               ) : (
                 <div className="mt-2.5 max-h-60 overflow-y-auto">
@@ -1768,6 +2244,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                     <thead>
                       <tr className="border-b border-slate-200 text-[11px] text-slate-500">
                         <th className="py-1.5 pr-2 font-semibold">Bật</th>
+                        <th className="py-1.5 pr-2 font-semibold">Ngôn ngữ</th>
                         <th className="py-1.5 pr-2 font-semibold">Trường dữ liệu</th>
                         <th className="py-1.5 pr-2 font-semibold">Giá trị mẫu gốc</th>
                         <th className="py-1.5 pr-1 font-semibold">Phạm vi</th>
@@ -1775,40 +2252,56 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {activeProfile.fieldRules.map((rule) => (
-                        <tr key={rule.id} className="align-top hover:bg-slate-50/70">
-                          <td className="py-1.5 pr-2">
-                            <input
-                              type="checkbox"
-                              checked={rule.confirmed}
-                              onChange={() => handleToggleRuleConfirmed(rule.id)}
-                              className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 cursor-pointer"
-                            />
-                          </td>
-                          <td className="py-1.5 pr-2">
-                            <div className="font-semibold text-slate-800">{rule.fieldLabel}</div>
-                            <div className="text-[10px] font-mono text-slate-400">
-                              {rule.fieldKey}
-                            </div>
-                          </td>
-                          <td className="py-1.5 pr-2 max-w-[160px] break-words text-slate-700">
-                            {rule.sampleValue}
-                          </td>
-                          <td className="py-1.5 pr-1 text-[10px] font-mono text-slate-500">
-                            {rule.mappedAcrossSlots.map((s) => SLOT_SHORT_LABELS[s]).join(', ')}
-                          </td>
-                          <td className="py-1.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteRule(rule.id)}
-                              className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                              title="Xóa quy tắc"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {activeProfile.fieldRules
+                        .filter((r) =>
+                          ruleLangFilter === 'ALL'
+                            ? true
+                            : (r.language || 'VN') === ruleLangFilter
+                        )
+                        .map((rule) => {
+                          const ruleLang = LANGUAGE_BADGES[rule.language || 'VN'];
+                          return (
+                            <tr key={rule.id} className="align-top hover:bg-slate-50/70">
+                              <td className="py-1.5 pr-2">
+                                <input
+                                  type="checkbox"
+                                  checked={rule.confirmed}
+                                  onChange={() => handleToggleRuleConfirmed(rule.id)}
+                                  className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 cursor-pointer"
+                                />
+                              </td>
+                              <td className="py-1.5 pr-2">
+                                <span
+                                  className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-bold ${ruleLang.badgeClass}`}
+                                >
+                                  {ruleLang.short}
+                                </span>
+                              </td>
+                              <td className="py-1.5 pr-2">
+                                <div className="font-semibold text-slate-800">{rule.fieldLabel}</div>
+                                <div className="text-[10px] font-mono text-slate-400">
+                                  {rule.fieldKey}
+                                </div>
+                              </td>
+                              <td className="py-1.5 pr-2 max-w-[150px] break-words text-slate-700">
+                                {rule.sampleValue}
+                              </td>
+                              <td className="py-1.5 pr-1 text-[10px] font-mono text-slate-500">
+                                {rule.mappedAcrossSlots.map((s) => SLOT_SHORT_LABELS[s]).join(', ')}
+                              </td>
+                              <td className="py-1.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteRule(rule.id)}
+                                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                  title="Xóa quy tắc"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                     </tbody>
                   </table>
                 </div>
@@ -1912,7 +2405,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
               {testMode === 'FROM_SAMPLE' ? (
                 <div className="mt-3">
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Chọn biểu mẫu ở Cột 2 để tạo Form trống & test điền
+                    Chọn biểu mẫu ở Cột 2 để tạo Form trống & test điền (VN / EN / Song ngữ)
                   </label>
                   <select
                     value={selectedSampleDocId}
@@ -1927,11 +2420,18 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                     ) : (
                       activeProfile.documents.map((d) => (
                         <option key={d.id} value={d.id}>
-                          [{SLOT_SHORT_LABELS[d.slot]}] {d.fileName}
+                          [{SLOT_SHORT_LABELS[d.slot]}][{LANGUAGE_BADGES[d.language || 'VN'].short}] {d.fileName}
                         </option>
                       ))
                     )}
                   </select>
+                  {activeProfile.documents.some(
+                    (d) => d.language === 'EN' || d.language === 'BILINGUAL'
+                  ) && (
+                    <p className="mt-1 text-[10px] text-indigo-700">
+                      Hỗ trợ song ngữ: chọn lần lượt bản [VN], [EN] hoặc [VN+EN] để AI điền đúng ngôn ngữ & xuất file giữ nguyên 100% định dạng gốc.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="mt-3">
@@ -2037,7 +2537,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                 {showDatasetEditor && (
                   <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-slate-200 pt-2.5 text-[11px]">
                     <div className="col-span-2">
-                      <label className="text-slate-500">Tên dự án test</label>
+                      <label className="text-slate-500">Tên dự án test (VN)</label>
                       <input
                         type="text"
                         value={testDataset.projectName}
@@ -2045,6 +2545,50 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                           setTestDataset((prev) => ({ ...prev, projectName: e.target.value }))
                         }
                         className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-slate-900"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="text-sky-700 font-medium">Project Name (EN)</label>
+                      <input
+                        type="text"
+                        value={testDataset.projectNameEn || ''}
+                        onChange={(e) =>
+                          setTestDataset((prev) => ({ ...prev, projectNameEn: e.target.value }))
+                        }
+                        className="mt-0.5 w-full rounded border border-sky-200 bg-white px-2 py-1 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-slate-500">Tên CĐT / Đối tác (VN)</label>
+                      <input
+                        type="text"
+                        value={testDataset.clientName}
+                        onChange={(e) =>
+                          setTestDataset((prev) => ({ ...prev, clientName: e.target.value }))
+                        }
+                        className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-sky-700 font-medium">Client Name (EN)</label>
+                      <input
+                        type="text"
+                        value={testDataset.clientNameEn || ''}
+                        onChange={(e) =>
+                          setTestDataset((prev) => ({ ...prev, clientNameEn: e.target.value }))
+                        }
+                        className="mt-0.5 w-full rounded border border-sky-200 bg-white px-2 py-1 text-slate-900"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="text-sky-700 font-medium">Client Address (EN)</label>
+                      <input
+                        type="text"
+                        value={testDataset.clientAddressEn || ''}
+                        onChange={(e) =>
+                          setTestDataset((prev) => ({ ...prev, clientAddressEn: e.target.value }))
+                        }
+                        className="mt-0.5 w-full rounded border border-sky-200 bg-white px-2 py-1 text-slate-900"
                       />
                     </div>
                     <div>
@@ -2137,7 +2681,7 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                       />
                     </div>
                     <div>
-                      <label className="text-slate-500">Người đại diện ký</label>
+                      <label className="text-slate-500">Người đại diện ký (VN)</label>
                       <input
                         type="text"
                         value={testDataset.signatoryName}
@@ -2149,6 +2693,35 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
                           }))
                         }
                         className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-sky-700 font-medium">Representative (EN)</label>
+                      <input
+                        type="text"
+                        value={testDataset.signatoryNameEn || ''}
+                        onChange={(e) =>
+                          setTestDataset((prev) => ({
+                            ...prev,
+                            signatoryNameEn: e.target.value,
+                            clientRepresentativeEn: e.target.value,
+                          }))
+                        }
+                        className="mt-0.5 w-full rounded border border-sky-200 bg-white px-2 py-1 text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-sky-700 font-medium">Title (EN)</label>
+                      <input
+                        type="text"
+                        value={testDataset.signatoryTitleEn || ''}
+                        onChange={(e) =>
+                          setTestDataset((prev) => ({
+                            ...prev,
+                            signatoryTitleEn: e.target.value,
+                          }))
+                        }
+                        className="mt-0.5 w-full rounded border border-sky-200 bg-white px-2 py-1 text-slate-900"
                       />
                     </div>
                   </div>
