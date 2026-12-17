@@ -67,6 +67,7 @@ import {
   numberToEnglishCurrencyWords,
 } from './aiTrainingStore';
 import { renderTemplateWithProjectData } from '../utils/contractWorkflow';
+import { cleanVietnameseDiacritics } from '../utils/vietnameseNfc';
 
 export {
   analyzeAnyDocumentSmart,
@@ -168,10 +169,18 @@ const ISSUE_ITEM_REST_SCHEMA = {
     location: { type: 'STRING' },
     excerpt: { type: 'STRING' },
     exactErrorPhrase: { type: 'STRING' },
-    suggestedReplacement: { type: 'STRING' },
-    suggestion: { type: 'STRING' },
+    suggestedReplacement: {
+      type: 'STRING',
+      description:
+        'BẮT BUỘC: Chính xác toàn bộ câu/đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác, sẵn sàng thay thế trực tiếp cho excerpt (khớp ngôn ngữ Anh/Việt, đúng số liệu, bảo vệ quyền lợi Nikkoh). Tuyệt đối không lặp lại đoạn lỗi cũ và không viết lời giải thích chung chung.',
+    },
+    suggestion: {
+      type: 'STRING',
+      description: 'Giải thích rõ lý do vì sao đoạn cũ bị lỗi hoặc bất lợi cho Nikkoh.',
+    },
     riskLevel: { type: 'STRING' },
   },
+  required: ['location', 'excerpt', 'suggestedReplacement', 'suggestion'],
 };
 
 function buildTaskPromptAndSchema(
@@ -253,7 +262,11 @@ Nguồn dự thảo: ${preparedBy === 'NIKKOH' ? 'DO NIKKOH CHUẨN BỊ (Kiểm
 QUY TẮC BẢO TOÀN NGUYÊN VĂN & CHỐNG BÁO LỖI GIẢ (BẮT BUỘC):
 - TUYỆT ĐỐI KHÔNG tự ý bắt lỗi hoặc ép thay thế tên công ty (VD: "CÔNG TY TNHH SCJ VIỆT NAM"), số hợp đồng riêng trong file (VD: "01/20263011/HĐTC/SCJ-NK"), số điện thoại, hay tiêu đề hợp đồng của file đang kiểm tra bằng tên/mã dự án tham chiếu trong JSON nếu file đang kiểm tra dùng pháp nhân hợp lệ của riêng hợp đồng đó!
 - CHỈ báo lỗi thật sự bên trong văn bản: gõ nhầm tên riêng (VD: gõ nhầm "SJC" thay vì "SCJ" khi phần còn lại là SCJ), sai số tiền bằng chữ vs bằng số (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), cộng trừ sai tổng bảng/phụ lục (VD: 511.880.000), sót ô trống ("...", "___", "{{...}}"), hoặc sai lệch thực sự với đơn giá BOQ trúng thầu / Thông báo điều chỉnh mới nhất.
-- Mỗi lỗi trong các mảng PHẢI có trường "excerpt" là CỤM TỪ NGUYÊN VĂN GIÀU NGỮ CẢNH trích chính xác từ văn bản (VD: "Công ty TNHH SJC Việt Nam", KHÔNG dùng từ đơn lẻ như "SJC" hoặc "Đại diện" và KHÔNG rút gọn bằng dấu "...").
+- Mỗi lỗi trong các mảng PHẢI có đầy đủ 4 trường sau:
+  * "excerpt": CỤM TỪ / CÂU NGUYÊN VĂN GIÀU NGỮ CẢNH trích chính xác từ văn bản (VD: "Công ty TNHH SJC Việt Nam" hoặc trọn câu điều khoản bị sai/bất lợi, KHÔNG dùng từ đơn lẻ chung chung như "Đại diện" và KHÔNG rút gọn bằng dấu "...").
+  * "exactErrorPhrase": Cụm từ/câu bị lỗi nằm trong excerpt cần thay thế (hoặc bằng chính excerpt nếu cần sửa lại cả câu điều khoản).
+  * "suggestion": Giải thích ngắn gọn, rõ ràng lý do sai sót / rủi ro pháp lý cho Nikkoh.
+  * "suggestedReplacement" (BẮT BUỘC 100% PHẢI CÓ): CHÍNH XÁC toàn bộ câu / đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác để thay thế trực tiếp vào đúng vị trí của "excerpt" (khớp 100% ngôn ngữ Việt/Anh/Song ngữ của tài liệu gốc, đúng số liệu/pháp nhân/đơn vị tiền tệ, có điều khoản bảo vệ quyền lợi Nikkoh như trần phạt tối đa 8%, miễn phạt khi lỗi không do Nhà thầu, điều kiện thanh toán rõ ràng). TUYỆT ĐỐI CẤM trả về nguyên văn đoạn lỗi cũ, để trống, hay viết lời giải thích chung chung kiểu "Cần sửa lại..." trong trường "suggestedReplacement"!
 - Nếu đầu vào là ảnh/PDF scan và cần trả về "extractedText": PHẢI trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng Quốc hiệu ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên — CẤM viết lại hoặc thêm bớt đoạn văn!
 
 Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
@@ -527,11 +540,11 @@ NGUYÊN TẮC TỐI THƯỢNG (BẮT BUỘC TUÂN THỦ 100%):
    - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, hoặc còn sót ô trống thực sự.
    - formatErrors: Lỗi đánh số điều khoản, nhảy số, thiếu thông tin ký tá / ngày tháng thực sự.
    - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau, cộng trừ sai tổng bảng/phụ lục, sai đơn giá/khối lượng so với BOQ trúng thầu, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký ngoài "authorizedSignatories".
-   - MỖI lỗi trong spellingErrors / formatErrors / mismatchErrors PHẢI có:
-     * "excerpt": Cụm từ nguyên văn giàu ngữ cảnh trong file gốc (VD: "Công ty TNHH SJC Việt Nam").
-     * "exactErrorPhrase": CHÍNH XÁC cụm từ sai ngắn gọn nằm trong excerpt cần thay thế (VD: "SJC").
-     * "suggestedReplacement": Chuỗi thay thế sạch, chính xác cho đúng exactErrorPhrase (VD: "SCJ").
-     * "suggestion": Giải thích ngắn gọn vì sao sai và nên sửa thế nào.
+   - MỖI lỗi trong spellingErrors / formatErrors / mismatchErrors PHẢI có ĐẦY ĐỦ:
+     * "excerpt": Toàn bộ câu / cụm từ nguyên văn giàu ngữ cảnh trong file gốc (VD: "Công ty TNHH SJC Việt Nam").
+     * "exactErrorPhrase": Cụm từ/câu sai cần thay thế nằm trong excerpt (hoặc bằng chính excerpt khi sửa cả câu).
+     * "suggestedReplacement" (BẮT BUỘC): CHÍNH XÁC toàn bộ câu/đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác, sẵn sàng thay trực tiếp cho excerpt (khớp ngôn ngữ Anh/Việt, đúng số liệu, bảo vệ quyền lợi Nikkoh). TUYỆT ĐỐI KHÔNG trả về nguyên văn đoạn lỗi cũ hay lời giải thích chung chung!
+     * "suggestion": Giải thích ngắn gọn lý do vì sao sai / rủi ro.
 4. extractedText (chỉ dùng khi đầu vào là Ảnh/PDF scan): Trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng đầu tiên đến dòng cuối cùng, tuyệt đối KHÔNG cắt cụt thành "...".
 Nếu tài liệu sạch không có lỗi thật sự nào: passed = true, totalErrors = 0.`,
       responseSchema: {
@@ -570,7 +583,10 @@ ${baselineJson}
 QUY TẮC BẮT BUỘC:
 - TUYỆT ĐỐI KHÔNG rút gọn dấu "...", không viết lại hay chèn thêm đoạn văn khi trích xuất "extractedText" (nếu đầu vào là PDF/Ảnh scan). Phải trích xuất NGUYÊN VĂN 100% từng dòng từ đầu đến cuối.
 - TUYỆT ĐỐI KHÔNG bắt lỗi giả đòi đổi tên công ty, số hợp đồng, số điện thoại hợp lệ của chính văn bản đang kiểm tra nếu không mâu thuẫn hoặc sai chính tả thực sự.
-- Mỗi "excerpt" PHẢI là cụm ngữ cảnh nguyên văn đầy đủ từ tài liệu (VD: "Công ty TNHH SJC Việt Nam"), không cắt ngắn bằng "..." và không dùng từ đơn lẻ chung chung (như "Đại diện").
+- Mỗi "excerpt" PHẢI là cụm ngữ cảnh / câu nguyên văn đầy đủ từ tài liệu (VD: "Công ty TNHH SJC Việt Nam"), không cắt ngắn bằng "..." và không dùng từ đơn lẻ chung chung (như "Đại diện").
+- MỖI lỗi bắt buộc trả về đầy đủ:
+  * "suggestion": Giải thích rõ lý do sai sót / sai lệch.
+  * "suggestedReplacement" (BẮT BUỘC): CHÍNH XÁC toàn bộ câu/đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác để thay thế trực tiếp cho "excerpt" (khớp ngôn ngữ Anh/Việt gốc, đúng số liệu & bảo vệ quyền lợi Nikkoh) — TUYỆT ĐỐI KHÔNG lặp lại nguyên văn đoạn lỗi cũ và KHÔNG viết lời giải thích chung chung!
 
 Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG và gom vào 3 nhóm lỗi:
 1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, câu chữ lủng củng, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
@@ -990,6 +1006,46 @@ export async function extractPreliminaryScheduleWithAi(
   };
 }
 
+function sanitizeSuggestedReplacement(
+  obj: Record<string, unknown>,
+  excerpt: string,
+  exactErrorPhrase?: string
+): string | undefined {
+  const candidates = [
+    obj.suggestedReplacement,
+    obj.suggested_replacement,
+    obj.replacementText,
+    obj.correctedText,
+    obj.proposedText,
+  ];
+  const rawVal = candidates.find((c) => typeof c === 'string' && c.trim().length > 0);
+  if (typeof rawVal !== 'string') return undefined;
+  const cleaned = cleanVietnameseDiacritics(rawVal).trim();
+  if (!cleaned) return undefined;
+
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+  const normClean = norm(cleaned);
+  const normExcerpt = norm(excerpt);
+  const normExact = norm(exactErrorPhrase || '');
+
+  // Loại bỏ nếu AI lặp lại nguyên văn đoạn lỗi cũ
+  if (normExcerpt && normClean === normExcerpt) return undefined;
+  if (normExact && normClean === normExact) return undefined;
+
+  // Loại bỏ nếu AI chỉ viết lời khuyên chung chung mà không phải câu văn thay thế thực sự
+  if (
+    /^(?:cần|nên|vui lòng|đề nghị|hãy|kiểm tra lại|bổ sung thông tin|xem xét lại|chỉnh sửa lại|thương lượng lại)\b/i.test(
+      cleaned
+    ) &&
+    cleaned.length < 95 &&
+    !/[0-9]|["“«]/.test(cleaned)
+  ) {
+    return undefined;
+  }
+
+  return cleaned;
+}
+
 function normalizeAuditIssues(raw: unknown): ContractAuditIssue[] {
   if (!Array.isArray(raw)) return [];
   return raw
@@ -1000,11 +1056,30 @@ function normalizeAuditIssues(raw: unknown): ContractAuditIssue[] {
         obj.riskLevel === 'HIGH' || obj.riskLevel === 'MEDIUM' || obj.riskLevel === 'LOW'
           ? obj.riskLevel
           : undefined;
+      const excerpt =
+        typeof obj.excerpt === 'string' ? cleanVietnameseDiacritics(obj.excerpt).trim() : '';
+      const exactErrorPhrase =
+        typeof obj.exactErrorPhrase === 'string' && obj.exactErrorPhrase.trim()
+          ? cleanVietnameseDiacritics(obj.exactErrorPhrase).trim()
+          : undefined;
+      const suggestedReplacement = sanitizeSuggestedReplacement(obj, excerpt, exactErrorPhrase);
+      const suggestion =
+        typeof obj.suggestion === 'string'
+          ? cleanVietnameseDiacritics(obj.suggestion).trim()
+          : typeof obj.explanation === 'string'
+          ? cleanVietnameseDiacritics(obj.explanation).trim()
+          : '';
       return {
         id: `issue-${idx}-${Date.now()}`,
-        location: typeof obj.location === 'string' ? obj.location.trim() : 'Chung',
-        excerpt: typeof obj.excerpt === 'string' ? obj.excerpt.trim() : '',
-        suggestion: typeof obj.suggestion === 'string' ? obj.suggestion.trim() : '',
+        location:
+          typeof obj.location === 'string' && obj.location.trim()
+            ? cleanVietnameseDiacritics(obj.location).trim()
+            : 'Chung',
+        excerpt,
+        originalSnippet: excerpt || exactErrorPhrase,
+        exactErrorPhrase,
+        suggestedReplacement,
+        suggestion,
         riskLevel,
       };
     })
@@ -1425,9 +1500,16 @@ export function auditReportToInlineIssues(
         )
           ? 'missing'
           : kind,
-      location: it.location || 'Nội dung hợp đồng',
-      excerpt: it.excerpt || '',
-      suggestion: it.suggestion || '',
+      location: cleanVietnameseDiacritics(it.location || 'Nội dung hợp đồng'),
+      excerpt: cleanVietnameseDiacritics(it.excerpt || ''),
+      originalSnippet: cleanVietnameseDiacritics(it.originalSnippet || it.excerpt || ''),
+      exactErrorPhrase: it.exactErrorPhrase
+        ? cleanVietnameseDiacritics(it.exactErrorPhrase)
+        : undefined,
+      suggestedReplacement: it.suggestedReplacement
+        ? cleanVietnameseDiacritics(it.suggestedReplacement)
+        : undefined,
+      suggestion: cleanVietnameseDiacritics(it.suggestion || ''),
       riskLevel: it.riskLevel,
       categoryLabel,
       status: 'pending' as const,
@@ -2003,23 +2085,29 @@ function normalizeStageFormIssues(
   for (const raw of arr) {
     if (!raw || typeof raw !== 'object') continue;
     const x = raw as Record<string, unknown>;
-    const excerpt = typeof x.excerpt === 'string' ? x.excerpt.trim() : '';
-    const suggestion = typeof x.suggestion === 'string' ? x.suggestion.trim() : '';
+    const excerpt =
+      typeof x.excerpt === 'string' ? cleanVietnameseDiacritics(x.excerpt).trim() : '';
+    const suggestion =
+      typeof x.suggestion === 'string'
+        ? cleanVietnameseDiacritics(x.suggestion).trim()
+        : typeof x.explanation === 'string'
+        ? cleanVietnameseDiacritics(x.explanation).trim()
+        : '';
     const exactErrorPhrase =
       typeof x.exactErrorPhrase === 'string' && x.exactErrorPhrase.trim()
-        ? x.exactErrorPhrase.trim()
+        ? cleanVietnameseDiacritics(x.exactErrorPhrase).trim()
         : undefined;
-    const suggestedReplacement =
-      typeof x.suggestedReplacement === 'string' && x.suggestedReplacement.trim()
-        ? x.suggestedReplacement.trim()
-        : undefined;
+    const suggestedReplacement = sanitizeSuggestedReplacement(x, excerpt, exactErrorPhrase);
     if (!excerpt && !suggestion) continue;
     const riskLevel: StageFormCheckIssue['riskLevel'] =
       x.riskLevel === 'HIGH' || x.riskLevel === 'MEDIUM' || x.riskLevel === 'LOW'
         ? x.riskLevel
         : undefined;
     out.push({
-      location: typeof x.location === 'string' ? x.location.trim() : 'Nội dung',
+      location:
+        typeof x.location === 'string' && x.location.trim()
+          ? cleanVietnameseDiacritics(x.location).trim()
+          : 'Nội dung',
       excerpt,
       originalSnippet: excerpt || exactErrorPhrase,
       exactErrorPhrase,

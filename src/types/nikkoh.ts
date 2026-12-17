@@ -1150,6 +1150,9 @@ export interface ContractAuditIssue {
   id?: string;
   location: string;
   excerpt: string;
+  originalSnippet?: string;
+  exactErrorPhrase?: string;
+  suggestedReplacement?: string;
   suggestion: string;
   riskLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
 }

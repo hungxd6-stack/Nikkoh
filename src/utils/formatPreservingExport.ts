@@ -6,7 +6,7 @@ import {
   ProjectDocumentTemplate,
   ProjectPaymentStageForm,
 } from '../types/nikkoh';
-import { normalizeVietnameseNFC } from './vietnameseNfc';
+import { cleanVietnameseDiacritics, normalizeVietnameseNFC } from './vietnameseNfc';
 
 const DOCX_MIME =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -1235,7 +1235,7 @@ export function normalizeReplacementList(
   const out: DocumentTextReplacement[] = [];
   for (const item of list) {
     const oldText = (item.oldText || '').trim();
-    const newText = (item.newText ?? '').trim();
+    const newText = cleanVietnameseDiacritics(item.newText ?? '').trim();
     if (!oldText || oldText === newText || !isReplacementSafeForXml(oldText)) continue;
     const prev = out[out.length - 1];
     if (prev && prev.oldText === oldText && prev.newText === newText) continue;
@@ -1566,7 +1566,7 @@ export function extractTrackChangeAuditEntries(params: {
 
 /** Chuyển văn bản Unicode tiếng Việt (chuẩn NFC liền dấu) sang chuỗi RTF chuẩn (mở trực tiếp bằng Word / LibreOffice / Google Docs) */
 export function encodeRtfUnicodeText(input: string): string {
-  const normalized = normalizeVietnameseNFC(input || '')
+  const normalized = cleanVietnameseDiacritics(input || '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
   let out = '';
@@ -1595,7 +1595,7 @@ export function downloadRealRtfDocumentFile(params: {
   projectCode?: string;
 }): void {
   if (typeof document === 'undefined') return;
-  const cleanContent = normalizeVietnameseNFC(params.content || '')
+  const cleanContent = cleanVietnameseDiacritics(params.content || '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
   const lines = cleanContent.split('\n');
@@ -1675,9 +1675,11 @@ export function exportCleanSpreadsheetFile(params: {
   content: string;
   projectCode?: string;
 }): { ok: boolean; fileName: string } {
-  const lines = (params.content || '').replace(/\r\n/g, '\n').split('\n');
+  const lines = cleanVietnameseDiacritics(params.content || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n');
   const rows: Array<Array<string | number>> = [
-    [`BẢN CHUẨN: ${params.title}`],
+    [`BẢN CHUẨN: ${cleanVietnameseDiacritics(params.title)}`],
     [],
   ];
 

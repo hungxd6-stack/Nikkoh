@@ -751,6 +751,7 @@ export function applyInlineIssueFix(params: {
   issueId: string;
   newValue: string;
   actorName: string;
+  assignedLineIdx?: number;
 }): {
   content: string;
   issues: StageFormCheckIssue[];
@@ -758,8 +759,8 @@ export function applyInlineIssueFix(params: {
   allResolved: boolean;
   replacedOldText?: string;
 } {
-  const { content, issues, issueId, actorName } = params;
-  const cleanValue = params.newValue.trim();
+  const { content, issues, issueId, actorName, assignedLineIdx } = params;
+  const cleanValue = normalizeVietnameseNFC(params.newValue).trim();
   const target = issues.find((it) => it.id === issueId);
   if (!target || !cleanValue) {
     const remaining = countPendingInlineIssues(issues);
@@ -769,16 +770,37 @@ export function applyInlineIssueFix(params: {
   let nextContent = content;
   let replacedOldText = '';
 
-  // Ưu tiên thay đúng cụm từ bị lỗi (exactErrorPhrase) bên trong phạm vi đoạn excerpt để giữ nguyên câu chữ xung quanh
-  const exactPhrase = (target.exactErrorPhrase || '').trim();
-  const snippetNeedle = (
+  const exactPhrase = normalizeVietnameseNFC(target.exactErrorPhrase || '').trim();
+  const snippetNeedle = normalizeVietnameseNFC(
     target.status === 'fixed' && target.fixedValue
       ? target.fixedValue
-      : target.excerpt || target.originalSnippet || ''
+      : target.originalSnippet || target.excerpt || ''
   ).trim();
 
-  if (exactPhrase) {
-    // Nếu có snippet bao quanh, ưu tiên tìm đúng exactPhrase trong phạm vi snippet đó trước
+  // Xác định xem `cleanValue` là câu/đoạn hoàn chỉnh thay cho toàn bộ `originalSnippet`
+  // hay chỉ là cụm từ ngắn thay cho `exactErrorPhrase` bên trong `originalSnippet`.
+  const normExact = normalizeForIssueMatch(exactPhrase);
+  const normSnippet = normalizeForIssueMatch(snippetNeedle);
+  const isFullClauseReplacement =
+    !exactPhrase ||
+    !normExact ||
+    normExact === normSnippet ||
+    (snippetNeedle.length > 0 &&
+      cleanValue.length >= Math.max(24, Math.floor(snippetNeedle.length * 0.55)) &&
+      exactPhrase.length < Math.floor(snippetNeedle.length * 0.55));
+
+  // Trường hợp 1: Thay toàn bộ câu/đoạn `originalSnippet` (chuẩn cho `suggestedReplacement` là câu hoàn chỉnh)
+  if (isFullClauseReplacement && snippetNeedle) {
+    const flexRange = findFlexibleSnippetRange(nextContent, snippetNeedle);
+    if (flexRange) {
+      replacedOldText = nextContent.slice(flexRange.start, flexRange.end);
+      nextContent =
+        nextContent.slice(0, flexRange.start) + cleanValue + nextContent.slice(flexRange.end);
+    }
+  }
+
+  // Trường hợp 2: Thay cụm từ ngắn `exactErrorPhrase` trong phạm vi `snippetNeedle` (giữ nguyên câu xung quanh)
+  if (!replacedOldText && exactPhrase) {
     const snippetRange = snippetNeedle
       ? findFlexibleSnippetRange(nextContent, snippetNeedle)
       : null;
@@ -805,18 +827,41 @@ export function applyInlineIssueFix(params: {
     }
   }
 
+  // Trường hợp 3: Thử lại toàn bộ `snippetNeedle` nếu chưa thay được
   if (!replacedOldText && snippetNeedle) {
     const flexRange = findFlexibleSnippetRange(nextContent, snippetNeedle);
     if (flexRange) {
       replacedOldText = nextContent.slice(flexRange.start, flexRange.end);
       nextContent =
         nextContent.slice(0, flexRange.start) + cleanValue + nextContent.slice(flexRange.end);
-    } else if (nextContent.trim()) {
-      nextContent = `${nextContent.trimEnd()}\n${target.location}: ${cleanValue}`;
-    } else {
-      nextContent = cleanValue;
     }
-  } else if (!replacedOldText) {
+  }
+
+  // Trường hợp 4: Nếu vẫn chưa khớp tuyệt đối nhưng đã xác định đúng dòng `assignedLineIdx` trong văn bản -> thay trực tiếp trên dòng đó
+  if (!replacedOldText && typeof assignedLineIdx === 'number' && assignedLineIdx >= 0) {
+    const lines = nextContent.replace(/\r\n/g, '\n').split('\n');
+    const targetLine = lines[assignedLineIdx];
+    if (typeof targetLine === 'string') {
+      const stripEllipsisSnippet = stripOuterEllipsis(snippetNeedle);
+      const inLineRange =
+        (stripEllipsisSnippet ? findFlexibleSnippetRange(targetLine, stripEllipsisSnippet) : null) ||
+        (exactPhrase ? findFlexibleSnippetRange(targetLine, exactPhrase) : null);
+      if (inLineRange) {
+        replacedOldText = targetLine.slice(inLineRange.start, inLineRange.end);
+        lines[assignedLineIdx] =
+          targetLine.slice(0, inLineRange.start) +
+          cleanValue +
+          targetLine.slice(inLineRange.end);
+        nextContent = lines.join('\n');
+      } else if (targetLine.trim()) {
+        replacedOldText = targetLine;
+        lines[assignedLineIdx] = cleanValue;
+        nextContent = lines.join('\n');
+      }
+    }
+  }
+
+  if (!replacedOldText) {
     if (nextContent.trim()) {
       nextContent = `${nextContent.trimEnd()}\n${target.location}: ${cleanValue}`;
     } else {
@@ -842,7 +887,7 @@ export function applyInlineIssueFix(params: {
     issues: nextIssues,
     remainingCount,
     allResolved: remainingCount === 0,
-    replacedOldText: replacedOldText || exactPhrase || snippetNeedle,
+    replacedOldText: replacedOldText || snippetNeedle || exactPhrase,
   };
 }
 

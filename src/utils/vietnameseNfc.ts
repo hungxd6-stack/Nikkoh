@@ -101,40 +101,59 @@ const DOMAIN_OR_FILE_EXTS = new Set([
 ]);
 
 /**
- * Chuẩn hóa chuỗi tiếng Việt về dạng dựng sẵn liền dấu (Unicode NFC).
- * Đồng thời gộp các dấu thanh rời bị tách do trích xuất Word/RTF/PDF/Mac NFD:
- * ví dụ `hợp đô\`ng` -> `hợp đồng`, `tiê\`n` -> `tiền`, `o\u0300` -> `ò`, `e'` -> `é`, `a~` -> `ã`, `u?` -> `ủ`, `o.` -> `ọ`.
+ * Làm sạch 100% dấu thanh tiếng Việt bị tách rời do trích xuất Word/RTF/PDF/Mac NFD:
+ * - Chạy `.normalize('NFC')`
+ * - Xóa khoảng trắng / ký tự zero-width xen giữa nguyên âm tiếng Việt và dấu tổ hợp Unicode
+ *   (`\u0300`, `\u0301`, `\u0303`, `\u0309`, `\u0323`, `\u0302`, `\u0306`, `\u031B`)
+ * - Gộp các dấu thanh rời dạng ký tự (`` ` ``, `'`, `~`, `?`, `.`, `ˋ`, `ˊ`, `´`, `˜`, `‘`, `’`)
+ *   về dấu tổ hợp chuẩn (vd: `đô\`ng` -> `đồng`, `bă\`ng` -> `bằng`, `tiê\`n` -> `tiền`, `hơ.p` -> `hợp`)
+ * - Chạy lại `.normalize('NFC')` để mọi chữ tiếng Việt liền dấu 100% như Word gốc.
  */
-export function normalizeVietnameseNFC(input: string | null | undefined): string {
+export function cleanVietnameseDiacritics(input: string | null | undefined): string {
   if (!input) return '';
 
   // 1. Chuẩn hóa NFC bước đầu để gộp toàn bộ tổ hợp NFD chuẩn (vd: o + \u0300 -> ò)
   let text = String(input).normalize('NFC');
 
-  // 2. Xóa khoảng trắng / zero-width xen giữa nguyên âm và dấu kết hợp Unicode (\u0300-\u0323)
+  // 2. Xóa khoảng trắng / zero-width xen giữa nguyên âm gốc và dấu mũ/trăng/móc tổ hợp (\u0302, \u0306, \u031B)
   text = text.replace(
-    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF ]+([\u0300\u0301\u0303\u0309\u0323])/g,
+    /([aAeEoOuU])[\u200B\uFEFF\u00A0 ]+([\u0302\u0306\u031B])/g,
+    '$1$2'
+  );
+  text = text.normalize('NFC');
+
+  // 3. Xóa khoảng trắng / zero-width xen giữa nguyên âm tiếng Việt và 5 dấu thanh tổ hợp Unicode (\u0300, \u0301, \u0303, \u0309, \u0323)
+  text = text.replace(
+    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF\u00A0 ]+([\u0300\u0301\u0303\u0309\u0323])/g,
     '$1$2'
   );
 
-  // 3. Gộp dấu huyền rời (` hoặc ˋ hoặc ‘ sau nguyên âm có mũ/móc) sau nguyên âm tiếng Việt
-  // (vd: hợp đô`ng -> hợp đồng, HỢP ĐÔ`NG -> HỢP ĐỒNG, THÂ`U -> THẦU, tiê`n -> tiền)
+  // 4. Gộp dấu huyền rời (` hoặc ˋ hoặc ‘ sau nguyên âm có mũ/móc), kể cả khi có khoảng trắng thừa chen giữa
+  // (vd: đô`ng -> đồng, bă`ng -> bằng, HỢP ĐÔ`NG -> HỢP ĐỒNG, THÂ`U -> THẦU, tiê `n -> tiền)
   text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[`\u02CB]/g, '$1\u0300');
-  text = text.replace(/([ăâêôơưĂÂÊÔƠƯ])\u2018/g, '$1\u0300');
-
-  // 4. Gộp dấu sắc rời (´ hoặc ˊ) sau nguyên âm tiếng Việt
-  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[´\u02CA]/g, '$1\u0301');
-
-  // 5. Gộp dấu ngã rời (~ hoặc ˜) sau nguyên âm tiếng Việt (vd: a~ -> ã, hô~ -> hỗ)
-  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[~˜]/g, '$1\u0303');
-
-  // 6. Gộp dấu sắc rời dạng (') sau nguyên âm có mũ/móc (ă, â, ê, ô, ơ, ư — tiếng Anh không bao giờ dùng)
-  text = text.replace(/([ăâêôơưĂÂÊÔƠƯ])['’]/g, '$1\u0301');
-
-  // 7. Gộp dấu sắc rời dạng (') sau nguyên âm thường khi nằm rõ ràng trong âm tiết tiếng Việt (vd: ke'm, tiê'n, tha'ng, phe'p, xe't)
-  // Bảo vệ tuyệt đối các dạng viết tắt tiếng Anh (don't, it's, I'm, we're, can't, company's...)
   text = text.replace(
-    /([a-zA-ZđĐàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]*)([aeiouyAEIOUY])'([a-zA-Z]{1,2})(?![a-zA-Z])/g,
+    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF\u00A0 ]+[`\u02CB](?=[a-zA-ZđĐàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ])/g,
+    '$1\u0300'
+  );
+  text = text.replace(/([ăâêôơưĂÂÊÔƠƯ])[\u200B\uFEFF\u00A0 ]*[`\u02CB\u2018]/g, '$1\u0300');
+
+  // 5. Gộp dấu sắc rời (´ hoặc ˊ) sau nguyên âm tiếng Việt (kể cả có khoảng trắng thừa)
+  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF\u00A0 ]*[´\u02CA]/g, '$1\u0301');
+
+  // 6. Gộp dấu ngã rời (~ hoặc ˜) sau nguyên âm tiếng Việt (vd: a~ -> ã, hô~ -> hỗ, bă ~ng -> bẵng)
+  text = text.replace(/([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[~˜]/g, '$1\u0303');
+  text = text.replace(
+    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF\u00A0 ]+[~˜](?=[a-zA-ZđĐàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ])/g,
+    '$1\u0303'
+  );
+
+  // 7. Gộp dấu sắc rời dạng (' hoặc ’) sau nguyên âm có mũ/móc (ă, â, ê, ô, ơ, ư — tiếng Anh không bao giờ dùng)
+  text = text.replace(/([ăâêôơưĂÂÊÔƠƯ])[\u200B\uFEFF\u00A0 ]*['’]/g, '$1\u0301');
+
+  // 8. Gộp dấu sắc rời dạng (' hoặc ’) sau nguyên âm thường khi nằm rõ ràng trong âm tiết tiếng Việt
+  // (vd: ke'm, tha'ng, phe'p, xe't, ba 'n) — bảo vệ tuyệt đối các dạng viết tắt tiếng Anh (don't, it's, I'm, company's...)
+  text = text.replace(
+    /([a-zA-ZđĐàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ]*)([aeiouyAEIOUY])[\u200B\uFEFF\u00A0 ]*['’]([a-zA-Z]{1,2})(?![a-zA-Z])/g,
     (full, prefix: string, vowel: string, suffix: string) => {
       const stemLower = `${prefix}${vowel}`.toLowerCase();
       const suffixLower = suffix.toLowerCase();
@@ -143,7 +162,6 @@ export function normalizeVietnameseNFC(input: string | null | undefined): string
         return full;
       }
       if (suffixLower === 'm' && (stemLower === 'i' || !prefix)) return full;
-      // Chỉ gộp nếu hậu tố là vần cuối tiếng Việt hợp lệ
       if (/^(ng|nh|ch|m|n|p|t|c|i|u|o|y)$/.test(suffixLower)) {
         return `${prefix}${vowel}\u0301${suffix}`;
       }
@@ -151,17 +169,17 @@ export function normalizeVietnameseNFC(input: string | null | undefined): string
     }
   );
 
-  // 8. Gộp dấu hỏi rời (?) khi đứng NGAY GIỮA âm tiết tiếng Việt (vd: u?a -> ủa, ô?ng -> ổng, a?n -> ẩn/ản)
+  // 9. Gộp dấu hỏi rời (?) khi đứng NGAY GIỮA âm tiết tiếng Việt (vd: u?a -> ủa, ô?ng -> ổng, bă ?ng -> bằng/bẳng)
   // Tuyệt đối không đụng vào dấu chấm hỏi cuối câu!
   text = text.replace(
-    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])\?(?=[a-zA-ZàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ])/g,
+    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF\u00A0 ]*\?(?=[a-zA-ZàáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ])/g,
     '$1\u0309'
   );
 
-  // 9. Gộp dấu nặng rời (.) khi đứng NGAY GIỮA âm tiết tiếng Việt (vd: hơ.p -> hợp, đô.ng -> động, ta.m -> tạm)
+  // 10. Gộp dấu nặng rời (.) khi đứng NGAY GIỮA âm tiết tiếng Việt (vd: hơ.p -> hợp, đô.ng -> động, bă.ng -> bặng)
   // Tuyệt đối không đụng vào số thập phân, Điều 3.3, tên miền (.com, .vn), đuôi file (.pdf, .docx) hay dấu chấm hết câu!
   text = text.replace(
-    /([a-zA-ZđĐ]*)([ăâêôơưĂÂÊÔƠƯ])\.([a-zA-Z]{1,3})(?![a-zA-Z0-9.])/g,
+    /([a-zA-ZđĐ]*)([ăâêôơưĂÂÊÔƠƯ])[\u200B\uFEFF\u00A0 ]*\.([a-zA-Z]{1,3})(?![a-zA-Z0-9.])/g,
     (full, prefix: string, vowel: string, suffix: string) => {
       if (DOMAIN_OR_FILE_EXTS.has(suffix.toLowerCase())) return full;
       if (/^(ng|nh|ch|m|n|p|t|c|i|u|o|y)$/i.test(suffix)) {
@@ -171,15 +189,28 @@ export function normalizeVietnameseNFC(input: string | null | undefined): string
     }
   );
   text = text.replace(
-    /([b-df-hj-np-tv-zB-DF-HJ-NP-TV-ZđĐ]{1,3})([aeiouyAEIOUY])\.(ng|nh|ch|[mnptc])(?![a-zA-Z0-9.])/g,
+    /([b-df-hj-np-tv-zB-DF-HJ-NP-TV-ZđĐ]{1,3})([aeiouyAEIOUY])[\u200B\uFEFF\u00A0 ]*\.(ng|nh|ch|[mnptc])(?![a-zA-Z0-9.])/g,
     (full, onset: string, vowel: string, coda: string) => {
       if (DOMAIN_OR_FILE_EXTS.has(coda.toLowerCase())) return full;
       return `${onset}${vowel}\u0323${coda}`;
     }
   );
 
-  // 10. Chuẩn hóa NFC lần cuối để mọi cặp nguyên âm + dấu kết hợp đều thành 1 ký tự Unicode liền dấu duy nhất
+  // 11. Xóa lại lần cuối trường hợp dấu tổ hợp còn sót khoảng trắng rồi chuẩn hóa NFC liền dấu 100%
+  text = text.replace(
+    /([aăâeêioôơuưyAĂÂEÊIOÔƠUƯY])[\u200B\uFEFF\u00A0 ]+([\u0300\u0301\u0303\u0309\u0323])/g,
+    '$1$2'
+  );
+
   return text.normalize('NFC');
+}
+
+/**
+ * Chuẩn hóa chuỗi tiếng Việt về dạng dựng sẵn liền dấu (Unicode NFC).
+ * Ủy quyền trực tiếp sang `cleanVietnameseDiacritics`.
+ */
+export function normalizeVietnameseNFC(input: string | null | undefined): string {
+  return cleanVietnameseDiacritics(input);
 }
 
 const XML_GARBAGE_DETECT_RE =
