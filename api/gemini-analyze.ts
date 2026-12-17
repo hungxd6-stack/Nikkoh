@@ -12,11 +12,154 @@ interface VercelLikeResponse {
   end(): void;
 }
 
-const GEMINI_ANALYZE_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
+const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
+const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000; // Cache 30 phút
+
+const GEMINI_FALLBACK_SEED_MODELS = [
+  'gemini-4-carbon',
   'gemini-3.8-flash',
+  'gemini-3.5-flash',
 ] as const;
+
+let cachedActiveModels: { keyTag: string; models: string[]; fetchedAt: number } | null = null;
+
+function scoreActiveGeminiModel(modelId: string): number {
+  const lower = modelId.toLowerCase();
+  let score = 0;
+
+  if (lower.includes('gemini-4-carbon')) score += 10_000;
+  else if (lower.includes('carbon')) score += 9_000;
+
+  const verMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
+  const major = verMatch ? Number(verMatch[1]) : 0;
+  const minor = verMatch && verMatch[2] ? Number(verMatch[2]) : 0;
+
+  score += major > 0 ? major * 1000 + minor * 100 : 3400;
+  if (lower.includes('flash')) score += 400;
+  else if (lower.includes('gemini')) score += 200;
+  if (lower.includes('latest') || lower.includes('hydrogen')) score += 120;
+  if (lower.includes('preview') || lower.includes('exp')) score -= 15;
+  return score;
+}
+
+function extractSuggestedModelFromError(
+  errorMsg: string,
+  failedModel?: string
+): string | null {
+  if (!errorMsg) return null;
+  const failedLower = (failedModel || '').toLowerCase();
+
+  const preferredMatch = errorMsg.match(
+    /(?:use|try|switch to|migrate to|replace with)\s+models\/([a-zA-Z0-9._-]+)/i
+  );
+  if (preferredMatch?.[1]) {
+    const candidate = preferredMatch[1].replace(/[.,;:!?)'"]+$/, '').trim();
+    if (candidate && candidate.toLowerCase() !== failedLower) {
+      return candidate;
+    }
+  }
+
+  const allMatches = Array.from(errorMsg.matchAll(/models\/([a-zA-Z0-9._-]+)/gi));
+  for (let i = allMatches.length - 1; i >= 0; i--) {
+    const candidate = (allMatches[i][1] || '').replace(/[.,;:!?)'"]+$/, '').trim();
+    if (
+      candidate &&
+      /^gemini-/i.test(candidate) &&
+      candidate.toLowerCase() !== failedLower
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function promoteActiveGeminiModel(modelName: string, apiKey: string): void {
+  const clean = (modelName || '').replace(/^models\//i, '').trim();
+  if (!clean) return;
+  const keyTag = (apiKey || '').trim().slice(-8) || 'default';
+  const existing = cachedActiveModels?.models ?? [...GEMINI_FALLBACK_SEED_MODELS];
+  cachedActiveModels = {
+    keyTag,
+    models: [clean, ...existing.filter((m) => m !== clean)],
+    fetchedAt: Date.now(),
+  };
+}
+
+export async function getActiveGeminiModels(
+  apiKey: string,
+  options?: { forceRefresh?: boolean; excludeModels?: Set<string> }
+): Promise<string[]> {
+  const cleanKey = (apiKey || '').trim();
+  const keyTag = cleanKey.slice(-8) || 'default';
+  const now = Date.now();
+
+  let liveModels: string[] | null =
+    !options?.forceRefresh &&
+    cachedActiveModels &&
+    cachedActiveModels.keyTag === keyTag &&
+    now - cachedActiveModels.fetchedAt < ACTIVE_MODELS_CACHE_TTL_MS
+      ? cachedActiveModels.models
+      : null;
+
+  if (!liveModels && cleanKey) {
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const url = `${GEMINI_API_BASE_URL}/v1beta/models?key=${encodeURIComponent(cleanKey)}&pageSize=100`;
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const payload = (await res.json().catch(() => null)) as {
+          models?: Array<{
+            name?: string;
+            supportedGenerationMethods?: string[];
+          }>;
+        } | null;
+
+        const excludedKeywordRe =
+          /embedding|imagen|veo|aqa|tts|transcribe|audio|live|lyria|robotics|computer-use|vision|bison|gecko|learnlm|gemma|nano|deep-research|exp-0/i;
+
+        const validItems = (payload?.models ?? [])
+          .filter((m) => {
+            const methods = Array.isArray(m.supportedGenerationMethods)
+              ? m.supportedGenerationMethods
+              : [];
+            if (!methods.includes('generateContent')) return false;
+            const rawName = (m.name || '').replace(/^models\//i, '').trim();
+            if (!/^gemini/i.test(rawName)) return false;
+            if (excludedKeywordRe.test(rawName)) return false;
+            return true;
+          })
+          .map((m) => (m.name || '').replace(/^models\//i, '').trim());
+
+        const modernItems = validItems.filter((name) => {
+          const vm = name.toLowerCase().match(/^gemini-(\d+)/);
+          return !vm || Number(vm[1]) >= 3;
+        });
+
+        const chosen = (modernItems.length > 0 ? modernItems : validItems).sort(
+          (a, b) => scoreActiveGeminiModel(b) - scoreActiveGeminiModel(a)
+        );
+
+        const unique = Array.from(new Set(chosen));
+        if (unique.length > 0) {
+          liveModels = unique;
+          cachedActiveModels = { keyTag, models: unique, fetchedAt: now };
+        }
+      }
+    } catch {
+      // Dùng danh sách dự phòng khi gọi /v1beta/models gặp lỗi mạng
+    } finally {
+      clearTimeout(timerId);
+    }
+  }
+
+  const finalList =
+    liveModels && liveModels.length > 0 ? liveModels : [...GEMINI_FALLBACK_SEED_MODELS];
+  return finalList.filter((m) => !options?.excludeModels?.has(m));
+}
 
 const ALLOWED_BINARY_MIME_RE =
   /^(application\/pdf|image\/(jpeg|jpg|png|webp|gif|heic|heif))$/i;
@@ -24,9 +167,11 @@ const SAFE_FILE_URI_RE =
   /^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/files\/[a-zA-Z0-9._-]+$/i;
 const SAFE_RESOURCE_NAME_RE = /^files\/[a-zA-Z0-9._-]+$/;
 const MAX_UPLOAD_BYTES = 55 * 1024 * 1024; // Cho phép tới 50MB (+ đệm an toàn)
+const MAX_INLINE_BASE64_CHARS = 22 * 1024 * 1024; // Đủ chứa mọi tệp PDF/Ảnh < 12MB (~16MB base64)
 const MAX_TEXT_CHARS = 300_000;
-const FILE_ACTIVE_POLL_INTERVAL_MS = 800;
-const FILE_ACTIVE_POLL_TIMEOUT_MS = 40_000;
+const FILE_ACTIVE_POLL_INTERVAL_MS = 700;
+const FILE_ACTIVE_POLL_TIMEOUT_MS = 15_000; // Tối đa 15 giây chờ ACTIVE cho tệp >= 12MB
+const PER_ATTEMPT_TIMEOUT_MS = 45_000; // Timeout nhanh 45 giây / lần gọi model
 
 const MISSING_KEY_MSG =
   'Chưa cấu hình GEMINI_API_KEY hoặc VITE_GEMINI_API_KEY trên máy chủ Vercel Settings.';
@@ -92,10 +237,16 @@ async function waitForGeminiFileActive(
   const deadline = Date.now() + FILE_ACTIVE_POLL_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(5000, Math.max(1000, deadline - Date.now()))
+    );
     try {
       const res = await fetch(url, {
         method: 'GET',
         headers: { 'x-goog-api-key': apiKey },
+        signal: controller.signal,
       });
       if (!res.ok) {
         if (res.status === 404) {
@@ -122,7 +273,9 @@ async function waitForGeminiFileActive(
         };
       }
     } catch {
-      return { ok: true };
+      if (Date.now() >= deadline) break;
+    } finally {
+      clearTimeout(timer);
     }
     await new Promise((r) => setTimeout(r, FILE_ACTIVE_POLL_INTERVAL_MS));
   }
@@ -130,8 +283,31 @@ async function waitForGeminiFileActive(
   return {
     ok: false,
     error:
-      'Tệp PDF dung lượng lớn đang mất nhiều thời gian xử lý trên Google AI. Vui lòng thử lại sau giây lát.',
+      'Quá 15 giây chờ trạng thái ACTIVE trên Google File API cho tệp dung lượng lớn (>= 12MB). Vui lòng tách nhỏ tệp dưới 12MB để xử lý trong 4–7 giây.',
   };
+}
+
+async function withPerAttemptTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  modelName: string
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timerId = setTimeout(() => {
+      const err = new Error(
+        `Model ${modelName} hết thời gian chờ phản hồi (${Math.round(timeoutMs / 1000)} giây).`
+      ) as Error & { code?: string; status?: number };
+      err.code = 'AI_TIMEOUT';
+      err.status = 504;
+      reject(err);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
 }
 
 async function deleteGeminiFileBestEffort(
@@ -320,7 +496,7 @@ export default async function handler(
       Boolean(inlineMime) &&
       ALLOWED_BINARY_MIME_RE.test(inlineMime) &&
       cleanInlineData.length >= 16 &&
-      cleanInlineData.length <= 20 * 1024 * 1024;
+      cleanInlineData.length <= MAX_INLINE_BASE64_CHARS;
 
     if (!hasFileUri && !hasInlineFile && textContent.length < 3) {
       res.status(400).json({
@@ -384,69 +560,113 @@ export default async function handler(
     parts.push({ text: prompt });
 
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
-    let modelUsed = GEMINI_ANALYZE_MODELS[0] as string;
+    const activeModels = await getActiveGeminiModels(apiKey);
+    let modelUsed = activeModels[0] ?? GEMINI_FALLBACK_SEED_MODELS[0];
     let lastErr: unknown;
 
-    // Ưu tiên chuẩn: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-3.8-flash
-    // Khi gặp 503 (UNAVAILABLE / high demand) hoặc 429: lập tức chuyển sang chuỗi dự phòng
-    // gemini-2.5-flash-lite -> gemini-2.5-flash -> gemini-3.8-flash và tự động thử lại tối đa 3 vòng.
-    const isTransientOverload = (status?: number, msg = ''): boolean =>
+    // Tự động lấy danh sách model sống qua getActiveGeminiModels(apiKey) (cache 30 phút).
+    // Timeout mỗi lần gọi model: 45 giây.
+    // - Lỗi 404 có gợi ý `models/<tên_mới>`: tách lấy tên model mới và gọi lại ngay lập tức!
+    // - Lỗi 503/429/timeout: lập tức chuyển sang model kế tiếp trong danh sách sống.
+    const isTransientFailure = (status?: number, code?: string, msg = ''): boolean =>
       status === 503 ||
+      status === 504 ||
       status === 429 ||
-      /503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|temporarily unavailable/i.test(
+      code === 'AI_TIMEOUT' ||
+      /503|504|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED|temporarily unavailable|hết thời gian chờ|timeout/i.test(
         msg
       );
 
-    const MAX_RETRY_ROUNDS = 3;
-    let modelOrder: string[] = [...GEMINI_ANALYZE_MODELS];
+    const isNotFoundFailure = (status?: number, msg = ''): boolean =>
+      status === 404 || /NOT_FOUND|no longer available|is not found/i.test(msg);
 
-    outerLoop: for (let round = 1; round <= MAX_RETRY_ROUNDS; round++) {
-      let sawTransientOverload = false;
+    const invokeModel = async (model: string) => {
+      const config: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+      };
+      if (responseSchema) {
+        config.responseSchema = responseSchema;
+      }
+      return withPerAttemptTimeout(
+        ai.models.generateContent({
+          model,
+          contents: { parts },
+          config: config as never,
+        }),
+        PER_ATTEMPT_TIMEOUT_MS,
+        model
+      );
+    };
 
-      for (let i = 0; i < modelOrder.length; i++) {
-        const model = modelOrder[i];
-        modelUsed = model;
-        try {
-          const config: Record<string, unknown> = {
-            responseMimeType: 'application/json',
-            temperature: 0.1,
-          };
-          if (/^gemini-2\.5-flash/i.test(model)) {
-            config.thinkingConfig = { thinkingBudget: 0 };
+    const triedModels = new Set<string>();
+    const unavailableModels = new Set<string>();
+    const queue: string[] = [...activeModels.slice(0, 6)];
+    let sawTransient = false;
+
+    while (queue.length > 0) {
+      const model = queue.shift()!;
+      if (triedModels.has(model) || unavailableModels.has(model)) continue;
+
+      modelUsed = model;
+      triedModels.add(model);
+      try {
+        response = await invokeModel(model);
+        promoteActiveGeminiModel(model, apiKey);
+        break;
+      } catch (err) {
+        lastErr = err;
+        const status = (err as { status?: number })?.status;
+        const code = (err as { code?: string })?.code;
+        const msg = err instanceof Error ? err.message : '';
+        if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+          throw err;
+        }
+        if (isNotFoundFailure(status, msg)) {
+          unavailableModels.add(model);
+          const suggested = extractSuggestedModelFromError(msg, model);
+          if (suggested && !triedModels.has(suggested) && !unavailableModels.has(suggested)) {
+            promoteActiveGeminiModel(suggested, apiKey);
+            queue.unshift(suggested);
           }
-          if (responseSchema) {
-            config.responseSchema = responseSchema;
-          }
-          response = await ai.models.generateContent({
-            model,
-            contents: { parts },
-            config: config as never,
-          });
-          break outerLoop;
-        } catch (err) {
-          lastErr = err;
-          const status = (err as { status?: number })?.status;
-          const msg = err instanceof Error ? err.message : '';
-          if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
-            throw err;
-          }
-          if (isTransientOverload(status, msg)) {
-            sawTransientOverload = true;
-            // Chuyển ngay sang model dự phòng tiếp theo không chờ đợi
-            continue;
-          }
-          // Lỗi 404 model không khả dụng hoặc lỗi khác -> thử model kế tiếp
           continue;
         }
+        if (isTransientFailure(status, code, msg)) {
+          sawTransient = true;
+          continue;
+        }
+        continue;
       }
+    }
 
-      if (!sawTransientOverload || round >= MAX_RETRY_ROUNDS) {
-        throw lastErr;
+    // Nếu gặp lỗi 503/429/timeout tạm thời -> thử lại 1 lượt ngắn qua các model còn sống
+    if (!response && sawTransient) {
+      const retryPool = activeModels
+        .filter((m) => !unavailableModels.has(m))
+        .slice(0, 3);
+      if (retryPool.length > 0) {
+        await new Promise((r) => setTimeout(r, 500));
+        const rotated = retryPool.length > 1 ? [...retryPool.slice(1), retryPool[0]] : retryPool;
+        for (const model of rotated) {
+          modelUsed = model;
+          try {
+            response = await invokeModel(model);
+            promoteActiveGeminiModel(model, apiKey);
+            break;
+          } catch (err) {
+            lastErr = err;
+            const status = (err as { status?: number })?.status;
+            const msg = err instanceof Error ? err.message : '';
+            if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
+              throw err;
+            }
+          }
+        }
       }
+    }
 
-      // Vòng retry sau khi gặp 503/429: ưu tiên nhảy ngay vào gemini-2.5-flash-lite -> gemini-2.5-flash -> gemini-3.8-flash
-      modelOrder = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash'];
-      await new Promise((r) => setTimeout(r, 650 * round));
+    if (!response) {
+      throw lastErr ?? new Error('Không nhận được phản hồi từ các model Gemini đang hoạt động.');
     }
 
     const parsed = parseJsonResponse(response?.text ?? '{}');
@@ -468,11 +688,21 @@ export default async function handler(
     const message =
       err instanceof Error ? err.message : 'Lỗi không xác định khi phân tích tài liệu bằng AI.';
     const status = (err as { status?: number })?.status;
+    const code = (err as { code?: string })?.code;
     if (status === 400 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(message)) {
       res.status(status === 403 ? 403 : 400).json({
         ok: false,
         error:
           'Khóa Gemini API chưa hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra lại trong Vercel Settings.',
+      });
+      return;
+    }
+    if (status === 504 || code === 'AI_TIMEOUT' || /hết thời gian chờ|timeout/i.test(message)) {
+      res.status(504).json({
+        ok: false,
+        code: 'AI_TIMEOUT',
+        error:
+          'Hết thời gian chờ AI phản hồi (45 giây/model) sau khi đã tự động thử qua các model dự phòng. Tệp vẫn được lưu giữ — vui lòng bấm "Quét lại" hoặc "Quét & Huấn luyện AI".',
       });
       return;
     }
@@ -484,7 +714,7 @@ export default async function handler(
         ok: false,
         code: 'AI_OVERLOADED',
         error:
-          'Máy chủ Gemini đang tạm quá tải (503 UNAVAILABLE) sau 3 lần tự động thử lại các model dự phòng. Tệp đã được lưu giữ — vui lòng bấm "Quét & Huấn luyện AI" sau ít giây.',
+          'Máy chủ Gemini đang tạm quá tải (503 UNAVAILABLE) sau khi tự động thử lại các model dự phòng. Tệp đã được lưu giữ — vui lòng bấm "Quét & Huấn luyện AI" sau ít giây.',
       });
       return;
     }

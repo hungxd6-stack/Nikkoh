@@ -17,11 +17,98 @@ interface ImagePayloadInput {
   data: string;
 }
 
-const GEMINI_VISION_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
+const GEMINI_API_BASE_URL = 'https://generativelanguage.googleapis.com';
+const ACTIVE_MODELS_CACHE_TTL_MS = 30 * 60 * 1000;
+const GEMINI_FALLBACK_SEED_MODELS = [
+  'gemini-4-carbon',
   'gemini-3.8-flash',
+  'gemini-3.5-flash',
 ] as const;
+
+let cachedActiveModels: { keyTag: string; models: string[]; fetchedAt: number } | null = null;
+
+function scoreActiveGeminiModel(id: string): number {
+  const lower = id.toLowerCase();
+  let s = 0;
+  if (lower.includes('gemini-4-carbon')) s += 10_000;
+  else if (lower.includes('carbon')) s += 9_000;
+  const m = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
+  s += m ? Number(m[1]) * 1000 + Number(m[2] || 0) * 100 : 3400;
+  if (lower.includes('flash')) s += 400;
+  else if (lower.includes('gemini')) s += 200;
+  if (lower.includes('latest') || lower.includes('hydrogen')) s += 120;
+  if (lower.includes('preview') || lower.includes('exp')) s -= 15;
+  return s;
+}
+
+function extractSuggestedModelFromError(errorMsg: string, failedModel?: string): string | null {
+  if (!errorMsg) return null;
+  const failedLower = (failedModel || '').toLowerCase();
+  const pref = errorMsg.match(
+    /(?:use|try|switch to|migrate to|replace with)\s+models\/([a-zA-Z0-9._-]+)/i
+  );
+  if (pref?.[1]) {
+    const c = pref[1].replace(/[.,;:!?)'"]+$/, '').trim();
+    if (c && c.toLowerCase() !== failedLower) return c;
+  }
+  const all = Array.from(errorMsg.matchAll(/models\/([a-zA-Z0-9._-]+)/gi));
+  for (let i = all.length - 1; i >= 0; i--) {
+    const c = (all[i][1] || '').replace(/[.,;:!?)'"]+$/, '').trim();
+    if (c && /^gemini-/i.test(c) && c.toLowerCase() !== failedLower) return c;
+  }
+  return null;
+}
+
+async function getActiveGeminiModels(apiKey: string): Promise<string[]> {
+  const cleanKey = (apiKey || '').trim();
+  const keyTag = cleanKey.slice(-8) || 'default';
+  const now = Date.now();
+  if (
+    cachedActiveModels &&
+    cachedActiveModels.keyTag === keyTag &&
+    now - cachedActiveModels.fetchedAt < ACTIVE_MODELS_CACHE_TTL_MS
+  ) {
+    return cachedActiveModels.models;
+  }
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch(
+      `${GEMINI_API_BASE_URL}/v1beta/models?key=${encodeURIComponent(cleanKey)}&pageSize=100`,
+      { method: 'GET', signal: controller.signal }
+    );
+    if (res.ok) {
+      const payload = (await res.json().catch(() => null)) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      } | null;
+      const excludedRe =
+        /embedding|imagen|veo|aqa|tts|transcribe|audio|live|lyria|robotics|computer-use|vision|bison|gecko|learnlm|gemma|nano|deep-research|exp-0/i;
+      const valid = (payload?.models ?? [])
+        .filter((m) => {
+          if (!Array.isArray(m.supportedGenerationMethods) || !m.supportedGenerationMethods.includes('generateContent')) return false;
+          const name = (m.name || '').replace(/^models\//i, '').trim();
+          return /^gemini/i.test(name) && !excludedRe.test(name);
+        })
+        .map((m) => (m.name || '').replace(/^models\//i, '').trim());
+      const modern = valid.filter((n) => {
+        const vm = n.toLowerCase().match(/^gemini-(\d+)/);
+        return !vm || Number(vm[1]) >= 3;
+      });
+      const list = Array.from(
+        new Set((modern.length > 0 ? modern : valid).sort((a, b) => scoreActiveGeminiModel(b) - scoreActiveGeminiModel(a)))
+      );
+      if (list.length > 0) {
+        cachedActiveModels = { keyTag, models: list, fetchedAt: now };
+        return list;
+      }
+    }
+  } catch {
+    // fallback below
+  } finally {
+    clearTimeout(timerId);
+  }
+  return [...GEMINI_FALLBACK_SEED_MODELS];
+}
 
 const MISSING_GEMINI_KEY_MESSAGE =
   'Chưa cấu hình VITE_GEMINI_API_KEY trên Vercel Settings — Vui lòng thêm biến môi trường hoặc nhập tay';
@@ -159,30 +246,37 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
 
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
     let lastErr: unknown;
-    for (let i = 0; i < GEMINI_VISION_MODELS.length; i++) {
-      const model = GEMINI_VISION_MODELS[i];
-      try {
-        response = await ai.models.generateContent({
-          model,
-          contents: { parts },
-          config: {
-            responseMimeType: 'application/json',
-            ...(/^gemini-2\.5-flash/i.test(model)
-              ? { thinkingConfig: { thinkingBudget: 0 } }
-              : {}),
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                fullName: { type: Type.STRING },
-                idNumber: { type: Type.STRING },
-                dateOfBirth: { type: Type.STRING },
-                permanentAddress: { type: Type.STRING },
-                issueDate: { type: Type.STRING },
-                issuePlace: { type: Type.STRING },
-              },
+    const triedModels = new Set<string>();
+    const callModel = (model: string) =>
+      ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              fullName: { type: Type.STRING },
+              idNumber: { type: Type.STRING },
+              dateOfBirth: { type: Type.STRING },
+              permanentAddress: { type: Type.STRING },
+              issueDate: { type: Type.STRING },
+              issuePlace: { type: Type.STRING },
             },
           },
-        });
+        },
+      });
+
+    const activeModels = await getActiveGeminiModels(apiKey);
+    const queue: string[] = [...activeModels.slice(0, 6)];
+    const unavailableModels = new Set<string>();
+
+    while (queue.length > 0) {
+      const model = queue.shift()!;
+      if (triedModels.has(model) || unavailableModels.has(model)) continue;
+      triedModels.add(model);
+      try {
+        response = await callModel(model);
         break;
       } catch (err) {
         lastErr = err;
@@ -191,10 +285,18 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         if (status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(msg)) {
           throw err;
         }
-        if (i === GEMINI_VISION_MODELS.length - 1) {
-          throw lastErr;
+        if (status === 404 || /NOT_FOUND|no longer available|is not found/i.test(msg)) {
+          unavailableModels.add(model);
+          const suggested = extractSuggestedModelFromError(msg, model);
+          if (suggested && !triedModels.has(suggested) && !unavailableModels.has(suggested)) {
+            queue.unshift(suggested);
+          }
         }
       }
+    }
+
+    if (!response) {
+      throw lastErr ?? new Error('Không thể kết nối các model Gemini đang hoạt động.');
     }
 
     const parsed = parseJsonResponse(response?.text ?? '{}');
