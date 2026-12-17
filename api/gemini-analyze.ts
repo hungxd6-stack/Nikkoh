@@ -16,6 +16,7 @@ const GEMINI_ANALYZE_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-3.8-flash',
+  'gemini-2.5-pro',
 ] as const;
 
 const ALLOWED_BINARY_MIME_RE =

@@ -18,9 +18,10 @@ interface ImagePayloadInput {
 }
 
 const GEMINI_VISION_MODELS = [
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
 ] as const;
 
 const MISSING_GEMINI_KEY_MESSAGE =
@@ -162,27 +163,23 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     for (let i = 0; i < GEMINI_VISION_MODELS.length; i++) {
       const model = GEMINI_VISION_MODELS[i];
       try {
-        const config: Record<string, unknown> = {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              fullName: { type: Type.STRING },
-              idNumber: { type: Type.STRING },
-              dateOfBirth: { type: Type.STRING },
-              permanentAddress: { type: Type.STRING },
-              issueDate: { type: Type.STRING },
-              issuePlace: { type: Type.STRING },
-            },
-          },
-        };
-        if (/^gemini-2\.5-flash/i.test(model)) {
-          config.thinkingConfig = { thinkingBudget: 0 };
-        }
         response = await ai.models.generateContent({
           model,
           contents: { parts },
-          config: config as never,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                fullName: { type: Type.STRING },
+                idNumber: { type: Type.STRING },
+                dateOfBirth: { type: Type.STRING },
+                permanentAddress: { type: Type.STRING },
+                issueDate: { type: Type.STRING },
+                issuePlace: { type: Type.STRING },
+              },
+            },
+          },
         });
         break;
       } catch (err) {

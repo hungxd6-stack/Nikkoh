@@ -13,9 +13,10 @@ interface VercelLikeResponse {
 }
 
 const GEMINI_VISION_MODELS = [
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
 ] as const;
 
 const MISSING_GEMINI_KEY_MESSAGE =
@@ -161,48 +162,44 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     for (let i = 0; i < GEMINI_VISION_MODELS.length; i++) {
       const model = GEMINI_VISION_MODELS[i];
       try {
-        const config: Record<string, unknown> = {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              partnerName: { type: Type.STRING },
-              contactName: { type: Type.STRING },
-              address: { type: Type.STRING },
-              taxCodeOrId: { type: Type.STRING },
-              phone: { type: Type.STRING },
-              email: { type: Type.STRING },
-              items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    quantity: { type: Type.NUMBER },
-                    unit: { type: Type.STRING },
-                    unitPrice: { type: Type.NUMBER },
-                    totalAmount: { type: Type.NUMBER },
-                  },
-                },
-              },
-              preTaxAmount: { type: Type.NUMBER },
-              vatPercent: { type: Type.NUMBER },
-              vatAmount: { type: Type.NUMBER },
-              totalAmount: { type: Type.NUMBER },
-              bankAccountNumber: { type: Type.STRING },
-              bankName: { type: Type.STRING },
-              bankAccountHolder: { type: Type.STRING },
-              notes: { type: Type.STRING },
-            },
-          },
-        };
-        if (/^gemini-2\.5-flash/i.test(model)) {
-          config.thinkingConfig = { thinkingBudget: 0 };
-        }
         response = await ai.models.generateContent({
           model,
           contents: { parts },
-          config: config as never,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                partnerName: { type: Type.STRING },
+                contactName: { type: Type.STRING },
+                address: { type: Type.STRING },
+                taxCodeOrId: { type: Type.STRING },
+                phone: { type: Type.STRING },
+                email: { type: Type.STRING },
+                items: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING },
+                      quantity: { type: Type.NUMBER },
+                      unit: { type: Type.STRING },
+                      unitPrice: { type: Type.NUMBER },
+                      totalAmount: { type: Type.NUMBER },
+                    },
+                  },
+                },
+                preTaxAmount: { type: Type.NUMBER },
+                vatPercent: { type: Type.NUMBER },
+                vatAmount: { type: Type.NUMBER },
+                totalAmount: { type: Type.NUMBER },
+                bankAccountNumber: { type: Type.STRING },
+                bankName: { type: Type.STRING },
+                bankAccountHolder: { type: Type.STRING },
+                notes: { type: Type.STRING },
+              },
+            },
+          },
         });
         break;
       } catch (err) {
