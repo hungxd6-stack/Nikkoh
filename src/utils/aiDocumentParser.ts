@@ -853,41 +853,38 @@ async function callGeminiVisionDirectRest(params: {
   const totalBudgetSec = Math.round(totalBudgetMs / 1000);
   const startedAtMs = Date.now();
 
-  for (let modelIdx = 0; modelIdx < GEMINI_VISION_MODELS.length; modelIdx++) {
-    const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-    if (remainingMs <= 1500) {
-      return {
-        ok: false,
-        error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
-      };
-    }
+  const MAX_RETRY_ROUNDS = 3;
+  let modelOrder: string[] = [...GEMINI_VISION_MODELS];
 
-    const modelName = GEMINI_VISION_MODELS[modelIdx];
-    const hasNextModel = modelIdx < GEMINI_VISION_MODELS.length - 1;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
-      params.apiKey
-    )}`;
+  for (let round = 1; round <= MAX_RETRY_ROUNDS; round++) {
+    let sawOverload = false;
 
-    const generationConfig: Record<string, unknown> = {
-      responseMimeType: 'application/json',
-      responseSchema: params.responseSchema,
-      temperature: 0.1,
-    };
-    if (/^gemini-2\.5-flash/i.test(modelName)) {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
-
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const attemptRemainingMs = totalBudgetMs - (Date.now() - startedAtMs);
-      if (attemptRemainingMs <= 1000) {
+    for (let modelIdx = 0; modelIdx < modelOrder.length; modelIdx++) {
+      const remainingMs = totalBudgetMs - (Date.now() - startedAtMs);
+      if (remainingMs <= 1500) {
         return {
           ok: false,
           error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
         };
       }
 
+      const modelName = modelOrder[modelIdx];
+      const hasNextModel = modelIdx < modelOrder.length - 1;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+        params.apiKey
+      )}`;
+
+      const generationConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        responseSchema: params.responseSchema,
+        temperature: 0.1,
+      };
+      if (/^gemini-2\.5-flash/i.test(modelName)) {
+        generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
       const controller = new AbortController();
-      const timerId = setTimeout(() => controller.abort(), attemptRemainingMs);
+      const timerId = setTimeout(() => controller.abort(), remainingMs);
 
       try {
         const res = await fetch(endpoint, {
@@ -924,32 +921,25 @@ async function callGeminiVisionDirectRest(params: {
             /NOT_FOUND|no longer available|is not found/i.test(apiMsg)
           ) {
             lastError = `Model ${modelName} không khả dụng (HTTP 404): ${apiMsg}`;
-            if (hasNextModel) {
-              break; // Tự động chuyển sang model dự phòng tiếp theo
-            }
-            return { ok: false, error: lastError };
+            if (hasNextModel) continue;
+            break;
           }
-          if (res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)) {
+          if (
+            res.status === 503 ||
+            res.status === 429 ||
+            /503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(apiMsg)
+          ) {
+            sawOverload = true;
             lastError =
-              'Hệ thống AI tạm quá tải hạn mức. Vui lòng thử lại sau vài giây hoặc nhập tay.';
-            if (hasNextModel) {
-              break; // Chuyển sang model dự phòng tiếp theo
-            }
-            if (attempt < 2) {
-              await new Promise((r) => setTimeout(r, 700 * attempt));
-              continue;
-            }
-            return { ok: false, error: lastError };
-          }
-          lastError = `Lỗi Gemini Vision (${modelName} - ${res.status}): ${apiMsg}`;
-          if (hasNextModel) {
-            break; // Thử ngay model dự phòng tiếp theo
-          }
-          if (res.status >= 500 && attempt < 2) {
-            await new Promise((r) => setTimeout(r, 700 * attempt));
+              res.status === 429 || /RESOURCE_EXHAUSTED/i.test(apiMsg)
+                ? 'Hệ thống AI tạm quá tải hạn mức (429). Vui lòng thử lại sau vài giây.'
+                : `Model ${modelName} tạm quá tải (503 UNAVAILABLE): ${apiMsg}`;
+            // Chuyển ngay sang model dự phòng kế tiếp không chờ đợi
             continue;
           }
-          return { ok: false, error: lastError };
+          lastError = `Lỗi Gemini Vision (${modelName} - ${res.status}): ${apiMsg}`;
+          if (hasNextModel) continue;
+          break;
         }
 
         const rawText = (payload?.candidates?.[0]?.content?.parts ?? [])
@@ -960,7 +950,7 @@ async function callGeminiVisionDirectRest(params: {
         const parsed = parseGeminiJsonText(rawText);
         if (Object.keys(parsed).length === 0 && hasNextModel) {
           lastError = `Model ${modelName} không trả về dữ liệu JSON hợp lệ.`;
-          break;
+          continue;
         }
 
         return {
@@ -978,21 +968,24 @@ async function callGeminiVisionDirectRest(params: {
             error: `Hết thời gian chờ AI phản hồi (tối đa ${totalBudgetSec} giây). Vui lòng thử lại.`,
           };
         }
+        sawOverload = true;
         lastError =
           err instanceof Error
             ? `Lỗi kết nối Gemini Vision (${modelName}): ${err.message}`
             : 'Không thể kết nối Gemini Vision API.';
-        if (hasNextModel) {
-          break; // Chuyển sang model dự phòng tiếp theo
-        }
-        if (attempt < 2) {
-          await new Promise((r) => setTimeout(r, 600));
-          continue;
-        }
+        continue;
       } finally {
         clearTimeout(timerId);
       }
     }
+
+    if (!sawOverload || round >= MAX_RETRY_ROUNDS) {
+      break;
+    }
+
+    // Nhảy ngay vào thứ tự dự phòng ưu tiên nhẹ/nhanh khi 503: gemini-2.5-flash-lite -> gemini-2.5-flash -> gemini-3.8-flash
+    modelOrder = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash'];
+    await new Promise((r) => setTimeout(r, 700 * round));
   }
 
   return { ok: false, error: lastError };
@@ -1010,87 +1003,138 @@ async function tryBackendGeminiAnalyze(
   body: Record<string, unknown>,
   timeoutMs = 90000
 ): Promise<BackendCallOutcome & { modelUsed?: string }> {
-  const controller = new AbortController();
-  const timerId = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch('/api/gemini-analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify(body),
-    });
+  const MAX_BACKEND_RETRIES = 3;
+  const startedAt = Date.now();
+  let lastError = 'Không thể xử lý yêu cầu phân tích AI lúc này.';
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (res.status === 404 || res.status === 405 || (res.ok && !contentType.includes('application/json'))) {
-      return { handled: false, ok: false };
-    }
-    if (!contentType.includes('application/json')) {
-      if (res.status !== 503 && resolveGeminiApiKey()) {
-        return { handled: false, ok: false };
-      }
-      return {
-        handled: true,
-        ok: false,
-        error: `Máy chủ phân tích AI trả về lỗi (HTTP ${res.status}). Vui lòng thử lại sau giây lát.`,
-      };
-    }
-
-    const json = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      data?: Record<string, unknown>;
-      modelUsed?: string;
-      error?: string;
-      code?: string;
-    } | null;
-
-    if (!json) {
-      return res.status >= 500 && !resolveGeminiApiKey()
-        ? {
-            handled: true,
-            ok: false,
-            error: `Máy chủ phân tích AI trả về phản hồi không hợp lệ (HTTP ${res.status}).`,
-          }
-        : { handled: false, ok: false };
-    }
-
-    if (res.status === 503 || json.code === 'MISSING_API_KEY') {
-      return {
-        handled: false,
-        ok: false,
-        missingKey: true,
-        error: json.error,
-      };
-    }
-
-    if (!res.ok || !json.ok || !json.data) {
-      return {
-        handled: true,
-        ok: false,
-        error: json.error || 'Không thể xử lý yêu cầu phân tích AI lúc này.',
-      };
-    }
-
-    return {
-      handled: true,
-      ok: true,
-      data: json.data,
-      modelUsed: json.modelUsed,
-    };
-  } catch (err) {
-    const isAbort =
-      err instanceof Error &&
-      (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
-    if (isAbort) {
+  for (let attempt = 1; attempt <= MAX_BACKEND_RETRIES; attempt++) {
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    if (remainingMs <= 1500) {
       return {
         handled: true,
         ok: false,
         error: 'Quá thời gian chờ máy chủ AI phản hồi. Vui lòng thử lại.',
       };
     }
-    return { handled: false, ok: false };
-  } finally {
-    clearTimeout(timerId);
+
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), remainingMs);
+    try {
+      const res = await fetch('/api/gemini-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify(body),
+      });
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.status === 404 || res.status === 405 || (res.ok && !contentType.includes('application/json'))) {
+        return { handled: false, ok: false };
+      }
+      if (!contentType.includes('application/json')) {
+        if ((res.status === 503 || res.status === 429) && attempt < MAX_BACKEND_RETRIES) {
+          await new Promise((r) => setTimeout(r, 700 * attempt));
+          continue;
+        }
+        if (res.status !== 503 && resolveGeminiApiKey()) {
+          return { handled: false, ok: false };
+        }
+        return {
+          handled: true,
+          ok: false,
+          error: `Máy chủ phân tích AI trả về lỗi (HTTP ${res.status}). Vui lòng thử lại sau giây lát.`,
+        };
+      }
+
+      const json = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        data?: Record<string, unknown>;
+        modelUsed?: string;
+        error?: string;
+        code?: string;
+      } | null;
+
+      if (!json) {
+        if (res.status >= 500 && attempt < MAX_BACKEND_RETRIES) {
+          await new Promise((r) => setTimeout(r, 700 * attempt));
+          continue;
+        }
+        return res.status >= 500 && !resolveGeminiApiKey()
+          ? {
+              handled: true,
+              ok: false,
+              error: `Máy chủ phân tích AI trả về phản hồi không hợp lệ (HTTP ${res.status}).`,
+            }
+          : { handled: false, ok: false };
+      }
+
+      if (json.code === 'MISSING_API_KEY') {
+        return {
+          handled: false,
+          ok: false,
+          missingKey: true,
+          error: json.error,
+        };
+      }
+
+      const isTransientOverload =
+        res.status === 503 ||
+        res.status === 429 ||
+        json.code === 'AI_OVERLOADED' ||
+        json.code === 'AI_RATE_LIMITED' ||
+        /503|UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(json.error || '');
+
+      if (isTransientOverload) {
+        lastError =
+          json.error || 'Hệ thống AI tạm quá tải (503 UNAVAILABLE). Vui lòng thử lại sau giây lát.';
+        if (attempt < MAX_BACKEND_RETRIES) {
+          await new Promise((r) => setTimeout(r, 850 * attempt));
+          continue;
+        }
+        return {
+          handled: true,
+          ok: false,
+          error: lastError,
+        };
+      }
+
+      if (!res.ok || !json.ok || !json.data) {
+        return {
+          handled: true,
+          ok: false,
+          error: json.error || 'Không thể xử lý yêu cầu phân tích AI lúc này.',
+        };
+      }
+
+      return {
+        handled: true,
+        ok: true,
+        data: json.data,
+        modelUsed: json.modelUsed,
+      };
+    } catch (err) {
+      const isAbort =
+        err instanceof Error &&
+        (err.name === 'AbortError' || /aborted|timeout/i.test(err.message));
+      if (isAbort) {
+        return {
+          handled: true,
+          ok: false,
+          error: 'Quá thời gian chờ máy chủ AI phản hồi. Vui lòng thử lại.',
+        };
+      }
+      lastError = err instanceof Error ? err.message : 'Lỗi kết nối máy chủ AI.';
+      if (attempt < MAX_BACKEND_RETRIES) {
+        await new Promise((r) => setTimeout(r, 650 * attempt));
+        continue;
+      }
+      return { handled: false, ok: false };
+    } finally {
+      clearTimeout(timerId);
+    }
   }
+
+  return { handled: true, ok: false, error: lastError };
 }
 
 async function tryBackendExtractEndpoint(

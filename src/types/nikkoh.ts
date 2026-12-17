@@ -2516,12 +2516,15 @@ export type AiTrainingSpecialSheetSubType =
   | 'STAGE_ACCEPTANCE'
   | 'OTHER';
 
+export type AiTrainingLanguage = 'VN' | 'EN' | 'BILINGUAL';
+
 export interface AiTrainingHighlightSpan {
   id: string;
   text: string;
   color?: string;
   fieldKey?: string;
   fieldLabel?: string;
+  language?: AiTrainingLanguage;
   sourceDocId: string;
   sourceDocName: string;
   slot: AiTrainingSlotKey;
@@ -2560,6 +2563,9 @@ export interface AiTrainingDocument {
   id: string;
   slot: AiTrainingSlotKey;
   subType?: AiTrainingSpecialSheetSubType;
+  language?: AiTrainingLanguage;
+  parseStatus?: 'PARSING' | 'READY' | 'NEEDS_RESCAN';
+  parseError?: string;
   fileName: string;
   fileFormat: 'docx' | 'xlsx' | 'pdf' | 'rtf' | 'other';
   mimeType?: string;
@@ -2577,6 +2583,7 @@ export interface AiTrainingFieldRule {
   id: string;
   fieldKey: string;
   fieldLabel: string;
+  language?: AiTrainingLanguage;
   sampleValue: string;
   mappedAcrossSlots: AiTrainingSlotKey[];
   sourceType: 'HIGHLIGHT' | 'AI_DETECTED_MISSING' | 'MANUAL';
@@ -2586,15 +2593,20 @@ export interface AiTrainingFieldRule {
 
 export interface AiTrainingTestDataset {
   projectName: string;
+  projectNameEn?: string;
   projectCode: string;
   contractNumber: string;
   signedDate: string;
   clientName: string;
+  clientNameEn?: string;
   clientTaxCode: string;
   clientAddress: string;
+  clientAddressEn?: string;
   clientRepresentative: string;
+  clientRepresentativeEn?: string;
   clientBankAccount: string;
   clientBankName: string;
+  clientBankNameEn?: string;
   contractValue: number;
   vatPercent: number;
   advanceAmount: number;
@@ -2603,7 +2615,9 @@ export interface AiTrainingTestDataset {
   variationAmount: number;
   warrantyRetentionAmount: number;
   signatoryName: string;
+  signatoryNameEn?: string;
   signatoryTitle: string;
+  signatoryTitleEn?: string;
   constructionStartDate: string;
   constructionEndDate: string;
 }

@@ -4,6 +4,7 @@ import {
   AiTrainingDocument,
   AiTrainingFieldRule,
   AiTrainingHighlightSpan,
+  AiTrainingLanguage,
   AiTrainingProfile,
   AiTrainingSlotKey,
   AiTrainingSpecialSheetSubType,
@@ -50,7 +51,12 @@ import {
   exportCleanSpreadsheetFile,
   getCachedOriginalFileBuffer,
 } from '../utils/formatPreservingExport';
-import { buildDeterministicReplacementsForDocument } from './aiTrainingStore';
+import {
+  buildDeterministicReplacementsForDocument,
+  detectDocumentLanguage,
+  formatDateEN,
+  numberToEnglishCurrencyWords,
+} from './aiTrainingStore';
 
 export {
   analyzeAnyDocumentSmart,
@@ -3481,6 +3487,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
 }): Promise<{
   ok: boolean;
   fileFormat: AiTrainingDocument['fileFormat'];
+  language: AiTrainingLanguage;
   extractedText: string;
   detectedHighlights: AiTrainingHighlightSpan[];
   columnRules: AiTrainingColumnRule[];
@@ -3503,14 +3510,20 @@ export async function extractTrainingDocumentWithHighlights(params: {
       });
       const buf = await file.arrayBuffer();
       const { text, highlights } = await extractDocxHighlightsWithJsZip(buf);
+      const docLang = detectDocumentLanguage(file.name, text);
       const mappedHighlights: AiTrainingHighlightSpan[] = highlights.map((h, idx) => {
         const meta = inferFieldMetaFromHighlightText(h.text, h.contextExcerpt);
+        const spanLang =
+          docLang === 'BILINGUAL'
+            ? detectDocumentLanguage(undefined, `${h.contextExcerpt || ''} ${h.text}`)
+            : docLang;
         return {
           id: `hl-${docId}-${idx}`,
           text: h.text,
           color: h.color,
           fieldKey: meta.fieldKey,
           fieldLabel: meta.fieldLabel,
+          language: spanLang,
           sourceDocId: docId,
           sourceDocName: file.name,
           slot,
@@ -3523,6 +3536,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
       return {
         ok: true,
         fileFormat: 'docx',
+        language: docLang,
         extractedText: text,
         detectedHighlights: mappedHighlights,
         columnRules: [],
@@ -3543,6 +3557,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
       return {
         ok: true,
         fileFormat: lower.endsWith('.rtf') ? 'rtf' : 'other',
+        language: detectDocumentLanguage(file.name, text),
         extractedText: text,
         detectedHighlights: [],
         columnRules: [],
@@ -3568,6 +3583,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
         buf,
         file.name
       );
+      const docLang = detectDocumentLanguage(file.name, text);
       const mappedHighlights: AiTrainingHighlightSpan[] = highlights.map((h, idx) => {
         const meta = inferFieldMetaFromHighlightText(h.text, h.contextExcerpt);
         return {
@@ -3576,6 +3592,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
           color: h.color,
           fieldKey: meta.fieldKey,
           fieldLabel: meta.fieldLabel,
+          language: docLang,
           sourceDocId: docId,
           sourceDocName: file.name,
           slot,
@@ -3598,6 +3615,7 @@ export async function extractTrainingDocumentWithHighlights(params: {
       return {
         ok: true,
         fileFormat: 'xlsx',
+        language: docLang,
         extractedText: text,
         detectedHighlights: mappedHighlights,
         columnRules,
@@ -3646,7 +3664,8 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
       if (!smartRes.ok || !smartRes.data) {
         return {
           ok: false,
-          fileFormat: 'pdf',
+          fileFormat: lower.endsWith('.pdf') || mime === 'application/pdf' ? 'pdf' : 'other',
+          language: detectDocumentLanguage(file.name, ''),
           extractedText: '',
           detectedHighlights: [],
           columnRules: [],
@@ -3658,6 +3677,7 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
         typeof smartRes.data.extractedText === 'string'
           ? smartRes.data.extractedText.trim()
           : '';
+      const docLang = detectDocumentLanguage(file.name, extractedText);
       const rawHl = Array.isArray(smartRes.data.detectedHighlights)
         ? smartRes.data.detectedHighlights
         : [];
@@ -3680,6 +3700,10 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
               typeof h.fieldLabel === 'string' && h.fieldLabel.trim()
                 ? h.fieldLabel.trim()
                 : fallbackMeta.fieldLabel,
+            language:
+              docLang === 'BILINGUAL'
+                ? detectDocumentLanguage(undefined, `${contextExcerpt} ${text}`)
+                : docLang,
             sourceDocId: docId,
             sourceDocName: file.name,
             slot,
@@ -3694,6 +3718,7 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
       return {
         ok: true,
         fileFormat: lower.endsWith('.pdf') || mime === 'application/pdf' ? 'pdf' : 'other',
+        language: docLang,
         extractedText,
         detectedHighlights: mappedHighlights,
         columnRules: [],
@@ -3705,6 +3730,7 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
     return {
       ok: true,
       fileFormat: 'other',
+      language: detectDocumentLanguage(file.name, rawText),
       extractedText: rawText.slice(0, 200000),
       detectedHighlights: [],
       columnRules: [],
@@ -3712,7 +3738,8 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
   } catch (err) {
     return {
       ok: false,
-      fileFormat: 'other',
+      fileFormat: lower.endsWith('.pdf') ? 'pdf' : lower.endsWith('.docx') ? 'docx' : lower.endsWith('.xlsx') ? 'xlsx' : 'other',
+      language: detectDocumentLanguage(file.name, ''),
       extractedText: '',
       detectedHighlights: [],
       columnRules: [],
@@ -3722,6 +3749,62 @@ Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao g�
           : `Không thể đọc tệp "${file.name}".`,
     };
   }
+}
+
+/**
+ * Quét lại 1 tài liệu đã lưu trong bộ mẫu (dùng khi lần đầu quét AI gặp 503/lỗi mạng) mà KHÔNG cần người dùng tải lại file từ máy tính.
+ */
+export async function rescanTrainingDocumentFromStored(
+  doc: AiTrainingDocument,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  language: AiTrainingLanguage;
+  extractedText: string;
+  detectedHighlights: AiTrainingHighlightSpan[];
+  columnRules: AiTrainingColumnRule[];
+  error?: string;
+}> {
+  let buffer: ArrayBuffer | null = getCachedOriginalFileBuffer(doc.id);
+  if (!buffer && doc.originalFileBase64) {
+    try {
+      buffer = base64ToArrayBuffer(doc.originalFileBase64);
+    } catch {
+      buffer = null;
+    }
+  }
+  if (!buffer && doc.fileUrl && /^https?:\/\//i.test(doc.fileUrl)) {
+    try {
+      const res = await fetch(doc.fileUrl);
+      if (res.ok) buffer = await res.arrayBuffer();
+    } catch {
+      buffer = null;
+    }
+  }
+
+  if (!buffer) {
+    return {
+      ok: false,
+      fileFormat: doc.fileFormat,
+      language: doc.language || detectDocumentLanguage(doc.fileName, doc.extractedText),
+      extractedText: doc.extractedText || '',
+      detectedHighlights: doc.detectedHighlights ?? [],
+      columnRules: doc.columnRules ?? [],
+      error: `Không tìm thấy dữ liệu tệp gốc "${doc.fileName}" trong bộ nhớ tạm hoặc Supabase Storage.`,
+    };
+  }
+
+  const reconstructedFile = new File([buffer], doc.fileName, {
+    type: doc.mimeType || 'application/octet-stream',
+  });
+  return extractTrainingDocumentWithHighlights({
+    file: reconstructedFile,
+    slot: doc.slot,
+    docId: doc.id,
+    subType: doc.subType,
+    onProgress,
+  });
 }
 
 export interface AiTrainingPackAnalysisResult {
@@ -3772,16 +3855,26 @@ export async function trainAiPartnerPackWithAi(
     SPECIAL_SHEETS: 'BIỂU MẪU BẢNG TÍNH ĐẶC THÙ (BOQ / QUYẾT TOÁN / NGHIỆM THU)',
   };
 
+  const hasEnDocs = docs.some(
+    (d) => (d.language || detectDocumentLanguage(d.fileName, d.extractedText)) !== 'VN'
+  );
+
   const combinedPackText = [
     `CHỦ ĐẦU TƯ / TỔNG THẦU: ${profile.partnerName} (${
       profile.partnerType === 'GENERAL_CONTRACTOR' ? 'Tổng thầu' : 'Chủ đầu tư'
     })`,
     `THỂ LOẠI GÓI THẦU: ${profile.packageType || 'Fit-out'}`,
+    `CHẾ ĐỘ NGÔN NGỮ BỘ HỒ SƠ: ${
+      hasEnDocs
+        ? 'SONG NGỮ VIỆT - ANH (có file Tiếng Anh hoặc file song ngữ VN-EN — BẮT BUỘC phân tách rõ quy tắc VN và EN!)'
+        : 'TIẾNG VIỆT (vẫn gắn nhãn language: "VN" hoặc "EN" nếu có đoạn Tiếng Anh)'
+    }`,
     ...docs.map((doc, i) => {
+      const docLang = doc.language || detectDocumentLanguage(doc.fileName, doc.extractedText);
       const hlList = (doc.detectedHighlights ?? [])
         .map(
           (h) =>
-            `  - "${h.text}" [màu: ${h.color || 'yellow'}] (ngữ cảnh: ${
+            `  - "${h.text}" [màu: ${h.color || 'yellow'}, ngôn ngữ: ${h.language || docLang}] (ngữ cảnh: ${
               h.contextExcerpt || ''
             })`
         )
@@ -3797,7 +3890,7 @@ export async function trainAiPartnerPackWithAi(
       return [
         `\n================ TÀI LIỆU #${i + 1} | ID: ${doc.id} | NHÓM: ${doc.slot} (${
           slotLabels[doc.slot]
-        })${doc.subType ? ` [${doc.subType}]` : ''} | FILE: ${doc.fileName} ================`,
+        })${doc.subType ? ` [${doc.subType}]` : ''} | NGÔN NGỮ: ${docLang} | FILE: ${doc.fileName} ================`,
         hlList ? `[CÁC VÙNG NGƯỜI DÙNG ĐÃ TÔ HIGHLIGHT SẴN]:\n${hlList}` : '[CHƯA PHÁT HIỆN HIGHLIGHT TÔ MÀU SẴN]',
         colList ? `[CẤU TRÚC CỘT BẢNG TÍNH PHÁT HIỆN]:\n${colList}` : '',
         `[TOÀN VĂN NỘI DUNG TÀI LIỆU]:\n${(doc.extractedText || '').slice(0, 35000)}`,
@@ -3815,33 +3908,29 @@ export async function trainAiPartnerPackWithAi(
     timeoutMs: 120000,
     onProgress,
     prompt: `Bạn là Kỹ sư trưởng Hệ thống AI ERP của Công ty Cổ phần Xây dựng và Thương mại Nikkoh Việt Nam.
-Người dùng vừa nạp bộ hồ sơ mẫu hoàn thiện (Hợp đồng + các form Giai đoạn 1, 2, 3 + Phụ lục + Form BOQ / Quyết toán / Nghiệm thu) của đối tác "${profile.partnerName}" (gói thầu "${profile.packageType}").
+Người dùng vừa nạp bộ hồ sơ mẫu hoàn thiện (Hợp đồng bản Tiếng Việt, bản Tiếng Anh hoặc song ngữ VN-EN + các form Giai đoạn 1, 2, 3 + Phụ lục + Form BOQ / Quyết toán / Nghiệm thu) của đối tác "${profile.partnerName}" (gói thầu "${profile.packageType}").
 
-NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CHỈ DỪNG Ở CHỖ ĐÃ HIGHLIGHT):
-1. ĐỐI CHIẾU CHÉO & LẬP BỘ QUY TẮC ÁNH XẠ (fieldRules):
-   - Từ các vùng người dùng đã highlight và cấu trúc toàn bộ hồ sơ, tạo danh sách fieldRules chuẩn hóa gồm:
-     * fieldKey: chuẩn hóa trong tập: "contractNumber" | "signedDate" | "projectName" | "projectCode" | "clientName" | "clientTaxCode" | "clientAddress" | "clientRepresentative" | "clientBankAccount" | "clientBankName" | "contractValue" | "vatPercent" | "advanceAmount" | "stage2Amount" | "settlementValue" | "variationAmount" | "warrantyRetentionAmount" | "signatoryName" | "signatoryTitle" | "constructionStartDate" | "constructionEndDate" hoặc khóa ngắn rõ ràng.
-     * fieldLabel: tên tiếng Việt dễ hiểu (VD: "Số Hợp đồng", "Giá trị Đợt 1 Tạm ứng"...).
-     * sampleValue: CHÍNH XÁC giá trị mẫu xuất hiện trong bộ hồ sơ này (nguyên văn để có thể thay thế in-place).
+NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — PHÂN TÁCH RÕ TIẾNG VIỆT (VN) VÀ TIẾNG ANH (EN)):
+1. ĐỐI CHIẾU CHÉO & LẬP BỘ QUY TẮC ÁNH XẠ SONG NGỮ (fieldRules):
+   - Từ các vùng người dùng đã highlight và cấu trúc toàn bộ hồ sơ (cả 1 file song ngữ lẫn 2 file tách rời VN + EN), tạo danh sách fieldRules chuẩn hóa gồm:
+     * fieldKey: chuẩn hóa trong tập:
+       - Dùng chung/VN: "contractNumber" | "signedDate" | "projectName" | "projectCode" | "clientName" | "clientTaxCode" | "clientAddress" | "clientRepresentative" | "signatoryTitle" | "clientBankAccount" | "clientBankName" | "contractValue" | "contractValueWords" | "vatPercent" | "advanceAmount" | "advanceAmountWords" | "stage2Amount" | "stage2AmountWords" | "settlementValue" | "settlementValueWords" | "variationAmount" | "warrantyRetentionAmount" | "constructionStartDate" | "constructionEndDate"
+       - Bản Tiếng Anh (tách riêng rule có language="EN"): "projectNameEn" | "clientNameEn" | "clientAddressEn" | "clientRepresentativeEn" | "signatoryTitleEn" | "clientBankNameEn" | "contractValueWordsEn" | "advanceAmountWordsEn" | "stage2AmountWordsEn" | "settlementValueWordsEn" | "signedDateEn" | "constructionStartDateEn" | "constructionEndDateEn"
+     * language: BẮT BUỘC là "VN", "EN" hoặc "BILINGUAL" (dùng "BILINGUAL" chỉ cho mã số trung tính như Số HĐ, MST, Số TKNH, tỷ lệ %; còn mọi trường chữ như Tên CĐT, Địa chỉ, Tiền bằng chữ, Người đại diện, Chức vụ, Tên dự án, Ngày ký phải tách rõ "VN" và "EN").
+     * fieldLabel: ghi kèm ngôn ngữ rõ ràng (VD: "Tên CĐT (VN)", "Tên CĐT (EN)", "Địa chỉ (VN)", "Địa chỉ (EN)", "Số tiền bằng chữ (VN)", "Số tiền bằng chữ (EN)", "Chức vụ người ký (EN)").
+     * sampleValue: CHÍNH XÁC giá trị mẫu xuất hiện nguyên văn trong bộ hồ sơ này để thay thế in-place 100%.
      * mappedAcrossSlots: mảng các nhóm tài liệu có dùng trường này ("CONTRACT" | "STAGE_1_ADVANCE" | "STAGE_2_INTERIM" | "STAGE_3_SETTLEMENT" | "ADDENDUM" | "SPECIAL_SHEETS").
-     * note: ghi chú ngắn quy tắc lấy dữ liệu (VD: "Lấy từ Hợp đồng chính điền vào Đề nghị tạm ứng GĐ1 & Quyết toán GĐ3").
+     * note: ghi chú ngắn quy tắc ánh xạ giữa bản VN / bản EN và các đợt thanh toán.
 
-2. PHÁT HIỆN VỊ TRÍ THÔNG TIN ĐỘNG BỊ HIGHLIGHT THIẾU (missingHighlightAlerts) — RẤT QUAN TRỌNG:
-   - Soi kỹ TOÀN BỘ văn bản của Hợp đồng và mọi form biểu! Tìm TẤT CẢ các giá trị động quan trọng (Số HĐ, Ngày ký, Tên dự án, MST, Số tài khoản, Ngân hàng, Giá trị HĐ, Giá trị đợt, Tiền bằng chữ, Tên người ký / chức vụ, Ngày bắt đầu/kết thúc, Giá trị phát sinh, Bảo hành...) ĐANG XUẤT HIỆN TRONG VĂN BẢN nhưng CHƯA nằm trong danh sách "[CÁC VÙNG NGƯỜI DÙNG ĐÃ TÔ HIGHLIGHT SẴN]".
-   - Với mỗi vị trí thiếu, trả về:
-     * sourceDocId: đúng ID tài liệu (VD: "doc-...")
-     * sourceDocName: đúng tên file
-     * slot: đúng mã nhóm tài liệu
-     * text: CHÍNH XÁC cụm giá trị động bị bỏ sót nguyên văn trong tài liệu
-     * fieldKey & fieldLabel: loại trường tương ứng
-     * contextExcerpt: nguyên văn dòng/câu chứa cụm từ đó để người dùng nhìn là nhận ra ngay
-     * reason: giải thích ngắn gọn 1 câu vì sao nên bổ sung vào bộ quy tắc học.
+2. PHÁT HIỆN VỊ TRÍ THÔNG TIN ĐỘNG BỊ HIGHLIGHT THIẾU (missingHighlightAlerts) — CẢ BẢN VN VÀ BẢN EN:
+   - Soi kỹ TOÀN BỘ văn bản của cả bản Tiếng Việt và bản Tiếng Anh! Tìm TẤT CẢ các giá trị động quan trọng ĐANG XUẤT HIỆN TRONG VĂN BẢN nhưng CHƯA nằm trong danh sách highlight sẵn.
+   - Với mỗi vị trí thiếu, trả về: sourceDocId, sourceDocName, slot, language ("VN"|"EN"|"BILINGUAL"), text, fieldKey, fieldLabel, contextExcerpt, reason.
 
-3. PHÁP NHÂN ĐỐI TÁC (partnerLegal): trích xuất đầy đủ companyName, companyNameEn, taxCode, address, representative, title, bankAccount, bankName, phone, email.
+3. PHÁP NHÂN ĐỐI TÁC SONG NGỮ (partnerLegal): trích xuất đầy đủ companyName (VN), companyNameEn (EN), taxCode, address (VN), addressEn (EN), representative, title (VN), titleEn (EN), bankAccount, bankName, phone, email.
 
-4. CẤU TRÚC CỘT BOQ / QUYẾT TOÁN (boqColumnSchema): Nếu có bảng tính BOQ / Quyết toán / Nghiệm thu giai đoạn, chuẩn hóa danh sách cột (columnKey, headerText, mappedField thuộc "STT"|"ITEM_NAME"|"UNIT"|"CONTRACT_QTY"|"ACTUAL_QTY"|"UNIT_PRICE"|"CONTRACT_AMOUNT"|"ACTUAL_AMOUNT"|"VARIATION_AMOUNT"|"VAT"|"ADVANCE_DEDUCTION"|"WARRANTY_RETENTION"|"NET_PAYABLE"|"OTHER", sheetName, formulaHint).
+4. CẤU TRÚC CỘT BOQ / QUYẾT TOÁN (boqColumnSchema): chuẩn hóa danh sách cột (columnKey, headerText, mappedField, sheetName, formulaHint).
 
-5. learnedSummary: tóm tắt sắc gọn 2-3 câu về cấu trúc bộ hồ sơ đối tác, các liên kết giữa BOQ -> Hợp đồng -> Thanh quyết toán và số vị trí highlight thiếu phát hiện được.`,
+5. learnedSummary: tóm tắt 2-3 câu về cấu trúc bộ hồ sơ (nêu rõ có hỗ trợ song ngữ VN-EN hay 2 file VN + EN), các liên kết giữa BOQ -> Hợp đồng -> Thanh quyết toán và số vị trí highlight thiếu.`,
     responseSchema: {
       type: 'OBJECT',
       properties: {
@@ -3852,6 +3941,7 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
             properties: {
               fieldKey: { type: 'STRING' },
               fieldLabel: { type: 'STRING' },
+              language: { type: 'STRING' },
               sampleValue: { type: 'STRING' },
               mappedAcrossSlots: { type: 'ARRAY', items: { type: 'STRING' } },
               note: { type: 'STRING' },
@@ -3866,6 +3956,7 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
               sourceDocId: { type: 'STRING' },
               sourceDocName: { type: 'STRING' },
               slot: { type: 'STRING' },
+              language: { type: 'STRING' },
               text: { type: 'STRING' },
               fieldKey: { type: 'STRING' },
               fieldLabel: { type: 'STRING' },
@@ -3881,8 +3972,10 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
             companyNameEn: { type: 'STRING' },
             taxCode: { type: 'STRING' },
             address: { type: 'STRING' },
+            addressEn: { type: 'STRING' },
             representative: { type: 'STRING' },
             title: { type: 'STRING' },
+            titleEn: { type: 'STRING' },
             bankAccount: { type: 'STRING' },
             bankName: { type: 'STRING' },
             phone: { type: 'STRING' },
@@ -3914,36 +4007,59 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
     };
   }
 
+  const normalizeLang = (raw: unknown, fallback: AiTrainingLanguage = 'VN'): AiTrainingLanguage => {
+    const s = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+    if (s === 'EN' || s === 'ENGLISH') return 'EN';
+    if (s === 'BILINGUAL' || s === 'VN+EN' || s === 'BOTH') return 'BILINGUAL';
+    if (s === 'VN' || s === 'VI' || s === 'VIETNAMESE') return 'VN';
+    return fallback;
+  };
+
   const d = smartRes.data;
   const rawRules = Array.isArray(d.fieldRules) ? d.fieldRules : [];
   const fieldRules: AiTrainingFieldRule[] = rawRules
     .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-    .map((r, idx) => ({
-      id: `rule-${Date.now()}-${idx}`,
-      fieldKey: typeof r.fieldKey === 'string' && r.fieldKey.trim() ? r.fieldKey.trim() : `field_${idx}`,
-      fieldLabel:
-        typeof r.fieldLabel === 'string' && r.fieldLabel.trim()
-          ? r.fieldLabel.trim()
-          : 'Trường thông tin',
-      sampleValue: typeof r.sampleValue === 'string' ? r.sampleValue.trim() : '',
-      mappedAcrossSlots: sanitizeSlotList(r.mappedAcrossSlots, docs[0].slot),
-      sourceType: 'HIGHLIGHT' as const,
-      confirmed: true,
-      note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : undefined,
-    }))
+    .map((r, idx) => {
+      const sampleValue = typeof r.sampleValue === 'string' ? r.sampleValue.trim() : '';
+      const rawKey =
+        typeof r.fieldKey === 'string' && r.fieldKey.trim() ? r.fieldKey.trim() : `field_${idx}`;
+      const inferredFallbackLang: AiTrainingLanguage = /en$/i.test(rawKey)
+        ? 'EN'
+        : detectDocumentLanguage(undefined, sampleValue);
+      return {
+        id: `rule-${Date.now()}-${idx}`,
+        fieldKey: rawKey,
+        fieldLabel:
+          typeof r.fieldLabel === 'string' && r.fieldLabel.trim()
+            ? r.fieldLabel.trim()
+            : 'Trường thông tin',
+        language: normalizeLang(r.language, inferredFallbackLang),
+        sampleValue,
+        mappedAcrossSlots: sanitizeSlotList(r.mappedAcrossSlots, docs[0].slot),
+        sourceType: 'HIGHLIGHT' as const,
+        confirmed: true,
+        note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : undefined,
+      };
+    })
     .filter((r) => r.sampleValue.length >= 2);
 
   // Merge thêm các highlight trực tiếp từ Word/Excel nếu AI chưa đưa vào fieldRules
-  const existingSamples = new Set(fieldRules.map((r) => r.sampleValue.toLowerCase()));
+  const existingSamples = new Set(
+    fieldRules.map((r) => `${r.language || 'VN'}::${r.sampleValue.toLowerCase()}`)
+  );
   for (const doc of docs) {
+    const docLang = doc.language || detectDocumentLanguage(doc.fileName, doc.extractedText);
     for (const h of doc.detectedHighlights ?? []) {
       if (!h.confirmed || h.text.trim().length < 2) continue;
-      if (existingSamples.has(h.text.trim().toLowerCase())) continue;
-      existingSamples.add(h.text.trim().toLowerCase());
+      const hLang = h.language || docLang;
+      const key = `${hLang}::${h.text.trim().toLowerCase()}`;
+      if (existingSamples.has(key)) continue;
+      existingSamples.add(key);
       fieldRules.push({
         id: `rule-hl-${doc.id}-${fieldRules.length}`,
         fieldKey: h.fieldKey || 'customField',
-        fieldLabel: h.fieldLabel || 'Vùng Highlight gốc',
+        fieldLabel: `${h.fieldLabel || 'Vùng Highlight gốc'} (${hLang})`,
+        language: hLang,
         sampleValue: h.text.trim(),
         mappedAcrossSlots: [doc.slot],
         sourceType: 'HIGHLIGHT',
@@ -3969,6 +4085,8 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
         typeof m.slot === 'string' && VALID_SLOTS.includes(m.slot.trim().toUpperCase() as AiTrainingSlotKey)
           ? (m.slot.trim().toUpperCase() as AiTrainingSlotKey)
           : matchedDoc.slot;
+      const docFallbackLang =
+        matchedDoc.language || detectDocumentLanguage(matchedDoc.fileName, matchedDoc.extractedText);
       return {
         id: `miss-${Date.now()}-${idx}`,
         text,
@@ -3981,6 +4099,7 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
           typeof m.fieldLabel === 'string' && m.fieldLabel.trim()
             ? m.fieldLabel.trim()
             : inferFieldMetaFromHighlightText(text).fieldLabel,
+        language: normalizeLang(m.language, docFallbackLang),
         sourceDocId: matchedDoc.id,
         sourceDocName: matchedDoc.fileName,
         slot: rawSlot,
@@ -4037,8 +4156,10 @@ NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CH
       companyNameEn: str(o.companyNameEn),
       taxCode: str(o.taxCode),
       address: str(o.address),
+      addressEn: str(o.addressEn),
       representative: str(o.representative),
       title: str(o.title),
+      titleEn: str(o.titleEn),
       bankAccount: str(o.bankAccount),
       bankName: str(o.bankName),
       phone: str(o.phone),
@@ -4144,9 +4265,17 @@ export async function runAiTrainingFormTest(params: {
     return { ok: false, error: 'Chưa có nội dung form trống để AI thực hiện điền thử.' };
   }
 
+  const docLanguage: AiTrainingLanguage =
+    mode === 'FROM_SAMPLE' && sampleDoc
+      ? sampleDoc.language || detectDocumentLanguage(sampleDoc.fileName, sampleDoc.extractedText)
+      : detectDocumentLanguage(sourceFileName, sourceText);
+
   const rulesSummary = profile.fieldRules
     .filter((r) => r.confirmed)
-    .map((r) => `- ${r.fieldLabel} (${r.fieldKey}): mẫu cũ = "${r.sampleValue}"`)
+    .map(
+      (r) =>
+        `- [${r.language || 'VN'}] ${r.fieldLabel} (${r.fieldKey}): mẫu cũ = "${r.sampleValue}"`
+    )
     .join('\n');
 
   const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
@@ -4155,27 +4284,42 @@ export async function runAiTrainingFormTest(params: {
     timeoutMs: 90000,
     onProgress,
     prompt: `Bạn là AI Kế toán Dự án Nikkoh Việt Nam đang thực hiện TEST ĐIỀN FORM TỰ ĐỘNG cho đối tác "${profile.partnerName}" (${profile.packageType}).
+NGÔN NGỮ CỦA FORM CẦN ĐIỀN: ${
+      docLanguage === 'BILINGUAL'
+        ? 'SONG NGỮ VIỆT - ANH (1 file song ngữ — BẮT BUỘC điền nội dung Tiếng Việt vào cột/đoạn Tiếng Việt và nội dung Tiếng Anh chuẩn vào cột/đoạn Tiếng Anh!)'
+        : docLanguage === 'EN'
+        ? 'TIẾNG ANH (EN — BẮT BUỘC điền toàn bộ giá trị bằng Tiếng Anh chuẩn, tiền bằng chữ Tiếng Anh, ngày kiểu Tiếng Anh!)'
+        : 'TIẾNG VIỆT (VN — điền toàn bộ giá trị bằng Tiếng Việt chuẩn!)'
+    }
 
 KIẾN THỨC QUY TẮC ĐÃ HỌC Ở CỘT 2:
 ${rulesSummary || '(Chưa có quy tắc mẫu)'}
 
-DỮ LIỆU DỰ ÁN MỚI CẦN ĐIỀN VÀO FORM:
+DỮ LIỆU DỰ ÁN MỚI CẦN ĐIỀN VÀO FORM (ĐẦY ĐỦ SONG NGỮ VN + EN):
 ${JSON.stringify(
   {
     ...dataset,
-    contractValueWords: numberToVietnameseCurrencyWords(dataset.contractValue),
-    advanceAmountWords: numberToVietnameseCurrencyWords(dataset.advanceAmount),
-    stage2AmountWords: numberToVietnameseCurrencyWords(dataset.stage2Amount),
-    settlementValueWords: numberToVietnameseCurrencyWords(dataset.settlementValue),
+    signedDateEn: formatDateEN(dataset.signedDate),
+    constructionStartDateEn: formatDateEN(dataset.constructionStartDate),
+    constructionEndDateEn: formatDateEN(dataset.constructionEndDate),
+    contractValueWordsVn: numberToVietnameseCurrencyWords(dataset.contractValue),
+    contractValueWordsEn: numberToEnglishCurrencyWords(dataset.contractValue),
+    advanceAmountWordsVn: numberToVietnameseCurrencyWords(dataset.advanceAmount),
+    advanceAmountWordsEn: numberToEnglishCurrencyWords(dataset.advanceAmount),
+    stage2AmountWordsVn: numberToVietnameseCurrencyWords(dataset.stage2Amount),
+    stage2AmountWordsEn: numberToEnglishCurrencyWords(dataset.stage2Amount),
+    settlementValueWordsVn: numberToVietnameseCurrencyWords(dataset.settlementValue),
+    settlementValueWordsEn: numberToEnglishCurrencyWords(dataset.settlementValue),
   },
   null,
   2
 )}
 
 NHIỆM VỤ:
-Hãy tìm mọi vị trí cần điền trong FORM TRỐNG (dấu chấm "....", "____", "[...]", "{{...}}", hoặc giá trị mẫu cũ) và trả về JSON gồm:
+Hãy tìm mọi vị trí cần điền trong FORM (dấu chấm "....", "____", "[...]", "{{...}}", hoặc giá trị mẫu cũ) và trả về JSON gồm:
 - replacements: mảng các cặp thay thế chính xác nguyên văn ({ fieldLabel, oldText, newValue }):
-  * oldText PHẢI là cụm ngữ cảnh nguyên văn tồn tại trong form gốc (VD: "Số HĐ: .........." -> newValue: "Số HĐ: 01/2026/HĐTC-NK", KHÔNG trả về oldText quá ngắn như "..." đứng một mình để tránh thay nhầm vị trí khác trong XML Word/Excel!).
+  * oldText PHẢI là cụm ngữ cảnh nguyên văn tồn tại trong form gốc (VD: "Số HĐ: .........." -> newValue: "Số HĐ: 01/2026/HĐTC-NK", hoặc "Contract No.: .........." -> newValue: "Contract No.: 01/2026/HĐTC-NK", KHÔNG trả về oldText quá ngắn như "..." đứng một mình để tránh thay nhầm vị trí khác trong XML Word/Excel!).
+  * Với form song ngữ hoặc form EN: tuyệt đối điền đúng Tiếng Việt vào phần VN và đúng Tiếng Anh (dịch chuẩn nếu cần) vào phần EN!
 - summary: tóm tắt ngắn 1-2 câu về kết quả điền thử.`,
     responseSchema: {
       type: 'OBJECT',
