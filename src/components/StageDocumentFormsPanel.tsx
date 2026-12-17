@@ -73,6 +73,7 @@ import {
   MAX_INLINE_BASE64_BYTES,
   normalizeReplacementList,
 } from '../utils/formatPreservingExport';
+import { syncUploadedDocumentToAiTraining } from '../services/aiTrainingStore';
 import {
   autoFillAndCheckClientFormWithAi,
   extractTemplateTextFromFile,
@@ -495,13 +496,18 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       }
 
       const report = aiRes.data;
-      const verbatimContent = tpl.content || report.filledContent || targetForm.content;
-      const nextIssues = buildInlineHighlightIssues(
-        verbatimContent,
+      const baseTemplateContent = tpl.content || report.extractedText || targetForm.content;
+      const filledContent = report.filledContent || baseTemplateContent;
+      const errorIssues = buildInlineHighlightIssues(
+        filledContent,
         report.spellingErrors,
         report.formatErrors,
         report.mismatchErrors
       );
+      const nextIssues: StageFormCheckIssue[] = [
+        ...errorIssues,
+        ...(report.autoFilledIssues ?? []),
+      ];
       const nextPending = countPendingInlineIssues(nextIssues);
       const nowIso = new Date().toISOString();
       const tplFormat =
@@ -516,11 +522,15 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         originalFileBase64: tpl.originalFileBase64 ?? targetForm.originalFileBase64,
         originalFileMimeType: tpl.originalFileMimeType ?? targetForm.originalFileMimeType,
         originalFileFormat: tplFormat ?? targetForm.originalFileFormat,
+        fromAiTraining: tpl.fromAiTraining ?? targetForm.fromAiTraining,
+        aiTrainingProfileId: tpl.aiTrainingProfileId ?? targetForm.aiTrainingProfileId,
+        aiTrainingProfileName: tpl.aiTrainingProfileName ?? targetForm.aiTrainingProfileName,
+        aiTrainingDocId: tpl.aiTrainingDocId ?? targetForm.aiTrainingDocId,
         autoReusedProjectDnttTemplate: false,
         autoReusedFromStageLabel: undefined,
-        textReplacements: [],
-        content: verbatimContent,
-        baselineContent: verbatimContent,
+        textReplacements: report.replacements ?? [],
+        content: filledContent,
+        baselineContent: baseTemplateContent,
         trackChangesHistory: [],
         amount: effectiveAmount,
         percent: effectivePercent,
@@ -550,21 +560,24 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       await persistForms(propagated.updatedForms);
       setEditingIssueId(null);
-      setFullTextDraft(verbatimContent);
-      if (nextPending > 0) {
-        setSettlementReviewData(null);
-        setReviewModalOpen(true);
-      }
+      setFullTextDraft(filledContent);
+      // Luôn mở Popup rà soát & sửa trực tiếp tại chỗ sau khi tự điền để Kế toán kiểm tra mọi vùng màu xanh lam & chỉnh sửa tự do 100%
+      setSettlementReviewData(null);
+      setReviewModalOpen(true);
       const reuseSuffix =
         propagated.reusedFormIds.length > 0
           ? ` · ⚡ Đã tự động dùng mẫu ĐNTT này cho ${propagated.reusedFormIds.length} đợt thanh toán khác.`
+          : '';
+      const filledNote =
+        (report.replacements?.length ?? 0) > 0
+          ? ` (đã tự điền ${report.replacements.length} vị trí)`
           : '';
       setFeedback({
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã nạp mẫu kho CĐT (${tpl.fileName || tpl.title}) & AI đối chiếu đạt chuẩn 100% (0 lỗi)${reuseSuffix}`
-            : `AI đã rà soát mẫu kho CĐT & phát hiện ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
+            ? `Đã nạp mẫu (${tpl.fileName || tpl.title})${filledNote} & đạt chuẩn 100% (0 lỗi)${reuseSuffix}`
+            : `AI đã nạp mẫu${filledNote} & phát hiện ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
       });
     } finally {
       setBusyAi(false);
@@ -645,18 +658,45 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
       }
 
       const report = aiRes.data;
-      const verbatimContent =
+      const baseOriginalContent =
         rawTemplateText && !rawTemplateText.startsWith('[Vui lòng')
           ? rawTemplateText
-          : report.filledContent || rawTemplateText || targetForm.content;
-      const nextIssues = buildInlineHighlightIssues(
-        verbatimContent,
+          : report.extractedText || rawTemplateText || targetForm.content;
+      const filledContent = report.filledContent || baseOriginalContent;
+      const errorIssues = buildInlineHighlightIssues(
+        filledContent,
         report.spellingErrors,
         report.formatErrors,
         report.mismatchErrors
       );
+      const nextIssues: StageFormCheckIssue[] = [
+        ...errorIssues,
+        ...(report.autoFilledIssues ?? []),
+      ];
       const nextPending = countPendingInlineIssues(nextIssues);
       const nowIso = new Date().toISOString();
+
+      // Tự động liên thông chiều ngược: lưu ngay biểu mẫu vừa tải vào kho AI Training của đúng Chủ đầu tư
+      const trainingSlot =
+        targetForm.stageKey === 'ADVANCE_1'
+          ? 'STAGE_1_ADVANCE'
+          : phase === 'STAGE_3' || targetForm.stageKey === 'SETTLEMENT'
+          ? 'STAGE_3_SETTLEMENT'
+          : 'STAGE_2_INTERIM';
+      void syncUploadedDocumentToAiTraining({
+        clientName: project.client,
+        packageType:
+          project.packageType ||
+          cm.winningQuotation?.scopeOfWork?.slice(0, 60) ||
+          'Fit-out',
+        slot: trainingSlot,
+        fileName: file.name,
+        mimeType: file.type || undefined,
+        fileUrl: uploadRes.ok ? uploadRes.publicUrl : undefined,
+        originalFileBase64,
+        extractedText: baseOriginalContent,
+        actorName: currentUser.name,
+      });
 
       const nextTemplates = [
         silentTpl,
@@ -681,9 +721,9 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         originalFileFormat: officeFormat ?? undefined,
         autoReusedProjectDnttTemplate: false,
         autoReusedFromStageLabel: undefined,
-        textReplacements: [],
-        content: verbatimContent,
-        baselineContent: verbatimContent,
+        textReplacements: report.replacements ?? [],
+        content: filledContent,
+        baselineContent: baseOriginalContent,
         trackChangesHistory: [],
         amount: effectiveAmount,
         percent: effectivePercent,
@@ -720,23 +760,26 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
 
       await persistForms(propagated.updatedForms, { templates: nextTemplates });
       setEditingIssueId(null);
-      setFullTextDraft(verbatimContent);
-      if (nextPending > 0) {
-        setSettlementReviewData(null);
-        setReviewModalOpen(true);
-      }
+      setFullTextDraft(filledContent);
+      // Luôn mở Popup Rà soát & Sửa trực tiếp tại chỗ sau khi tự điền
+      setSettlementReviewData(null);
+      setReviewModalOpen(true);
       const reuseSuffix =
         propagated.reusedFormIds.length > 0
           ? ` · ⚡ Tự động tái sử dụng mẫu ĐNTT cho ${propagated.reusedFormIds.length} đợt thanh toán khác.`
+          : '';
+      const filledNote =
+        (report.replacements?.length ?? 0) > 0
+          ? ` · Đã tự điền ${report.replacements.length} vị trí`
           : '';
       setFeedback({
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã quét Form "${file.name}" — đạt chuẩn 0 lỗi${
+            ? `Đã quét & đồng bộ AI Training Form "${file.name}"${filledNote} — đạt chuẩn 0 lỗi${
                 officeFormat ? ` (.${officeFormat})` : ''
               }${reuseSuffix}`
-            : `Đã quét Form "${file.name}" & phát hiện ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
+            : `Đã quét & đồng bộ AI Training Form "${file.name}"${filledNote} · ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
       });
     } finally {
       setBusyAi(false);
@@ -1898,9 +1941,38 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             )}
                           </div>
 
-                          {/* Trạng thái Kho CĐT & Nút tác vụ nhanh trên từng dòng Checklist */}
+                          {/* Trạng thái Kho AI Training / CĐT & Nút tác vụ nhanh trên từng dòng Checklist */}
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            {form.autoReusedProjectDnttTemplate ? (
+                            {form.fromAiTraining || matchedWarehouseTpl?.fromAiTraining ? (
+                              <>
+                                <span
+                                  data-testid={`ai-training-std-badge-${form.id}`}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-50 border border-sky-300 text-sky-900 text-[10px] font-bold"
+                                  title={
+                                    form.aiTrainingProfileName ||
+                                    matchedWarehouseTpl?.aiTrainingProfileName ||
+                                    'Mẫu chuẩn đồng bộ từ AI Training'
+                                  }
+                                >
+                                  ⚡ Mẫu chuẩn AI Training
+                                </span>
+                                {canEditRow && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedFormId(form.id);
+                                      setSettlementReviewData(null);
+                                      setReviewModalOpen(true);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    <Edit3 className="w-2.5 h-2.5" />
+                                    Xem &amp; Sửa trực tiếp
+                                  </button>
+                                )}
+                              </>
+                            ) : form.autoReusedProjectDnttTemplate ? (
                               <>
                                 <span
                                   data-testid={`dntt-auto-reused-badge-${form.id}`}
@@ -1957,7 +2029,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                                     ) : (
                                       <Zap className="w-2.5 h-2.5" />
                                     )}
-                                    Áp dụng &amp; rà soát
+                                    Áp dụng &amp; tự điền
                                   </button>
                                 )}
                               </>
@@ -1968,7 +2040,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             ) : (
                               <>
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
-                                  Chưa có mẫu trong kho
+                                  Chưa có trong AI Training
                                 </span>
                                 {canEditRow && (
                                   <label
@@ -1976,7 +2048,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-indigo-300 hover:bg-indigo-50 text-indigo-700 text-[10px] font-bold cursor-pointer"
                                   >
                                     <Upload className="w-2.5 h-2.5" />
-                                    📤 Tải file mẫu lên
+                                    📤 Tải mẫu mới lên
                                     <input
                                       type="file"
                                       accept=".docx,.doc,.xlsx,.xls,.csv,.pdf,.txt,image/*"

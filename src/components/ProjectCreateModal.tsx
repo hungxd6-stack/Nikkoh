@@ -121,6 +121,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
 
   const [name, setName] = useState('');
   const [client, setClient] = useState('');
+  const [packageType, setPackageType] = useState('');
   const [location, setLocation] = useState('TP. Hồ Chí Minh');
   const [startDate, setStartDate] = useState(
     new Date().toISOString().slice(0, 10)
@@ -216,6 +217,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         const d = JSON.parse(raw) as {
           name?: string;
           client?: string;
+          packageType?: string;
           location?: string;
           startDate?: string;
           endDate?: string;
@@ -245,6 +247,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         if (hasContent) {
           if (typeof d.name === 'string') setName(d.name);
           if (typeof d.client === 'string') setClient(d.client);
+          if (typeof d.packageType === 'string') setPackageType(d.packageType);
           if (typeof d.location === 'string') setLocation(d.location);
           if (typeof d.startDate === 'string') setStartDate(d.startDate);
           if (typeof d.endDate === 'string') setEndDate(d.endDate);
@@ -307,6 +310,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
         JSON.stringify({
           name,
           client,
+          packageType,
           location,
           startDate,
           endDate,
@@ -335,6 +339,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     createDraftKey,
     name,
     client,
+    packageType,
     location,
     startDate,
     endDate,
@@ -368,6 +373,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
     clearCreateDraft();
     setName('');
     setClient('');
+    setPackageType('');
     setLocation('TP. Hồ Chí Minh');
     setContractValue(1_800_000_000);
     setExpectedProfitMargin(25);
@@ -863,6 +869,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
       code: projectCode,
       name: name.trim(),
       client: client.trim(),
+      ...(packageType.trim() ? { packageType: packageType.trim() } : {}),
       location: location.trim(),
       startDate,
       endDate,
@@ -1188,6 +1195,26 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                   </div>
 
                   <div>
+                    <label htmlFor="prj-package-type" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Thể loại gói thầu
+                    </label>
+                    <select
+                      id="prj-package-type"
+                      value={packageType}
+                      onChange={(e) => setPackageType(e.target.value)}
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-slate-900"
+                    >
+                      <option value="">Tự động nhận diện</option>
+                      <option value="Fit-out">Fit-out</option>
+                      <option value="Cải tạo nhỏ">Cải tạo nhỏ</option>
+                      <option value="Phá dỡ">Phá dỡ</option>
+                      <option value="Cung cấp hàng hóa">Cung cấp hàng hóa</option>
+                      <option value="Thi công M&E">Thi công M&amp;E</option>
+                      <option value="Nội thất rời">Nội thất rời</option>
+                    </select>
+                  </div>
+
+                  <div>
                     <label htmlFor="prj-loc" className="block text-xs font-semibold text-slate-700 mb-1">
                       Địa điểm công trình
                     </label>
@@ -1200,7 +1227,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                     />
                   </div>
 
-                  <div className="sm:col-span-1 lg:col-span-2">
+                  <div>
                     <label htmlFor="prj-start" className="block text-xs font-semibold text-slate-700 mb-1">
                       Ngày bắt đầu
                     </label>
@@ -1213,7 +1240,7 @@ export const ProjectCreateModal: React.FC<ProjectCreateModalProps> = ({
                     />
                   </div>
 
-                  <div className="sm:col-span-1 lg:col-span-2">
+                  <div>
                     <label htmlFor="prj-end" className="block text-xs font-semibold text-slate-700 mb-1">
                       Ngày bàn giao trên hợp đồng
                     </label>
