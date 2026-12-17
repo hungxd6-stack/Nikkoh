@@ -1,5 +1,13 @@
 import * as XLSX from 'xlsx';
 import {
+  AiTrainingColumnRule,
+  AiTrainingDocument,
+  AiTrainingFieldRule,
+  AiTrainingHighlightSpan,
+  AiTrainingProfile,
+  AiTrainingSlotKey,
+  AiTrainingSpecialSheetSubType,
+  AiTrainingTestDataset,
   ContractAuditIssue,
   ContractDraftAuditReport,
   ContractPaymentScenario,
@@ -19,7 +27,11 @@ import {
 import {
   analyzeAnyDocumentSmart,
   extractDocumentTextFast,
+  extractDocxHighlightsWithJsZip,
   extractDocxTextWithJsZip,
+  extractLegacyDocRawText,
+  extractRtfRawText,
+  extractSpreadsheetWithHighlights,
   SCANNED_PDF_TIMEOUT_MS,
   type SmartAiProgress,
 } from '../utils/aiDocumentParser';
@@ -29,7 +41,16 @@ import {
   findPartnerKnowledgeProfileByName,
   numberToVietnameseCurrencyWords,
 } from '../utils/contractWorkflow';
-import { detectOfficeFormat } from '../utils/formatPreservingExport';
+import {
+  applyReplacementsToDocxBuffer,
+  applyReplacementsToXlsxBuffer,
+  base64ToArrayBuffer,
+  detectOfficeFormat,
+  downloadRealRtfDocumentFile,
+  exportCleanSpreadsheetFile,
+  getCachedOriginalFileBuffer,
+} from '../utils/formatPreservingExport';
+import { buildDeterministicReplacementsForDocument } from './aiTrainingStore';
 
 export {
   analyzeAnyDocumentSmart,
@@ -3379,4 +3400,995 @@ export async function extractSubcontractorQuotationWithAi(
     },
   };
 }
+
+// ============================================================================
+// PHÂN HỆ ĐỘC LẬP: AI TRAINING — ĐỌC ĐA ĐỊNH DẠNG, PHÁT HIỆN HIGHLIGHT & TEST FORM
+// ============================================================================
+
+const STANDARD_TRAINING_FIELD_HINTS: Array<{
+  fieldKey: string;
+  fieldLabel: string;
+  pattern: RegExp;
+}> = [
+  { fieldKey: 'contractNumber', fieldLabel: 'Số Hợp đồng', pattern: /h[đd]|s[ốo]\s*h[đd]|\/\d{4}|contract\s*no/i },
+  { fieldKey: 'signedDate', fieldLabel: 'Ngày ký HĐ', pattern: /\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b|ng[àa]y\s+\d{1,2}\s+th[áa]ng/i },
+  { fieldKey: 'clientTaxCode', fieldLabel: 'Mã số thuế (MST)', pattern: /\b\d{10}(?:-\d{3})?\b/ },
+  { fieldKey: 'clientBankAccount', fieldLabel: 'Số tài khoản ngân hàng', pattern: /\b\d{9,16}\b/ },
+  { fieldKey: 'contractValue', fieldLabel: 'Giá trị Hợp đồng / Đợt TT', pattern: /\b\d{1,3}(?:[.,]\d{3}){2,}\b|vn[đd]|đồng/i },
+  { fieldKey: 'clientName', fieldLabel: 'Tên Chủ đầu tư / Tổng thầu', pattern: /c[ôo]ng\s*ty|tnhh|c[ổo]\s*ph[ầa]n|jsc|ltd/i },
+  { fieldKey: 'signatoryName', fieldLabel: 'Đại diện / Người ký', pattern: /[ôo]ng\s+|b[àa]\s+|mr\.|ms\.|gi[áa]m\s*[đd][ốo]c/i },
+];
+
+function inferFieldMetaFromHighlightText(
+  text: string,
+  contextExcerpt = ''
+): { fieldKey: string; fieldLabel: string } {
+  const combined = `${contextExcerpt} ${text}`;
+  for (const hint of STANDARD_TRAINING_FIELD_HINTS) {
+    if (hint.pattern.test(text)) {
+      return { fieldKey: hint.fieldKey, fieldLabel: hint.fieldLabel };
+    }
+  }
+  const lowerCtx = combined.toLowerCase();
+  if (/mã\s*số\s*thuế|mst|tax\s*code/.test(lowerCtx)) {
+    return { fieldKey: 'clientTaxCode', fieldLabel: 'Mã số thuế (MST)' };
+  }
+  if (/tài\s*khoản|stk|bank\s*account/.test(lowerCtx)) {
+    return { fieldKey: 'clientBankAccount', fieldLabel: 'Số tài khoản' };
+  }
+  if (/ngân\s*hàng|bank\s*name/.test(lowerCtx)) {
+    return { fieldKey: 'clientBankName', fieldLabel: 'Tên ngân hàng' };
+  }
+  if (/địa\s*chỉ|address/.test(lowerCtx)) {
+    return { fieldKey: 'clientAddress', fieldLabel: 'Địa chỉ CĐT' };
+  }
+  if (/đại\s*diện|người\s*ký|representative/.test(lowerCtx)) {
+    return { fieldKey: 'signatoryName', fieldLabel: 'Người đại diện / Ký' };
+  }
+  if (/tạm\s*ứng|đợt\s*1|advance/.test(lowerCtx)) {
+    return { fieldKey: 'advanceAmount', fieldLabel: 'Giá trị Tạm ứng Đợt 1' };
+  }
+  if (/đợt\s*2|70%|giữa\s*kỳ/.test(lowerCtx)) {
+    return { fieldKey: 'stage2Amount', fieldLabel: 'Giá trị Thanh toán Đợt 2' };
+  }
+  if (/quyết\s*toán|settlement/.test(lowerCtx)) {
+    return { fieldKey: 'settlementValue', fieldLabel: 'Giá trị Quyết toán' };
+  }
+  if (/phát\s*sinh|phụ\s*lục|variation/.test(lowerCtx)) {
+    return { fieldKey: 'variationAmount', fieldLabel: 'Giá trị Phát sinh' };
+  }
+  if (/bảo\s*hành|retention/.test(lowerCtx)) {
+    return { fieldKey: 'warrantyRetentionAmount', fieldLabel: 'Tiền giữ lại bảo hành' };
+  }
+  if (/dự\s*án|công\s*trình|project/.test(lowerCtx)) {
+    return { fieldKey: 'projectName', fieldLabel: 'Tên dự án / Công trình' };
+  }
+  return { fieldKey: 'customField', fieldLabel: 'Trường thông tin động' };
+}
+
+/**
+ * Đọc tài liệu nạp vào phân hệ AI Training (Word .docx/.rtf, Excel .xlsx/.xls/.csv, PDF văn bản & PDF scan dấu đỏ/ảnh):
+ * - Word (.docx): JSZip đọc word/document.xml + header/footer và phát hiện chính xác mọi cụm tô màu <w:highlight> / <w:shd>.
+ * - Excel (.xlsx/.xls/.csv): giữ cấu trúc cột, công thức và các ô tô màu nền highlight để học Form BOQ / Quyết toán / Nghiệm thu.
+ * - PDF / Scan dấu đỏ / Ảnh: tải trực tiếp qua Google Gemini Resumable Upload API lấy fileUri, chờ ACTIVE và đọc bằng gemini-2.5-flash.
+ */
+export async function extractTrainingDocumentWithHighlights(params: {
+  file: File;
+  slot: AiTrainingSlotKey;
+  docId: string;
+  subType?: AiTrainingSpecialSheetSubType;
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{
+  ok: boolean;
+  fileFormat: AiTrainingDocument['fileFormat'];
+  extractedText: string;
+  detectedHighlights: AiTrainingHighlightSpan[];
+  columnRules: AiTrainingColumnRule[];
+  error?: string;
+}> {
+  const { file, slot, docId, subType, onProgress } = params;
+  const lower = (file.name || '').toLowerCase();
+  const mime = (file.type || '').toLowerCase();
+
+  try {
+    // 1. Word .docx (JSZip XML + Highlight detection)
+    if (
+      lower.endsWith('.docx') ||
+      mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ) {
+      onProgress?.({
+        stage: 'extracting',
+        message: `Đang giải mã XML & quét vùng tô màu Highlight trong ${file.name}...`,
+        percent: 45,
+      });
+      const buf = await file.arrayBuffer();
+      const { text, highlights } = await extractDocxHighlightsWithJsZip(buf);
+      const mappedHighlights: AiTrainingHighlightSpan[] = highlights.map((h, idx) => {
+        const meta = inferFieldMetaFromHighlightText(h.text, h.contextExcerpt);
+        return {
+          id: `hl-${docId}-${idx}`,
+          text: h.text,
+          color: h.color,
+          fieldKey: meta.fieldKey,
+          fieldLabel: meta.fieldLabel,
+          sourceDocId: docId,
+          sourceDocName: file.name,
+          slot,
+          contextExcerpt: h.contextExcerpt,
+          isAutoDetectedMissing: false,
+          confirmed: true,
+        };
+      });
+      onProgress?.({ stage: 'done', message: 'Hoàn tất đọc file Word & Highlight.', percent: 100 });
+      return {
+        ok: true,
+        fileFormat: 'docx',
+        extractedText: text,
+        detectedHighlights: mappedHighlights,
+        columnRules: [],
+      };
+    }
+
+    // 2. Word .rtf / .doc
+    if (lower.endsWith('.rtf') || mime.includes('rtf') || lower.endsWith('.doc')) {
+      onProgress?.({
+        stage: 'extracting',
+        message: `Đang giải mã văn bản tiếng Việt từ ${file.name}...`,
+        percent: 50,
+      });
+      const text = lower.endsWith('.doc')
+        ? extractLegacyDocRawText(await file.arrayBuffer())
+        : extractRtfRawText(await file.text());
+      onProgress?.({ stage: 'done', message: 'Hoàn tất đọc file Word.', percent: 100 });
+      return {
+        ok: true,
+        fileFormat: lower.endsWith('.rtf') ? 'rtf' : 'other',
+        extractedText: text,
+        detectedHighlights: [],
+        columnRules: [],
+      };
+    }
+
+    // 3. Excel .xlsx / .xls / .csv (SheetJS + cell fill highlight + BOQ/Settlement columns)
+    if (
+      lower.endsWith('.xlsx') ||
+      lower.endsWith('.xls') ||
+      lower.endsWith('.csv') ||
+      mime.includes('spreadsheet') ||
+      mime.includes('excel') ||
+      mime === 'text/csv'
+    ) {
+      onProgress?.({
+        stage: 'extracting',
+        message: `Đang đọc cấu trúc cột, công thức & ô highlight trong ${file.name}...`,
+        percent: 50,
+      });
+      const buf = await file.arrayBuffer();
+      const { text, highlights, detectedColumns } = await extractSpreadsheetWithHighlights(
+        buf,
+        file.name
+      );
+      const mappedHighlights: AiTrainingHighlightSpan[] = highlights.map((h, idx) => {
+        const meta = inferFieldMetaFromHighlightText(h.text, h.contextExcerpt);
+        return {
+          id: `hl-${docId}-${idx}`,
+          text: h.text,
+          color: h.color,
+          fieldKey: meta.fieldKey,
+          fieldLabel: meta.fieldLabel,
+          sourceDocId: docId,
+          sourceDocName: file.name,
+          slot,
+          sheetName: h.sheetName,
+          cellRef: h.cellRef,
+          contextExcerpt: h.contextExcerpt,
+          isAutoDetectedMissing: false,
+          confirmed: true,
+        };
+      });
+      const columnRules: AiTrainingColumnRule[] = detectedColumns.map((col, idx) => ({
+        id: `col-${docId}-${idx}`,
+        columnKey: col.columnKey,
+        headerText: col.headerText,
+        mappedField: col.mappedField,
+        sheetName: col.sheetName,
+        formulaHint: col.formulaHint,
+      }));
+      onProgress?.({ stage: 'done', message: 'Hoàn tất đọc bảng tính Excel.', percent: 100 });
+      return {
+        ok: true,
+        fileFormat: 'xlsx',
+        extractedText: text,
+        detectedHighlights: mappedHighlights,
+        columnRules,
+      };
+    }
+
+    // 4. PDF văn bản / PDF scan dấu đỏ / Ảnh chụp -> Google Gemini Resumable Upload API -> fileUri -> ACTIVE -> gemini-2.5-flash
+    if (
+      lower.endsWith('.pdf') ||
+      mime === 'application/pdf' ||
+      mime.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lower)
+    ) {
+      const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+        file,
+        fileName: file.name,
+        timeoutMs: SCANNED_PDF_TIMEOUT_MS,
+        onProgress,
+        prompt: `Bạn là hệ thống OCR & trích xuất cấu trúc tài liệu chuyên sâu của Nikkoh ERP.
+Hãy đọc 100% toàn bộ các trang của tệp PDF / ảnh scan này (bao gồm chữ in, con dấu đỏ, chữ viết tay sửa đè, bảng biểu và đặc biệt chú ý các cụm từ đang được TÔ MÀU BÔI SÁNG / HIGHLIGHT trên trang):
+1. extractedText: Trích xuất NGUYÊN VĂN 100% nội dung văn bản & bảng biểu (dùng "|" phân tách cột). Không cắt cụt "...".
+2. detectedHighlights: Danh sách các cụm từ ĐANG ĐƯỢC BÔI MÀU HIGHLIGHT (vàng, xanh, hồng, cam...) hoặc khung điền tay/chỗ trống động trên tài liệu ({ text, color, fieldKey, fieldLabel, contextExcerpt }).
+3. notes: Ghi chú ngắn về con dấu đỏ / chữ ký tay / vùng bôi sáng phát hiện được (nếu có).`,
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            extractedText: { type: 'STRING' },
+            detectedHighlights: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  text: { type: 'STRING' },
+                  color: { type: 'STRING' },
+                  fieldKey: { type: 'STRING' },
+                  fieldLabel: { type: 'STRING' },
+                  contextExcerpt: { type: 'STRING' },
+                },
+              },
+            },
+            notes: { type: 'STRING' },
+          },
+        },
+      });
+
+      if (!smartRes.ok || !smartRes.data) {
+        return {
+          ok: false,
+          fileFormat: 'pdf',
+          extractedText: '',
+          detectedHighlights: [],
+          columnRules: [],
+          error: smartRes.error || `Không thể đọc tệp PDF/Ảnh "${file.name}" qua Gemini File API.`,
+        };
+      }
+
+      const extractedText =
+        typeof smartRes.data.extractedText === 'string'
+          ? smartRes.data.extractedText.trim()
+          : '';
+      const rawHl = Array.isArray(smartRes.data.detectedHighlights)
+        ? smartRes.data.detectedHighlights
+        : [];
+      const mappedHighlights: AiTrainingHighlightSpan[] = rawHl
+        .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
+        .map((h, idx) => {
+          const text = typeof h.text === 'string' ? h.text.trim() : '';
+          const contextExcerpt =
+            typeof h.contextExcerpt === 'string' ? h.contextExcerpt.trim() : '';
+          const fallbackMeta = inferFieldMetaFromHighlightText(text, contextExcerpt);
+          return {
+            id: `hl-${docId}-${idx}`,
+            text,
+            color: typeof h.color === 'string' && h.color.trim() ? h.color.trim() : 'yellow',
+            fieldKey:
+              typeof h.fieldKey === 'string' && h.fieldKey.trim()
+                ? h.fieldKey.trim()
+                : fallbackMeta.fieldKey,
+            fieldLabel:
+              typeof h.fieldLabel === 'string' && h.fieldLabel.trim()
+                ? h.fieldLabel.trim()
+                : fallbackMeta.fieldLabel,
+            sourceDocId: docId,
+            sourceDocName: file.name,
+            slot,
+            contextExcerpt,
+            isAutoDetectedMissing: false,
+            confirmed: true,
+          };
+        })
+        .filter((h) => h.text.length >= 2);
+
+      void subType;
+      return {
+        ok: true,
+        fileFormat: lower.endsWith('.pdf') || mime === 'application/pdf' ? 'pdf' : 'other',
+        extractedText,
+        detectedHighlights: mappedHighlights,
+        columnRules: [],
+      };
+    }
+
+    // 5. Fallback plain text
+    const rawText = (await file.text()).trim();
+    return {
+      ok: true,
+      fileFormat: 'other',
+      extractedText: rawText.slice(0, 200000),
+      detectedHighlights: [],
+      columnRules: [],
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      fileFormat: 'other',
+      extractedText: '',
+      detectedHighlights: [],
+      columnRules: [],
+      error:
+        err instanceof Error
+          ? `Không thể đọc tệp "${file.name}": ${err.message}`
+          : `Không thể đọc tệp "${file.name}".`,
+    };
+  }
+}
+
+export interface AiTrainingPackAnalysisResult {
+  fieldRules: AiTrainingFieldRule[];
+  missingHighlightAlerts: AiTrainingHighlightSpan[];
+  boqColumnSchema: AiTrainingColumnRule[];
+  partnerLegal?: PartnerLegalInfo;
+  learnedSummary: string;
+}
+
+const VALID_SLOTS: AiTrainingSlotKey[] = [
+  'CONTRACT',
+  'STAGE_1_ADVANCE',
+  'STAGE_2_INTERIM',
+  'STAGE_3_SETTLEMENT',
+  'ADDENDUM',
+  'SPECIAL_SHEETS',
+];
+
+function sanitizeSlotList(raw: unknown, fallbackSlot: AiTrainingSlotKey): AiTrainingSlotKey[] {
+  if (!Array.isArray(raw)) return [fallbackSlot];
+  const valid = raw
+    .map((s) => String(s || '').trim().toUpperCase() as AiTrainingSlotKey)
+    .filter((s) => VALID_SLOTS.includes(s));
+  return valid.length > 0 ? Array.from(new Set(valid)) : [fallbackSlot];
+}
+
+/**
+ * Quét & đối chiếu CHÉO 100% toàn bộ văn bản Hợp đồng + Các form Giai đoạn 1/2/3 + Phụ lục + BOQ/Quyết toán:
+ * - Học toàn bộ quy tắc ánh xạ giữa Hợp đồng và các form biểu.
+ * - TỰ ĐỘNG PHÁT HIỆN các vị trí thông tin động (Số HĐ, Ngày ký, MST, STK, Giá trị đợt, Người ký...) bị người dùng HIGHLIGHT THIẾU.
+ */
+export async function trainAiPartnerPackWithAi(
+  profile: AiTrainingProfile,
+  onProgress?: (progress: SmartAiProgress) => void
+): Promise<{ ok: boolean; data?: AiTrainingPackAnalysisResult; error?: string }> {
+  const docs = profile.documents ?? [];
+  if (docs.length === 0) {
+    return { ok: false, error: 'Vui lòng nạp ít nhất 1 tệp hồ sơ (Hợp đồng hoặc Form biểu) trước khi huấn luyện AI.' };
+  }
+
+  const slotLabels: Record<AiTrainingSlotKey, string> = {
+    CONTRACT: 'HỢP ĐỒNG MẪU HOÀN THIỆN',
+    STAGE_1_ADVANCE: 'GIAI ĐOẠN 1 — TẠM ỨNG',
+    STAGE_2_INTERIM: 'GIAI ĐOẠN 2 — THANH TOÁN THEO GIAI ĐOẠN',
+    STAGE_3_SETTLEMENT: 'GIAI ĐOẠN 3 — QUYẾT TOÁN',
+    ADDENDUM: 'PHỤ LỤC HỢP ĐỒNG',
+    SPECIAL_SHEETS: 'BIỂU MẪU BẢNG TÍNH ĐẶC THÙ (BOQ / QUYẾT TOÁN / NGHIỆM THU)',
+  };
+
+  const combinedPackText = [
+    `CHỦ ĐẦU TƯ / TỔNG THẦU: ${profile.partnerName} (${
+      profile.partnerType === 'GENERAL_CONTRACTOR' ? 'Tổng thầu' : 'Chủ đầu tư'
+    })`,
+    `THỂ LOẠI GÓI THẦU: ${profile.packageType || 'Fit-out'}`,
+    ...docs.map((doc, i) => {
+      const hlList = (doc.detectedHighlights ?? [])
+        .map(
+          (h) =>
+            `  - "${h.text}" [màu: ${h.color || 'yellow'}] (ngữ cảnh: ${
+              h.contextExcerpt || ''
+            })`
+        )
+        .join('\n');
+      const colList = (doc.columnRules ?? [])
+        .map(
+          (c) =>
+            `  - Cột ${c.columnKey}: "${c.headerText}" -> ${c.mappedField}${
+              c.formulaHint ? ` (${c.formulaHint})` : ''
+            }`
+        )
+        .join('\n');
+      return [
+        `\n================ TÀI LIỆU #${i + 1} | ID: ${doc.id} | NHÓM: ${doc.slot} (${
+          slotLabels[doc.slot]
+        })${doc.subType ? ` [${doc.subType}]` : ''} | FILE: ${doc.fileName} ================`,
+        hlList ? `[CÁC VÙNG NGƯỜI DÙNG ĐÃ TÔ HIGHLIGHT SẴN]:\n${hlList}` : '[CHƯA PHÁT HIỆN HIGHLIGHT TÔ MÀU SẴN]',
+        colList ? `[CẤU TRÚC CỘT BẢNG TÍNH PHÁT HIỆN]:\n${colList}` : '',
+        `[TOÀN VĂN NỘI DUNG TÀI LIỆU]:\n${(doc.extractedText || '').slice(0, 35000)}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+    }),
+  ]
+    .join('\n')
+    .slice(0, 260000);
+
+  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+    documentText: combinedPackText,
+    fileName: `AI_Training_${profile.partnerName}.txt`,
+    timeoutMs: 120000,
+    onProgress,
+    prompt: `Bạn là Kỹ sư trưởng Hệ thống AI ERP của Công ty Cổ phần Xây dựng và Thương mại Nikkoh Việt Nam.
+Người dùng vừa nạp bộ hồ sơ mẫu hoàn thiện (Hợp đồng + các form Giai đoạn 1, 2, 3 + Phụ lục + Form BOQ / Quyết toán / Nghiệm thu) của đối tác "${profile.partnerName}" (gói thầu "${profile.packageType}").
+
+NHIỆM VỤ BẮT BUỘC (ĐỌC HẾT 100% TOÀN BỘ VĂN BẢN — KHÔNG CHỈ DỪNG Ở CHỖ ĐÃ HIGHLIGHT):
+1. ĐỐI CHIẾU CHÉO & LẬP BỘ QUY TẮC ÁNH XẠ (fieldRules):
+   - Từ các vùng người dùng đã highlight và cấu trúc toàn bộ hồ sơ, tạo danh sách fieldRules chuẩn hóa gồm:
+     * fieldKey: chuẩn hóa trong tập: "contractNumber" | "signedDate" | "projectName" | "projectCode" | "clientName" | "clientTaxCode" | "clientAddress" | "clientRepresentative" | "clientBankAccount" | "clientBankName" | "contractValue" | "vatPercent" | "advanceAmount" | "stage2Amount" | "settlementValue" | "variationAmount" | "warrantyRetentionAmount" | "signatoryName" | "signatoryTitle" | "constructionStartDate" | "constructionEndDate" hoặc khóa ngắn rõ ràng.
+     * fieldLabel: tên tiếng Việt dễ hiểu (VD: "Số Hợp đồng", "Giá trị Đợt 1 Tạm ứng"...).
+     * sampleValue: CHÍNH XÁC giá trị mẫu xuất hiện trong bộ hồ sơ này (nguyên văn để có thể thay thế in-place).
+     * mappedAcrossSlots: mảng các nhóm tài liệu có dùng trường này ("CONTRACT" | "STAGE_1_ADVANCE" | "STAGE_2_INTERIM" | "STAGE_3_SETTLEMENT" | "ADDENDUM" | "SPECIAL_SHEETS").
+     * note: ghi chú ngắn quy tắc lấy dữ liệu (VD: "Lấy từ Hợp đồng chính điền vào Đề nghị tạm ứng GĐ1 & Quyết toán GĐ3").
+
+2. PHÁT HIỆN VỊ TRÍ THÔNG TIN ĐỘNG BỊ HIGHLIGHT THIẾU (missingHighlightAlerts) — RẤT QUAN TRỌNG:
+   - Soi kỹ TOÀN BỘ văn bản của Hợp đồng và mọi form biểu! Tìm TẤT CẢ các giá trị động quan trọng (Số HĐ, Ngày ký, Tên dự án, MST, Số tài khoản, Ngân hàng, Giá trị HĐ, Giá trị đợt, Tiền bằng chữ, Tên người ký / chức vụ, Ngày bắt đầu/kết thúc, Giá trị phát sinh, Bảo hành...) ĐANG XUẤT HIỆN TRONG VĂN BẢN nhưng CHƯA nằm trong danh sách "[CÁC VÙNG NGƯỜI DÙNG ĐÃ TÔ HIGHLIGHT SẴN]".
+   - Với mỗi vị trí thiếu, trả về:
+     * sourceDocId: đúng ID tài liệu (VD: "doc-...")
+     * sourceDocName: đúng tên file
+     * slot: đúng mã nhóm tài liệu
+     * text: CHÍNH XÁC cụm giá trị động bị bỏ sót nguyên văn trong tài liệu
+     * fieldKey & fieldLabel: loại trường tương ứng
+     * contextExcerpt: nguyên văn dòng/câu chứa cụm từ đó để người dùng nhìn là nhận ra ngay
+     * reason: giải thích ngắn gọn 1 câu vì sao nên bổ sung vào bộ quy tắc học.
+
+3. PHÁP NHÂN ĐỐI TÁC (partnerLegal): trích xuất đầy đủ companyName, companyNameEn, taxCode, address, representative, title, bankAccount, bankName, phone, email.
+
+4. CẤU TRÚC CỘT BOQ / QUYẾT TOÁN (boqColumnSchema): Nếu có bảng tính BOQ / Quyết toán / Nghiệm thu giai đoạn, chuẩn hóa danh sách cột (columnKey, headerText, mappedField thuộc "STT"|"ITEM_NAME"|"UNIT"|"CONTRACT_QTY"|"ACTUAL_QTY"|"UNIT_PRICE"|"CONTRACT_AMOUNT"|"ACTUAL_AMOUNT"|"VARIATION_AMOUNT"|"VAT"|"ADVANCE_DEDUCTION"|"WARRANTY_RETENTION"|"NET_PAYABLE"|"OTHER", sheetName, formulaHint).
+
+5. learnedSummary: tóm tắt sắc gọn 2-3 câu về cấu trúc bộ hồ sơ đối tác, các liên kết giữa BOQ -> Hợp đồng -> Thanh quyết toán và số vị trí highlight thiếu phát hiện được.`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        fieldRules: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              fieldKey: { type: 'STRING' },
+              fieldLabel: { type: 'STRING' },
+              sampleValue: { type: 'STRING' },
+              mappedAcrossSlots: { type: 'ARRAY', items: { type: 'STRING' } },
+              note: { type: 'STRING' },
+            },
+          },
+        },
+        missingHighlightAlerts: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              sourceDocId: { type: 'STRING' },
+              sourceDocName: { type: 'STRING' },
+              slot: { type: 'STRING' },
+              text: { type: 'STRING' },
+              fieldKey: { type: 'STRING' },
+              fieldLabel: { type: 'STRING' },
+              contextExcerpt: { type: 'STRING' },
+              reason: { type: 'STRING' },
+            },
+          },
+        },
+        partnerLegal: {
+          type: 'OBJECT',
+          properties: {
+            companyName: { type: 'STRING' },
+            companyNameEn: { type: 'STRING' },
+            taxCode: { type: 'STRING' },
+            address: { type: 'STRING' },
+            representative: { type: 'STRING' },
+            title: { type: 'STRING' },
+            bankAccount: { type: 'STRING' },
+            bankName: { type: 'STRING' },
+            phone: { type: 'STRING' },
+            email: { type: 'STRING' },
+          },
+        },
+        boqColumnSchema: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              columnKey: { type: 'STRING' },
+              headerText: { type: 'STRING' },
+              mappedField: { type: 'STRING' },
+              sheetName: { type: 'STRING' },
+              formulaHint: { type: 'STRING' },
+            },
+          },
+        },
+        learnedSummary: { type: 'STRING' },
+      },
+    },
+  });
+
+  if (!smartRes.ok || !smartRes.data) {
+    return {
+      ok: false,
+      error: smartRes.error || 'Không thể hoàn tất quá trình AI quét và huấn luyện bộ hồ sơ.',
+    };
+  }
+
+  const d = smartRes.data;
+  const rawRules = Array.isArray(d.fieldRules) ? d.fieldRules : [];
+  const fieldRules: AiTrainingFieldRule[] = rawRules
+    .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+    .map((r, idx) => ({
+      id: `rule-${Date.now()}-${idx}`,
+      fieldKey: typeof r.fieldKey === 'string' && r.fieldKey.trim() ? r.fieldKey.trim() : `field_${idx}`,
+      fieldLabel:
+        typeof r.fieldLabel === 'string' && r.fieldLabel.trim()
+          ? r.fieldLabel.trim()
+          : 'Trường thông tin',
+      sampleValue: typeof r.sampleValue === 'string' ? r.sampleValue.trim() : '',
+      mappedAcrossSlots: sanitizeSlotList(r.mappedAcrossSlots, docs[0].slot),
+      sourceType: 'HIGHLIGHT' as const,
+      confirmed: true,
+      note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : undefined,
+    }))
+    .filter((r) => r.sampleValue.length >= 2);
+
+  // Merge thêm các highlight trực tiếp từ Word/Excel nếu AI chưa đưa vào fieldRules
+  const existingSamples = new Set(fieldRules.map((r) => r.sampleValue.toLowerCase()));
+  for (const doc of docs) {
+    for (const h of doc.detectedHighlights ?? []) {
+      if (!h.confirmed || h.text.trim().length < 2) continue;
+      if (existingSamples.has(h.text.trim().toLowerCase())) continue;
+      existingSamples.add(h.text.trim().toLowerCase());
+      fieldRules.push({
+        id: `rule-hl-${doc.id}-${fieldRules.length}`,
+        fieldKey: h.fieldKey || 'customField',
+        fieldLabel: h.fieldLabel || 'Vùng Highlight gốc',
+        sampleValue: h.text.trim(),
+        mappedAcrossSlots: [doc.slot],
+        sourceType: 'HIGHLIGHT',
+        confirmed: true,
+        note: `Từ highlight trên ${doc.fileName}`,
+      });
+    }
+  }
+
+  const rawMissing = Array.isArray(d.missingHighlightAlerts) ? d.missingHighlightAlerts : [];
+  const docById = new Map(docs.map((doc) => [doc.id, doc]));
+  const missingHighlightAlerts: AiTrainingHighlightSpan[] = rawMissing
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+    .map((m, idx) => {
+      const text = typeof m.text === 'string' ? m.text.trim() : '';
+      const rawDocId = typeof m.sourceDocId === 'string' ? m.sourceDocId.trim() : '';
+      const rawDocName = typeof m.sourceDocName === 'string' ? m.sourceDocName.trim() : '';
+      const matchedDoc =
+        docById.get(rawDocId) ||
+        docs.find((x) => x.fileName.toLowerCase() === rawDocName.toLowerCase()) ||
+        docs[0];
+      const rawSlot =
+        typeof m.slot === 'string' && VALID_SLOTS.includes(m.slot.trim().toUpperCase() as AiTrainingSlotKey)
+          ? (m.slot.trim().toUpperCase() as AiTrainingSlotKey)
+          : matchedDoc.slot;
+      return {
+        id: `miss-${Date.now()}-${idx}`,
+        text,
+        color: 'orange',
+        fieldKey:
+          typeof m.fieldKey === 'string' && m.fieldKey.trim()
+            ? m.fieldKey.trim()
+            : inferFieldMetaFromHighlightText(text).fieldKey,
+        fieldLabel:
+          typeof m.fieldLabel === 'string' && m.fieldLabel.trim()
+            ? m.fieldLabel.trim()
+            : inferFieldMetaFromHighlightText(text).fieldLabel,
+        sourceDocId: matchedDoc.id,
+        sourceDocName: matchedDoc.fileName,
+        slot: rawSlot,
+        contextExcerpt: typeof m.contextExcerpt === 'string' ? m.contextExcerpt.trim() : '',
+        reason:
+          typeof m.reason === 'string' && m.reason.trim()
+            ? m.reason.trim()
+            : 'Thông tin động quan trọng phát hiện trong văn bản nhưng chưa được bôi highlight.',
+        isAutoDetectedMissing: true,
+        confirmed: false,
+      };
+    })
+    .filter((m) => m.text.length >= 2);
+
+  // Merge BOQ column rules từ Excel parser + AI
+  const mergedCols: AiTrainingColumnRule[] = [];
+  const colSeen = new Set<string>();
+  const rawCols = Array.isArray(d.boqColumnSchema) ? d.boqColumnSchema : [];
+  for (const c of rawCols) {
+    if (!c || typeof c !== 'object') continue;
+    const obj = c as Record<string, unknown>;
+    const headerText = typeof obj.headerText === 'string' ? obj.headerText.trim() : '';
+    const columnKey = typeof obj.columnKey === 'string' ? obj.columnKey.trim() : '';
+    if (!headerText) continue;
+    const k = `${columnKey}::${headerText.toLowerCase()}`;
+    if (colSeen.has(k)) continue;
+    colSeen.add(k);
+    mergedCols.push({
+      id: `boq-ai-${mergedCols.length}`,
+      columnKey: columnKey || String(mergedCols.length + 1),
+      headerText,
+      mappedField: (typeof obj.mappedField === 'string'
+        ? obj.mappedField.trim().toUpperCase()
+        : 'OTHER') as AiTrainingColumnRule['mappedField'],
+      sheetName: typeof obj.sheetName === 'string' ? obj.sheetName.trim() : undefined,
+      formulaHint: typeof obj.formulaHint === 'string' ? obj.formulaHint.trim() : undefined,
+    });
+  }
+  for (const doc of docs) {
+    for (const c of doc.columnRules ?? []) {
+      const k = `${c.columnKey}::${c.headerText.toLowerCase()}`;
+      if (colSeen.has(k)) continue;
+      colSeen.add(k);
+      mergedCols.push(c);
+    }
+  }
+
+  let partnerLegal: PartnerLegalInfo | undefined;
+  if (d.partnerLegal && typeof d.partnerLegal === 'object') {
+    const o = d.partnerLegal as Record<string, unknown>;
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    partnerLegal = {
+      companyName: str(o.companyName) || profile.partnerName,
+      companyNameEn: str(o.companyNameEn),
+      taxCode: str(o.taxCode),
+      address: str(o.address),
+      representative: str(o.representative),
+      title: str(o.title),
+      bankAccount: str(o.bankAccount),
+      bankName: str(o.bankName),
+      phone: str(o.phone),
+      email: str(o.email),
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      fieldRules,
+      missingHighlightAlerts,
+      boqColumnSchema: mergedCols,
+      partnerLegal,
+      learnedSummary:
+        typeof d.learnedSummary === 'string' && d.learnedSummary.trim()
+          ? d.learnedSummary.trim()
+          : `AI đã đọc toàn văn ${docs.length} tài liệu, học ${fieldRules.length} quy tắc ánh xạ và phát hiện ${missingHighlightAlerts.length} vị trí highlight cần bổ sung.`,
+    },
+  };
+}
+
+export interface AiTestFillResult {
+  replacements: DocumentTextReplacement[];
+  filledText: string;
+  blankedText: string;
+  filledFields: Array<{
+    fieldLabel: string;
+    oldText: string;
+    newValue: string;
+  }>;
+  summary: string;
+}
+
+/**
+ * PHẦN 3 (Cột 3 — Phòng Test Thực Chiến):
+ * Điền thử dữ liệu vào:
+ * - Mode 1 ('FROM_SAMPLE'): Form trống trích xuất từ bộ mẫu vừa học ở Cột 2 (tự xóa dữ liệu cũ tại các vùng highlight -> điền dữ liệu mới)
+ * - Mode 2 ('UPLOADED_BLANK'): Form trống mới của đối tác vừa upload lên Cột 3 -> AI đối chiếu kiến thức Cột 2 để tự điền chính xác.
+ */
+export async function runAiTrainingFormTest(params: {
+  profile: AiTrainingProfile;
+  mode: 'FROM_SAMPLE' | 'UPLOADED_BLANK';
+  sampleDoc?: AiTrainingDocument;
+  uploadedBlankText?: string;
+  uploadedBlankFileName?: string;
+  dataset: AiTrainingTestDataset;
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{ ok: boolean; data?: AiTestFillResult; error?: string }> {
+  const { profile, mode, sampleDoc, uploadedBlankText, uploadedBlankFileName, dataset, onProgress } =
+    params;
+
+  if (mode === 'FROM_SAMPLE' && sampleDoc) {
+    // 1. Tạo bản Form trống minh họa bằng cách xóa dữ liệu cũ tại các vùng highlight / quy tắc đã xác nhận
+    let blankedText = sampleDoc.extractedText || '';
+    const { replacements, filledText } = buildDeterministicReplacementsForDocument(
+      sampleDoc,
+      profile.fieldRules,
+      dataset
+    );
+
+    const ruleLabelMap = new Map(
+      profile.fieldRules.map((r) => [r.sampleValue.trim().toLowerCase(), r.fieldLabel])
+    );
+
+    for (const rep of replacements) {
+      const label = ruleLabelMap.get(rep.oldText.toLowerCase()) || 'Trường động';
+      if (blankedText.includes(rep.oldText)) {
+        blankedText = blankedText.split(rep.oldText).join(`[____ ${label} ____]`);
+      }
+    }
+
+    // Nếu các quy tắc xác định đã khớp tốt thì trả ngay kết quả chuẩn xác 100% (vẫn cho phép bổ sung AI nếu khớp ít)
+    if (replacements.length >= 2) {
+      return {
+        ok: true,
+        data: {
+          replacements,
+          filledText,
+          blankedText,
+          filledFields: replacements.map((r) => ({
+            fieldLabel: ruleLabelMap.get(r.oldText.toLowerCase()) || 'Trường ánh xạ',
+            oldText: r.oldText,
+            newValue: r.newText,
+          })),
+          summary: `Đã tách thành công form trống từ "${sampleDoc.fileName}" và điền chính xác ${replacements.length} trường dữ liệu theo bộ quy tắc đã học.`,
+        },
+      };
+    }
+  }
+
+  // Mode 2 hoặc fallback AI thông minh cho form trống mới tải lên
+  const sourceText =
+    mode === 'UPLOADED_BLANK'
+      ? (uploadedBlankText || '').trim()
+      : (sampleDoc?.extractedText || '').trim();
+  const sourceFileName =
+    mode === 'UPLOADED_BLANK'
+      ? uploadedBlankFileName || 'Form_Trong_Moi.docx'
+      : sampleDoc?.fileName || 'Form_Mau.docx';
+
+  if (sourceText.length < 5) {
+    return { ok: false, error: 'Chưa có nội dung form trống để AI thực hiện điền thử.' };
+  }
+
+  const rulesSummary = profile.fieldRules
+    .filter((r) => r.confirmed)
+    .map((r) => `- ${r.fieldLabel} (${r.fieldKey}): mẫu cũ = "${r.sampleValue}"`)
+    .join('\n');
+
+  const smartRes = await analyzeAnyDocumentSmart<Record<string, unknown>>({
+    documentText: sourceText.slice(0, 120000),
+    fileName: sourceFileName,
+    timeoutMs: 90000,
+    onProgress,
+    prompt: `Bạn là AI Kế toán Dự án Nikkoh Việt Nam đang thực hiện TEST ĐIỀN FORM TỰ ĐỘNG cho đối tác "${profile.partnerName}" (${profile.packageType}).
+
+KIẾN THỨC QUY TẮC ĐÃ HỌC Ở CỘT 2:
+${rulesSummary || '(Chưa có quy tắc mẫu)'}
+
+DỮ LIỆU DỰ ÁN MỚI CẦN ĐIỀN VÀO FORM:
+${JSON.stringify(
+  {
+    ...dataset,
+    contractValueWords: numberToVietnameseCurrencyWords(dataset.contractValue),
+    advanceAmountWords: numberToVietnameseCurrencyWords(dataset.advanceAmount),
+    stage2AmountWords: numberToVietnameseCurrencyWords(dataset.stage2Amount),
+    settlementValueWords: numberToVietnameseCurrencyWords(dataset.settlementValue),
+  },
+  null,
+  2
+)}
+
+NHIỆM VỤ:
+Hãy tìm mọi vị trí cần điền trong FORM TRỐNG (dấu chấm "....", "____", "[...]", "{{...}}", hoặc giá trị mẫu cũ) và trả về JSON gồm:
+- replacements: mảng các cặp thay thế chính xác nguyên văn ({ fieldLabel, oldText, newValue }):
+  * oldText PHẢI là cụm ngữ cảnh nguyên văn tồn tại trong form gốc (VD: "Số HĐ: .........." -> newValue: "Số HĐ: 01/2026/HĐTC-NK", KHÔNG trả về oldText quá ngắn như "..." đứng một mình để tránh thay nhầm vị trí khác trong XML Word/Excel!).
+- summary: tóm tắt ngắn 1-2 câu về kết quả điền thử.`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        replacements: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              fieldLabel: { type: 'STRING' },
+              oldText: { type: 'STRING' },
+              newValue: { type: 'STRING' },
+            },
+          },
+        },
+        summary: { type: 'STRING' },
+      },
+    },
+  });
+
+  if (!smartRes.ok || !smartRes.data) {
+    return {
+      ok: false,
+      error: smartRes.error || 'AI chưa thể hoàn tất điền thử form trống này.',
+    };
+  }
+
+  const rawReps = Array.isArray(smartRes.data.replacements) ? smartRes.data.replacements : [];
+  const replacements: DocumentTextReplacement[] = [];
+  const filledFields: AiTestFillResult['filledFields'] = [];
+
+  for (const item of rawReps) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const oldText = typeof o.oldText === 'string' ? o.oldText.trim() : '';
+    const newValue = typeof o.newValue === 'string' ? o.newValue.trim() : '';
+    const fieldLabel =
+      typeof o.fieldLabel === 'string' && o.fieldLabel.trim()
+        ? o.fieldLabel.trim()
+        : 'Trường tự điền';
+    if (oldText.length < 3 || !newValue || oldText === newValue) continue;
+    replacements.push({ oldText, newText: newValue, source: 'user' });
+    filledFields.push({ fieldLabel, oldText, newValue });
+  }
+
+  let filledText = sourceText;
+  for (const rep of replacements) {
+    if (filledText.includes(rep.oldText)) {
+      filledText = filledText.split(rep.oldText).join(rep.newText);
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      replacements,
+      filledText,
+      blankedText: sourceText,
+      filledFields,
+      summary:
+        typeof smartRes.data.summary === 'string' && smartRes.data.summary.trim()
+          ? smartRes.data.summary.trim()
+          : `AI đã tự động điền ${replacements.length} vị trí vào form "${sourceFileName}".`,
+    },
+  };
+}
+
+/**
+ * Xuất Form chuẩn từ Cột 3 giữ nguyên 100% font chữ, bảng biểu, căn lề và công thức file gốc
+ * (.docx / .xlsx in-place XML replacement) hoặc xuất bản PDF A4 sạch.
+ */
+export async function exportAiTrainingTestOutput(params: {
+  exportType: 'ORIGINAL' | 'PDF';
+  fileName: string;
+  docId?: string;
+  fileUrl?: string;
+  originalFileBase64?: string;
+  rawBuffer?: ArrayBuffer | null;
+  replacements: DocumentTextReplacement[];
+  filledText: string;
+  projectCode?: string;
+}): Promise<{ ok: boolean; downloadedFileName?: string; error?: string }> {
+  const {
+    exportType,
+    fileName,
+    docId,
+    fileUrl,
+    originalFileBase64,
+    rawBuffer,
+    replacements,
+    filledText,
+    projectCode,
+  } = params;
+
+  const baseName = (fileName || 'Form_Chuan')
+    .replace(/\.(docx|xlsx|xls|pdf|rtf)$/i, '')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .trim();
+
+  if (exportType === 'PDF') {
+    const { jsPDF } = await import('jspdf');
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    const margin = 15;
+    const maxLineWidth = pageW - margin * 2;
+    let y = 18;
+
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(12);
+    pdf.text(`NIKKOH ERP - BAN XUAT FORM CHUAN (${projectCode || 'TEST'})`, margin, y);
+    y += 7;
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9.5);
+
+    const safeAsciiFallback = (filledText || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D');
+    const lines = pdf.splitTextToSize(safeAsciiFallback, maxLineWidth) as string[];
+
+    for (const ln of lines) {
+      if (y > pageH - 15) {
+        pdf.addPage();
+        y = 16;
+      }
+      pdf.text(ln, margin, y);
+      y += 5;
+    }
+
+    const outName = `AI_Test_${projectCode ? `${projectCode}_` : ''}${baseName}.pdf`;
+    pdf.save(outName);
+    return { ok: true, downloadedFileName: outName };
+  }
+
+  // Xuất nguyên định dạng gốc (.docx hoặc .xlsx) giữ nguyên 100% font, bảng, căn lề, công thức
+  const fmt = detectOfficeFormat(fileName);
+  let buffer: ArrayBuffer | null = rawBuffer ? rawBuffer.slice(0) : null;
+
+  if (!buffer && docId) {
+    buffer = getCachedOriginalFileBuffer(docId);
+  }
+  if (!buffer && originalFileBase64) {
+    try {
+      buffer = base64ToArrayBuffer(originalFileBase64);
+    } catch {
+      buffer = null;
+    }
+  }
+  if (!buffer && fileUrl && /^https?:\/\//i.test(fileUrl)) {
+    try {
+      const res = await fetch(fileUrl);
+      if (res.ok) buffer = await res.arrayBuffer();
+    } catch {
+      buffer = null;
+    }
+  }
+
+  if (buffer && fmt === 'docx') {
+    const outBytes = await applyReplacementsToDocxBuffer(buffer, replacements);
+    const outName = `Form_Chuan_${projectCode ? `${projectCode}_` : ''}${baseName}.docx`;
+    const copy = new Uint8Array(outBytes.byteLength);
+    copy.set(outBytes);
+    const blob = new Blob([copy.buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1800);
+    return { ok: true, downloadedFileName: outName };
+  }
+
+  if (buffer && fmt === 'xlsx') {
+    const outBytes = await applyReplacementsToXlsxBuffer(buffer, replacements);
+    const outName = `Form_Chuan_${projectCode ? `${projectCode}_` : ''}${baseName}.xlsx`;
+    const copy = new Uint8Array(outBytes.byteLength);
+    copy.set(outBytes);
+    const blob = new Blob([copy.buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = outName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1800);
+    return { ok: true, downloadedFileName: outName };
+  }
+
+  // Fallback sạch cho các định dạng khác (.rtf / .xls / .pdf text)
+  if (fileName.toLowerCase().endsWith('.xls') || fileName.toLowerCase().endsWith('.csv')) {
+    const res = exportCleanSpreadsheetFile({
+      title: baseName,
+      content: filledText,
+      projectCode,
+    });
+    return { ok: res.ok, downloadedFileName: res.fileName };
+  }
+
+  downloadRealRtfDocumentFile({
+    title: baseName,
+    content: filledText,
+    projectCode,
+  });
+  return { ok: true, downloadedFileName: `Ban_Chuan_${baseName}.rtf` };
+}
+
 

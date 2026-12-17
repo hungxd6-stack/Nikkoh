@@ -39,7 +39,8 @@ export type StorageFolder =
   | 'contract-drafts'
   | 'signed-contracts'
   | 'contract-templates'
-  | 'settlement-sheets';
+  | 'settlement-sheets'
+  | 'ai-training';
 
 export interface UploadResult {
   ok: boolean;

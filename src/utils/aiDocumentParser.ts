@@ -13,12 +13,12 @@ import {
 
 export const GEMINI_VISION_MODEL = 'gemini-2.5-flash';
 export const GEMINI_VISION_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
-export const GEMINI_VISION_TERTIARY_MODEL = 'gemini-2.5-pro';
+export const GEMINI_VISION_TERTIARY_MODEL = 'gemini-3.8-flash';
 export const GEMINI_VISION_MODELS = [
   GEMINI_VISION_MODEL,
   GEMINI_VISION_FALLBACK_MODEL,
   GEMINI_VISION_TERTIARY_MODEL,
-  'gemini-3-flash-preview',
+  'gemini-2.5-pro',
 ] as const;
 
 export const MAX_AI_DOCUMENT_BYTES = 50 * 1024 * 1024; // Hỗ trợ hồ sơ tới 50MB (~300+ trang PDF)
@@ -1399,6 +1399,396 @@ export async function extractDocxTextWithJsZip(arrayBuffer: ArrayBuffer): Promis
   }
 
   return parts.join('\n\n').trim().slice(0, 250000);
+}
+
+export interface RawDetectedHighlight {
+  text: string;
+  color: string;
+  contextExcerpt: string;
+  sheetName?: string;
+  cellRef?: string;
+}
+
+export interface DetectedSpreadsheetColumn {
+  columnKey: string;
+  headerText: string;
+  mappedField:
+    | 'STT'
+    | 'ITEM_NAME'
+    | 'UNIT'
+    | 'CONTRACT_QTY'
+    | 'ACTUAL_QTY'
+    | 'UNIT_PRICE'
+    | 'CONTRACT_AMOUNT'
+    | 'ACTUAL_AMOUNT'
+    | 'VARIATION_AMOUNT'
+    | 'VAT'
+    | 'ADVANCE_DEDUCTION'
+    | 'WARRANTY_RETENTION'
+    | 'NET_PAYABLE'
+    | 'OTHER';
+  sheetName: string;
+  formulaHint?: string;
+}
+
+function detectWordRunHighlightColor(rPrXml: string): string | null {
+  if (!rPrXml) return null;
+  const hlMatch = rPrXml.match(/<w:highlight\b[^>]*w:val=["']([^"']+)["']/i);
+  if (hlMatch) {
+    const val = hlMatch[1].trim().toLowerCase();
+    if (val && val !== 'none' && val !== 'white' && val !== 'auto') {
+      return val;
+    }
+  }
+  const shdMatch = rPrXml.match(/<w:shd\b[^>]*w:fill=["']([^"']+)["']/i);
+  if (shdMatch) {
+    const fill = shdMatch[1].trim().toUpperCase();
+    if (
+      fill &&
+      fill !== 'AUTO' &&
+      fill !== 'FFFFFF' &&
+      fill !== '000000' &&
+      fill !== 'NONE' &&
+      fill !== 'CLEAR'
+    ) {
+      return `#${fill}`;
+    }
+  }
+  return null;
+}
+
+function extractHighlightsFromWordXml(xml: string): RawDetectedHighlight[] {
+  const cleanedXml = xml.replace(/<w:del\b[\s\S]*?<\/w:del>/g, '');
+  const results: RawDetectedHighlight[] = [];
+  const seen = new Set<string>();
+  const paragraphs = cleanedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
+
+  for (const pXml of paragraphs) {
+    const fullParaText = extractTextFromWordParagraphXml(pXml);
+    if (!fullParaText) continue;
+
+    // Kiểm tra tô nền cả đoạn văn (<w:pPr><w:shd .../>)
+    const pPrMatch = pXml.match(/<w:pPr\b[\s\S]*?<\/w:pPr>/);
+    const paraFill = pPrMatch ? detectWordRunHighlightColor(pPrMatch[0]) : null;
+
+    const runs = pXml.match(/<w:r\b[\s\S]*?<\/w:r>/g) ?? [];
+    let activeColor: string | null = null;
+    let activeBuffer = '';
+
+    const flush = () => {
+      const text = activeBuffer.replace(/[ \t]+/g, ' ').trim();
+      if (text.length >= 2 && activeColor) {
+        const key = `${text.toLowerCase()}::${fullParaText.slice(0, 60).toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          results.push({
+            text,
+            color: activeColor,
+            contextExcerpt: fullParaText.slice(0, 220),
+          });
+        }
+      }
+      activeBuffer = '';
+      activeColor = null;
+    };
+
+    for (const rXml of runs) {
+      const rPrMatch = rXml.match(/<w:rPr\b[\s\S]*?<\/w:rPr>/);
+      const runColor = (rPrMatch ? detectWordRunHighlightColor(rPrMatch[0]) : null) || paraFill;
+      const tMatches = rXml.match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g) ?? [];
+      const runText = tMatches
+        .map((tTag) => decodeXmlEntitiesSimple(tTag.replace(/^<w:t\b[^>]*>|<\/w:t>$/g, '')))
+        .join('');
+
+      if (!runText) {
+        if (/<w:tab\b|<w:br\b|<w:cr\b/.test(rXml)) {
+          flush();
+        }
+        continue;
+      }
+
+      if (runColor) {
+        if (activeColor === runColor) {
+          activeBuffer += runText;
+        } else {
+          flush();
+          activeColor = runColor;
+          activeBuffer = runText;
+        }
+      } else {
+        // Nếu chỉ là khoảng trắng giữa 2 run highlight cùng màu thì không tách vỡ tiếng Việt
+        if (activeColor && /^\s+$/.test(runText)) {
+          activeBuffer += runText;
+        } else {
+          flush();
+        }
+      }
+    }
+    flush();
+  }
+
+  return results;
+}
+
+/**
+ * Đọc .docx bằng JSZip: trích xuất ĐỒNG THỜI toàn bộ văn bản (có cấu trúc bảng biểu)
+ * VÀ danh sách chính xác các cụm từ đã tô màu Highlight (<w:highlight> / <w:shd>) không tách dấu tiếng Việt.
+ */
+export async function extractDocxHighlightsWithJsZip(arrayBuffer: ArrayBuffer): Promise<{
+  text: string;
+  highlights: RawDetectedHighlight[];
+}> {
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const targetNames: string[] = [];
+
+  zip.forEach((relativePath, entry) => {
+    if (entry.dir) return;
+    if (
+      relativePath === 'word/document.xml' ||
+      /^word\/header\d*\.xml$/i.test(relativePath) ||
+      /^word\/footer\d*\.xml$/i.test(relativePath)
+    ) {
+      targetNames.push(relativePath);
+    }
+  });
+
+  if (targetNames.length === 0) {
+    throw new Error('Không tìm thấy word/document.xml trong tệp .docx.');
+  }
+
+  targetNames.sort((a, b) => {
+    const rank = (n: string) =>
+      n.includes('header') ? 0 : n === 'word/document.xml' ? 1 : 2;
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+
+  const textParts: string[] = [];
+  const allHighlights: RawDetectedHighlight[] = [];
+  const dedup = new Set<string>();
+
+  for (const name of targetNames) {
+    const fileEntry = zip.file(name);
+    if (!fileEntry) continue;
+    const xml = await fileEntry.async('string');
+    const txt = wordXmlToStructuredText(xml);
+    if (txt) textParts.push(txt);
+    for (const hl of extractHighlightsFromWordXml(xml)) {
+      const k = `${hl.text.toLowerCase()}::${hl.contextExcerpt.slice(0, 50).toLowerCase()}`;
+      if (!dedup.has(k)) {
+        dedup.add(k);
+        allHighlights.push(hl);
+      }
+    }
+  }
+
+  return {
+    text: textParts.join('\n\n').trim().slice(0, 250000),
+    highlights: allHighlights,
+  };
+}
+
+function classifySpreadsheetHeaderField(
+  header: string
+): DetectedSpreadsheetColumn['mappedField'] {
+  const norm = header
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+  if (/^(stt|no\.?|tt|item\s*no)/.test(norm)) return 'STT';
+  if (/ten\s*hang|noi\s*dung|hang\s*muc|description|item\s*name|dien\s*giai|cong\s*viec/.test(norm)) {
+    return 'ITEM_NAME';
+  }
+  if (/^(dvt|don\s*vi|unit)/.test(norm)) return 'UNIT';
+  if (/slhd|klhd|khoi\s*luong\s*(hop\s*dong|hd)|contract\s*qty|so\s*luong\s*hd/.test(norm)) {
+    return 'CONTRACT_QTY';
+  }
+  if (/sltt|kltt|khoi\s*luong\s*(thuc\s*te|nt|nghiem\s*thu|quyet\s*toan)|actual\s*qty|settled\s*qty/.test(norm)) {
+    return 'ACTUAL_QTY';
+  }
+  if (/don\s*gia|unit\s*price|rate/.test(norm)) return 'UNIT_PRICE';
+  if (/phat\s*sinh|variation|vo\b|addendum|phu\s*luc/.test(norm)) return 'VARIATION_AMOUNT';
+  if (/khau\s*tru\s*tam\s*ung|hoan\s*tam\s*ung|advance\s*deduct/.test(norm)) {
+    return 'ADVANCE_DEDUCTION';
+  }
+  if (/bao\s*hanh|retention|giu\s*lai/.test(norm)) return 'WARRANTY_RETENTION';
+  if (/\bvat\b|thue\s*gtgt|tax/.test(norm)) return 'VAT';
+  if (/con\s*phai\s*thanh\s*toan|de\s*nghi\s*thanh\s*toan|net\s*payable/.test(norm)) {
+    return 'NET_PAYABLE';
+  }
+  if (/thanh\s*(tien|gia)\s*(hd|hop\s*dong)|contract\s*amount/.test(norm)) {
+    return 'CONTRACT_AMOUNT';
+  }
+  if (/thanh\s*(tien|gia)|amount|total|gia\s*tri\s*quyet\s*toan/.test(norm)) {
+    return 'ACTUAL_AMOUNT';
+  }
+  return 'OTHER';
+}
+
+/**
+ * Đọc Excel (.xlsx / .xls / .csv) giữ nguyên công thức, cấu trúc cột BOQ/Quyết toán
+ * VÀ tự động phát hiện các ô tô màu nền highlight qua xl/styles.xml + xl/worksheets/sheet*.xml.
+ */
+export async function extractSpreadsheetWithHighlights(
+  buf: ArrayBuffer,
+  fileName = ''
+): Promise<{
+  text: string;
+  highlights: RawDetectedHighlight[];
+  detectedColumns: DetectedSpreadsheetColumn[];
+}> {
+  const text = arrayBufferToSpreadsheetText(buf);
+  const workbook = XLSX.read(buf, {
+    type: 'array',
+    cellStyles: true,
+    cellFormula: true,
+    cellNF: true,
+  });
+
+  const detectedColumns: DetectedSpreadsheetColumn[] = [];
+  const highlights: RawDetectedHighlight[] = [];
+  const seenHl = new Set<string>();
+
+  // 1. Học cấu trúc cột & công thức từ các dòng tiêu đề đầu tiên của từng sheet
+  for (const sheetName of workbook.SheetNames.slice(0, 6)) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      defval: '',
+      raw: false,
+    });
+
+    // Tìm dòng header bảng BOQ / Quyết toán (dòng có >= 3 cột khớp từ khóa)
+    let bestHeaderRowIdx = -1;
+    let bestScore = 0;
+    for (let r = 0; r < Math.min(25, rows.length); r++) {
+      const row = rows[r];
+      if (!Array.isArray(row)) continue;
+      let score = 0;
+      for (const cell of row) {
+        const mapped = classifySpreadsheetHeaderField(String(cell ?? ''));
+        if (mapped !== 'OTHER') score++;
+      }
+      if (score > bestScore && score >= 2) {
+        bestScore = score;
+        bestHeaderRowIdx = r;
+      }
+    }
+
+    if (bestHeaderRowIdx >= 0) {
+      const headerRow = rows[bestHeaderRowIdx] ?? [];
+      for (let c = 0; c < headerRow.length; c++) {
+        const headerText = String(headerRow[c] ?? '').replace(/\s+/g, ' ').trim();
+        if (!headerText) continue;
+        const mappedField = classifySpreadsheetHeaderField(headerText);
+        if (mappedField === 'OTHER') continue;
+        const colLetter = XLSX.utils.encode_col(c);
+        // Tìm công thức mẫu ở các dòng ngay dưới header
+        let formulaHint: string | undefined;
+        for (let r = bestHeaderRowIdx + 1; r < Math.min(bestHeaderRowIdx + 8, rows.length); r++) {
+          const addr = `${colLetter}${r + 1}`;
+          const cellObj = sheet[addr] as XLSX.CellObject | undefined;
+          if (cellObj?.f) {
+            formulaHint = `=${cellObj.f}`;
+            break;
+          }
+        }
+        detectedColumns.push({
+          columnKey: colLetter,
+          headerText,
+          mappedField,
+          sheetName,
+          formulaHint,
+        });
+      }
+    }
+  }
+
+  // 2. Phát hiện các ô tô màu nền highlight trực tiếp từ OOXML (.xlsx) bằng JSZip
+  if (fileName.toLowerCase().endsWith('.xlsx') || !fileName) {
+    try {
+      const zip = await JSZip.loadAsync(buf);
+      const stylesEntry = zip.file('xl/styles.xml');
+      if (stylesEntry) {
+        const stylesXml = await stylesEntry.async('string');
+        // Lấy danh sách màu fill (bỏ none/gray125/white/auto)
+        const fillsBlock = stylesXml.match(/<fills\b[^>]*>([\s\S]*?)<\/fills>/)?.[1] ?? '';
+        const fillTags = fillsBlock.match(/<fill\b[\s\S]*?<\/fill>/g) ?? [];
+        const fillColors: Array<string | null> = fillTags.map((fXml) => {
+          if (/patternType=["'](?:none|gray125)["']/i.test(fXml)) return null;
+          const rgbMatch = fXml.match(/<fgColor\b[^>]*rgb=["']([0-9A-Fa-f]{6,8})["']/i);
+          if (rgbMatch) {
+            const hex = rgbMatch[1].slice(-6).toUpperCase();
+            if (hex !== 'FFFFFF' && hex !== '000000') return `#${hex}`;
+          }
+          const themeMatch = fXml.match(/<fgColor\b[^>]*theme=["'](\d+)["']/i);
+          if (themeMatch && themeMatch[1] !== '0' && themeMatch[1] !== '1') {
+            return `theme-${themeMatch[1]}`;
+          }
+          return null;
+        });
+
+        const cellXfsBlock = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? '';
+        const xfTags = cellXfsBlock.match(/<xf\b[^>]*(?:\/>|>[\s\S]*?<\/xf>)/g) ?? [];
+        const highlightedStyleIds = new Map<number, string>();
+        xfTags.forEach((xfXml, idx) => {
+          const fillIdMatch = xfXml.match(/\bfillId=["'](\d+)["']/);
+          if (!fillIdMatch) return;
+          const fillIdx = Number(fillIdMatch[1]);
+          const color = fillColors[fillIdx];
+          if (color) highlightedStyleIds.set(idx, color);
+        });
+
+        if (highlightedStyleIds.size > 0) {
+          for (let sIdx = 0; sIdx < Math.min(workbook.SheetNames.length, 6); sIdx++) {
+            const sheetName = workbook.SheetNames[sIdx];
+            const sheet = workbook.Sheets[sheetName];
+            const sheetEntry = zip.file(`xl/worksheets/sheet${sIdx + 1}.xml`);
+            if (!sheet || !sheetEntry) continue;
+            const sheetXml = await sheetEntry.async('string');
+            const cellRe = /<c\b([^>]*)>/g;
+            let m: RegExpExecArray | null;
+            while ((m = cellRe.exec(sheetXml)) !== null) {
+              const attrs = m[1];
+              const sMatch = attrs.match(/\bs=["'](\d+)["']/);
+              const rMatch = attrs.match(/\br=["']([A-Z]+\d+)["']/);
+              if (!sMatch || !rMatch) continue;
+              const color = highlightedStyleIds.get(Number(sMatch[1]));
+              if (!color) continue;
+              const cellRef = rMatch[1];
+              const cellObj = sheet[cellRef] as XLSX.CellObject | undefined;
+              const valStr = String(cellObj?.w ?? cellObj?.v ?? '').trim();
+              if (!valStr || valStr.length < 2) continue;
+              const key = `${sheetName}::${cellRef}::${valStr.toLowerCase()}`;
+              if (seenHl.has(key)) continue;
+              seenHl.add(key);
+              highlights.push({
+                text: valStr,
+                color,
+                sheetName,
+                cellRef,
+                contextExcerpt: `${sheetName}!${cellRef}: ${valStr}${
+                  cellObj?.f ? ` (Công thức: =${cellObj.f})` : ''
+                }`,
+              });
+              if (highlights.length >= 120) break;
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-OOXML (.xls / .csv) safely skips ZIP style scan
+    }
+  }
+
+  return {
+    text,
+    highlights,
+    detectedColumns,
+  };
 }
 
 const RTF_SKIP_DESTINATIONS = new Set([

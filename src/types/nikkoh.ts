@@ -1477,6 +1477,9 @@ export interface ProjectContractManagement {
   settlementSheetExtractedAt?: string;
   settlementSheetSummary?: string;
   settlementTargetDate?: string;
+  appliedAiTrainingProfileId?: string;
+  appliedAiTrainingProfileName?: string;
+  appliedAiTrainingAt?: string;
   updatedAt?: string;
   updatedByName?: string;
 }
@@ -2494,3 +2497,134 @@ export interface ProjectBonusSettlement {
   voucherNumber?: string;
   payoutNote?: string;
 }
+
+// ============================================================================
+// PHÂN HỆ ĐỘC LẬP: AI TRAINING (Huấn luyện Bộ Hồ Sơ Mẫu Đối Tác & Highlight)
+// ============================================================================
+
+export type AiTrainingSlotKey =
+  | 'CONTRACT'
+  | 'STAGE_1_ADVANCE'
+  | 'STAGE_2_INTERIM'
+  | 'STAGE_3_SETTLEMENT'
+  | 'ADDENDUM'
+  | 'SPECIAL_SHEETS';
+
+export type AiTrainingSpecialSheetSubType =
+  | 'BOQ'
+  | 'SETTLEMENT'
+  | 'STAGE_ACCEPTANCE'
+  | 'OTHER';
+
+export interface AiTrainingHighlightSpan {
+  id: string;
+  text: string;
+  color?: string;
+  fieldKey?: string;
+  fieldLabel?: string;
+  sourceDocId: string;
+  sourceDocName: string;
+  slot: AiTrainingSlotKey;
+  sheetName?: string;
+  cellRef?: string;
+  contextExcerpt?: string;
+  isAutoDetectedMissing?: boolean;
+  reason?: string;
+  confirmed: boolean;
+}
+
+export interface AiTrainingColumnRule {
+  id: string;
+  columnKey: string;
+  headerText: string;
+  mappedField:
+    | 'STT'
+    | 'ITEM_NAME'
+    | 'UNIT'
+    | 'CONTRACT_QTY'
+    | 'ACTUAL_QTY'
+    | 'UNIT_PRICE'
+    | 'CONTRACT_AMOUNT'
+    | 'ACTUAL_AMOUNT'
+    | 'VARIATION_AMOUNT'
+    | 'VAT'
+    | 'ADVANCE_DEDUCTION'
+    | 'WARRANTY_RETENTION'
+    | 'NET_PAYABLE'
+    | 'OTHER';
+  sheetName?: string;
+  formulaHint?: string;
+}
+
+export interface AiTrainingDocument {
+  id: string;
+  slot: AiTrainingSlotKey;
+  subType?: AiTrainingSpecialSheetSubType;
+  fileName: string;
+  fileFormat: 'docx' | 'xlsx' | 'pdf' | 'rtf' | 'other';
+  mimeType?: string;
+  fileSize?: number;
+  fileUrl?: string;
+  originalFileBase64?: string;
+  extractedText: string;
+  detectedHighlights: AiTrainingHighlightSpan[];
+  columnRules?: AiTrainingColumnRule[];
+  uploadedAt: string;
+  uploadedByName?: string;
+}
+
+export interface AiTrainingFieldRule {
+  id: string;
+  fieldKey: string;
+  fieldLabel: string;
+  sampleValue: string;
+  mappedAcrossSlots: AiTrainingSlotKey[];
+  sourceType: 'HIGHLIGHT' | 'AI_DETECTED_MISSING' | 'MANUAL';
+  confirmed: boolean;
+  note?: string;
+}
+
+export interface AiTrainingTestDataset {
+  projectName: string;
+  projectCode: string;
+  contractNumber: string;
+  signedDate: string;
+  clientName: string;
+  clientTaxCode: string;
+  clientAddress: string;
+  clientRepresentative: string;
+  clientBankAccount: string;
+  clientBankName: string;
+  contractValue: number;
+  vatPercent: number;
+  advanceAmount: number;
+  stage2Amount: number;
+  settlementValue: number;
+  variationAmount: number;
+  warrantyRetentionAmount: number;
+  signatoryName: string;
+  signatoryTitle: string;
+  constructionStartDate: string;
+  constructionEndDate: string;
+}
+
+export interface AiTrainingProfile {
+  id: string;
+  partnerName: string;
+  partnerType: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  packageType: string;
+  status: 'DRAFT' | 'FINALIZED';
+  documents: AiTrainingDocument[];
+  fieldRules: AiTrainingFieldRule[];
+  missingHighlightAlerts: AiTrainingHighlightSpan[];
+  boqColumnSchema: AiTrainingColumnRule[];
+  partnerLegal?: PartnerLegalInfo;
+  learnedSummary?: string;
+  lastScannedAt?: string;
+  finalizedAt?: string;
+  finalizedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedByName?: string;
+}
+

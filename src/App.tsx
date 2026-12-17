@@ -375,6 +375,12 @@ import { BonusFundsView } from './components/BonusFundsView';
 import { CompanyWarehouseView } from './components/CompanyWarehouseView';
 import { PartnerDirectoryView } from './components/PartnerDirectoryView';
 import { ContractHubPortfolioView } from './components/contracts/ContractHubPortfolioView';
+import { AiTrainingTab } from './components/tabs/AiTrainingTab';
+import {
+  buildProjectContractArtifactsFromAiTraining,
+  fetchAiTrainingProfilesFromSupabase,
+  findMatchingFinalizedAiTrainingProfiles,
+} from './services/aiTrainingStore';
 import { ProjectCreateModal } from './components/ProjectCreateModal';
 import { ProjectEditModal } from './components/ProjectEditModal';
 import { StaffProfileModal } from './components/StaffProfileModal';
@@ -431,6 +437,7 @@ export default function App() {
   const [clientContractToggleNonce, setClientContractToggleNonce] = useState(0);
   const [isClientContractActive, setIsClientContractActive] = useState(false);
   const [showGlobalContractHub, setShowGlobalContractHub] = useState(false);
+  const [showAiTraining, setShowAiTraining] = useState(false);
   const [contractHubProjectId, setContractHubProjectId] = useState<string | null>(null);
   const [projectInitialTab, setProjectInitialTab] = useState<ProjectTabStatus>('ACTIVE');
   const [projectTabNonce, setProjectTabNonce] = useState(0);
@@ -458,6 +465,7 @@ export default function App() {
     selectedProjectId: string | null;
     activeGlobalPopup: GlobalHudPopupId;
     showGlobalContractHub: boolean;
+    showAiTraining?: boolean;
     contractHubProjectId: string | null;
     workspaceStage?: WorkspaceStageId;
     workspaceTab?: DetailTab;
@@ -467,6 +475,7 @@ export default function App() {
     selectedProjectId: null,
     activeGlobalPopup: null,
     showGlobalContractHub: false,
+    showAiTraining: false,
     contractHubProjectId: null,
   };
   const [navHistory, setNavHistory] = useState<AppNavEntry[]>([INITIAL_NAV_ENTRY]);
@@ -493,6 +502,7 @@ export default function App() {
     a.selectedProjectId === b.selectedProjectId &&
     a.activeGlobalPopup === b.activeGlobalPopup &&
     a.showGlobalContractHub === b.showGlobalContractHub &&
+    Boolean(a.showAiTraining) === Boolean(b.showAiTraining) &&
     a.contractHubProjectId === b.contractHubProjectId &&
     (a.workspaceStage ?? 'overview') === (b.workspaceStage ?? 'overview') &&
     (a.workspaceTab ?? 'overview') === (b.workspaceTab ?? 'overview') &&
@@ -513,6 +523,7 @@ export default function App() {
   const applyNavEntry = (entry: AppNavEntry) => {
     isApplyingNavHistoryRef.current = true;
     setShowGlobalContractHub(entry.showGlobalContractHub);
+    setShowAiTraining(Boolean(entry.showAiTraining));
     setContractHubProjectId(entry.contractHubProjectId);
     setActiveGlobalPopup(entry.activeGlobalPopup);
     setSelectedProjectId(entry.selectedProjectId);
@@ -1445,7 +1456,7 @@ export default function App() {
       name: 'Quản trị',
       role: 'SUPER_ADMIN' as RoleId,
     };
-    const syncedProj: Project = {
+    const baseSyncedProj: Project = {
       ...newProj,
       kt02Entries: syncContractorsToKt02Entries(
         newProj.contractors,
@@ -1453,6 +1464,56 @@ export default function App() {
         actor
       ),
     };
+
+    // PHẦN 4 (AI Training Auto-Apply): Nếu Chủ đầu tư / Tổng thầu đã có Bộ Mẫu Chuẩn chốt trong AI Training -> tự động gắn toàn bộ template & điền sẵn form các giai đoạn
+    const matchedAiProfiles = findMatchingFinalizedAiTrainingProfiles(
+      baseSyncedProj.client,
+      baseSyncedProj.name
+    );
+    const matchedAiProfile = matchedAiProfiles[0];
+    let syncedProj: Project = baseSyncedProj;
+    if (matchedAiProfile) {
+      const artifacts = buildProjectContractArtifactsFromAiTraining(
+        matchedAiProfile,
+        baseSyncedProj,
+        actor.name
+      );
+      const existingCm = baseSyncedProj.contractManagement;
+      const mergedTemplates = [
+        ...(existingCm?.templates ?? []),
+        ...artifacts.templates.filter(
+          (t) => !(existingCm?.templates ?? []).some((e) => e.id === t.id || e.fileName === t.fileName)
+        ),
+      ];
+      const mergedForms = [
+        ...(existingCm?.stageForms ?? []),
+        ...artifacts.stageForms.filter(
+          (f) => !(existingCm?.stageForms ?? []).some((e) => e.id === f.id || e.title === f.title)
+        ),
+      ];
+      syncedProj = {
+        ...baseSyncedProj,
+        contractManagement: {
+          status: existingCm?.status ?? 'DRAFTING',
+          ...(existingCm ?? {}),
+          clientTaxCode: existingCm?.clientTaxCode || matchedAiProfile.partnerLegal?.taxCode,
+          clientAddress: existingCm?.clientAddress || matchedAiProfile.partnerLegal?.address,
+          clientRepresentative:
+            existingCm?.clientRepresentative || matchedAiProfile.partnerLegal?.representative,
+          clientBankAccount:
+            existingCm?.clientBankAccount || matchedAiProfile.partnerLegal?.bankAccount,
+          clientBankName: existingCm?.clientBankName || matchedAiProfile.partnerLegal?.bankName,
+          partnerLegalSnapshot: existingCm?.partnerLegalSnapshot ?? matchedAiProfile.partnerLegal,
+          templates: mergedTemplates,
+          stageForms: mergedForms,
+          appliedAiTrainingProfileId: matchedAiProfile.id,
+          appliedAiTrainingProfileName: `${matchedAiProfile.partnerName} — ${matchedAiProfile.packageType}`,
+          appliedAiTrainingAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          updatedByName: actor.name,
+        },
+      };
+    }
 
     const nextDirectory =
       kt02ImportPayload && kt02ImportPayload.items.length > 0
@@ -10284,6 +10345,7 @@ export default function App() {
         ? 'stage3_close'
         : 'stage2_exec');
     setShowGlobalContractHub(false);
+    setShowAiTraining(false);
     setContractHubProjectId(null);
     setActiveGlobalPopup(null);
     setIsClientContractActive(false);
@@ -10294,6 +10356,7 @@ export default function App() {
       selectedProjectId: pid,
       activeGlobalPopup: null,
       showGlobalContractHub: false,
+      showAiTraining: false,
       contractHubProjectId: null,
       workspaceStage: targetStage,
       workspaceTab: targetTab,
@@ -10552,31 +10615,61 @@ export default function App() {
           setCurrentUserId(null);
           setSelectedProjectId(null);
           setShowGlobalContractHub(false);
+          setShowAiTraining(false);
           setContractHubProjectId(null);
           setNavHistory([INITIAL_NAV_ENTRY]);
           setNavIndex(0);
         }}
       />
 
-      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + Hợp đồng + Thông báo Bell & Popover */}
+      {/* 2. TOP-RIGHT FIXED HUD: Director Nhân sự Icon + AI Training (PC only) + Hợp đồng + Thông báo Bell & Popover */}
       <HudTopRightBar
         currentUser={currentUser}
         notifications={state.notifications}
         companyLogoUrl={state.companyLogoUrl}
         pendingApprovalsCount={pendingApprovalsCount}
-        isAccountsActive={!selectedProject && !showGlobalContractHub && activeGlobalPopup === 'accounts'}
+        isAccountsActive={
+          !selectedProject && !showGlobalContractHub && !showAiTraining && activeGlobalPopup === 'accounts'
+        }
         onOpenAccountsPopup={() => {
           setShowGlobalContractHub(false);
+          setShowAiTraining(false);
           setContractHubProjectId(null);
           setSelectedProjectId(null);
           setIsClientContractActive(false);
           handleOpenGlobalPopup('accounts');
+        }}
+        showAiTrainingBtn={
+          currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT'
+        }
+        isAiTrainingActive={showAiTraining}
+        onToggleAiTraining={() => {
+          setActiveGlobalPopup(null);
+          setIsClientContractActive(false);
+          setShowGlobalContractHub(false);
+          setContractHubProjectId(null);
+          const nextShow = !showAiTraining;
+          setShowAiTraining(nextShow);
+          if (nextShow) {
+            void fetchAiTrainingProfilesFromSupabase();
+          }
+          pushNavEntry({
+            selectedProjectId,
+            activeGlobalPopup: null,
+            showGlobalContractHub: false,
+            showAiTraining: nextShow,
+            contractHubProjectId: null,
+            workspaceStage: currentWorkspaceNavRef.current.stage,
+            workspaceTab: currentWorkspaceNavRef.current.tab,
+            workspaceStage2ClientCashflow: currentWorkspaceNavRef.current.stage2ShowClientCashflow,
+          });
         }}
         showClientContractBtn={canAccessClientContractHub(currentUser)}
         isClientContractActive={showGlobalContractHub}
         onToggleClientContract={() => {
           setActiveGlobalPopup(null);
           setIsClientContractActive(false);
+          setShowAiTraining(false);
           const nextShow = !showGlobalContractHub;
           setShowGlobalContractHub(nextShow);
           setContractHubProjectId(null);
@@ -10584,6 +10677,7 @@ export default function App() {
             selectedProjectId: nextShow ? selectedProjectId : selectedProjectId,
             activeGlobalPopup: null,
             showGlobalContractHub: nextShow,
+            showAiTraining: false,
             contractHubProjectId: null,
             workspaceStage: currentWorkspaceNavRef.current.stage,
             workspaceTab: currentWorkspaceNavRef.current.tab,
@@ -10645,7 +10739,28 @@ export default function App() {
 
       {/* 3. OPEN CENTER CANVAS (Không hiển thị dãy icon phải ở màn hình Tất cả Dự án — Mobile, Tablet & PC đều sạch thoáng) */}
       <main className="min-h-screen pt-16 sm:pt-20 pb-20 px-2.5 sm:px-5 md:px-6 max-w-[1460px] w-full mx-auto">
-        {showGlobalContractHub && canAccessClientContractHub(currentUser) ? (
+        {showAiTraining &&
+        (currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT') ? (
+          <AiTrainingTab
+            currentUser={currentUser}
+            projects={state.projects.filter((p) => canViewProject(p, currentUser))}
+            partnerDirectory={state.partnerDirectory ?? []}
+            onClose={() => {
+              setShowAiTraining(false);
+              pushNavEntry({
+                selectedProjectId,
+                activeGlobalPopup: null,
+                showGlobalContractHub: false,
+                showAiTraining: false,
+                contractHubProjectId: null,
+                workspaceStage: currentWorkspaceNavRef.current.stage,
+                workspaceTab: currentWorkspaceNavRef.current.tab,
+                workspaceStage2ClientCashflow:
+                  currentWorkspaceNavRef.current.stage2ShowClientCashflow,
+              });
+            }}
+          />
+        ) : showGlobalContractHub && canAccessClientContractHub(currentUser) ? (
           <ContractHubPortfolioView
             projects={state.projects.filter((p) => canViewProject(p, currentUser))}
             currentUser={currentUser}
@@ -11033,7 +11148,7 @@ export default function App() {
       </main>
 
       {/* 5. BOTTOM ACTION HUD (+ Tạo mới tinh gọn cho màn hình Tất cả Dự án: chỉ Tạo Dự án mới & Kho KCT) */}
-      {!selectedProject && !showGlobalContractHub && (
+      {!selectedProject && !showGlobalContractHub && !showAiTraining && (
         <HudBottomActionBar
           currentUser={currentUser}
           priorityTasks={globalPriorityTasks}
