@@ -140,6 +140,8 @@ interface ProjectPurchaseOrdersTabProps {
   initialPrefillContractor?: ProjectContractor | null;
   initialFocusPoId?: string | null;
   initialFocusPaymentRequestId?: string | null;
+  quickCreatePoNonce?: number;
+  quickCreatePrNonce?: number;
   deepLinkRequest?: NotificationDeepLinkRequest | null;
   onConsumeDeepLink?: () => void;
   onClearExternalTriggers?: () => void;
@@ -451,6 +453,8 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
   initialPrefillContractor,
   initialFocusPoId,
   initialFocusPaymentRequestId,
+  quickCreatePoNonce,
+  quickCreatePrNonce,
   deepLinkRequest,
   onConsumeDeepLink,
   onClearExternalTriggers,
@@ -816,6 +820,34 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
     canStrictEditOrDeletePo,
     onConsumeDeepLink,
   ]);
+
+  const lastQuickPoNonceRef = useRef<number>(quickCreatePoNonce ?? 0);
+  useEffect(() => {
+    if (!quickCreatePoNonce || quickCreatePoNonce === lastQuickPoNonceRef.current) return;
+    lastQuickPoNonceRef.current = quickCreatePoNonce;
+    if (canStrictEditOrDeletePo) {
+      openCreateNew();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickCreatePoNonce]);
+
+  const lastQuickPrNonceRef = useRef<number>(quickCreatePrNonce ?? 0);
+  useEffect(() => {
+    if (!quickCreatePrNonce || quickCreatePrNonce === lastQuickPrNonceRef.current) return;
+    lastQuickPrNonceRef.current = quickCreatePrNonce;
+    if (roleGroup === 'SUPERVISOR' && canProposeFieldPo && onCreateFieldPoProposal) {
+      setFieldProposalModalOpen(true);
+    } else if (
+      onUpsertPurchaseOrder &&
+      (canInitiateProposal || currentUser.role === 'PROJECT_DIRECTOR' || canStrictEditOrDeletePo)
+    ) {
+      setProposalBasePo(null);
+      setSmartProposalOpen(true);
+    } else if (canProposeFieldPo && onCreateFieldPoProposal) {
+      setFieldProposalModalOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quickCreatePrNonce]);
 
   // Unified dataset for single 5-column table
   const allRows = useMemo(
@@ -1416,127 +1448,16 @@ export const ProjectPurchaseOrdersTab: React.FC<ProjectPurchaseOrdersTabProps> =
         </h3>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {/* MANAGEMENT: Giám đốc / GĐDA / PM / Purchasing */}
-          {roleGroup === 'MANAGEMENT' && (
-            <>
-              {canStrictEditOrDeletePo && (
-                <button
-                  type="button"
-                  data-testid="create-po-btn"
-                  onClick={() => openCreateNew()}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4 shrink-0" />
-                  <span>+ Lập PO</span>
-                </button>
-              )}
-              {onUpsertPurchaseOrder &&
-                (canInitiateProposal || currentUser.role === 'PROJECT_DIRECTOR') && (
-                  <button
-                    type="button"
-                    data-testid="open-smart-po-proposal-btn"
-                    onClick={() => {
-                      setProposalBasePo(null);
-                      setSmartProposalOpen(true);
-                    }}
-                    className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
-                      !canStrictEditOrDeletePo
-                        ? 'hud-btn-blue3d'
-                        : 'hud-btn-neutral'
-                    }`}
-                  >
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span>+ Đề xuất PO</span>
-                  </button>
-                )}
-              {canCreateOther && onCreateThreeFlowExpense && (
-                <button
-                  type="button"
-                  data-testid="open-quick-other-expense-btn"
-                  onClick={() => setOtherExpenseModalOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Receipt className="w-3.5 h-3.5 shrink-0 text-slate-600" />
-                  <span>+ Chi phí ngoài</span>
-                </button>
-              )}
-              {onJumpToExpensesTab && (
-                <button
-                  type="button"
-                  data-testid="jump-to-kt02-btn"
-                  onClick={onJumpToExpensesTab}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <span>Bảng KT-02</span>
-                </button>
-              )}
-            </>
-          )}
-
-          {/* ACCOUNTANT */}
-          {roleGroup === 'ACCOUNTANT' && (
-            <>
-              {canStrictEditOrDeletePo && (
-                <button
-                  type="button"
-                  data-testid="create-po-btn"
-                  onClick={() => openCreateNew()}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4 shrink-0" />
-                  <span>+ Lập PO</span>
-                </button>
-              )}
-              {canCreateOther && onCreateThreeFlowExpense && (
-                <button
-                  type="button"
-                  data-testid="open-quick-other-expense-btn"
-                  onClick={() => setOtherExpenseModalOpen(true)}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Receipt className="w-3.5 h-3.5 shrink-0 text-slate-600" />
-                  <span>+ Chi phí ngoài</span>
-                </button>
-              )}
-              {onJumpToExpensesTab && (
-                <button
-                  type="button"
-                  data-testid="jump-to-kt02-btn"
-                  onClick={onJumpToExpensesTab}
-                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold leading-tight cursor-pointer"
-                >
-                  <span>Mở Bảng Công nợ KT-02</span>
-                </button>
-              )}
-            </>
-          )}
-
-          {/* SUPERVISOR */}
-          {roleGroup === 'SUPERVISOR' && (
-            <>
-              {canProposeFieldPo && onCreateFieldPoProposal && (
-                <button
-                  type="button"
-                  data-testid="create-supervisor-po-btn"
-                  onClick={() => setFieldProposalModalOpen(true)}
-                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl hud-btn-blue3d text-xs font-extrabold leading-tight cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 shrink-0" />
-                  <span>Đề xuất Tổ thợ / Vật tư ngoài</span>
-                </button>
-              )}
-              {canCreateOther && onCreateThreeFlowExpense && (
-                <button
-                  type="button"
-                  data-testid="open-quick-other-expense-btn"
-                  onClick={() => setOtherExpenseModalOpen(true)}
-                  className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl hud-btn-amber text-xs font-extrabold leading-tight cursor-pointer"
-                >
-                  <Receipt className="w-3.5 h-3.5 shrink-0" />
-                  <span>+ Đề xuất Chi phí ngoài / Hoàn ứng</span>
-                </button>
-              )}
-            </>
+          {/* Đã gom toàn bộ nút + Lập PO / + Đề xuất PO / + Chi phí ngoài vào nút + Tạo mới góc dưới bên trái */}
+          {(roleGroup === 'MANAGEMENT' || roleGroup === 'ACCOUNTANT') && onJumpToExpensesTab && (
+            <button
+              type="button"
+              data-testid="jump-to-kt02-btn"
+              onClick={onJumpToExpensesTab}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl hud-btn-neutral text-xs font-bold cursor-pointer whitespace-nowrap"
+            >
+              <span>Bảng KT-02</span>
+            </button>
           )}
         </div>
       </div>

@@ -166,6 +166,28 @@ export const ClientPaymentTimelineBar: React.FC<ClientPaymentTimelineBarProps> =
       {/* Milestone Details Aligned Beneath the Bar */}
       <div className={`grid ${gridColsClass} gap-3`}>
         {segments.map((seg) => {
+          const isNa = Boolean(seg.isNotApplicable) || (seg.percent <= 0 && seg.status !== 'PAID');
+          if (isNa) {
+            return (
+              <div
+                key={`detail-${seg.key}`}
+                data-testid={`client-payment-milestone-${seg.key}`}
+                className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 flex flex-col justify-between gap-2 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-500">{seg.shortLabel}</span>
+                  <span
+                    data-testid={`client-payment-status-${seg.key}`}
+                    className="px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-500 text-[11px] font-mono-tabular font-extrabold"
+                  >
+                    N/A
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 font-medium">Không áp dụng</p>
+              </div>
+            );
+          }
+
           const isPaid = seg.status === 'PAID';
           const isOverdue = seg.status === 'OVERDUE';
 

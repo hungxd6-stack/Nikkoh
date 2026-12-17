@@ -979,7 +979,38 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
-            {schedule.stages.map((row) => (
+            {schedule.stages.map((row) => {
+              const isNa = Boolean(row.isNotApplicable) || (row.percent <= 0 && !row.received);
+              if (isNa) {
+                return (
+                  <tr
+                    key={row.stage}
+                    data-testid={`client-payment-row-${row.stage}`}
+                    className="bg-slate-50/40 text-slate-400"
+                  >
+                    <td className="py-3 px-3">
+                      <p className="font-semibold text-slate-500">{row.label}</p>
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono-tabular font-semibold whitespace-nowrap">
+                      N/A
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono-tabular font-semibold whitespace-nowrap">
+                      N/A
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono-tabular whitespace-nowrap">N/A</td>
+                    <td className="py-3 px-3 whitespace-nowrap">N/A</td>
+                    <td className="py-3 px-3 whitespace-nowrap">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200 bg-slate-100 text-slate-500 text-[11px] font-bold font-mono-tabular">
+                        N/A
+                      </span>
+                    </td>
+                    <td className="py-3 px-3 text-right whitespace-nowrap text-slate-400 font-mono-tabular">
+                      N/A
+                    </td>
+                  </tr>
+                );
+              }
+              return (
               <tr key={row.stage} data-testid={`client-payment-row-${row.stage}`} className="hover:bg-slate-50/70">
                 <td className="py-3 px-3">
                   <p className="font-semibold text-slate-900">{row.label}</p>
@@ -1118,7 +1149,8 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
 
             {/* Row 4: Warranty Retention OR Bank Guarantee Tracking */}
             <tr data-testid="client-payment-row-WARRANTY" className="bg-slate-50/40">
@@ -1268,7 +1300,22 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
 
       {/* Mobile Stacked Cards */}
       <div className="md:hidden space-y-2.5">
-        {schedule.stages.map((row) => (
+        {schedule.stages.map((row) => {
+          const isNa = Boolean(row.isNotApplicable) || (row.percent <= 0 && !row.received);
+          if (isNa) {
+            return (
+              <div
+                key={row.stage}
+                className="rounded-lg border border-slate-200 px-3 py-2.5 text-xs bg-slate-50/70 flex items-center justify-between gap-2"
+              >
+                <p className="font-bold text-slate-500">{row.label}</p>
+                <span className="px-2 py-0.5 rounded border border-slate-200 bg-white text-slate-500 text-[11px] font-mono-tabular font-bold">
+                  N/A
+                </span>
+              </div>
+            );
+          }
+          return (
           <div
             key={row.stage}
             className="rounded-lg border border-slate-200 p-3 space-y-2 text-xs bg-white"
@@ -1355,7 +1402,8 @@ export const ClientPaymentTrackingPanel: React.FC<ClientPaymentTrackingPanelProp
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
 
         {/* Mobile Row 4 */}
         <div className="rounded-lg border border-slate-200 p-3 space-y-2 text-xs bg-slate-50/70">

@@ -456,6 +456,19 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
   const teamCount = (project.teamMemberIds ?? []).length;
   const durationDays = computeDurationDays(project.startDate, project.endDate);
 
+  // Xác định chính xác 1 giai đoạn đang chạy hiện tại của dự án
+  const isStage3Running =
+    !isCompleted &&
+    (Boolean(project.handoverAccepted) || avgProgress >= 100 || passedAcc > 0);
+  const isStage2Running =
+    !isCompleted &&
+    !isStage3Running &&
+    (project.stage === 'IN_EXECUTION' ||
+      initProgress >= 100 ||
+      activePos.length > 0 ||
+      avgProgress > 0);
+  const isStage1Running = !isCompleted && !isStage3Running && !isStage2Running;
+
   const stages = [
     {
       id: 'stage1_init' as const,
@@ -463,11 +476,8 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
       title: 'Chuẩn bị',
       subtitle: 'Tiến độ sơ bộ · ĐK thi công · Đặt cọc · Mặt bằng',
       progress: initProgress,
-      done: initProgress >= 100 || project.stage === 'IN_EXECUTION' || isCompleted,
-      active:
-        project.stage === 'WAITING_DIRECTOR_APPROVAL' ||
-        project.stage === 'OPEN_QUEST_BOARD' ||
-        initProgress < 100,
+      done: !isStage1Running && (initProgress >= 100 || isStage2Running || isStage3Running || isCompleted),
+      active: isStage1Running,
       badge: stageBadges?.stage1_init ?? 0,
       icon: Rocket,
       accentGradient: 'linear-gradient(90deg, #0ea5e9 0%, #2563eb 100%)',
@@ -485,8 +495,8 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
       title: 'Thực hiện',
       subtitle: `${approvedPos.length}/${activePos.length} PO · ${avgProgress}% tiến độ · KT-02 · Vật tư`,
       progress: isCompleted ? 100 : avgProgress,
-      done: isCompleted || avgProgress >= 100,
-      active: project.stage === 'IN_EXECUTION' && !isCompleted,
+      done: isCompleted || isStage3Running,
+      active: isStage2Running,
       badge: stageBadges?.stage2_exec ?? 0,
       icon: Hammer,
       accentGradient: 'linear-gradient(90deg, #2563eb 0%, #10b981 100%)',
@@ -505,7 +515,7 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
       subtitle: `${defectStats.closedApproved}/${defectStats.total} lỗi · Bảo hành · Quyết toán · Thưởng`,
       progress: stage3Progress,
       done: isCompleted,
-      active: Boolean(project.handoverAccepted) && !isCompleted,
+      active: isStage3Running,
       badge: stageBadges?.stage3_close ?? 0,
       icon: Flag,
       accentGradient: 'linear-gradient(90deg, #f59e0b 0%, #10b981 100%)',
@@ -533,7 +543,7 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
             </h3>
           </div>
           <span className="text-[11px] font-bold text-slate-500">
-            Chọn giai đoạn để mở thanh tab chi tiết bên trái
+            Bấm vào giai đoạn để mở chi tiết
           </span>
         </div>
 
@@ -547,10 +557,10 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
                 data-testid={`overview-stage-card-${st.id}`}
                 onClick={st.onClick}
                 className={`group relative rounded-2xl border p-4 text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                  st.done
+                  st.active
+                    ? 'ring-2 ring-blue-500 bg-blue-50/90 border-blue-500 shadow-md shadow-blue-200/60 hover:border-blue-600 hover:shadow-lg'
+                    : st.done
                     ? 'bg-white border-emerald-300 shadow-xs hover:border-emerald-500 hover:shadow-md'
-                    : st.active
-                    ? 'bg-white border-blue-400 ring-2 ring-blue-500/15 shadow-sm hover:border-blue-500 hover:shadow-md'
                     : 'bg-white/90 border-[#cbd5e1] hover:bg-white hover:border-blue-400 hover:shadow-sm'
                 }`}
               >
@@ -567,10 +577,10 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
                       className={`w-10 h-10 rounded-xl inline-flex items-center justify-center text-white shrink-0 shadow-sm ${
-                        st.done
+                        st.active
+                          ? 'bg-blue-600 ring-2 ring-blue-300/80'
+                          : st.done
                           ? 'bg-emerald-500'
-                          : st.active
-                          ? 'bg-[#3b82f6]'
                           : 'bg-[#3b4b72]'
                       }`}
                     >
@@ -581,29 +591,62 @@ export const ProjectHudSiteSchematic: React.FC<ProjectHudSiteSchematicProps> = (
                       )}
                     </span>
                     <div className="min-w-0">
-                      <span className="font-mono-tabular text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                        Giai đoạn {st.number}
-                      </span>
-                      <p className="text-sm font-extrabold text-slate-900 truncate">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`font-mono-tabular text-[10px] font-extrabold uppercase tracking-wider ${
+                            st.active ? 'text-blue-700' : 'text-slate-400'
+                          }`}
+                        >
+                          Giai đoạn {st.number}
+                        </span>
+                        {st.active && (
+                          <span
+                            data-testid={`overview-stage-running-badge-${st.id}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[9px] font-extrabold tracking-wide shadow-xs"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-200 animate-pulse" />
+                            ĐANG CHẠY
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
                         {st.number}. {st.title}
                       </p>
                     </div>
                   </div>
-                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                  <ArrowRight
+                    className={`w-4 h-4 group-hover:translate-x-0.5 transition-all shrink-0 mt-1 ${
+                      st.active ? 'text-blue-600' : 'text-slate-400 group-hover:text-blue-600'
+                    }`}
+                  />
                 </div>
 
-                <p className="text-[11px] font-medium text-slate-600 leading-relaxed">
+                <p
+                  className={`text-[11px] font-medium leading-relaxed ${
+                    st.active ? 'text-slate-700' : 'text-slate-600'
+                  }`}
+                >
                   {st.subtitle}
                 </p>
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] font-mono-tabular font-bold">
-                    <span className="text-slate-500">Hoàn thành</span>
-                    <span className={st.done ? 'text-emerald-700' : 'text-blue-700'}>
+                    <span className={st.active ? 'text-blue-800' : 'text-slate-500'}>
+                      Hoàn thành
+                    </span>
+                    <span
+                      className={
+                        st.done ? 'text-emerald-700' : st.active ? 'text-blue-700' : 'text-slate-600'
+                      }
+                    >
                       {st.progress}%
                     </span>
                   </div>
-                  <div className="h-2 rounded-full bg-slate-100 border border-[#cbd5e1] overflow-hidden">
+                  <div
+                    className={`h-2 rounded-full overflow-hidden border ${
+                      st.active ? 'bg-white border-blue-300' : 'bg-slate-100 border-[#cbd5e1]'
+                    }`}
+                  >
                     {st.progress > 0 && (
                       <div
                         className="h-full rounded-full transition-all duration-300"

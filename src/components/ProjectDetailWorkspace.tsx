@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Award,
+  BookUser,
   Building2,
   Calendar,
   CheckCircle2,
@@ -33,6 +34,7 @@ import {
   UserPlus,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   AcceptanceRecord,
@@ -223,6 +225,23 @@ import {
 } from './tabs/ProjectInitiationTab';
 import { ProjectWarrantyTab } from './tabs/ProjectWarrantyTab';
 import { ProjectHudSiteSchematic } from './ProjectHudOverviewCanvas';
+import { BonusFundsView } from './BonusFundsView';
+import { PartnerDirectoryView } from './PartnerDirectoryView';
+import type { DirectoryPartnerInput } from '../utils/partnerDirectory';
+
+export type WorkspaceStageId =
+  | 'overview'
+  | 'stage1_init'
+  | 'stage2_exec'
+  | 'stage3_close'
+  | 'client_contract';
+
+export interface WorkspaceExternalNavCommand {
+  nonce: number;
+  stage: WorkspaceStageId;
+  tab: DetailTab;
+  stage2ShowClientCashflow?: boolean;
+}
 
 interface ProjectDetailWorkspaceProps {
   project: Project;
@@ -910,6 +929,25 @@ interface ProjectDetailWorkspaceProps {
   clientContractToggleNonce?: number;
   onClientContractActiveChange?: (active: boolean) => void;
   partnerDirectory?: DirectoryPartner[];
+  onOpenCompanyWarehouse?: () => void;
+  onUpsertDirectoryPartner?: (
+    input: DirectoryPartnerInput
+  ) => { ok: boolean; error?: string; partner?: DirectoryPartner };
+  onDeleteDirectoryPartner?: (partnerId: string) => { ok: boolean; error?: string };
+  onClearPartnerHighlights?: (
+    partnerId: string,
+    fieldKey?: string
+  ) => { ok: boolean; error?: string };
+  onRescanPartnerDirectory?: () => number;
+  onSyncAllBonusSettlements?: () =>
+    | Promise<{ ok: boolean; syncedCount?: number; error?: string }>
+    | { ok: boolean; syncedCount?: number; error?: string };
+  externalNavCommand?: WorkspaceExternalNavCommand | null;
+  onWorkspaceNavChange?: (nav: {
+    stage: WorkspaceStageId;
+    tab: DetailTab;
+    stage2ShowClientCashflow: boolean;
+  }) => void;
   hideBackButton?: boolean;
 }
 
@@ -1088,6 +1126,14 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   clientContractToggleNonce,
   onClientContractActiveChange,
   partnerDirectory = [],
+  onOpenCompanyWarehouse,
+  onUpsertDirectoryPartner,
+  onDeleteDirectoryPartner,
+  onClearPartnerHighlights,
+  onRescanPartnerDirectory,
+  onSyncAllBonusSettlements,
+  externalNavCommand,
+  onWorkspaceNavChange,
   hideBackButton = false,
 }) => {
   // PHẦN 0: Tự động chuẩn hóa dữ liệu PO / Hợp đồng / ĐNTT cho mọi dự án đang chạy
@@ -1183,6 +1229,50 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     'schematic' | 'payments' | 'financials' | 'team'
   >('schematic');
   const [quickProposalMenuOpen, setQuickProposalMenuOpen] = useState(false);
+  const [showProjectBonusModal, setShowProjectBonusModal] = useState(false);
+  const [showProjectPartnersModal, setShowProjectPartnersModal] = useState(false);
+  const [quickCreatePoNonce, setQuickCreatePoNonce] = useState(0);
+  const [quickCreatePrNonce, setQuickCreatePrNonce] = useState(0);
+  const [quickCreateDailyReportNonce, setQuickCreateDailyReportNonce] = useState(0);
+  const [quickCreateExpenseNonce, setQuickCreateExpenseNonce] = useState(0);
+  const isApplyingExternalNavRef = useRef(false);
+  const lastAppliedExternalNavNonceRef = useRef(0);
+
+  useEffect(() => {
+    if (
+      !externalNavCommand ||
+      externalNavCommand.nonce === lastAppliedExternalNavNonceRef.current
+    ) {
+      return;
+    }
+    lastAppliedExternalNavNonceRef.current = externalNavCommand.nonce;
+    isApplyingExternalNavRef.current = true;
+    setShowProjectBonusModal(false);
+    setShowProjectPartnersModal(false);
+    setActiveStage(externalNavCommand.stage);
+    setActiveTab(externalNavCommand.tab);
+    setStage2ShowClientCashflow(Boolean(externalNavCommand.stage2ShowClientCashflow));
+    if (externalNavCommand.stage === 'stage3_close') {
+      setStage3SubTab(externalNavCommand.tab === 'warranty' ? 'warranty' : 'handover_defect');
+    }
+    if (externalNavCommand.stage === 'overview') {
+      setOverviewSection('schematic');
+    }
+  }, [externalNavCommand]);
+
+  useEffect(() => {
+    if (isExternalClient) return;
+    if (isApplyingExternalNavRef.current) {
+      isApplyingExternalNavRef.current = false;
+      return;
+    }
+    onWorkspaceNavChange?.({
+      stage: activeStage,
+      tab: activeTab,
+      stage2ShowClientCashflow,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeStage, activeTab, stage2ShowClientCashflow, isExternalClient]);
 
   const navigateToDetailTab = (
     tab: DetailTab,
@@ -1196,6 +1286,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
       overviewSub?: 'schematic' | 'payments' | 'financials' | 'team';
     }
   ) => {
+    setShowProjectBonusModal(false);
+    setShowProjectPartnersModal(false);
     setActiveTab(tab);
     if (isExternalClient) return;
     if (opts?.clientCashflow) {
@@ -1233,6 +1325,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
   const navigateToStage = (
     stage: 'overview' | 'stage1_init' | 'stage2_exec' | 'stage3_close' | 'client_contract'
   ) => {
+    setShowProjectBonusModal(false);
+    setShowProjectPartnersModal(false);
     setActiveStage(stage);
     setStage2ShowClientCashflow(false);
     if (stage === 'overview') {
@@ -2085,11 +2179,190 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     </div>
   );
 
-  // Build fixed right-side square action icon rail (always available for internal staff)
+  // Lọc chính xác các đối tác / nhà thầu / nhà cung cấp đang tham gia dự án hiện tại
+  const projectScopedPartners = useMemo<DirectoryPartner[]>(() => {
+    const norm = (val?: string) => (val ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const normDigits = (val?: string) => (val ?? '').replace(/\D+/g, '');
+
+    const names = new Set<string>();
+    const taxCodes = new Set<string>();
+    const phones = new Set<string>();
+
+    const collectEntity = (name?: string, tax?: string, phone?: string) => {
+      const n = norm(name);
+      if (n.length >= 2) names.add(n);
+      const t = normDigits(tax);
+      if (t.length >= 8) taxCodes.add(t);
+      const p = normDigits(phone);
+      if (p.length >= 9) phones.add(p);
+    };
+
+    if (project.client) collectEntity(project.client);
+    for (const c of project.contractors ?? []) {
+      if (c.status === 'Đã hủy bỏ') continue;
+      collectEntity(c.name, undefined, c.contactPhone);
+    }
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED') continue;
+      collectEntity(po.partnerName, po.partnerTaxCode, po.partnerMobile);
+    }
+    for (const s of project.suppliers ?? []) {
+      collectEntity(s);
+    }
+    for (const kt of project.kt02Entries ?? []) {
+      if (kt.recordState === 'DELETED') continue;
+      collectEntity(kt.vendorName);
+    }
+
+    const matched: DirectoryPartner[] = [];
+    const matchedNameSet = new Set<string>();
+    for (const partner of partnerDirectory) {
+      const pName = norm(partner.name);
+      const pTax = normDigits(partner.taxCode);
+      const pPhone = normDigits(partner.phone);
+      const isMatch =
+        (pTax.length >= 8 && taxCodes.has(pTax)) ||
+        (pPhone.length >= 9 && phones.has(pPhone)) ||
+        (pName.length >= 2 &&
+          (names.has(pName) ||
+            Array.from(names).some(
+              (n) => n.length >= 4 && (pName.includes(n) || n.includes(pName))
+            )));
+      if (isMatch) {
+        matched.push(partner);
+        if (pName) matchedNameSet.add(pName);
+      }
+    }
+
+    // Bổ sung các nhà thầu/NCC đang chạy trên PO hoặc bảng nhà thầu dự án nhưng chưa có trong danh bạ chung
+    const fallbackItems: DirectoryPartner[] = [];
+    const seenFallback = new Set<string>();
+    const pushFallback = (
+      id: string,
+      name: string,
+      group: DirectoryPartner['group'],
+      specialty: string,
+      phone?: string,
+      taxCode?: string,
+      contactName?: string,
+      address?: string,
+      email?: string,
+      bankAccountNumber?: string,
+      bankAccountHolder?: string,
+      bankName?: string
+    ) => {
+      const n = norm(name);
+      if (!n || matchedNameSet.has(n) || seenFallback.has(n)) return;
+      seenFallback.add(n);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      fallbackItems.push({
+        id,
+        code: `DA-${project.code}`,
+        group,
+        name: name.trim(),
+        specialty: specialty || 'Đối tác dự án',
+        taxCode: taxCode || '',
+        repName: contactName || '',
+        repTitle: 'Đại diện',
+        contactName: contactName || '',
+        phone: phone || '',
+        email: email || '',
+        address: address || '',
+        dateOfBirth: '',
+        idCardNumber: '',
+        idCardDate: '',
+        idCardPlace: '',
+        idCardFrontUrl: '',
+        idCardBackUrl: '',
+        bankAccountNumber: bankAccountNumber || '',
+        bankAccountHolder: bankAccountHolder || '',
+        bankName: bankName || '',
+        note: `Tham gia dự án ${project.code}`,
+        editedFields: {},
+        sourceProjectCodes: [project.code],
+        createdById: currentUser.id,
+        createdByName: currentUser.name,
+        createdAt: project.startDate || todayIso,
+        updatedAt: todayIso,
+      });
+    };
+
+    for (const c of project.contractors ?? []) {
+      if (c.status === 'Đã hủy bỏ' || !c.name.trim()) continue;
+      pushFallback(
+        `proj-ctr-${c.id}`,
+        c.name,
+        'SUBCONTRACTOR',
+        c.trade || 'Nhà thầu thi công',
+        c.contactPhone,
+        undefined,
+        c.contactPerson
+      );
+    }
+    for (const po of project.purchaseOrders ?? []) {
+      if (po.status === 'CANCELLED' || !po.partnerName.trim()) continue;
+      const partnerGroup: DirectoryPartner['group'] =
+        po.partnerType === 'LABOR'
+          ? 'LABOR'
+          : po.partnerType === 'SUPPLIER'
+          ? 'SUPPLIER'
+          : 'SUBCONTRACTOR';
+      pushFallback(
+        `proj-po-${po.id}`,
+        po.partnerName,
+        partnerGroup,
+        po.workScope || 'Nhà cung cấp / Thầu phụ PO',
+        po.partnerMobile,
+        po.partnerTaxCode,
+        po.partnerAttention,
+        po.partnerAddress,
+        po.partnerEmail,
+        po.bankAccountNumber,
+        po.bankAccountHolder,
+        po.bankName
+      );
+    }
+
+    return [...matched, ...fallbackItems];
+  }, [partnerDirectory, project, currentUser.id, currentUser.name]);
+
+  const canOpenProjectBonusRail =
+    !isPartner && !isSupervisor && !isPurchasingOnly && !isAccountantHiddenRunningBonus;
+
+  // Build fixed right-side square action icon rail (always available for internal staff inside a project)
   const rightActionRailItems = useMemo(() => {
     if (isPartner || activeStage === 'client_contract') return [];
+    const projectScopedExtraItems = [
+      ...(canOpenProjectBonusRail
+        ? [
+            {
+              id: 'projectBonus',
+              label: 'Quỹ thưởng dự án',
+              icon: Award,
+              badge: bonusPayoutMyActionReason ? 1 : 0,
+              active: showProjectBonusModal,
+              onSelect: () => {
+                setShowProjectPartnersModal(false);
+                setShowProjectBonusModal((v) => !v);
+              },
+            },
+          ]
+        : []),
+      {
+        id: 'projectPartners',
+        label: `Đối tác dự án (${projectScopedPartners.length})`,
+        icon: BookUser,
+        badge: 0,
+        active: showProjectPartnersModal,
+        onSelect: () => {
+          setShowProjectBonusModal(false);
+          setShowProjectPartnersModal((v) => !v);
+        },
+      },
+    ];
+
     if (activeStage === 'stage1_init' || activeStage === 'stage3_close') {
-      return leftContextualSubTabs;
+      return [...leftContextualSubTabs, ...projectScopedExtraItems];
     }
     // For overview & stage2_exec: crisp vertical tactical action rail
     return [
@@ -2098,7 +2371,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         label: 'Đặt hàng (PO)',
         icon: ShoppingCart,
         badge: tabPendingCounts.purchaseOrders,
-        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'purchaseOrders',
+        active:
+          !showProjectBonusModal &&
+          !showProjectPartnersModal &&
+          activeStage === 'stage2_exec' &&
+          !stage2ShowClientCashflow &&
+          activeTab === 'purchaseOrders',
         onSelect: () => navigateToDetailTab('purchaseOrders'),
       },
       {
@@ -2108,7 +2386,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           : 'Chi phí (KT-02)',
         icon: Receipt,
         badge: tabPendingCounts.expenses,
-        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'expenses',
+        active:
+          !showProjectBonusModal &&
+          !showProjectPartnersModal &&
+          activeStage === 'stage2_exec' &&
+          !stage2ShowClientCashflow &&
+          activeTab === 'expenses',
         onSelect: () => navigateToDetailTab('expenses'),
       },
       ...(canSeeClientPaymentBlock
@@ -2118,7 +2401,11 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               label: 'Dòng tiền CĐT',
               icon: Coins,
               badge: payment70MyActionReason ? 1 : 0,
-              active: activeStage === 'stage2_exec' && stage2ShowClientCashflow,
+              active:
+                !showProjectBonusModal &&
+                !showProjectPartnersModal &&
+                activeStage === 'stage2_exec' &&
+                stage2ShowClientCashflow,
               onSelect: () => navigateToDetailTab('expenses', { clientCashflow: true }),
             },
           ]
@@ -2128,7 +2415,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         label: 'Vật tư & Mẫu',
         icon: Package,
         badge: tabPendingCounts.materials,
-        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'materials',
+        active:
+          !showProjectBonusModal &&
+          !showProjectPartnersModal &&
+          activeStage === 'stage2_exec' &&
+          !stage2ShowClientCashflow &&
+          activeTab === 'materials',
         onSelect: () => navigateToDetailTab('materials'),
       },
       {
@@ -2136,7 +2428,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         label: 'Tiến độ & Báo cáo',
         icon: Calendar,
         badge: tabPendingCounts.schedule,
-        active: activeStage === 'stage2_exec' && !stage2ShowClientCashflow && activeTab === 'schedule',
+        active:
+          !showProjectBonusModal &&
+          !showProjectPartnersModal &&
+          activeStage === 'stage2_exec' &&
+          !stage2ShowClientCashflow &&
+          activeTab === 'schedule',
         onSelect: () => navigateToDetailTab('schedule'),
       },
       {
@@ -2155,6 +2452,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         active: false,
         onSelect: () => navigateToDetailTab('warranty'),
       },
+      ...projectScopedExtraItems,
     ];
   }, [
     isPartner,
@@ -2168,9 +2466,12 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
     canSeeClientPaymentBlock,
     payment70MyActionReason,
     defectStats.pendingReview,
+    canOpenProjectBonusRail,
+    bonusPayoutMyActionReason,
+    showProjectBonusModal,
+    showProjectPartnersModal,
+    projectScopedPartners.length,
   ]);
-
-  const threeStageButtons = rightStageDockItems.filter((st) => st.id !== 'overview');
 
   return (
     <div className="space-y-3.5 pb-4">
@@ -2211,7 +2512,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
         </div>
       )}
 
-      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER (Fixed Name + Code + 3 Square Game-Style Stage Icons) */}
+      {/* INTERNAL STAFF: STICKY TACTICAL PROJECT HEADER (Gọn gàng: Tên + Mã dự án + Thao tác quản trị, bỏ 4 icon giai đoạn thừa) */}
       {!isPartner && activeStage !== 'client_contract' && (
         <header
           data-testid="workspace-sticky-project-header"
@@ -2226,60 +2527,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Compact Square Overview Button */}
-            <button
-              type="button"
-              data-testid="workspace-stage-overview"
-              onClick={() => navigateToStage('overview')}
-              title="Tổng quan dự án"
-              aria-label="Tổng quan dự án"
-              className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl border-2 flex items-center justify-center cursor-pointer transition-all shadow-md ${
-                activeStage === 'overview'
-                  ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.03]'
-                  : 'bg-white/15 hover:bg-white/25 border-white/25 text-white'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-            </button>
-
-            {/* 3 Compact Square Game-Style Stage Buttons (01, 02, 03 — Icon + Red Badge only) */}
-            {threeStageButtons.map((st) => {
-              const Icon = st.icon;
-              const isActive = activeStage === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  data-testid={`workspace-stage-${st.id}`}
-                  onClick={() => navigateToStage(st.id)}
-                  title={`${st.stageCode}. ${st.shortLabel}`}
-                  aria-label={`${st.stageCode}. ${st.shortLabel}`}
-                  className={`relative w-10 h-10 sm:w-11 sm:h-11 rounded-xl border-2 flex flex-col items-center justify-center cursor-pointer transition-all shadow-md ${
-                    isActive
-                      ? 'bg-gradient-to-b from-amber-400 to-amber-600 border-amber-200 text-white scale-[1.04]'
-                      : 'bg-gradient-to-b from-blue-400/90 to-blue-600/95 hover:brightness-110 border-blue-200/80 text-white active:scale-95'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <span className="text-[8px] font-mono-tabular font-black leading-none mt-0.5 opacity-90">
-                    {st.stageCode}
-                  </span>
-                  {st.badge > 0 && (
-                    <span
-                      data-testid={`workspace-stage-badge-${st.id}`}
-                      className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 border-2 border-white text-white text-[9px] font-extrabold flex items-center justify-center font-mono-tabular shadow-sm"
-                    >
-                      {st.badge > 99 ? '99+' : st.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            <div className="hidden sm:flex items-center pl-1 border-l border-white/20">
-              {renderDirectorQuickButtons()}
-            </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {renderDirectorQuickButtons()}
           </div>
         </header>
       )}
@@ -3977,6 +4226,8 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
           initialPrefillContractor={pendingContractorForPo}
           initialFocusPoId={focusPoId}
           initialFocusPaymentRequestId={focusPaymentRequestId}
+          quickCreatePoNonce={quickCreatePoNonce}
+          quickCreatePrNonce={quickCreatePrNonce}
           deepLinkRequest={
             activeDeepLink?.projectId === project.id &&
             activeDeepLink.targetTab === 'purchaseOrders'
@@ -4135,6 +4386,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               ? activeDeepLink.nonce
               : undefined
           }
+          quickCreateExpenseNonce={quickCreateExpenseNonce}
           onConsumeDeepLink={handleClearAnyDeepLink}
           onAddExpense={onAddExpense}
           onApproveExpense={onApproveExpense}
@@ -4298,6 +4550,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 ? activeDeepLink.nonce
                 : undefined
             }
+            quickCreateDailyReportNonce={quickCreateDailyReportNonce}
             onConsumeDeepLink={handleClearAnyDeepLink}
             onReplaceScheduleTasks={onReplaceScheduleTasks}
             onUpdateTaskActualProgress={onUpdateTaskActualProgress}
@@ -4562,11 +4815,26 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
             </button>
             {quickProposalMenuOpen && (
               <div className="absolute bottom-full left-0 mb-2 w-64 rounded-2xl bg-white border-2 border-[#cbd5e1] shadow-2xl p-2 space-y-1 z-50">
+                {canManagePurchaseOrders(currentUser, project) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickProposalMenuOpen(false);
+                      navigateToDetailTab('purchaseOrders');
+                      setQuickCreatePoNonce((n) => n + 1);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+                  >
+                    <ShoppingCart className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Lập Đơn đặt hàng (PO)</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
                     setQuickProposalMenuOpen(false);
                     navigateToDetailTab('purchaseOrders');
+                    setQuickCreatePrNonce((n) => n + 1);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
                 >
@@ -4578,6 +4846,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   onClick={() => {
                     setQuickProposalMenuOpen(false);
                     navigateToDetailTab('schedule');
+                    setQuickCreateDailyReportNonce((n) => n + 1);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
                 >
@@ -4589,6 +4858,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   onClick={() => {
                     setQuickProposalMenuOpen(false);
                     navigateToDetailTab('expenses');
+                    setQuickCreateExpenseNonce((n) => n + 1);
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
                 >
@@ -4599,12 +4869,16 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                   type="button"
                   onClick={() => {
                     setQuickProposalMenuOpen(false);
-                    navigateToDetailTab('materials');
+                    if (onOpenCompanyWarehouse) {
+                      onOpenCompanyWarehouse();
+                    } else {
+                      navigateToDetailTab('materials');
+                    }
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl hover:bg-[#f1f5f9] text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
                 >
                   <Package className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Đề xuất Vật tư &amp; Mẫu</span>
+                  <span>Kho &amp; Xuất vật tư KCT</span>
                 </button>
               </div>
             )}
@@ -4623,6 +4897,110 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
               <span className="sm:hidden">Dự án</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* PROJECT-SCOPED MODAL: QUỸ THƯỞNG CỦA RIÊNG DỰ ÁN NÀY */}
+      {showProjectBonusModal && canOpenProjectBonusRail && (
+        <div
+          data-testid="project-scoped-bonus-modal"
+          className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5"
+          onClick={() => setShowProjectBonusModal(false)}
+        >
+          <div
+            className="w-full max-w-[1160px] max-h-[90vh] bg-white rounded-2xl border-2 border-[#cbd5e1] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="hud-header-bar px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Award className="w-5 h-5 text-amber-300 shrink-0" />
+                <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
+                  Quỹ thưởng — {project.code} · {project.name}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProjectBonusModal(false)}
+                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Đóng quỹ thưởng"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 bg-[#f8fafc]">
+              <BonusFundsView
+                projects={[project]}
+                users={users}
+                currentUser={currentUser}
+                companyLogoUrl={companyLogoUrl}
+                onOpenProject={() => setShowProjectBonusModal(false)}
+                onConfirmBonusPaid={
+                  onConfirmBonusPaid ?? (async () => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onRecalculateBonusSettlement={
+                  onRecalculateBonusSettlement ??
+                  (async () => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onUpdateBonusMemberBank={
+                  onUpdateBonusMemberBank ?? (async () => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onUpdateBonusMemberTncn={
+                  onUpdateBonusMemberTncn ?? (async () => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onUpdateRevenueBonusConfig={onUpdateRevenueBonusConfig}
+                onUpdateProjectTaxConfig={onUpdateProjectTaxConfig}
+                onUpdateProjectBonusConfig={onUpdateProjectBonusConfig}
+                onSyncAllBonusSettlements={onSyncAllBonusSettlements}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PROJECT-SCOPED MODAL: ĐỐI TÁC / NHÀ THẦU / NCC THAM GIA RIÊNG DỰ ÁN NÀY */}
+      {showProjectPartnersModal && !isPartner && (
+        <div
+          data-testid="project-scoped-partners-modal"
+          className="fixed inset-0 z-[70] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-5"
+          onClick={() => setShowProjectPartnersModal(false)}
+        >
+          <div
+            className="w-full max-w-[1160px] max-h-[90vh] bg-white rounded-2xl border-2 border-[#cbd5e1] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="hud-header-bar px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <BookUser className="w-5 h-5 text-cyan-200 shrink-0" />
+                <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
+                  Đối tác tham gia dự án ({projectScopedPartners.length}) — {project.code}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProjectPartnersModal(false)}
+                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Đóng danh sách đối tác"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 bg-[#f8fafc]">
+              <PartnerDirectoryView
+                currentUser={currentUser}
+                partners={projectScopedPartners}
+                onUpsertPartner={
+                  onUpsertDirectoryPartner ?? (() => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onDeletePartner={
+                  onDeleteDirectoryPartner ?? (() => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onClearHighlights={
+                  onClearPartnerHighlights ?? (() => ({ ok: false, error: 'Chưa hỗ trợ.' }))
+                }
+                onRescanFromProjects={onRescanPartnerDirectory ?? (() => 0)}
+              />
+            </div>
+          </div>
         </div>
       )}
 

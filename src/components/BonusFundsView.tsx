@@ -95,8 +95,20 @@ export const BonusFundsView: React.FC<BonusFundsViewProps> = ({
   const isSuperAdmin = currentUser.role === 'SUPER_ADMIN';
   const isAccountant = currentUser.role === 'ACCOUNTANT';
 
-  const [filterTab, setFilterTab] = useState<AdminFilterTab>('PENDING_PAYOUT');
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('ALL');
+  const [filterTab, setFilterTab] = useState<AdminFilterTab>(() => {
+    if (projects.length === 1) {
+      const onlyProj = projects[0];
+      if (!isProjectBonusSettled(onlyProj)) {
+        return isSuperAdmin ? 'IN_PROGRESS' : 'PENDING_PAYOUT';
+      }
+      const sheet = resolveBonusSettlementForDisplay(onlyProj, users);
+      return sheet.status === 'PAID' ? 'PAID' : 'PENDING_PAYOUT';
+    }
+    return 'PENDING_PAYOUT';
+  });
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(() =>
+    projects.length === 1 ? projects[0].id : 'ALL'
+  );
   const [expandedInProgressAdvanced, setExpandedInProgressAdvanced] = useState<
     Record<string, boolean>
   >({});

@@ -530,6 +530,49 @@ export const TacticalOverviewDrawer: React.FC<TacticalOverviewDrawerProps> = ({
               </div>
 
               {paymentSchedule.stages.map((stageRow) => {
+                const isNa =
+                  Boolean(stageRow.isNotApplicable) ||
+                  (stageRow.percent <= 0 && !stageRow.received);
+
+                if (isNa) {
+                  return (
+                    <div
+                      key={stageRow.stage}
+                      role={canEditTerms ? 'button' : undefined}
+                      tabIndex={canEditTerms ? 0 : undefined}
+                      onClick={canEditTerms ? openQuickTermsModal : undefined}
+                      onKeyDown={
+                        canEditTerms
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                openQuickTermsModal();
+                              }
+                            }
+                          : undefined
+                      }
+                      className={`rounded-2xl bg-white/5 border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2 transition-colors ${
+                        canEditTerms
+                          ? 'hover:bg-white/10 hover:border-cyan-300/35 cursor-pointer group'
+                          : ''
+                      }`}
+                    >
+                      <span className="text-xs font-bold text-slate-300 truncate flex items-center gap-1.5">
+                        <span className="truncate">{stageRow.label}</span>
+                        {canEditTerms && (
+                          <Pencil className="w-3 h-3 text-slate-500 group-hover:text-cyan-300 shrink-0 transition-colors" />
+                        )}
+                      </span>
+                      <span
+                        data-testid={`drawer-stage-na-${stageRow.stage}`}
+                        className="shrink-0 px-2.5 py-0.5 rounded-lg border border-slate-500/40 bg-slate-800/80 text-slate-300 text-[11px] font-mono-tabular font-extrabold"
+                      >
+                        N/A
+                      </span>
+                    </div>
+                  );
+                }
+
                 const daysLeft = daysBetweenTodayAndIso(stageRow.expectedDate);
                 const visual = getCountdownBarVisual(daysLeft, stageRow.received);
 

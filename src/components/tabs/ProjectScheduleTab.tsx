@@ -64,6 +64,7 @@ interface ProjectScheduleTabProps {
   deepLinkDailyReportId?: string | null;
   deepLinkTaskId?: string | null;
   deepLinkNonce?: number;
+  quickCreateDailyReportNonce?: number;
   onConsumeDeepLink?: () => void;
   onAddDailyReport: (
     projectId: string,
@@ -79,6 +80,7 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   deepLinkDailyReportId,
   deepLinkTaskId,
   deepLinkNonce,
+  quickCreateDailyReportNonce,
   onConsumeDeepLink,
   onReplaceScheduleTasks,
   onUpdateTaskActualProgress,
@@ -95,6 +97,18 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
   const [showDailyReportForm, setShowDailyReportForm] = useState(false);
   const [previewDailyReport, setPreviewDailyReport] = useState<DailyProgressReport | null>(null);
   const [dailyDateFilter, setDailyDateFilter] = useState<string>('');
+  const lastQuickDailyNonceRef = useRef<number>(quickCreateDailyReportNonce ?? 0);
+
+  useEffect(() => {
+    if (
+      !quickCreateDailyReportNonce ||
+      quickCreateDailyReportNonce === lastQuickDailyNonceRef.current
+    ) {
+      return;
+    }
+    lastQuickDailyNonceRef.current = quickCreateDailyReportNonce;
+    setShowDailyReportForm(true);
+  }, [quickCreateDailyReportNonce]);
 
   const todayStr = getLocalDateStr();
   const summary = evaluateScheduleVariance(project.scheduleTasks, todayStr);
@@ -736,16 +750,6 @@ export const ProjectScheduleTab: React.FC<ProjectScheduleTabProps> = ({
                 </button>
               )}
             </div>
-            {!isPartner && (
-              <button
-                type="button"
-                onClick={() => setShowDailyReportForm(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Báo cáo ngày</span>
-              </button>
-            )}
           </div>
         </div>
 

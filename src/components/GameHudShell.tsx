@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Award,
   Bell,
   BellRing,
@@ -24,6 +26,7 @@ import {
   PenTool,
   Plus,
   Receipt,
+  RefreshCw,
   ShoppingCart,
   Users,
   Wallet,
@@ -172,6 +175,12 @@ interface HudTopLeftBarProps {
   onOpenMySignature?: () => void;
   onUpdateMyAvatar?: (avatarUrl: string | null) => Promise<{ ok: boolean; error?: string }>;
   onLogout: () => void;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  isRefreshing?: boolean;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
+  onRefresh?: () => void;
 }
 
 async function fileToCompactAvatarDataUrl(file: File): Promise<string | null> {
@@ -222,6 +231,12 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
   onOpenMySignature,
   onUpdateMyAvatar,
   onLogout,
+  canGoBack = false,
+  canGoForward = false,
+  isRefreshing = false,
+  onGoBack,
+  onGoForward,
+  onRefresh,
 }) => {
   const [accountOpen, setAccountOpen] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -508,7 +523,59 @@ export const HudTopLeftBar: React.FC<HudTopLeftBarProps> = ({
         className="hidden"
         data-testid="hud-avatar-file-input"
       />
-      <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {/* Windows-style Navigation Cluster: Back · Forward · Refresh */}
+        {(onGoBack || onGoForward || onRefresh) && (
+          <div
+            data-testid="hud-windows-nav-cluster"
+            className="inline-flex items-center gap-0.5 rounded-2xl bg-[#3b4b72]/95 backdrop-blur-md border-2 border-blue-200/70 p-1 shadow-lg shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="hud-nav-back-btn"
+              disabled={!canGoBack}
+              onClick={onGoBack}
+              title="Lùi lại (Back)"
+              aria-label="Lùi lại"
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition-all ${
+                canGoBack
+                  ? 'text-white hover:bg-white/20 active:scale-95 cursor-pointer'
+                  : 'text-white/35 cursor-not-allowed'
+              }`}
+            >
+              <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-nav-forward-btn"
+              disabled={!canGoForward}
+              onClick={onGoForward}
+              title="Tiến tới (Forward)"
+              aria-label="Tiến tới"
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center transition-all ${
+                canGoForward
+                  ? 'text-white hover:bg-white/20 active:scale-95 cursor-pointer'
+                  : 'text-white/35 cursor-not-allowed'
+              }`}
+            >
+              <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="hud-nav-refresh-btn"
+              disabled={isRefreshing}
+              onClick={onRefresh}
+              title="Tải lại dữ liệu (Refresh)"
+              aria-label="Tải lại"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center text-cyan-200 hover:text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${isRefreshing ? 'animate-spin' : ''}`}
+              />
+            </button>
+          </div>
+        )}
+
         {/* Avatar + Name/Role Cluster */}
         <div className="relative">
           <div className="flex items-center gap-1.5 sm:gap-2 rounded-2xl bg-[#3b4b72]/95 hover:bg-[#435582] backdrop-blur-md border-2 border-blue-200/70 pl-1.5 pr-2.5 py-1 text-left text-white shadow-lg transition-all">

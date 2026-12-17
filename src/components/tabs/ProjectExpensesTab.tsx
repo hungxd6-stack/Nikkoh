@@ -155,6 +155,7 @@ interface ProjectExpensesTabProps {
   companyLogoUrl?: string;
   deepLinkEntityId?: string | null;
   deepLinkNonce?: number;
+  quickCreateExpenseNonce?: number;
   onConsumeDeepLink?: () => void;
   onAddExpense: (
     projectId: string,
@@ -453,6 +454,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   companyLogoUrl,
   deepLinkEntityId,
   deepLinkNonce,
+  quickCreateExpenseNonce,
   onConsumeDeepLink,
   onAddExpense,
   onApproveExpense,
@@ -691,6 +693,22 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
   const [resubmitAttachments, setResubmitAttachments] = useState<OtherExpenseAttachment[]>([]);
   const [resubmitNote, setResubmitNote] = useState('');
   const [uploadingResubmit, setUploadingResubmit] = useState(false);
+
+  const lastQuickExpenseNonceRef = useRef<number>(quickCreateExpenseNonce ?? 0);
+  useEffect(() => {
+    if (
+      !quickCreateExpenseNonce ||
+      quickCreateExpenseNonce === lastQuickExpenseNonceRef.current
+    ) {
+      return;
+    }
+    lastQuickExpenseNonceRef.current = quickCreateExpenseNonce;
+    setOtherExpFormError(null);
+    setShowOtherExpenseForm(true);
+    window.setTimeout(() => {
+      scrollToAndHighlightDomId('other-expenses-section');
+    }, 60);
+  }, [quickCreateExpenseNonce]);
 
   const warrantyEval = useMemo(() => evaluateProjectWarranty(project), [project]);
 
@@ -1766,38 +1784,7 @@ export const ProjectExpensesTab: React.FC<ProjectExpensesTabProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
-            {canRecordInternalExp && (
-              <button
-                type="button"
-                data-testid="record-internal-expense-btn"
-                disabled={isInternalExpenseLocked}
-                title={
-                  isInternalExpenseLocked
-                    ? internalExpenseLockReason
-                    : 'Ghi nhận chi phí nội bộ (Không qua PO) — Bao gồm Thuế TNCN, Phí hóa đơn, Chi phí quản lý'
-                }
-                onClick={() => {
-                  if (isInternalExpenseLocked) return;
-                  setOtherExpFormError(null);
-                  setOtherExpFlowType('COMPANY_PREPAID');
-                  setOtherExpCategory('Chi phí quản lý');
-                  setShowOtherExpenseForm(true);
-                  setTimeout(() => {
-                    scrollToAndHighlightDomId('other-expenses-section');
-                  }, 50);
-                }}
-                className="inline-flex items-center justify-center text-center gap-1.5 min-h-[42px] sm:min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold leading-tight cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isInternalExpenseLocked ? (
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>Ghi nhận chi phí nội bộ</span>
-              </button>
-            )}
-
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
             {canShowKt02Import && (
               <button
                 type="button"

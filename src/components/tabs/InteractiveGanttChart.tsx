@@ -23,7 +23,9 @@ import {
 } from '../../utils/calculations';
 
 const GANTT_ROW_HEIGHT_PX = 56;
-const GANTT_LEFT_COL_WIDTH_PX = 384;
+const GANTT_LEFT_COL_CLASSES =
+  'w-[125px] min-w-[125px] max-w-[125px] sm:w-[280px] sm:min-w-[280px] sm:max-w-[280px] lg:w-[360px] lg:min-w-[360px] lg:max-w-[360px]';
+const GANTT_OVERLAY_LEFT_CLASSES = 'left-[125px] sm:left-[280px] lg:left-[360px]';
 
 interface InteractiveGanttChartProps {
   tasks: ScheduleTask[];
@@ -55,7 +57,9 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
   onUpdateTaskDates,
   onUpdateTaskProgress,
 }) => {
-  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [zoomPercent, setZoomPercent] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 60 : 100
+  );
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showJaggedLine, setShowJaggedLine] = useState<boolean>(true);
   const [hoveredSegment, setHoveredSegment] = useState<GanttProgressLineSegment | null>(null);
@@ -374,11 +378,12 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
           {/* Sticky Timeline Header Row */}
           <div className="sticky top-0 z-30 flex border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 shadow-xs">
             <div
-              style={{ width: GANTT_LEFT_COL_WIDTH_PX }}
-              className="shrink-0 sticky left-0 z-40 bg-slate-50 border-r border-slate-200 px-4 py-2.5 flex items-center justify-between"
+              className={`shrink-0 sticky left-0 z-40 bg-slate-50 border-r border-slate-200 px-2 sm:px-4 py-2.5 flex items-center justify-between gap-1 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.12)] ${GANTT_LEFT_COL_CLASSES}`}
             >
-              <span>WBS · Đầu việc thi công</span>
-              <span>{allowInlineProgressEdit ? '% Thực tế' : '% Thực tế'}</span>
+              <span className="truncate">
+                <span className="hidden sm:inline">WBS · </span>Đầu việc
+              </span>
+              <span className="hidden sm:inline shrink-0">% Thực tế</span>
             </div>
 
             <div className="relative flex" style={{ width: timelineWidthPx }}>
@@ -440,22 +445,24 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
                   style={{ height: GANTT_ROW_HEIGHT_PX }}
                   className="flex items-stretch border-b border-slate-100 last:border-b-0 hover:bg-slate-50/70 box-border"
                 >
-                  {/* Sticky Left Column */}
+                  {/* Sticky Left Column (Gọn 125px trên điện thoại dọc để dành ~65% bề ngang cho thanh Gantt) */}
                   <div
-                    style={{ width: GANTT_LEFT_COL_WIDTH_PX }}
-                    className="shrink-0 sticky left-0 z-30 bg-white border-r border-slate-200 px-4 flex items-center justify-between gap-2.5"
+                    className={`shrink-0 sticky left-0 z-30 bg-white border-r border-slate-200 px-2 sm:px-4 flex flex-col sm:flex-row items-start sm:items-center justify-center sm:justify-between gap-0.5 sm:gap-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] ${GANTT_LEFT_COL_CLASSES}`}
                   >
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 truncate" title={task.name}>
-                        <span className="font-mono-tabular text-slate-500 mr-1.5">{task.wbs}</span>
+                    <div className="min-w-0 w-full sm:w-auto">
+                      <p
+                        className="text-[11px] sm:text-xs font-semibold text-slate-900 truncate"
+                        title={`${task.wbs} ${task.name}`}
+                      >
+                        <span className="font-mono-tabular text-slate-500 mr-1">{task.wbs}</span>
                         {task.name}
                       </p>
-                      <p className="text-[11px] font-mono-tabular text-slate-500 mt-0.5 whitespace-nowrap truncate">
+                      <p className="hidden sm:block text-[11px] font-mono-tabular text-slate-500 mt-0.5 whitespace-nowrap truncate">
                         {formatDateVN(task.plannedStart)} →{' '}
                         {formatDateVN(task.plannedEnd)} · {durationDays} ngày
                       </p>
                     </div>
-                    <div className="text-right shrink-0">
+                    <div className="flex sm:block items-center justify-between w-full sm:w-auto sm:text-right shrink-0 gap-1">
                       {allowInlineProgressEdit ? (
                         <div className="inline-flex items-center justify-end gap-0.5 select-text">
                           <input
@@ -539,7 +546,7 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
                       )}
                       <span
                         title={evaluation.statusLabel}
-                        className={`block text-[10px] font-medium whitespace-nowrap mt-0.5 ${
+                        className={`hidden sm:block text-[10px] font-medium whitespace-nowrap mt-0.5 ${
                           isCompleted
                             ? 'text-emerald-700'
                             : isOnTrack
@@ -685,11 +692,10 @@ export const InteractiveGanttChart: React.FC<InteractiveGanttChartProps> = ({
             {showTodayLine && showJaggedLine && progressSegments.length > 0 && (
               <div
                 style={{
-                  left: GANTT_LEFT_COL_WIDTH_PX,
                   width: timelineWidthPx,
                   height: totalGridHeightPx,
                 }}
-                className="absolute top-0 z-20 pointer-events-none"
+                className={`absolute top-0 z-20 pointer-events-none ${GANTT_OVERLAY_LEFT_CLASSES}`}
               >
                 <svg
                   data-testid="gantt-jagged-progress-svg"
