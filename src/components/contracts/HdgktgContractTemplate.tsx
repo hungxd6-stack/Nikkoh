@@ -15,6 +15,7 @@ import {
 } from '../../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
 import { NikkohLogo } from '../NikkohLogo';
+import { WordA4Sheet } from './WordA4PageSheet';
 
 interface HdgktgContractTemplateProps {
   project: Project;
@@ -125,8 +126,14 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
   return (
     <div
       data-testid="hdgktg-contract-document"
-      className="nikkoh-contract-doc text-slate-950 space-y-5"
+      className="nikkoh-contract-doc text-slate-950"
     >
+      {/* TRANG 1: QUỐC HIỆU, TÊN HỢP ĐỒNG & THÔNG TIN CÁC BÊN */}
+      <WordA4Sheet
+        pageNumber={1}
+        subtitle="Hợp đồng Giao khoán — Thông tin Các bên"
+        className="space-y-4"
+      >
       {/* HEADER LOGO & QUỐC HIỆU */}
       <div className="flex items-start justify-between gap-4 pb-2 border-b border-slate-200">
         <NikkohLogo variant="dark" size="sm" />
@@ -359,9 +366,14 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
           </div>
         </div>
       </div>
+      </WordA4Sheet>
 
-      {/* ĐIỀU 1 – ĐIỀU 13 */}
-      <div className="space-y-2.5 text-justify">
+      {/* TRANG 2: ĐIỀU 1 – ĐIỀU 4 */}
+      <WordA4Sheet
+        pageNumber={2}
+        subtitle="Các điều khoản (Điều 1 – Điều 4)"
+        className="space-y-2.5 text-justify"
+      >
         <p>Sau khi trao đổi trên cơ sở tự nguyện, bình đẳng và trung thực, các bên thống nhất ký Hợp đồng với các điều khoản sau:</p>
 
         <p className="font-bold">ĐIỀU 1. PHẠM VI CÔNG VIỆC VÀ KẾT QUẢ BÀN GIAO</p>
@@ -483,6 +495,14 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         <p>4.5. Các đợt thanh toán phải gắn với đầu ra, khối lượng hoặc mốc nghiệm thu và có chứng từ.</p>
         <p>4.6. Hình thức thanh toán: chuyển khoản vào tài khoản đứng tên Bên B nêu tại phần thông tin các bên.</p>
 
+      </WordA4Sheet>
+
+      {/* TRANG 3: ĐIỀU 5 – ĐIỀU 8 */}
+      <WordA4Sheet
+        pageNumber={3}
+        subtitle="Các điều khoản (Điều 5 – Điều 8)"
+        className="space-y-2.5 text-justify"
+      >
         <p className="font-bold">ĐIỀU 5. BÀN GIAO, KIỂM TRA VÀ NGHIỆM THU</p>
         <p>5.1. Khi hoàn thành từng mốc hoặc toàn bộ công việc, Bên B gửi kết quả kèm danh mục bàn giao và đề nghị nghiệm thu. Ngày gửi phải có bằng chứng có thể truy xuất.</p>
         <p>5.2. Trong 07 ngày làm việc kể từ khi nhận đủ hồ sơ, Bên A phải: (i) ký nghiệm thu; hoặc (ii) nghiệm thu có điều kiện và nêu lỗi cần sửa; hoặc (iii) từ chối nghiệm thu bằng văn bản, chỉ rõ tiêu chí chưa đạt và căn cứ kiểm tra. Đối với sản phẩm chuyên môn phức tạp được xác định tại Phụ lục 01, thời hạn kiểm tra là 10 ngày làm việc.</p>
@@ -538,6 +558,15 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
         </div>
         <p>8.6. Bên B cam kết kết quả không xâm phạm quyền của bên thứ ba. Nếu sử dụng tài liệu/phần mềm/dữ liệu của bên thứ ba, Bên B phải thông báo điều kiện cấp phép trước khi bàn giao.</p>
 
+      </WordA4Sheet>
+
+      {/* TRANG 4: ĐIỀU 9 – ĐIỀU 13 & TRANG KÝ KẾT */}
+      <WordA4Sheet
+        pageNumber={4}
+        subtitle="Điều 9 – Điều 13 & Trang ký kết"
+        hardPageBreakAfter={true}
+        className="space-y-2.5 text-justify"
+      >
         <p className="font-bold">ĐIỀU 9. VI PHẠM, PHẠT VI PHẠM VÀ BỒI THƯỜNG</p>
         <p>9.1. Trước khi áp dụng chế tài, bên bị vi phạm gửi thông báo nêu hành vi, chứng cứ, thời hạn khắc phục và chế tài dự kiến; trừ vi phạm không thể khắc phục hoặc cần ngăn chặn ngay. Bên bị vi phạm phải áp dụng biện pháp hợp lý để hạn chế thiệt hại.</p>
         <p>9.2. Chậm tiến độ do lỗi của Bên B: phạt 0,05%/ngày trên giá trị phần công việc bị chậm, tối đa 8% giá trị phần nghĩa vụ bị vi phạm. Không phạt thời gian chậm do Bên A, sự kiện bất khả kháng hoặc thay đổi phạm vi đã được chấp thuận.</p>
@@ -597,12 +626,16 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             </div>
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
 
-      {/* TRANG RIÊNG 1 — PHỤ LỤC 01 (MÔ TẢ CÔNG VIỆC VÀ TIÊU CHÍ NGHIỆM THU) */}
-      <div
-        data-testid="hdgktg-page-8-appendix"
-        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      {/* TRANG 5: PHỤ LỤC 01 (TÁCH RIÊNG TỜ A4 ĐỘC LẬP SAU TRANG KÝ KẾT) */}
+      <WordA4Sheet
+        pageNumber={5}
+        subtitle="Phụ lục 01 — Mô tả công việc & Nghiệm thu"
+        hardPageBreakBefore={true}
+        hardPageBreakAfter={true}
+        dataTestId="hdgktg-page-8-appendix"
+        className="space-y-3"
       >
         <div className="text-center">
           <p className="font-bold uppercase">PHỤ LỤC 01</p>
@@ -771,12 +804,16 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <p className="font-bold uppercase">{po.partnerName}</p>
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
 
-      {/* TRANG RIÊNG 2 — BIÊN BẢN NGHIỆM THU CÔNG VIỆC */}
-      <div
-        data-testid="hdgktg-page-9-acceptance"
-        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      {/* TRANG 6: BIÊN BẢN NGHIỆM THU CÔNG VIỆC */}
+      <WordA4Sheet
+        pageNumber={6}
+        subtitle="Biên bản Nghiệm thu công việc"
+        hardPageBreakBefore={true}
+        hardPageBreakAfter={true}
+        dataTestId="hdgktg-page-9-acceptance"
+        className="space-y-3"
       >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN NGHIỆM THU CÔNG VIỆC</h2>
@@ -923,12 +960,16 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <p className="font-bold uppercase">{po.partnerName}</p>
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
 
-      {/* TRANG RIÊNG 3 — BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
-      <div
-        data-testid="hdgktg-page-10-liquidation"
-        className="nikkoh-print-page-break-before nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      {/* TRANG 7: BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
+      <WordA4Sheet
+        pageNumber={7}
+        subtitle="Biên bản Thanh lý Hợp đồng"
+        hardPageBreakBefore={true}
+        hardPageBreakAfter={true}
+        dataTestId="hdgktg-page-10-liquidation"
+        className="space-y-3"
       >
         <div className="text-center">
           <h2 className="text-base font-extrabold uppercase">BIÊN BẢN THANH LÝ HỢP ĐỒNG</h2>
@@ -1095,12 +1136,15 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             <p className="font-bold uppercase">{po.partnerName}</p>
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
 
-      {/* TRANG RIÊNG 4 (TRANG 11): BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
-      <div
-        data-testid="hdgktg-page-11-cccd"
-        className="nikkoh-print-page-break-before break-before-page print-avoid-break space-y-4 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      {/* TRANG 8: BẢN SAO CĂN CƯỚC CÔNG DÂN 2 MẶT */}
+      <WordA4Sheet
+        pageNumber={8}
+        subtitle="Bản sao CCCD 2 mặt"
+        hardPageBreakBefore={true}
+        dataTestId="hdgktg-page-11-cccd"
+        className="print-avoid-break space-y-4"
       >
         <div className="text-center space-y-1">
           <h2 className="text-base font-extrabold uppercase">
@@ -1146,7 +1190,7 @@ export const HdgktgContractTemplate: React.FC<HdgktgContractTemplateProps> = ({
             )}
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
     </div>
   );
 };

@@ -14,6 +14,7 @@ import {
 } from '../../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../../utils/vietnameseNumberWords';
 import { NikkohLogo } from '../NikkohLogo';
+import { WordA4Sheet } from './WordA4PageSheet';
 
 interface HdtcContractTemplateProps {
   project: Project;
@@ -109,10 +110,15 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
   return (
     <div
       data-testid="hdtc-contract-document"
-      className="nikkoh-contract-doc text-slate-950 space-y-6"
+      className="nikkoh-contract-doc text-slate-950"
     >
-      {/* TRANG BÌA (PAGE 1) */}
-      <div className="min-h-[680px] flex flex-col justify-center items-center text-center py-16 border-b border-dashed border-slate-300 print:border-none break-after-page">
+      {/* TRANG 1: TRANG BÌA */}
+      <WordA4Sheet
+        pageNumber={1}
+        subtitle="Trang bìa Hợp đồng"
+        hardPageBreakAfter={true}
+        className="flex flex-col justify-center items-center text-center"
+      >
         <div className="mb-10">
           <NikkohLogo variant="dark" size="lg" />
         </div>
@@ -147,10 +153,15 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             {project.name}
           </p>
         </div>
-      </div>
+      </WordA4Sheet>
 
       {/* TRANG 2: CÁC BÊN & XÉT VÌ */}
-      <div className="space-y-4">
+      <WordA4Sheet
+        pageNumber={2}
+        subtitle="Thông tin Các bên"
+        hardPageBreakBefore={true}
+        className="space-y-4"
+      >
         <p>
           Hợp đồng này được lập tại Việt Nam vào ngày{' '}
           {editMode ? (
@@ -347,11 +358,15 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p>
           <strong>VÌ VẬY,</strong> Các bên cùng đồng ý ký kết Hợp đồng với những thỏa thuận và điều khoản như sau:
         </p>
-      </div>
+      </WordA4Sheet>
 
-      {/* CÁC ĐIỀU KHOẢN HỢP ĐỒNG (ĐIỀU 1 - ĐIỀU 20) */}
-      <div className="space-y-3 text-justify">
-        <h2 className="text-center font-bold text-sm uppercase pt-2">
+      {/* TRANG 3: CÁC ĐIỀU KHOẢN HỢP ĐỒNG (ĐIỀU 1 - ĐIỀU 3) */}
+      <WordA4Sheet
+        pageNumber={3}
+        subtitle="Các điều khoản (Điều 1 – Điều 3)"
+        className="space-y-3 text-justify"
+      >
+        <h2 className="text-center font-bold text-sm uppercase pt-1">
           CÁC ĐIỀU KHOẢN HỢP ĐỒNG
         </h2>
 
@@ -414,6 +429,14 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p><strong>3.3 Tuân thủ hướng dẫn của Bên A:</strong> Bên B sẽ tuân theo mọi hướng dẫn của Bên A về Công việc bao gồm cả việc đình chỉ toàn bộ hoặc một phần Công việc.</p>
         <p><strong>3.4 Thuế và các nghĩa vụ:</strong> Bên B có trách nhiệm chi trả thuế thu nhập công ty, thuế thu nhập cá nhân và bất kỳ khoản thuế nào khác do Nhà nước Cộng Hòa Xã Hội Chủ Nghĩa Việt Nam áp đặt và ấn định cho Bên B theo quy định của luật thuế Việt Nam.</p>
 
+      </WordA4Sheet>
+
+      {/* TRANG 4: ĐIỀU 4 - ĐIỀU 9 */}
+      <WordA4Sheet
+        pageNumber={4}
+        subtitle="Các điều khoản (Điều 4 – Điều 9)"
+        className="space-y-3 text-justify"
+      >
         <p className="font-bold">ĐIỀU 4. THỜI GIAN HOÀN TẤT</p>
         <p><strong>4.1 Thực hiện Công việc:</strong> Bên B sẽ bắt đầu Công việc vào Ngày bắt đầu và tiến hành Công việc một cách liên tục không chậm trễ và sẽ kết thúc Công việc vào Ngày hoàn tất.</p>
         <p><strong>4.2 Tiến độ Công việc:</strong> (a) Tiến độ công việc theo thời gian ghi trên Bảng tham chiếu (đính kèm hợp đồng này), Bên B sẽ nộp cho Bên A bản chi tiết về Tiến độ Công việc. Bản Tiến độ Công việc này phải khả thi và tuân theo yêu cầu của Bên A. (b) Nếu có bất kỳ sự thay đổi nào đối với bất kỳ phần nào trong Tiến độ Công việc, Bên B phải trình cho Bên A biết để được duyệt, trước khi thực hiện sự thay đổi. Trong suốt quá trình thực hiện Hợp đồng, Bên B phải kịp thời trình nộp cho Bên A các báo cáo sau đây: (i) Báo cáo hàng ngày (nếu Bên A yêu cầu); (ii) Báo cáo tuần và Bản Tiến độ Công việc thực tế; (iii) Báo cáo tháng và Bản Tiến độ Công việc thực tế.</p>
@@ -452,6 +475,14 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p>9.3 Nếu có bất kỳ khiếm khuyết hay thiếu sót nào phát sinh cho bất kỳ hạng mục nào của Công việc trong suốt Thời hạn Bảo hành, Bên B phải, trong thời hạn được chỉ định bởi Bên A, sửa chữa những khiếm khuyết hay thiếu sót trên bằng chính chi phí của mình mà không có bất cứ sự trì hoãn nào.</p>
         <p>9.4 Nếu Bên B thất bại trong việc sửa chữa bất kỳ khiếm khuyết hay thiếu sót theo quy định tại Hợp đồng này, Bên A có quyền giao lại các Công việc bảo hành này cho bên thứ ba và khấu trừ toàn bộ chi phí/giá trị tiền chi trả cho Công việc này từ Tiền giữ lại (nếu có) hoặc rút tiền từ Chứng Thư Bảo Đảm Bảo Hành và/hoặc từ bất kỳ phần tiền nào của Bên B và/hoặc khấu trừ thanh toán từ các Hợp đồng khác và/hoặc đưa ra một văn kiện yêu cầu Bên B thanh toán.</p>
 
+      </WordA4Sheet>
+
+      {/* TRANG 5: ĐIỀU 10 - ĐIỀU 16 */}
+      <WordA4Sheet
+        pageNumber={5}
+        subtitle="Các điều khoản (Điều 10 – Điều 16)"
+        className="space-y-3 text-justify"
+      >
         <p className="font-bold">ĐIỀU 10. VI PHẠM HỢP ĐỒNG</p>
         <p>10.1 Đối với Bên A: (a) Nếu Bên A không thanh toán theo quy định của Hợp đồng, hoặc, mặc dù đã nhận được thông báo bằng văn bản về việc vi phạm nghĩa vụ thanh toán từ Bên B, thì Bên B có thể đưa ra thông báo tham chiếu đến tiểu khoản này và nêu rõ việc vi phạm. Nếu việc vi phạm không được khắc phục trong vòng mười bốn (14) ngày sau khi Bên A nhận được thông báo này, thì Bên B có thể tạm ngưng thực hiện tất cả hay một phần Công việc cho đến khi Bên A thực hiện thanh toán. (b) Nếu Bên A thất bại trong việc thực hiện bất kỳ điều khoản và điều kiện nào của Hợp đồng và không khắc phục vi phạm trong vòng hai mươi tám (28) ngày sau khi Bên A nhận được thông báo của Bên B, thì Bên B có thể gửi tiếp thông báo bằng văn bản thứ hai để chấm dứt Hợp đồng trong vòng hai mươi mốt (21) ngày sau đó.</p>
         <p>10.2 Đối với Bên B: (a) Nếu Bên B không thực hiện Công việc theo đúng Hợp đồng này hoặc cẩu thả trong việc thực hiện các nghĩa vụ quy định theo đó gây ảnh hưởng nghiêm trọng đến việc thực hiện Công việc, Bên A có thể gửi thông báo bằng văn bản cho Bên B yêu cầu Bên B khắc phục vi phạm hoặc sự cẩu thả đó. (b) Nếu Bên B không khắc phục vi phạm hoặc sự cẩu thả nói trên trong vòng bảy (07) ngày làm việc kể từ ngày nhận được thông báo nói trên, Bên A có quyền chấm dứt Hợp đồng. Việc chấm dứt đó sẽ không làm phương hại đến các quyền khác của Bên A trong Hợp đồng này.</p>
@@ -484,6 +515,15 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         <p className="font-bold">ĐIỀU 16: THIỆT HẠI VỀ TÀI SẢN VÀ THƯƠNG TỔN VỀ CON NGƯỜI</p>
         <p>Bên B sẽ chịu trách nhiệm bồi thường cho Bên A về việc gây ra bất kỳ hay tất cả các mất mát, các phí tổn (kể cả chi phí luật sư), các thiệt hại, các nghĩa vụ pháp lý, các đơn kiện, các nguyên nhân ảnh hưởng hoặc khiếu nại phát sinh, liên quan đến việc chết chóc hoặc gây thương tổn hoặc gây thiệt hại về người và tài sản, hoặc gây thiệt hại cho Công việc, có liên quan đến việc thi công Công việc. Trừ phi việc đó xảy ra là do lỗi của Bên A.</p>
 
+      </WordA4Sheet>
+
+      {/* TRANG 6: ĐIỀU 17 - ĐIỀU 20 & KHỐI CHỮ KÝ */}
+      <WordA4Sheet
+        pageNumber={6}
+        subtitle="Điều 17 – Điều 20 & Ký kết Hợp đồng"
+        hardPageBreakAfter={true}
+        className="space-y-3 text-justify"
+      >
         <p className="font-bold">ĐIỀU 17: BẢO HIỂM</p>
         <p>17.1 Trước khi bắt đầu thực hiện Công việc vào Ngày bắt đầu, Bên B sẽ, bằng chính chi phí của mình, cung cấp bằng chứng bảo hiểm kể từ Ngày bắt đầu cho đến khi chấm dứt Thời hạn Bảo hành cho các trường hợp rủi ro sau đây: (a) Mất mát hoặc thiệt hại về Công việc, Vật tư, Dụng cụ, Thiết bị; (b) Chết hoặc chấn thương cho nhân sự của Bên B; (c) Trách nhiệm công cộng: đối với tổn thất, thiệt hại, chết hoặc thương tật của bên thứ ba hay tài sản của bên thứ ba phát sinh từ việc thực hiện Hợp đồng của Bên B, bao gồm cả trách nhiệm của Bên B đối với tổn thất cho tài sản của Bên A ngoài Công việc.</p>
         <p>17.2 Nếu Bên B thất bại trong việc hiệu lực hóa hoặc duy trì các bảo hiểm quy định tại Khoản 17.1, hoặc thất bại trong việc cung cấp các bằng chứng, hợp đồng hoặc giấy biên nhận bảo hiểm thỏa đáng, Bên A bảo lưu quyền (nhưng không phải là nghĩa vụ), không làm phương hại đến các quyền và biện pháp khắc phục khác, hiệu lực hóa bảo hiểm cho mỗi bảo hiểm nêu tại Khoản 17.1 còn thiếu và thanh toán phí bảo hiểm và sau đó thu lại trọn vẹn số tiền đã trả bằng cách khấu trừ từ bất kỳ phần tiền nào của Bên B trong phạm vi Hợp đồng này.</p>
@@ -548,10 +588,16 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
-      </div>
+      </WordA4Sheet>
 
-      {/* BẢNG THAM CHIẾU */}
-      <div className="break-before-page space-y-3 pt-4">
+      {/* TRANG 7: BẢNG THAM CHIẾU (TÁCH RIÊNG TỜ A4 ĐỘC LẬP SAU KHỐI CHỮ KÝ) */}
+      <WordA4Sheet
+        pageNumber={7}
+        subtitle="Bảng Tham Chiếu"
+        hardPageBreakBefore={true}
+        hardPageBreakAfter={true}
+        className="space-y-3"
+      >
         <div className="text-center">
           <h2 className="text-base font-bold uppercase">BẢNG THAM CHIẾU</h2>
           <p className="text-[11.5px]">
@@ -715,10 +761,18 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             </tr>
           </tbody>
         </table>
-      </div>
+      </WordA4Sheet>
 
+      {/* TRANG 8: TIÊU CHUẨN THI CÔNG & PHỤ LỤC BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (BOQ) */}
+      <WordA4Sheet
+        pageNumber={8}
+        subtitle="Tiêu chuẩn thi công & Phụ lục BOQ"
+        hardPageBreakBefore={true}
+        hardPageBreakAfter={true}
+        className="space-y-4"
+      >
       {/* TIÊU CHUẨN THI CÔNG NIKKOH - PHẦN HOÀN THIỆN */}
-      <div className="print-avoid-break space-y-2 pt-3">
+      <div className="print-avoid-break space-y-2">
         <p className="font-bold italic uppercase text-[12px]">
           TIÊU CHUẨN THI CÔNG NIKKOH - PHẦN HOÀN THIỆN
         </p>
@@ -792,8 +846,8 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
         </table>
       </div>
 
-      {/* BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (PHỤ LỤC BOQ) */}
-      <div className="print-avoid-break space-y-2 pt-3">
+      {/* PHỤ LỤC: BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (BOQ) */}
+      <div className="print-avoid-break space-y-2 pt-2">
         <div className="flex items-center justify-between">
           <p className="font-bold uppercase text-[12px]">
             PHỤ LỤC: BẢNG KÊ CHI TIẾT KHỐI LƯỢNG (BOQ)
@@ -911,11 +965,16 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
           </tbody>
         </table>
       </div>
+      </WordA4Sheet>
 
-      {/* TRANG RIÊNG — BIÊN BẢN NGHIỆM THU HOÀN THÀNH CÔNG VIỆC */}
-      <div
-        data-testid="hdtc-acceptance-minutes"
-        className="nikkoh-print-page-break-both break-before-page break-after-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      {/* TRANG 9: BIÊN BẢN NGHIỆM THU HOÀN THÀNH CÔNG VIỆC */}
+      <WordA4Sheet
+        pageNumber={9}
+        subtitle="Biên bản Nghiệm thu"
+        hardPageBreakBefore={true}
+        hardPageBreakAfter={true}
+        dataTestId="hdtc-acceptance-minutes"
+        className="space-y-3"
       >
         <div className="text-center space-y-0.5">
           <p className="font-bold uppercase text-[12px]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
@@ -1022,12 +1081,15 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             <p className="font-bold uppercase">{data.partyBRepName || po.partnerAttention || po.partnerName}</p>
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
 
-      {/* TRANG RIÊNG — BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
-      <div
-        data-testid="hdtc-liquidation-minutes"
-        className="nikkoh-print-page-break-before break-before-page space-y-3 mt-8 pt-6 border-t-4 border-dashed border-slate-300 print:mt-0 print:pt-0 print:border-0"
+      {/* TRANG 10: BIÊN BẢN THANH LÝ HỢP ĐỒNG */}
+      <WordA4Sheet
+        pageNumber={10}
+        subtitle="Biên bản Thanh lý Hợp đồng"
+        hardPageBreakBefore={true}
+        dataTestId="hdtc-liquidation-minutes"
+        className="space-y-3"
       >
         <div className="text-center space-y-0.5">
           <p className="font-bold uppercase text-[12px]">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</p>
@@ -1137,7 +1199,7 @@ export const HdtcContractTemplate: React.FC<HdtcContractTemplateProps> = ({
             <p className="font-bold uppercase">{data.partyBRepName || po.partnerAttention || po.partnerName}</p>
           </div>
         </div>
-      </div>
+      </WordA4Sheet>
     </div>
   );
 };

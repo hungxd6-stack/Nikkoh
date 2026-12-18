@@ -43,6 +43,7 @@ import {
   inferReplacementsFromTextDiff,
   resolveOriginalOfficeBuffer,
 } from '../../utils/formatPreservingExport';
+import { WordA4Sheet } from './WordA4PageSheet';
 import {
   applyInlineIssueFix,
   assignUniqueIssuesToLines,
@@ -113,6 +114,150 @@ type DocBlock =
       lineIdx: number;
       text: string;
     };
+
+interface PaginatedDocPage {
+  pageNumber: number;
+  subtitle?: string;
+  isHardBreak: boolean;
+  blocks: DocBlock[];
+}
+
+function getDocBlockPlainText(blk: DocBlock): string {
+  if (blk.kind === 'table') {
+    return blk.rows.map((r) => r.cells.join(' ')).join(' ');
+  }
+  return blk.text;
+}
+
+function detectStandaloneSectionSubtitle(text: string): string | null {
+  const clean = text.trim();
+  if (!clean) return null;
+  if (/^BẢNG\s+THAM\s+CHIẾU\b/i.test(clean)) return 'Bảng Tham Chiếu';
+  if (/^PHỤ\s+LỤC(\s+HỢP\s+ĐỒNG|\s+SỐ|\s+\d|\s*[:.-]|$)/i.test(clean)) {
+    return 'Phụ lục Hợp đồng';
+  }
+  if (/^BIÊN\s+BẢN\s+NGHIỆM\s+THU\b/i.test(clean)) return 'Biên bản Nghiệm thu';
+  if (/^BIÊN\s+BẢN\s+THANH\s+LÝ\b/i.test(clean)) return 'Biên bản Thanh lý';
+  if (/^BẢN\s+SAO\s+(CCCD|CĂN\s+CƯỚC)/i.test(clean)) return 'Bản sao CCCD';
+  return null;
+}
+
+function isSignatureBlockText(text: string): boolean {
+  const upper = text.toUpperCase();
+  const hasPartyA =
+    upper.includes('ĐẠI DIỆN BÊN A') || upper.includes('ĐẠI DIỆN CHỦ ĐẦU TƯ');
+  const hasPartyB =
+    upper.includes('ĐẠI DIỆN BÊN B') ||
+    upper.includes('ĐẠI DIỆN NHÀ THẦU') ||
+    /\bBÊN B\b/.test(upper);
+  const hasSignHint =
+    upper.includes('KÝ, GHI RÕ HỌ TÊN') ||
+    upper.includes('KÝ TÊN, ĐÓNG DẤU') ||
+    upper.includes('TRANG KÝ KẾT');
+  return (hasPartyA && hasPartyB) || (hasSignHint && (hasPartyA || hasPartyB));
+}
+
+function estimateBlockLineWeight(blk: DocBlock): number {
+  if (blk.kind === 'spacer') return 0.6;
+  if (blk.kind === 'table') return Math.max(3, blk.rows.length * 1.85 + 1.5);
+  if (blk.kind === 'title' || blk.kind === 'motto') return 2.1;
+  if (blk.kind === 'section') return 2.2;
+  return Math.max(1.2, Math.ceil(blk.text.length / 84) * 1.15);
+}
+
+function paginateDocBlocks(blocks: DocBlock[]): PaginatedDocPage[] {
+  if (blocks.length === 0) {
+    return [{ pageNumber: 1, isHardBreak: false, blocks: [] }];
+  }
+
+  const MAX_LINES_PER_A4 = 44;
+  const pages: PaginatedDocPage[] = [];
+  let currentBlocks: DocBlock[] = [];
+  let currentWeight = 0;
+  let currentSubtitle: string | undefined;
+  let currentIsHardBreak = false;
+  let pendingBreakAfterSignature = false;
+
+  const flushPage = (nextIsHardBreak: boolean, nextSubtitle?: string) => {
+    if (currentBlocks.length > 0) {
+      pages.push({
+        pageNumber: pages.length + 1,
+        subtitle: currentSubtitle,
+        isHardBreak: currentIsHardBreak,
+        blocks: currentBlocks,
+      });
+    }
+    currentBlocks = [];
+    currentWeight = 0;
+    currentIsHardBreak = nextIsHardBreak;
+    currentSubtitle = nextSubtitle;
+  };
+
+  for (let i = 0; i < blocks.length; i++) {
+    const blk = blocks[i];
+    const plain = getDocBlockPlainText(blk);
+    const trimmed = plain.trim();
+    const standaloneSubtitle =
+      blk.kind !== 'table' ? detectStandaloneSectionSubtitle(trimmed) : null;
+
+    if (pendingBreakAfterSignature && blk.kind !== 'spacer') {
+      const looksLikeSignerFooter =
+        blk.kind !== 'table' &&
+        trimmed.length <= 80 &&
+        !standaloneSubtitle &&
+        !/^(CỘNG HÒA XÃ HỘI|ĐIỀU\s+\d|PHỤ LỤC|BẢNG THAM CHIẾU|BIÊN BẢN)/i.test(
+          trimmed
+        ) &&
+        (/(\(Ký|đóng dấu|Giám đốc|Tổng Giám đốc|Chức vụ|Họ tên|Ông |Bà )/i.test(
+          trimmed
+        ) ||
+          /^[A-ZÀ-Ỹ\s.]{3,42}$/.test(trimmed));
+      if (!looksLikeSignerFooter) {
+        flushPage(true, standaloneSubtitle || undefined);
+        pendingBreakAfterSignature = false;
+      }
+    }
+
+    if (standaloneSubtitle && currentBlocks.length > 0 && currentWeight >= 5) {
+      flushPage(true, standaloneSubtitle);
+    } else if (standaloneSubtitle && !currentSubtitle && currentWeight < 5) {
+      currentSubtitle = standaloneSubtitle;
+    }
+
+    const weight = estimateBlockLineWeight(blk);
+    const nextBlk = blocks[i + 1];
+    const orphanHeadingPenalty =
+      (blk.kind === 'section' || blk.kind === 'title') && nextBlk ? 3.5 : 0;
+
+    if (
+      currentBlocks.length > 0 &&
+      currentWeight + weight + orphanHeadingPenalty > MAX_LINES_PER_A4 &&
+      !pendingBreakAfterSignature
+    ) {
+      flushPage(false, undefined);
+    }
+
+    currentBlocks.push(blk);
+    currentWeight += weight;
+
+    if (isSignatureBlockText(plain)) {
+      pendingBreakAfterSignature = true;
+    }
+  }
+
+  if (currentBlocks.length > 0) {
+    pages.push({
+      pageNumber: pages.length + 1,
+      subtitle: currentSubtitle,
+      isHardBreak: currentIsHardBreak,
+      blocks: currentBlocks,
+    });
+  }
+
+  return pages.length > 0
+    ? pages
+    : [{ pageNumber: 1, isHardBreak: false, blocks: [] }];
+}
 
 function parseDocumentBlocks(rawContent: string): DocBlock[] {
   const lines = (rawContent || '').replace(/\r\n/g, '\n').split('\n');
@@ -1254,7 +1399,11 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   };
 
   const renderTrackChangesDoc = () => (
-    <div className="bg-white border border-slate-300 shadow-sm rounded-lg p-6 sm:p-10 font-serif text-[14px] leading-relaxed text-slate-900">
+    <WordA4Sheet
+      pageNumber={1}
+      subtitle="So sánh Track-Changes"
+      className="font-serif text-[14px] leading-relaxed text-slate-900"
+    >
       <div className="mb-4 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans">
         <div className="text-xs font-semibold text-slate-700">
           Chế độ <span className="text-indigo-700">Track-Changes</span> — So sánh toàn bộ thay đổi so với bản AI quét ban đầu
@@ -1300,11 +1449,12 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           return <React.Fragment key={idx}>{seg.text}</React.Fragment>;
         })}
       </div>
-    </div>
+    </WordA4Sheet>
   );
 
   const renderStandardFormDoc = (withHighlights: boolean) => {
     const claimedAnchorIndices = new Set<number>();
+    const paginatedPages = paginateDocBlocks(blocks);
     const renderLineFallbackAnchors = (lineIdx: number) => {
       if (!withHighlights) return null;
       const assigned = issueLineAssignments.byLine.get(lineIdx) ?? [];
@@ -1330,25 +1480,35 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
     };
 
     return (
-      <div className="bg-white border border-slate-300 shadow-sm rounded-lg px-6 py-7 sm:px-10 sm:py-9 font-serif text-[14px] leading-relaxed text-slate-900">
-        <div className="mb-5 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] text-slate-500">
-          <div>
-            Dự án: <strong className="text-slate-800">{project.code} — {project.name}</strong> · CĐT:{' '}
-            <strong className="text-slate-800">{project.client}</strong>
-          </div>
-          <div>
-            {withHighlights
-              ? 'Bấm trực tiếp vào bất kỳ dòng chữ, điều khoản hoặc ô bảng nào để chỉnh sửa tự do'
-              : 'Bản xem trước sạch hoàn chỉnh (không highlight, không gạch xóa)'}
-          </div>
-        </div>
+      <div className="min-w-[660px] mx-auto">
+        {paginatedPages.map((page) => (
+          <WordA4Sheet
+            key={`doc-page-${page.pageNumber}`}
+            pageNumber={page.pageNumber}
+            subtitle={page.subtitle}
+            hardPageBreakBefore={page.isHardBreak}
+            className="font-serif text-[14px] leading-relaxed text-slate-900"
+          >
+            {page.pageNumber === 1 && (
+              <div className="no-print mb-5 pb-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 font-sans text-[11px] text-slate-500">
+                <div>
+                  Dự án: <strong className="text-slate-800">{project.code} — {project.name}</strong> · CĐT:{' '}
+                  <strong className="text-slate-800">{project.client}</strong>
+                </div>
+                <div>
+                  {withHighlights
+                    ? 'Bấm trực tiếp vào bất kỳ dòng chữ, điều khoản hoặc ô bảng nào để chỉnh sửa tự do'
+                    : 'Bản xem trước sạch hoàn chỉnh (không highlight, không gạch xóa)'}
+                </div>
+              </div>
+            )}
 
-        <div className="space-y-1.5">
-          {blocks.map((blk, bIdx) => {
-            if (blk.kind === 'table') {
-              const headers = blk.rows[0]?.cells ?? [];
-              const dataRows = blk.rows.slice(1);
-              const headerLineIdx = blk.rows[0]?.lineIdx ?? -1;
+            <div className="space-y-1.5">
+              {page.blocks.map((blk, bIdx) => {
+                if (blk.kind === 'table') {
+                  const headers = blk.rows[0]?.cells ?? [];
+                  const dataRows = blk.rows.slice(1);
+                  const headerLineIdx = blk.rows[0]?.lineIdx ?? -1;
               return (
                 <div key={`tbl-${bIdx}`} className="my-4 overflow-x-auto">
                   <table className="w-full border-collapse border border-slate-400 text-[12.5px]">
@@ -1578,8 +1738,10 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                 {renderedLine}
               </div>
             );
-          })}
-        </div>
+              })}
+            </div>
+          </WordA4Sheet>
+        ))}
       </div>
     );
   };
@@ -1746,7 +1908,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           {/* Left: Document Form View / Track-Changes / Clean View */}
           <div
             ref={docPaneRef}
-            className="lg:col-span-8 bg-slate-100/80 overflow-y-auto p-3 sm:p-6"
+            className="lg:col-span-8 bg-slate-200/80 overflow-y-auto overflow-x-auto p-4 sm:p-6"
           >
             {viewMode === 'TRACK_CHANGES' ? (
               renderTrackChangesDoc()
