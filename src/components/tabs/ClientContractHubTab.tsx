@@ -387,7 +387,9 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
       id: 'stage3',
       code: '03',
       title: 'Kết thúc',
-      subtitle: 'Quyết toán, Nghiệm thu & Thanh lý',
+      subtitle: cm.settlementSheetSummary
+        ? cm.settlementSheetSummary
+        : 'Quyết toán, Nghiệm thu & Thanh lý',
       icon: <FileCheck2 className="w-4 h-4" />,
       isCurrentProjectStage: metrics.activeStageId === 'stage3',
       workPercent: metrics.stage3.workPercent,
