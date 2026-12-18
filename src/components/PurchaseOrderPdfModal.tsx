@@ -13,6 +13,7 @@ import { formatDateVN, formatVND } from '../utils/formatters';
 import {
   calculateLaborNetToGross,
   computePoFinancials,
+  computePoLivePaymentProgress,
   formatPoDisplayNumber,
   getWarrantyModeLabel,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
@@ -30,7 +31,6 @@ import { isPoSettledOrCancelled } from '../utils/poAddendumWorkflow';
 import type { PoAdjustmentPayload } from '../utils/poCancellationAndAdjustment';
 import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { ApprovedRedStamp } from './ApprovedRedStamp';
-import { AuditLogEntry, FieldAuditTriangleBadge } from './FieldAuditTriangleBadge';
 import { NikkohLogo } from './NikkohLogo';
 import { PaidRedStamp } from './PaidRedStamp';
 
@@ -93,6 +93,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   submitBlockedReason = null,
 }) => {
   const fin = useMemo(() => computePoFinancials(po), [po]);
+  const liveProgress = useMemo(
+    () =>
+      computePoLivePaymentProgress(
+        po,
+        project.paymentRequests,
+        project.purchaseOrders
+      ),
+    [po, project.paymentRequests, project.purchaseOrders]
+  );
   const poDisplay = formatPoDisplayNumber(po.poNumber, po.revision);
   const dateParts = splitIsoDate(po.poDate);
   const [approvingTier, setApprovingTier] = useState<'SUBMIT' | 'PM' | 'DIRECTOR' | null>(null);
@@ -142,10 +151,16 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
     warrantyRetentionPercent: number;
     warrantyMonths: number;
     termsNote: string;
+    finalSettlementAmount: number | '';
   } | null>(null);
 
   const buildInitialInlineDraft = useCallback(() => {
     const f = computePoFinancials(po);
+    const lp = computePoLivePaymentProgress(
+      po,
+      project.paymentRequests,
+      project.purchaseOrders
+    );
     const laborItems: LaborWorkItemInput[] = (po.laborWorkItems ?? []).map((it) => ({
       id: it.id,
       name: it.name,
@@ -179,11 +194,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       preTaxAmount: Math.round(po.preTaxAmount || 0),
       vatPercent: Number(po.vatPercent ?? 0),
       contractNumber: po.contractNumber || '',
-      installments: f.installments.map((inst) => ({
+      installments: lp.installments.map((inst) => ({
         id: inst.id,
         label: inst.label,
         percent: inst.percent,
-        amount: inst.computedAmount,
+        amount: inst.displayAmount,
         dueCondition: inst.dueCondition || '',
         isPaid: inst.isPaid,
         paidDate: inst.paidDate,
@@ -198,8 +213,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       warrantyRetentionPercent: Number(po.warrantyRetentionPercent ?? 5),
       warrantyMonths: Number(po.warrantyMonths ?? 12),
       termsNote: po.termsNote || '',
+      finalSettlementAmount: (f.hasFinalSettlement &&
+      typeof f.finalSettlementAmount === 'number'
+        ? f.finalSettlementAmount
+        : '') as number | '',
     };
-  }, [po]);
+  }, [po, project.paymentRequests, project.purchaseOrders]);
 
   const startInlineEdit = useCallback(() => {
     setInlineDraft(buildInitialInlineDraft());
@@ -324,6 +343,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
       warrantyRetentionPercent: inlineDraft.warrantyRetentionPercent,
       warrantyMonths: inlineDraft.warrantyMonths,
       termsNote: inlineDraft.termsNote,
+      finalSettlementAmount:
+        inlineDraft.finalSettlementAmount === ''
+          ? null
+          : Math.max(0, Math.round(Number(inlineDraft.finalSettlementAmount) || 0)),
       ...(po.partnerType === 'LABOR'
         ? inlineDraft.laborWorkItems.length > 0
           ? { laborWorkItems: inlineDraft.laborWorkItems }
@@ -449,54 +472,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const poRevisions = po.poRevisions ?? [];
   const isCancelledPo = po.status === 'CANCELLED';
 
-  const getFieldAuditLogs = useCallback(
-    (fieldKeyOrKeys: string | string[], fallbackLabel?: string): AuditLogEntry[] => {
-      const keys = Array.isArray(fieldKeyOrKeys) ? fieldKeyOrKeys : [fieldKeyOrKeys];
-      const keySet = new Set(keys);
-      const fromHistory: AuditLogEntry[] = (po.editHistory ?? [])
-        .filter((l) => l.target === 'PO' && keySet.has(l.fieldKey))
-        .map((l) => ({
-          id: l.id,
-          fieldKey: l.fieldKey,
-          fieldLabel: l.fieldLabel,
-          oldValue: l.oldValue,
-          newValue: l.newValue,
-          editedBy: l.editedBy,
-          editedByRole: l.editedByRole,
-          editedById: l.editedById,
-          editedAt: l.editedAt,
-          revisionNo: l.revisionNo,
-        }));
-
-      // Tương thích ngược với các bản ghi Supabase cũ chỉ lưu ở `poRevisions`
-      const coveredRevs = new Set(
-        fromHistory
-          .map((l) => l.revisionNo)
-          .filter((n): n is number => typeof n === 'number' && n > 0)
-      );
-      for (const rev of poRevisions) {
-        if (coveredRevs.has(rev.revisionNumber)) continue;
-        const matched = (rev.changedFields ?? []).some((f) => keySet.has(f));
-        if (!matched) continue;
-        fromHistory.push({
-          id: `${rev.id}-${keys[0]}`,
-          fieldKey: keys[0],
-          fieldLabel: fallbackLabel || rev.reason || `Rev.${String(rev.revisionNumber).padStart(2, '0')}`,
-          oldValue: formatVND(rev.oldTotalAmount),
-          newValue: formatVND(rev.newTotalAmount),
-          editedBy: rev.editedByName,
-          editedByRole: rev.editedByRole,
-          editedById: rev.editedById,
-          editedAt: rev.editedAt,
-          revisionNo: rev.revisionNumber,
-        });
-      }
-
-      return fromHistory;
-    },
-    [po.editHistory, poRevisions]
-  );
-
   const adjustedFieldSet = useMemo(
     () => new Set([...(po.lastAdjustedFields ?? []), ...(po.postCompletionEditedFields ?? [])]),
     [po.lastAdjustedFields, po.postCompletionEditedFields]
@@ -510,23 +485,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
   const inlineInputCls =
     'border border-dashed border-blue-400 bg-blue-50/40 rounded px-1.5 py-0.5 text-slate-950 focus:outline-none focus:border-blue-600 focus:bg-white transition-colors';
 
+  // Đã bỏ hoàn toàn icon tam giác cảnh báo vàng (⚠️) trên mặt phiếu PO để bản in luôn sạch sẽ, chuyên nghiệp
   const renderFieldPin = (
-    fieldKeyOrKeys: string | string[],
-    titleHint?: string,
-    testId?: string
-  ) => {
-    const logs = getFieldAuditLogs(fieldKeyOrKeys, titleHint);
-    if (logs.length === 0) return null;
-    return (
-      <FieldAuditTriangleBadge
-        logs={logs}
-        users={users}
-        titleHint={titleHint}
-        testId={testId}
-        className="ml-1 -mt-0.5"
-      />
-    );
-  };
+    _fieldKeyOrKeys: string | string[],
+    _titleHint?: string,
+    _testId?: string
+  ) => null;
 
   const modalContent = (
     <div
@@ -1452,7 +1416,10 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                             const nextAmt = Math.max(0, Math.round(Number(e.target.value) || 0));
                             const nextPct =
                               inlineComputed.installmentBase > 0
-                                ? Math.round((nextAmt / inlineComputed.installmentBase) * 1000) / 10
+                                ? Math.min(
+                                    100,
+                                    Math.round((nextAmt / inlineComputed.installmentBase) * 1000) / 10
+                                  )
                                 : inst.percent;
                             const nextInsts = inlineDraft.installments.map((it, i) =>
                               i === idx ? { ...it, amount: nextAmt, percent: nextPct } : it
@@ -1467,6 +1434,91 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       </div>
                     </div>
                   ))}
+
+                  <div className="grid grid-cols-12 gap-2 border-t border-slate-200 pt-1.5 items-center">
+                    <span className="col-span-5 font-bold uppercase">
+                      {po.partnerType === 'LABOR'
+                        ? 'GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG (GROSS):'
+                        : 'GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:'}
+                    </span>
+                    <div className="col-span-7 flex flex-wrap items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        value={inlineDraft.finalSettlementAmount}
+                        placeholder="Để trống nếu chưa quyết toán"
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          if (raw === '') {
+                            setInlineDraft({ ...inlineDraft, finalSettlementAmount: '' });
+                            return;
+                          }
+                          const nextVal = Math.max(0, Math.round(Number(raw) || 0));
+                          const nextRemaining = Math.max(
+                            0,
+                            nextVal - liveProgress.actualPaidGrossTotal
+                          );
+                          const lastUnpaidIdx = (() => {
+                            for (let i = inlineDraft.installments.length - 1; i >= 0; i--) {
+                              if (!inlineDraft.installments[i].isPaid) return i;
+                            }
+                            return -1;
+                          })();
+                          const nextInsts =
+                            lastUnpaidIdx >= 0
+                              ? inlineDraft.installments.map((it, i) =>
+                                  i === lastUnpaidIdx ? { ...it, amount: nextRemaining } : it
+                                )
+                              : inlineDraft.installments;
+                          setInlineDraft({
+                            ...inlineDraft,
+                            finalSettlementAmount: nextVal,
+                            installments: nextInsts,
+                          });
+                        }}
+                        className={`w-44 text-right font-mono-tabular font-bold ${inlineInputCls}`}
+                      />
+                      <span className="text-[10.5px] text-slate-600">
+                        VND (Tự tính lại Còn lại phải thanh toán &amp; đồng bộ ĐNTT/HĐ/KT-02)
+                      </span>
+                    </div>
+                  </div>
+                  {(() => {
+                    const effectiveDraftSettlement =
+                      inlineDraft.finalSettlementAmount !== ''
+                        ? Math.max(0, Math.round(Number(inlineDraft.finalSettlementAmount) || 0))
+                        : inlineComputed.totalAmount;
+                    const draftTncnRate =
+                      po.partnerType === 'LABOR' && inlineComputed.tncnTax > 0
+                        ? liveProgress.tncnRate || 10
+                        : 0;
+                    const draftRemaining =
+                      draftTncnRate > 0
+                        ? Math.max(
+                            0,
+                            effectiveDraftSettlement -
+                              Math.round((effectiveDraftSettlement * draftTncnRate) / 100) -
+                              liveProgress.actualPaidTotal
+                          )
+                        : Math.max(0, effectiveDraftSettlement - liveProgress.actualPaidTotal);
+                    return (
+                      <div className="grid grid-cols-12 gap-2 items-center">
+                        <span className="col-span-5 font-bold uppercase">
+                          CÒN LẠI PHẢI THANH TOÁN:
+                        </span>
+                        <span className="col-span-7">
+                          <strong className="font-mono-tabular">
+                            {draftRemaining.toLocaleString('vi-VN')} VNĐ
+                          </strong>{' '}
+                          <span className="italic text-slate-700">
+                            {draftRemaining === 0
+                              ? '(Đã thanh toán đủ 100%)'
+                              : `(Bằng chữ: ${numberToVietnameseWords(draftRemaining)})`}
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </>
               ) : (
                 <>
@@ -1624,7 +1676,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     </div>
                   )}
 
-                  {fin.installments.map((inst, instIdx) => (
+                  {liveProgress.installments.map((inst) => (
                     <div key={inst.id} className="grid grid-cols-12 gap-2">
                       <span className="col-span-5 font-bold uppercase">
                         GIÁ TRỊ THANH TOÁN {inst.label.toUpperCase()}:
@@ -1634,14 +1686,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       >
                         <span>
                           <strong className="font-mono-tabular">
-                            {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                            {inst.displayAmount.toLocaleString('vi-VN')} VNĐ
                           </strong>{' '}
                           <span className="italic">
-                            ( Bằng chữ: {inst.amountInWords} )
+                            ( Bằng chữ: {inst.displayAmountInWords} )
                           </span>
                         </span>
-                        {instIdx === 0 &&
-                          renderFieldPin('installments', 'Các đợt thanh toán', 'po-audit-pin-installments')}
                         {inst.isPaid && (
                           <PaidRedStamp
                             paidDate={inst.paidDate}
@@ -1656,41 +1706,32 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </>
               )}
 
-              {fin.hasFinalSettlement && (() => {
-                const isLaborPo = po.partnerType === 'LABOR';
-                const laborTncnRate = isLaborPo ? resolveLaborTncnRateForPo(po) : 0;
-                const settlementGross = fin.finalSettlementAmount!;
-                const settlementTncn =
-                  isLaborPo && laborTncnRate > 0
-                    ? Math.round((settlementGross * laborTncnRate) / 100)
-                    : 0;
-                const settlementNet = Math.max(0, settlementGross - settlementTncn);
-                const remainingGross = fin.finalSettlementRemainingPayable;
-                const remainingPayableDisplay =
-                  isLaborPo && laborTncnRate > 0
-                    ? Math.max(
-                        0,
-                        remainingGross - Math.round((remainingGross * laborTncnRate) / 100)
-                      )
-                    : remainingGross;
-                const remainingWordsDisplay = numberToVietnameseWords(remainingPayableDisplay);
+              {!isEditingInline && (liveProgress.hasSettlementOrVariation || liveProgress.actualPaidTotal > 0) && (() => {
+                const isLaborPo = liveProgress.isLabor;
+                const laborTncnRate = liveProgress.tncnRate;
+                const settlementGross = liveProgress.finalSettlementGross;
+                const settlementTncn = liveProgress.settlementTncn;
+                const settlementNet = liveProgress.settlementNet;
+                const remainingPayableDisplay = liveProgress.remainingPayable;
+                const remainingWordsDisplay = liveProgress.remainingPayableInWords;
 
                 return (
                   <>
-                    <div className="grid grid-cols-12 gap-2 border-t border-slate-200 pt-1">
-                      <span className="col-span-5 font-bold uppercase">
-                        {isLaborPo
-                          ? 'GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG (GROSS):'
-                          : 'GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:'}
-                      </span>
-                      <span
-                        className={`col-span-7 font-mono-tabular font-bold inline-flex items-start ${highlightClass('finalSettlementAmount')}`}
-                      >
-                        <span>{settlementGross.toLocaleString('vi-VN')} VNĐ</span>
-                        {renderFieldPin('finalSettlementAmount', 'Giá trị quyết toán cuối cùng')}
-                      </span>
-                    </div>
-                    {isLaborPo && laborTncnRate > 0 && (
+                    {liveProgress.hasSettlementOrVariation && (
+                      <div className="grid grid-cols-12 gap-2 border-t border-slate-200 pt-1">
+                        <span className="col-span-5 font-bold uppercase">
+                          {isLaborPo
+                            ? 'GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG (GROSS):'
+                            : 'GIÁ TRỊ QUYẾT TOÁN CUỐI CÙNG:'}
+                        </span>
+                        <span
+                          className={`col-span-7 font-mono-tabular font-bold inline-flex items-start ${highlightClass('finalSettlementAmount')}`}
+                        >
+                          <span>{settlementGross.toLocaleString('vi-VN')} VNĐ</span>
+                        </span>
+                      </div>
+                    )}
+                    {liveProgress.hasSettlementOrVariation && isLaborPo && laborTncnRate > 0 && (
                       <>
                         <div className="grid grid-cols-12 gap-2">
                           <span className="col-span-5 font-bold uppercase text-slate-700">
@@ -1954,25 +1995,41 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
             <div className="p-3 space-y-2 text-[11.5px]">
               {isEditingInline && inlineDraft ? (
                 <>
-                  {inlineDraft.installments.map((inst, idx) => (
-                    <div key={inst.id} className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold whitespace-nowrap">
-                        - {inst.label} ({inst.percent}% — {inst.amount.toLocaleString('vi-VN')} VNĐ):
-                      </span>
-                      <input
-                        type="text"
-                        value={inst.dueCondition}
-                        onChange={(e) => {
-                          const nextInsts = inlineDraft.installments.map((it, i) =>
-                            i === idx ? { ...it, dueCondition: e.target.value } : it
-                          );
-                          setInlineDraft({ ...inlineDraft, installments: nextInsts });
-                        }}
-                        placeholder="Điều kiện thanh toán..."
-                        className={`flex-1 min-w-[220px] ${inlineInputCls}`}
-                      />
-                    </div>
-                  ))}
+                  {inlineDraft.installments.map((inst, idx) => {
+                    const draftPctSum = inlineDraft.installments.reduce(
+                      (s, x) => s + (Number(x.percent) || 0),
+                      0
+                    );
+                    const isLastSettlementTerm =
+                      idx === inlineDraft.installments.length - 1 &&
+                      (inlineDraft.finalSettlementAmount !== '' ||
+                        Math.abs(draftPctSum - 100) > 0.5 ||
+                        inst.percent > 100);
+                    const termTag = isLastSettlementTerm
+                      ? `(Phần còn lại theo quyết toán — ${inst.amount.toLocaleString('vi-VN')} VND)`
+                      : inst.percent > 100 || inst.percent <= 0
+                      ? `(${inst.amount.toLocaleString('vi-VN')} VND)`
+                      : `(${inst.percent}% — ${inst.amount.toLocaleString('vi-VN')} VND)`;
+                    return (
+                      <div key={inst.id} className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold whitespace-nowrap">
+                          - {inst.label} {termTag}:
+                        </span>
+                        <input
+                          type="text"
+                          value={inst.dueCondition}
+                          onChange={(e) => {
+                            const nextInsts = inlineDraft.installments.map((it, i) =>
+                              i === idx ? { ...it, dueCondition: e.target.value } : it
+                            );
+                            setInlineDraft({ ...inlineDraft, installments: nextInsts });
+                          }}
+                          placeholder="Điều kiện thanh toán..."
+                          className={`flex-1 min-w-[220px] ${inlineInputCls}`}
+                        />
+                      </div>
+                    );
+                  })}
                   <div className="flex items-center gap-2 pt-1">
                     <span className="font-semibold whitespace-nowrap">- Ghi chú thêm:</span>
                     <input
@@ -1988,7 +2045,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                 </>
               ) : (
                 <>
-                  {fin.installments.map((inst, instIdx) => (
+                  {liveProgress.installments.map((inst) => (
                     <div
                       key={inst.id}
                       data-testid={`po-term-installment-${inst.id}`}
@@ -1996,14 +2053,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     >
                       <p className="flex-1 min-w-0 inline-flex flex-wrap items-start">
                         <span>
-                          - <strong>{inst.label}</strong> ({inst.percent}% —{' '}
+                          - <strong>{inst.label}</strong>{' '}
                           <span className="font-mono-tabular font-semibold">
-                            {inst.computedAmount.toLocaleString('vi-VN')} VNĐ
+                            {inst.termBracketText}
                           </span>
-                          ): {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
+                          : {inst.dueCondition || 'Thanh toán theo tiến độ và hồ sơ hợp lệ.'}
                         </span>
-                        {instIdx === 0 &&
-                          renderFieldPin('installments', 'Điều kiện thanh toán các đợt')}
                       </p>
                       {inst.isPaid && (
                         <PaidRedStamp
