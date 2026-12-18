@@ -18,6 +18,7 @@ import {
   getWarrantyModeLabel,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   LaborWorkItemInput,
+  recalculateFinalInstallmentForSettlement,
   resolveLaborTncnRateForPo,
 } from '../utils/purchaseOrders';
 import { numberToVietnameseWords } from '../utils/vietnameseNumberWords';
@@ -256,7 +257,6 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
               },
             ];
       const calc = calculateLaborNetToGross(itemsToCalc);
-      const installmentBase = calc.tncnTax > 0 ? calc.totalNet : calc.totalGross;
       return {
         isLabor: true,
         laborItems: calc.items,
@@ -266,7 +266,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
         vatPercent: 0,
         vatAmount: 0,
         totalAmount: calc.totalGross,
-        installmentBase,
+        installmentBase: calc.totalGross,
         totalInWords: numberToVietnameseWords(calc.totalGross),
       };
     }
@@ -290,12 +290,76 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
 
   const rescaleInlineInstallments = (
     installments: NonNullable<typeof inlineDraft>['installments'],
-    nextBase: number
-  ) =>
-    installments.map((inst) => ({
-      ...inst,
-      amount: Math.max(0, Math.round((nextBase * (Number(inst.percent) || 0)) / 100)),
+    nextBase: number,
+    settlementOverride?: number | ''
+  ) => {
+    const rescaled = installments.map((inst, idx) => {
+      if (inst.isPaid) return inst;
+      if (idx < installments.length - 1) {
+        return {
+          ...inst,
+          amount: Math.max(0, Math.round((nextBase * (Number(inst.percent) || 0)) / 100)),
+        };
+      }
+      return inst;
+    });
+    const effSettlement =
+      settlementOverride !== undefined && settlementOverride !== ''
+        ? Math.max(0, Math.round(Number(settlementOverride) || 0))
+        : null;
+    return recalculateFinalInstallmentForSettlement(rescaled, effSettlement, nextBase);
+  };
+
+  const handleQuickToggleInstallmentPaid = async (
+    targetInstId: string,
+    nextIsPaid: boolean
+  ) => {
+    if (!onSaveInlineAdjustment || inlineSaving || !canAdjustPo || isUnsavedDraft) return;
+    const targetInst = liveProgress.installments.find((i) => i.id === targetInstId);
+    if (!targetInst) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const updatedInsts = liveProgress.installments.map((inst) => ({
+      id: inst.id,
+      label: inst.label,
+      percent: inst.percent,
+      amount: inst.displayAmount,
+      dueCondition: inst.dueCondition || '',
+      isPaid: inst.id === targetInstId ? nextIsPaid : inst.isPaid,
+      paidDate:
+        inst.id === targetInstId
+          ? nextIsPaid
+            ? inst.paidDate || todayStr
+            : undefined
+          : inst.paidDate,
+      voucherNumber: inst.voucherNumber,
     }));
+
+    setInlineSaving(true);
+    setApprovalFeedback(null);
+    try {
+      const res = await onSaveInlineAdjustment({
+        reason: nextIsPaid
+          ? `Đánh dấu đã thanh toán ${targetInst.label} trên PO`
+          : `Bỏ đánh dấu đã thanh toán ${targetInst.label} trên PO`,
+        installments: updatedInsts,
+      });
+      if (!res.ok) {
+        setApprovalFeedback({
+          type: 'err',
+          text: res.error || 'Không thể cập nhật trạng thái thanh toán đợt này.',
+        });
+        return;
+      }
+      setApprovalFeedback({
+        type: 'ok',
+        text: nextIsPaid
+          ? `Đã đánh dấu "${targetInst.label}" Đã thanh toán và đồng bộ sang ĐNTT, Hợp đồng & KT-02.`
+          : `Đã bỏ đánh dấu thanh toán "${targetInst.label}" và cập nhật lại ĐNTT & KT-02.`,
+      });
+    } finally {
+      setInlineSaving(false);
+    }
+  };
 
   const handleSaveInlineEdit = async () => {
     if (!inlineDraft || !inlineComputed) return;
@@ -328,11 +392,13 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
         id: inst.id,
         label: inst.label,
         percent: inst.percent,
-        amount:
-          po.partnerType === 'LABOR' && inlineComputed.tncnTax > 0 && inlineComputed.totalNet > 0
-            ? Math.round((inst.amount / inlineComputed.totalNet) * inlineComputed.totalAmount)
-            : inst.amount,
+        amount: Math.max(0, Math.round(Number(inst.amount) || 0)),
         dueCondition: inst.dueCondition,
+        isPaid: Boolean(inst.isPaid),
+        paidDate: inst.isPaid
+          ? inst.paidDate || new Date().toISOString().slice(0, 10)
+          : undefined,
+        voucherNumber: inst.voucherNumber,
       })),
       bankAccountNumber: inlineDraft.bankAccountNumber,
       bankName: inlineDraft.bankName,
@@ -1234,12 +1300,15 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                                         i === idx ? { ...it, netAmount: val } : it
                                       );
                                       const nextCalc = calculateLaborNetToGross(nextItems);
-                                      const nextBase = nextCalc.tncnTax > 0 ? nextCalc.totalNet : nextCalc.totalGross;
                                       setInlineDraft({
                                         ...inlineDraft,
                                         laborWorkItems: nextItems,
                                         laborNetAmount: nextCalc.totalNet,
-                                        installments: rescaleInlineInstallments(inlineDraft.installments, nextBase),
+                                        installments: rescaleInlineInstallments(
+                                          inlineDraft.installments,
+                                          nextCalc.totalGross,
+                                          inlineDraft.finalSettlementAmount
+                                        ),
                                       });
                                     }}
                                     className={`w-full text-right font-mono-tabular ${inlineInputCls}`}
@@ -1274,11 +1343,14 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                                 const calc = calculateLaborNetToGross([
                                   { id: 'labor-item-1', name: inlineDraft.workScope, quantity: 1, unit: 'Gói', netAmount: val },
                                 ]);
-                                const nextBase = calc.tncnTax > 0 ? calc.totalNet : calc.totalGross;
                                 setInlineDraft({
                                   ...inlineDraft,
                                   laborNetAmount: val,
-                                  installments: rescaleInlineInstallments(inlineDraft.installments, nextBase),
+                                  installments: rescaleInlineInstallments(
+                                    inlineDraft.installments,
+                                    calc.totalGross,
+                                    inlineDraft.finalSettlementAmount
+                                  ),
                                 });
                               }}
                               className={`w-full text-right font-mono-tabular font-bold ${inlineInputCls}`}
@@ -1321,7 +1393,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                               setInlineDraft({
                                 ...inlineDraft,
                                 preTaxAmount: nextPre,
-                                installments: rescaleInlineInstallments(inlineDraft.installments, nextTotal),
+                                installments: rescaleInlineInstallments(
+                                  inlineDraft.installments,
+                                  nextTotal,
+                                  inlineDraft.finalSettlementAmount
+                                ),
                               });
                             }}
                             className={`w-full text-right font-mono-tabular font-bold ${inlineInputCls}`}
@@ -1343,7 +1419,11 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                               setInlineDraft({
                                 ...inlineDraft,
                                 vatPercent: nextVat,
-                                installments: rescaleInlineInstallments(inlineDraft.installments, nextTotal),
+                                installments: rescaleInlineInstallments(
+                                  inlineDraft.installments,
+                                  nextTotal,
+                                  inlineDraft.finalSettlementAmount
+                                ),
                               });
                             }}
                             className={`w-16 text-center font-mono-tabular font-bold ${inlineInputCls}`}
@@ -1385,55 +1465,121 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                     />
                   </div>
 
-                  {inlineDraft.installments.map((inst, idx) => (
-                    <div key={inst.id} className="grid grid-cols-12 gap-2 items-center">
-                      <span className="col-span-5 font-bold uppercase">
-                        GIÁ TRỊ THANH TOÁN {inst.label.toUpperCase()}:
-                      </span>
-                      <div className="col-span-7 flex flex-wrap items-center gap-1.5">
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step="any"
-                          value={inst.percent}
-                          onChange={(e) => {
-                            const nextPct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
-                            const nextAmt = Math.round((inlineComputed.installmentBase * nextPct) / 100);
-                            const nextInsts = inlineDraft.installments.map((it, i) =>
-                              i === idx ? { ...it, percent: nextPct, amount: nextAmt } : it
-                            );
-                            setInlineDraft({ ...inlineDraft, installments: nextInsts });
-                          }}
-                          className={`w-14 text-center font-mono-tabular font-bold ${inlineInputCls}`}
-                        />
-                        <span className="font-semibold text-slate-600">% =</span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={inst.amount}
-                          onChange={(e) => {
-                            const nextAmt = Math.max(0, Math.round(Number(e.target.value) || 0));
-                            const nextPct =
-                              inlineComputed.installmentBase > 0
-                                ? Math.min(
-                                    100,
-                                    Math.round((nextAmt / inlineComputed.installmentBase) * 1000) / 10
-                                  )
-                                : inst.percent;
-                            const nextInsts = inlineDraft.installments.map((it, i) =>
-                              i === idx ? { ...it, amount: nextAmt, percent: nextPct } : it
-                            );
-                            setInlineDraft({ ...inlineDraft, installments: nextInsts });
-                          }}
-                          className={`w-36 text-right font-mono-tabular font-bold ${inlineInputCls}`}
-                        />
-                        <span className="text-[10.5px] italic text-slate-700">
-                          VNĐ ({numberToVietnameseWords(inst.amount)})
+                  {inlineDraft.installments.map((inst, idx) => {
+                    const isLastRow = idx === inlineDraft.installments.length - 1;
+                    const hasDraftSettlement = inlineDraft.finalSettlementAmount !== '';
+                    const effectiveDraftSettlementVal = hasDraftSettlement
+                      ? Math.max(0, Math.round(Number(inlineDraft.finalSettlementAmount) || 0))
+                      : inlineComputed.installmentBase;
+                    const isFinalSettlementRow = isLastRow && hasDraftSettlement;
+                    const finalPctOfSettlement =
+                      effectiveDraftSettlementVal > 0
+                        ? Math.min(
+                            100,
+                            Math.round((inst.amount / effectiveDraftSettlementVal) * 1000) / 10
+                          )
+                        : 0;
+                    return (
+                      <div key={inst.id} className="grid grid-cols-12 gap-2 items-center">
+                        <span className="col-span-5 font-bold uppercase">
+                          GIÁ TRỊ THANH TOÁN {inst.label.toUpperCase()}:
                         </span>
+                        <div className="col-span-7 flex flex-wrap items-center gap-1.5">
+                          {isFinalSettlementRow ? (
+                            <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10.5px] font-bold text-blue-800 whitespace-nowrap">
+                              Phần còn lại ({finalPctOfSettlement}%) =
+                            </span>
+                          ) : (
+                            <>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="any"
+                                value={inst.percent}
+                                onChange={(e) => {
+                                  const nextPct = Math.max(
+                                    0,
+                                    Math.min(100, Number(e.target.value) || 0)
+                                  );
+                                  const nextAmt = Math.round(
+                                    (inlineComputed.installmentBase * nextPct) / 100
+                                  );
+                                  const rawNext = inlineDraft.installments.map((it, i) =>
+                                    i === idx ? { ...it, percent: nextPct, amount: nextAmt } : it
+                                  );
+                                  const balanced =
+                                    idx < inlineDraft.installments.length - 1
+                                      ? recalculateFinalInstallmentForSettlement(
+                                          rawNext,
+                                          hasDraftSettlement ? effectiveDraftSettlementVal : null,
+                                          inlineComputed.installmentBase
+                                        )
+                                      : rawNext;
+                                  setInlineDraft({ ...inlineDraft, installments: balanced });
+                                }}
+                                className={`w-14 text-center font-mono-tabular font-bold ${inlineInputCls}`}
+                              />
+                              <span className="font-semibold text-slate-600">% =</span>
+                            </>
+                          )}
+                          <input
+                            type="number"
+                            min={0}
+                            value={inst.amount}
+                            onChange={(e) => {
+                              const nextAmt = Math.max(0, Math.round(Number(e.target.value) || 0));
+                              const denom = isFinalSettlementRow
+                                ? effectiveDraftSettlementVal
+                                : inlineComputed.installmentBase;
+                              const nextPct =
+                                denom > 0
+                                  ? Math.min(100, Math.round((nextAmt / denom) * 1000) / 10)
+                                  : inst.percent;
+                              const rawNext = inlineDraft.installments.map((it, i) =>
+                                i === idx ? { ...it, amount: nextAmt, percent: nextPct } : it
+                              );
+                              const balanced =
+                                idx < inlineDraft.installments.length - 1
+                                  ? recalculateFinalInstallmentForSettlement(
+                                      rawNext,
+                                      hasDraftSettlement ? effectiveDraftSettlementVal : null,
+                                      inlineComputed.installmentBase
+                                    )
+                                  : rawNext;
+                              setInlineDraft({ ...inlineDraft, installments: balanced });
+                            }}
+                            className={`w-36 text-right font-mono-tabular font-bold ${inlineInputCls}`}
+                          />
+                          <label className="no-print inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50/80 text-[10.5px] font-bold text-emerald-800 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(inst.isPaid)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                const todayStr = new Date().toISOString().slice(0, 10);
+                                const nextInsts = inlineDraft.installments.map((it, i) =>
+                                  i === idx
+                                    ? {
+                                        ...it,
+                                        isPaid: checked,
+                                        paidDate: checked ? it.paidDate || todayStr : undefined,
+                                      }
+                                    : it
+                                );
+                                setInlineDraft({ ...inlineDraft, installments: nextInsts });
+                              }}
+                              className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                            />
+                            <span>Đã thanh toán</span>
+                          </label>
+                          <span className="text-[10.5px] italic text-slate-700">
+                            VNĐ ({numberToVietnameseWords(inst.amount)})
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
 
                   <div className="grid grid-cols-12 gap-2 border-t border-slate-200 pt-1.5 items-center">
                     <span className="col-span-5 font-bold uppercase">
@@ -1450,26 +1596,25 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         onChange={(e) => {
                           const raw = e.target.value.trim();
                           if (raw === '') {
-                            setInlineDraft({ ...inlineDraft, finalSettlementAmount: '' });
+                            const resetInsts = recalculateFinalInstallmentForSettlement(
+                              inlineDraft.installments,
+                              null,
+                              inlineComputed.installmentBase
+                            );
+                            setInlineDraft({
+                              ...inlineDraft,
+                              finalSettlementAmount: '',
+                              installments: resetInsts,
+                            });
                             return;
                           }
                           const nextVal = Math.max(0, Math.round(Number(raw) || 0));
-                          const nextRemaining = Math.max(
-                            0,
-                            nextVal - liveProgress.actualPaidGrossTotal
+                          // Đợt cuối = Giá trị quyết toán cuối cùng - Tổng tất cả các đợt trước đó
+                          const nextInsts = recalculateFinalInstallmentForSettlement(
+                            inlineDraft.installments,
+                            nextVal,
+                            inlineComputed.installmentBase
                           );
-                          const lastUnpaidIdx = (() => {
-                            for (let i = inlineDraft.installments.length - 1; i >= 0; i--) {
-                              if (!inlineDraft.installments[i].isPaid) return i;
-                            }
-                            return -1;
-                          })();
-                          const nextInsts =
-                            lastUnpaidIdx >= 0
-                              ? inlineDraft.installments.map((it, i) =>
-                                  i === lastUnpaidIdx ? { ...it, amount: nextRemaining } : it
-                                )
-                              : inlineDraft.installments;
                           setInlineDraft({
                             ...inlineDraft,
                             finalSettlementAmount: nextVal,
@@ -1479,7 +1624,7 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                         className={`w-44 text-right font-mono-tabular font-bold ${inlineInputCls}`}
                       />
                       <span className="text-[10.5px] text-slate-600">
-                        VND (Tự tính lại Còn lại phải thanh toán &amp; đồng bộ ĐNTT/HĐ/KT-02)
+                        VND (Tự trừ các đợt trước vào Đợt cuối &amp; đồng bộ ĐNTT/HĐ/KT-02)
                       </span>
                     </div>
                   </div>
@@ -1492,15 +1637,22 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                       po.partnerType === 'LABOR' && inlineComputed.tncnTax > 0
                         ? liveProgress.tncnRate || 10
                         : 0;
+                    const draftPaidGrossTotal = inlineDraft.installments
+                      .filter((i) => i.isPaid)
+                      .reduce((s, i) => s + Math.max(0, Math.round(Number(i.amount) || 0)), 0);
                     const draftRemaining =
                       draftTncnRate > 0
                         ? Math.max(
                             0,
                             effectiveDraftSettlement -
                               Math.round((effectiveDraftSettlement * draftTncnRate) / 100) -
-                              liveProgress.actualPaidTotal
+                              Math.max(
+                                0,
+                                draftPaidGrossTotal -
+                                  Math.round((draftPaidGrossTotal * draftTncnRate) / 100)
+                              )
                           )
-                        : Math.max(0, effectiveDraftSettlement - liveProgress.actualPaidTotal);
+                        : Math.max(0, effectiveDraftSettlement - draftPaidGrossTotal);
                     return (
                       <div className="grid grid-cols-12 gap-2 items-center">
                         <span className="col-span-5 font-bold uppercase">
@@ -1677,12 +1829,12 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                   )}
 
                   {liveProgress.installments.map((inst) => (
-                    <div key={inst.id} className="grid grid-cols-12 gap-2">
+                    <div key={inst.id} className="grid grid-cols-12 gap-2 items-center">
                       <span className="col-span-5 font-bold uppercase">
                         GIÁ TRỊ THANH TOÁN {inst.label.toUpperCase()}:
                       </span>
                       <span
-                        className={`col-span-7 inline-flex flex-wrap items-start ${highlightClass('installments')}`}
+                        className={`col-span-7 inline-flex flex-wrap items-center gap-1.5 ${highlightClass('installments')}`}
                       >
                         <span>
                           <strong className="font-mono-tabular">
@@ -1697,9 +1849,26 @@ export const PurchaseOrderPdfModal: React.FC<PurchaseOrderPdfModalProps> = ({
                             paidDate={inst.paidDate}
                             voucherNumber={inst.voucherNumber}
                             size="sm"
-                            className="ml-2 align-middle"
+                            className="ml-1 align-middle"
                           />
                         )}
+                        {canAdjustPo &&
+                          !isUnsavedDraft &&
+                          po.status !== 'CANCELLED' &&
+                          onSaveInlineAdjustment && (
+                            <label className="no-print inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50/70 hover:bg-emerald-100 text-[10px] font-bold text-emerald-800 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(inst.isPaid)}
+                                disabled={inlineSaving}
+                                onChange={(e) =>
+                                  handleQuickToggleInstallmentPaid(inst.id, e.target.checked)
+                                }
+                                className="w-3 h-3 accent-emerald-600 cursor-pointer"
+                              />
+                              <span>Đã thanh toán</span>
+                            </label>
+                          )}
                       </span>
                     </div>
                   ))}
