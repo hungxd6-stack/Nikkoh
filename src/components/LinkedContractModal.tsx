@@ -34,6 +34,7 @@ import { canAccountantApproveContractPrint } from '../utils/permissions';
 import { prepareAutoCompactPrint } from '../utils/vietnameseNfc';
 import { HdtcContractTemplate } from './contracts/HdtcContractTemplate';
 import { HdgktgContractTemplate } from './contracts/HdgktgContractTemplate';
+import { WordA4Sheet } from './contracts/WordA4PageSheet';
 
 interface LinkedContractModalProps {
   project: Project;
@@ -851,27 +852,36 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
           )}
         </div>
 
-        {/* Printable Document Area — Preserves 100% A4 Sheet Layout During Inline WYSIWYG Editing */}
-        <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
+        {/* Printable Document Area — Microsoft Word Print Layout View (Separated A4 Sheets) */}
+        <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-200/80 p-3 sm:p-6 print:p-0 print:bg-white print:overflow-visible">
           <div
             key={wysiwygResetKey}
             ref={templateContainerRef}
             data-testid="contract-a4-editable-sheet"
             contentEditable={isWysiwygEditing}
             suppressContentEditableWarning={true}
-            className={`min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-9 bg-white shadow-sm print:shadow-none print:border-0 print:p-0 focus:outline-none ${
-              isWysiwygEditing
-                ? 'border-2 border-dashed border-blue-500 ring-4 ring-blue-100/60 cursor-text'
-                : 'border border-slate-200'
+            className={`min-w-[660px] print:min-w-0 mx-auto bg-transparent print:bg-white print:p-0 focus:outline-none ${
+              isWysiwygEditing ? 'nikkoh-wysiwyg-editing cursor-text' : ''
             }`}
           >
             {savedInlineHtml ? (
-              <div
-                data-testid="contract-saved-inline-html"
-                dangerouslySetInnerHTML={{
-                  __html: sanitizeEditableFormHtml(savedInlineHtml),
-                }}
-              />
+              savedInlineHtml.includes('word-a4-sheet') ? (
+                <div
+                  data-testid="contract-saved-inline-html"
+                  dangerouslySetInnerHTML={{
+                    __html: sanitizeEditableFormHtml(savedInlineHtml),
+                  }}
+                />
+              ) : (
+                <WordA4Sheet pageNumber={1} subtitle="Hợp đồng đã điều chỉnh">
+                  <div
+                    data-testid="contract-saved-inline-html"
+                    dangerouslySetInnerHTML={{
+                      __html: sanitizeEditableFormHtml(savedInlineHtml),
+                    }}
+                  />
+                </WordA4Sheet>
+              )
             ) : templateType === 'HDTC' ? (
               <HdtcContractTemplate
                 project={project}

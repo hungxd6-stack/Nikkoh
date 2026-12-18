@@ -33,6 +33,7 @@ import {
   StageFormCheckIssue,
   UserAccount,
 } from '../types/nikkoh';
+import { WordA4Sheet } from './contracts/WordA4PageSheet';
 import {
   buildDnttReuseReplacementsAndContent,
   canAssignStageFormTask,
@@ -2555,12 +2556,139 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                       />
                     </div>
                   ) : (
-                    <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-                      <div className="text-[13.5px] leading-8 text-slate-800 whitespace-pre-wrap break-words font-sans">
-                        {segments.map((seg, idx) => {
-                          if (seg.type === 'text' || !seg.issue) {
-                            return <React.Fragment key={`txt-${idx}`}>{seg.text}</React.Fragment>;
+                    <div className="rounded-xl border border-slate-300 bg-slate-200/80 p-4 sm:p-6 overflow-x-auto">
+                      {(() => {
+                        type SegItem = (typeof segments)[number];
+                        const pages: Array<{
+                          pageNumber: number;
+                          subtitle?: string;
+                          isHardBreak: boolean;
+                          items: SegItem[];
+                        }> = [];
+                        let curItems: SegItem[] = [];
+                        let curLines = 0;
+                        let curSubtitle: string | undefined;
+                        let curHard = false;
+                        let afterSignature = false;
+                        const MAX_LINES = 38;
+
+                        const pushPage = (nextHard: boolean, nextSub?: string) => {
+                          if (curItems.length > 0) {
+                            pages.push({
+                              pageNumber: pages.length + 1,
+                              subtitle: curSubtitle,
+                              isHardBreak: curHard,
+                              items: curItems,
+                            });
                           }
+                          curItems = [];
+                          curLines = 0;
+                          curHard = nextHard;
+                          curSubtitle = nextSub;
+                        };
+
+                        const detectHeadingSub = (line: string): string | undefined => {
+                          const t = line.trim();
+                          if (/^BẢNG\s+THAM\s+CHIẾU\b/i.test(t)) return 'Bảng Tham Chiếu';
+                          if (/^PHỤ\s+LỤC(\s+HỢP\s+ĐỒNG|\s+SỐ|\s+\d|\s*[:.-]|$)/i.test(t)) {
+                            return 'Phụ lục Hợp đồng';
+                          }
+                          if (/^BIÊN\s+BẢN\s+NGHIỆM\s+THU\b/i.test(t)) return 'Biên bản Nghiệm thu';
+                          if (/^BIÊN\s+BẢN\s+THANH\s+LÝ\b/i.test(t)) return 'Biên bản Thanh lý';
+                          return undefined;
+                        };
+
+                        const isSigLine = (line: string): boolean => {
+                          const u = line.toUpperCase();
+                          return (
+                            (u.includes('ĐẠI DIỆN BÊN A') && u.includes('BÊN B')) ||
+                            (u.includes('CHỦ ĐẦU TƯ') && u.includes('NHÀ THẦU')) ||
+                            u.includes('TRANG KÝ KẾT')
+                          );
+                        };
+
+                        segments.forEach((seg) => {
+                          if (seg.type !== 'text' || seg.issue) {
+                            curItems.push(seg);
+                            curLines += Math.max(0.4, Math.ceil((seg.text?.length || 1) / 86) * 0.5);
+                            return;
+                          }
+                          const rawLines = seg.text.split('\n');
+                          let buf = '';
+                          const flushBuf = () => {
+                            if (buf.length > 0) {
+                              curItems.push({ type: 'text', text: buf });
+                              buf = '';
+                            }
+                          };
+
+                          rawLines.forEach((line, lIdx) => {
+                            const withNl = lIdx < rawLines.length - 1 ? `${line}\n` : line;
+                            const trimmed = line.trim();
+                            const sub = detectHeadingSub(trimmed);
+
+                            if (afterSignature && trimmed.length > 0) {
+                              const looksLikeSigner =
+                                trimmed.length <= 75 &&
+                                !sub &&
+                                (/(\(Ký|đóng dấu|Giám đốc|Họ tên|Ông |Bà )/i.test(trimmed) ||
+                                  /^[A-ZÀ-Ỹ\s.]{3,42}$/.test(trimmed));
+                              if (!looksLikeSigner) {
+                                flushBuf();
+                                pushPage(true, sub);
+                                afterSignature = false;
+                              }
+                            }
+
+                            if (sub && curLines >= 5) {
+                              flushBuf();
+                              pushPage(true, sub);
+                            } else if (sub && !curSubtitle && curLines < 5) {
+                              curSubtitle = sub;
+                            }
+
+                            const lineWeight = trimmed.length === 0 ? 0.65 : Math.max(1, Math.ceil(trimmed.length / 82));
+                            if (curLines + lineWeight > MAX_LINES && (curItems.length > 0 || buf.length > 0) && !afterSignature) {
+                              flushBuf();
+                              pushPage(false, undefined);
+                            }
+
+                            buf += withNl;
+                            curLines += lineWeight;
+                            if (isSigLine(trimmed)) {
+                              afterSignature = true;
+                            }
+                          });
+                          flushBuf();
+                        });
+
+                        if (curItems.length > 0 || pages.length === 0) {
+                          pages.push({
+                            pageNumber: pages.length + 1,
+                            subtitle: curSubtitle,
+                            isHardBreak: curHard,
+                            items: curItems,
+                          });
+                        }
+
+                        return (
+                          <div className="min-w-[660px] mx-auto">
+                            {pages.map((page) => (
+                              <WordA4Sheet
+                                key={`stage-page-${page.pageNumber}`}
+                                pageNumber={page.pageNumber}
+                                subtitle={page.subtitle}
+                                hardPageBreakBefore={page.isHardBreak}
+                              >
+                                <div className="text-[13.5px] leading-8 text-slate-800 whitespace-pre-wrap break-words font-serif">
+                                  {page.items.map((seg, idx) => {
+                                    if (seg.type === 'text' || !seg.issue) {
+                                      return (
+                                        <React.Fragment key={`txt-${page.pageNumber}-${idx}`}>
+                                          {seg.text}
+                                        </React.Fragment>
+                                      );
+                                    }
 
                           const issue = seg.issue;
                           const issueId = issue.id || `seg-${idx}`;
@@ -2722,12 +2850,17 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                               )}
                             </span>
                           );
-                        })}
-                      </div>
+                                  })}
+                                </div>
+                              </WordA4Sheet>
+                            ))}
+                          </div>
+                        );
+                      })()}
 
-                      {/* Các điểm AI lưu ý bổ sung không khớp nguyên văn chuỗi (neo ngay chân tờ giấy) */}
+                      {/* Các điểm AI lưu ý bổ sung không khớp nguyên văn chuỗi (neo ngay dưới tờ giấy cuối) */}
                       {unmatchedIssues.length > 0 && (
-                        <div className="mt-5 pt-4 border-t border-slate-200 space-y-2.5">
+                        <div className="w-[210mm] max-w-full mx-auto mt-2 rounded-xl border border-slate-300 bg-white p-4 sm:p-5 shadow-xs space-y-2.5">
                           <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
                             Các điểm AI cần kiểm tra / bổ sung thêm ({unmatchedIssues.length})
                           </div>
