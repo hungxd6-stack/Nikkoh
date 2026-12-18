@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
-  FileDiff,
+  FileDown,
   History,
   Lock,
   Pencil,
@@ -12,7 +12,10 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import { computeWordDiff } from '../utils/contractTrackChanges';
+import {
+  exportA4ElementToDocx,
+  sanitizeEditableFormHtml,
+} from '../utils/inlineWysiwygForm';
 import {
   HdgktgContractData,
   HdtcContractData,
@@ -44,6 +47,7 @@ interface LinkedContractModalProps {
     hdgktgData?: HdgktgContractData;
     contractCustomText?: string;
     contractBaselineText?: string;
+    contractInlineHtml?: string;
   }) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteContract: () =>
     | Promise<{ ok: boolean; error?: string }>
@@ -109,59 +113,63 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
   const [hdgktgData, setHdgktgData] = useState<HdgktgContractData>(() =>
     createDefaultHdgktgData(po, project.location)
   );
-  // Full-text editor & Track Changes (word-level green underline / red strikethrough)
+  // Inline WYSIWYG A4 Editing (keeps 100% Nikkoh A4 layout, logo, typography, tables & margins)
   const templateContainerRef = useRef<HTMLDivElement | null>(null);
-  const [fullTextMode, setFullTextMode] = useState<'TEMPLATE' | 'EDIT' | 'DIFF'>(() =>
-    po.contractCustomText ? 'TEMPLATE' : 'TEMPLATE'
+  const [isWysiwygEditing, setIsWysiwygEditing] = useState<boolean>(false);
+  const [wysiwygResetKey, setWysiwygResetKey] = useState<number>(0);
+  const [exportingDocx, setExportingDocx] = useState<boolean>(false);
+  const [savedInlineHtml, setSavedInlineHtml] = useState<string>(() =>
+    sanitizeEditableFormHtml(po.contractInlineHtml ?? '')
   );
-  const [customText, setCustomText] = useState<string>(po.contractCustomText ?? '');
-  const [baselineText, setBaselineText] = useState<string>(po.contractBaselineText ?? '');
 
   useEffect(() => {
     setContractNumber(po.contractNumber);
     setHdtcData(createDefaultHdtcData(po));
     setHdgktgData(createDefaultHdgktgData(po, project.location));
-    setCustomText(po.contractCustomText ?? '');
-    setBaselineText(po.contractBaselineText ?? '');
+    setSavedInlineHtml(sanitizeEditableFormHtml(po.contractInlineHtml ?? ''));
+    setIsWysiwygEditing(false);
   }, [po, project.location]);
 
-  const trackChanges = useMemo(
-    () => computeWordDiff(baselineText, customText),
-    [baselineText, customText]
-  );
-
-  const handleEnterFullTextEdit = () => {
-    if (!customText && templateContainerRef.current) {
-      const captured = templateContainerRef.current.innerText
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-      setBaselineText(captured);
-      setCustomText(captured);
-    } else if (!baselineText && customText) {
-      setBaselineText(customText);
-    }
-    setFullTextMode('EDIT');
+  const handleStartWysiwygEdit = () => {
+    setEditMode(false);
+    setStatusMessage(null);
+    setIsWysiwygEditing(true);
+    window.setTimeout(() => {
+      templateContainerRef.current?.focus();
+    }, 50);
   };
 
-  const handleSaveFullText = async () => {
+  const handleCancelWysiwygEdit = () => {
+    setIsWysiwygEditing(false);
+    setWysiwygResetKey((k) => k + 1);
+    setStatusMessage(null);
+  };
+
+  const handleSaveWysiwygEdit = async () => {
+    if (!templateContainerRef.current) return;
     setSaving(true);
     setStatusMessage(null);
+    const cleanHtml = sanitizeEditableFormHtml(templateContainerRef.current.innerHTML);
     const res = await onSaveContract({
       contractNumber,
       hdtcData: templateType === 'HDTC' ? hdtcData : undefined,
       hdgktgData: templateType === 'HDGKTG' ? hdgktgData : undefined,
-      contractCustomText: customText,
-      contractBaselineText: baselineText || customText,
+      contractInlineHtml: cleanHtml,
+      contractCustomText: '',
     });
     setSaving(false);
     if (!res || res.ok !== false) {
-      setFullTextMode(trackChanges.hasChanges ? 'DIFF' : 'TEMPLATE');
+      setSavedInlineHtml(cleanHtml);
+      setIsWysiwygEditing(false);
       setStatusMessage({
         type: 'ok',
-        text: 'Đã lưu toàn văn Hợp đồng & ghi nhận Track Changes. Khi xuất PDF sẽ tự động in bản sạch không highlight.',
+        text: 'Đã lưu thay đổi trực tiếp trên form chuẩn A4 — Khi mở lại, in PDF hoặc xuất Word (.docx) sẽ giữ nguyên 100% nội dung vừa sửa.',
       });
     } else {
-      setStatusMessage({ type: 'err', text: res.error || 'Không thể lưu toàn văn hợp đồng.' });
+      setStatusMessage({
+        type: 'err',
+        text: res.error || 'Không thể lưu chỉnh sửa trực tiếp trên form chuẩn.',
+      });
     }
   };
 
@@ -171,13 +179,27 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
     const res = await onSaveContract({
       contractCustomText: '',
       contractBaselineText: '',
+      contractInlineHtml: '',
     });
     setSaving(false);
     if (!res || res.ok !== false) {
-      setCustomText('');
-      setBaselineText('');
-      setFullTextMode('TEMPLATE');
+      setSavedInlineHtml('');
+      setIsWysiwygEditing(false);
+      setWysiwygResetKey((k) => k + 1);
       setStatusMessage({ type: 'ok', text: 'Đã khôi phục về mẫu Hợp đồng chuẩn Nikkoh.' });
+    }
+  };
+
+  const handleExportDocx = async () => {
+    setExportingDocx(true);
+    try {
+      await exportA4ElementToDocx(
+        templateContainerRef.current,
+        pdfFilenamePreview,
+        templateType === 'HDGKTG' ? 'HopDongGiaoKhoan_Nikkoh' : 'HopDongThiCong_Nikkoh'
+      );
+    } finally {
+      setExportingDocx(false);
     }
   };
 
@@ -579,29 +601,39 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
                 </button>
               )}
 
-              {canManage && !editMode && (
+              {canManage && !isWysiwygEditing && (
                 <button
                   type="button"
                   data-testid="contract-edit-btn"
-                  onClick={() => setEditMode(true)}
-                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-700 text-slate-100 hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+                  onClick={handleStartWysiwygEdit}
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 text-xs font-bold cursor-pointer"
                 >
                   <Pencil className="w-3.5 h-3.5" />
-                  <span>Chỉnh sửa</span>
+                  <span>Điều chỉnh</span>
                 </button>
               )}
 
-              {canManage && editMode && (
-                <button
-                  type="button"
-                  data-testid="contract-save-btn"
-                  disabled={saving}
-                  onClick={() => void handleSave()}
-                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Lưu thay đổi</span>
-                </button>
+              {canManage && isWysiwygEditing && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="contract-save-btn"
+                    disabled={saving || isUnsavedDraft}
+                    onClick={() => void handleSaveWysiwygEdit()}
+                    className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{saving ? 'Đang lưu...' : '💾 Lưu thay đổi'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleCancelWysiwygEdit}
+                    className="inline-flex items-center px-2.5 py-1.5 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </>
               )}
 
               {/* Luồng 1 nút: Hoàn tất & Gửi Kế toán -> mở khóa Xuất PDF sạch ngay lập tức */}
@@ -737,191 +769,131 @@ export const LinkedContractModal: React.FC<LinkedContractModalProps> = ({
           </div>
         )}
 
-        {/* Full-Text & Track Changes Bar (.no-print) */}
+        {/* Inline WYSIWYG A4 Editing Bar (.no-print) */}
         <div className="no-print px-4 sm:px-5 py-2 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {canManage && (
-              <button
-                type="button"
-                data-testid="contract-fulltext-edit-btn"
-                onClick={() => {
-                  if (fullTextMode === 'EDIT') {
-                    setFullTextMode('TEMPLATE');
-                  } else {
-                    handleEnterFullTextEdit();
-                  }
-                }}
-                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
-                  fullTextMode === 'EDIT'
-                    ? 'border-amber-600 bg-amber-500 text-slate-950'
-                    : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                }`}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                {fullTextMode === 'EDIT' ? 'Đóng trình sửa' : 'Sửa toàn văn HĐ'}
-              </button>
-            )}
-            {(customText || po.contractCustomText) && (
-              <button
-                type="button"
-                data-testid="contract-track-changes-btn"
-                onClick={() => setFullTextMode(fullTextMode === 'DIFF' ? 'TEMPLATE' : 'DIFF')}
-                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
-                  fullTextMode === 'DIFF'
-                    ? 'border-indigo-700 bg-indigo-600 text-white'
-                    : 'border-indigo-300 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
-                }`}
-              >
-                <FileDiff className="w-3.5 h-3.5" />
-                Track Changes
-                {trackChanges.hasChanges && (
-                  <span className="ml-0.5 rounded bg-white/90 px-1 text-[10px] font-mono-tabular text-slate-900">
-                    +{trackChanges.insertCount} / -{trackChanges.deleteCount}
+          {isWysiwygEditing ? (
+            <>
+              <div className="flex items-center gap-2 text-[11.5px] font-semibold text-blue-900 bg-blue-50 border border-dashed border-blue-400 rounded-lg px-3 py-1.5 flex-1 min-w-[260px]">
+                <span>
+                  ✏️ Đang ở chế độ sửa trực tiếp trên form chuẩn — Click vào bất kỳ dòng chữ, con số hoặc ô bảng nào để chỉnh sửa
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="contract-wysiwyg-save-btn"
+                  disabled={saving || isUnsavedDraft}
+                  onClick={() => void handleSaveWysiwygEdit()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60 cursor-pointer shadow-xs"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Đang lưu...' : '💾 Lưu thay đổi'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="contract-wysiwyg-cancel-btn"
+                  disabled={saving}
+                  onClick={handleCancelWysiwygEdit}
+                  className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {canManage && !isUnsavedDraft && (
+                  <button
+                    type="button"
+                    data-testid="contract-fulltext-edit-btn"
+                    onClick={handleStartWysiwygEdit}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Điều chỉnh</span>
+                  </button>
+                )}
+                {savedInlineHtml && po.contractInlineEditedBy && (
+                  <span className="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-semibold text-blue-900">
+                    Đã chỉnh sửa trực tiếp bởi {po.contractInlineEditedBy}
+                    {po.contractInlineEditedAt
+                      ? ` (${new Date(po.contractInlineEditedAt).toLocaleString('vi-VN')})`
+                      : ''}
                   </span>
                 )}
-              </button>
-            )}
-          </div>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {fullTextMode === 'EDIT' && canManage && (
-              <button
-                type="button"
-                data-testid="contract-fulltext-save-btn"
-                disabled={saving}
-                onClick={() => void handleSaveFullText()}
-                className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {saving ? 'Đang lưu...' : 'Lưu toàn văn'}
-              </button>
-            )}
-            {(customText || po.contractCustomText) && canManage && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleResetToTemplate()}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Khôi phục mẫu chuẩn
-              </button>
-            )}
-          </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="contract-export-docx-btn"
+                  disabled={exportingDocx}
+                  onClick={() => void handleExportDocx()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-xs font-bold text-sky-900 hover:bg-sky-100 cursor-pointer disabled:opacity-50"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>{exportingDocx ? 'Đang xuất...' : 'Xuất Word (.docx)'}</span>
+                </button>
+                {(savedInlineHtml || po.contractCustomText) && canManage && !isUnsavedDraft && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleResetToTemplate()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Khôi phục mẫu chuẩn</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
-        {/* Printable Document Area (Times New Roman 12pt / line-height 1.45, clean white on print) */}
+        {/* Printable Document Area — Preserves 100% A4 Sheet Layout During Inline WYSIWYG Editing */}
         <div className="flex-1 overflow-y-auto overflow-x-auto bg-slate-100/70 p-2 sm:p-5 print:p-0 print:bg-white print:overflow-visible">
-          {fullTextMode === 'EDIT' ? (
-            <div className="no-print min-w-[660px] mx-auto bg-white shadow-sm border border-amber-300 rounded-lg p-4 sm:p-6 space-y-2">
-              {trackChanges.hasChanges && (
-                <div className="flex items-center justify-end text-[11px] text-slate-600 font-mono-tabular font-semibold">
-                  +{trackChanges.insertCount} thêm · -{trackChanges.deleteCount} xóa
-                </div>
-              )}
-              <textarea
-                data-testid="contract-fulltext-textarea"
-                value={customText}
-                onChange={(e) => setCustomText(e.target.value)}
-                rows={28}
-                className="w-full rounded border border-slate-300 p-4 text-[13px] leading-[1.6] text-slate-950 focus:border-slate-900 focus:outline-none"
-                style={{ fontFamily: '"Times New Roman", Times, serif' }}
-              />
-            </div>
-          ) : fullTextMode === 'DIFF' ? (
-            <div
-              data-testid="contract-track-changes-view"
-              className="no-print min-w-[660px] mx-auto p-5 sm:p-9 bg-white shadow-sm border border-indigo-200 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-[11px] text-indigo-950">
-                <span className="font-bold">
-                  Chế độ đối chiếu Track Changes (Cấp quản lý / Kế toán)
-                  {po.contractCustomUpdatedBy ? ` · Sửa bởi ${po.contractCustomUpdatedBy}` : ''}
-                </span>
-                <div className="flex items-center gap-3 font-semibold">
-                  <span className="text-emerald-700 underline decoration-2">
-                    + Thêm mới ({trackChanges.insertCount})
-                  </span>
-                  <span className="text-rose-700 line-through decoration-2">
-                    - Đã xóa ({trackChanges.deleteCount})
-                  </span>
-                </div>
-              </div>
+          <div
+            key={wysiwygResetKey}
+            ref={templateContainerRef}
+            data-testid="contract-a4-editable-sheet"
+            contentEditable={isWysiwygEditing}
+            suppressContentEditableWarning={true}
+            className={`min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-9 bg-white shadow-sm print:shadow-none print:border-0 print:p-0 focus:outline-none ${
+              isWysiwygEditing
+                ? 'border-2 border-dashed border-blue-500 ring-4 ring-blue-100/60 cursor-text'
+                : 'border border-slate-200'
+            }`}
+          >
+            {savedInlineHtml ? (
               <div
-                className="whitespace-pre-wrap text-[13px] leading-[1.65] text-slate-950"
-                style={{ fontFamily: '"Times New Roman", Times, serif' }}
-              >
-                {trackChanges.segments.map((seg, idx) =>
-                  seg.type === 'insert' ? (
-                    <ins
-                      key={idx}
-                      className="bg-emerald-100 text-emerald-900 underline decoration-emerald-600 decoration-2 px-0.5 rounded-xs"
-                    >
-                      {seg.text}
-                    </ins>
-                  ) : seg.type === 'delete' ? (
-                    <del
-                      key={idx}
-                      className="bg-rose-100 text-rose-700 line-through decoration-rose-600 decoration-2 px-0.5 rounded-xs"
-                    >
-                      {seg.text}
-                    </del>
-                  ) : (
-                    <span key={idx}>{seg.text}</span>
-                  )
-                )}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Clean Printable Sheet: uses customText if saved, otherwise structured template */}
-          {customText && fullTextMode === 'TEMPLATE' ? (
-            <div
-              data-testid="contract-clean-custom-sheet"
-              className="min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-9 bg-white shadow-sm border border-slate-200 print:shadow-none print:border-0 print:p-0 whitespace-pre-wrap text-[13px] leading-[1.6] text-slate-950"
-              style={{ fontFamily: '"Times New Roman", Times, serif' }}
-            >
-              {customText}
-            </div>
-          ) : customText && fullTextMode !== 'TEMPLATE' ? (
-            <div
-              className="hidden print:block mx-auto bg-white whitespace-pre-wrap text-[13px] leading-[1.6] text-slate-950"
-              style={{ fontFamily: '"Times New Roman", Times, serif' }}
-            >
-              {customText}
-            </div>
-          ) : (
-            <div
-              ref={templateContainerRef}
-              className={
-                fullTextMode === 'TEMPLATE'
-                  ? 'min-w-[660px] print:min-w-0 mx-auto p-5 sm:p-9 bg-white shadow-sm border border-slate-200 print:shadow-none print:border-0 print:p-0'
-                  : 'hidden print:block mx-auto bg-white'
-              }
-            >
-              {templateType === 'HDTC' ? (
-                <HdtcContractTemplate
-                  project={project}
-                  po={po}
-                  contractNumber={contractNumber}
-                  data={hdtcData}
-                  editMode={editMode}
-                  onChangeContractNumber={setContractNumber}
-                  onChangeData={setHdtcData}
-                />
-              ) : (
-                <HdgktgContractTemplate
-                  project={project}
-                  po={po}
-                  contractNumber={contractNumber}
-                  data={hdgktgData}
-                  editMode={editMode}
-                  onChangeContractNumber={setContractNumber}
-                  onChangeData={setHdgktgData}
-                />
-              )}
-            </div>
-          )}
+                data-testid="contract-saved-inline-html"
+                dangerouslySetInnerHTML={{
+                  __html: sanitizeEditableFormHtml(savedInlineHtml),
+                }}
+              />
+            ) : templateType === 'HDTC' ? (
+              <HdtcContractTemplate
+                project={project}
+                po={po}
+                contractNumber={contractNumber}
+                data={hdtcData}
+                editMode={editMode}
+                onChangeContractNumber={setContractNumber}
+                onChangeData={setHdtcData}
+              />
+            ) : (
+              <HdgktgContractTemplate
+                project={project}
+                po={po}
+                contractNumber={contractNumber}
+                data={hdgktgData}
+                editMode={editMode}
+                onChangeContractNumber={setContractNumber}
+                onChangeData={setHdgktgData}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

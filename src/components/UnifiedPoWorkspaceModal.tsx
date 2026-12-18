@@ -194,6 +194,10 @@ interface UnifiedPoWorkspaceModalProps {
     proposal: FieldPoProposal
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onAdjustPo?: (po: PurchaseOrder) => void;
+  onSavePoAdjustment?: (
+    poId: string,
+    payload: import('../utils/poCancellationAndAdjustment').PoAdjustmentPayload
+  ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onRequestPurchasingAudit?: (po: PurchaseOrder) => void;
   onConfirmPoAuditValid?: (
     poId: string,
@@ -217,6 +221,7 @@ interface UnifiedPoWorkspaceModalProps {
       hdgktgData?: HdgktgContractData;
       contractCustomText?: string;
       contractBaselineText?: string;
+      contractInlineHtml?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onRequestMissingInfo?: (
@@ -345,6 +350,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   onCancelProposal,
   onHardDeleteProposal,
   onAdjustPo,
+  onSavePoAdjustment,
   onRequestPurchasingAudit,
   onConfirmPoAuditValid,
   onCancelDuplicatePoAudit,
@@ -379,6 +385,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
   const [selectedInstallmentId, setSelectedInstallmentId] = useState<string | null>(
     initialInstallmentId
   );
+  const [inlinePoEditTrigger, setInlinePoEditTrigger] = useState(0);
   const [liveDraftPo, setLiveDraftPo] = useState<PurchaseOrder | null>(editingPo);
   const [busyAction, setBusyAction] = useState<'SAVE' | 'SUBMIT' | 'PRINT' | null>(
     null
@@ -406,9 +413,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
     'VALID' | 'CANCEL' | null
   >(null);
   const [convertingPrBusy, setConvertingPrBusy] = useState(false);
-  const [checklistByPoId, setChecklistByPoId] = useState<
-    Record<string, [boolean, boolean, boolean]>
-  >({});
 
   // Pre-submit Duplicate Vendor Warning Modal state (khi lập PO mới bên ngoài trùng nhà thầu đã có PO)
   const [duplicateSaveWarning, setDuplicateSaveWarning] = useState<{
@@ -541,43 +545,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       onConvertPrToPo &&
       canSubmitDocumentForApproval(currentUser, project, users)
   );
-  const activeChecklistKey = effectivePo?.id ?? '__draft__';
-  const checklistSteps: [boolean, boolean, boolean] =
-    checklistByPoId[activeChecklistKey] ??
-    (effectivePo?.purchasingChecklistConfirmedAt
-      ? [true, true, true]
-      : [false, false, false]);
-  const checklistCheckedCount = checklistSteps.filter(Boolean).length;
-  const allChecklistChecked = checklistCheckedCount === 3;
-  const showPurchasingChecklistPanel = Boolean(
-    editingPo &&
-      effectivePo &&
-      !isPoCancelled &&
-      !isPrStage &&
-      effectivePo.status === 'DRAFT' &&
-      !effectivePo.directorApproval &&
-      !isPoSubmittedForApproval(effectivePo) &&
-      !isPoNeedsSupplement(effectivePo) &&
-      canSubmitDocumentForApproval(currentUser, project, users)
-  );
-  const poSubmitBlockedReason =
-    showPurchasingChecklistPanel && !allChecklistChecked
-      ? 'Vui lòng hoàn thành Checklist kiểm tra 3 bước của Purchasing (3/3) trước khi Chốt & Gửi duyệt PO.'
-      : null;
-
-  const toggleChecklistStep = (idx: 0 | 1 | 2) => {
-    setChecklistByPoId((prev) => {
-      const cur: [boolean, boolean, boolean] =
-        prev[activeChecklistKey] ??
-        (effectivePo?.purchasingChecklistConfirmedAt
-          ? [true, true, true]
-          : [false, false, false]);
-      const next: [boolean, boolean, boolean] = [...cur] as [boolean, boolean, boolean];
-      next[idx] = !next[idx];
-      return { ...prev, [activeChecklistKey]: next };
-    });
-  };
-
   const handleRunConvertPrToPo = async () => {
     if (!editingPo || !onConvertPrToPo || convertingPrBusy) return;
     setBanner(null);
@@ -597,7 +564,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
       setIsEditingMode(false);
       setBanner({
         type: 'ok',
-        text: 'Đã chuyển Phiếu Yêu Cầu (PR) thành Đơn Đặt Hàng (PO). Vui lòng kiểm tra Checklist 3 bước bên dưới rồi bấm "✓ Chốt & Gửi duyệt PO".',
+        text: 'Đã chuyển Phiếu Yêu Cầu (PR) thành Đơn Đặt Hàng (PO). Bạn có thể bấm thẳng "✓ Chốt & Gửi duyệt PO" ngay.',
       });
     } finally {
       setConvertingPrBusy(false);
@@ -1439,7 +1406,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   </span>
                 </div>
                 <p className="text-[11px] text-indigo-900">
-                  Bước 1: Bấm <strong>⚡ Tạo PO</strong> để chính thức tiếp nhận Phiếu Yêu Cầu thành Đơn Đặt Hàng (PO) và mở Checklist kiểm tra 3 bước trước khi gửi Giám đốc duyệt.
+                  Bước 1: Bấm <strong>⚡ Tạo PO</strong> để chính thức tiếp nhận Phiếu Yêu Cầu thành Đơn Đặt Hàng (PO), sau đó bấm thẳng <strong>✓ Chốt &amp; Gửi duyệt PO</strong> để gửi Giám đốc duyệt.
                 </p>
               </div>
               {canConvertPrNow && !isPoNeedsSupplement(effectivePo) && (
@@ -1454,140 +1421,6 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   <span>{convertingPrBusy ? 'Đang tạo PO...' : '⚡ Tạo PO'}</span>
                 </button>
               )}
-            </div>
-          </div>
-        )}
-
-        {/* CHECKLIST KIỂM TRA 3 BƯỚC CỦA PURCHASING (Bắt buộc tick 3/3 trước khi Chốt & Gửi duyệt PO) */}
-        {activeTab === 'PO' && showPurchasingChecklistPanel && editingPo && effectivePo && (
-          <div
-            data-testid="purchasing-3step-checklist-panel"
-            className="no-print max-w-5xl mx-auto mt-3 px-3 sm:px-0"
-          >
-            <div className="rounded-xl border border-amber-300 bg-amber-50/90 overflow-hidden shadow-xs">
-              <div className="px-4 py-2.5 bg-amber-100/80 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-amber-800 shrink-0" />
-                  <span className="text-xs font-extrabold text-amber-950">
-                    Checklist kiểm tra 3 bước của Purchasing (Trước khi Chốt &amp; Gửi duyệt PO)
-                  </span>
-                </div>
-                <span
-                  data-testid="purchasing-checklist-progress"
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold font-mono-tabular ${
-                    allChecklistChecked
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-white border border-amber-300 text-amber-900'
-                  }`}
-                >
-                  {checklistCheckedCount}/3 bước
-                </span>
-              </div>
-
-              <div className="p-4 space-y-2.5 text-xs">
-                <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-200 hover:border-amber-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="purchasing-checklist-step-1"
-                    checked={checklistSteps[0]}
-                    onChange={() => toggleChecklistStep(0)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900">
-                      Bước 1: Đối chiếu hồ sơ đối tác, {taxOrCccdLabel}, tài khoản ngân hàng &amp; file báo giá
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      {effectivePo.partnerName} · {taxOrCccdLabel}: {taxOrCccdValue} · STK:{' '}
-                      {effectivePo.bankAccountNumber || 'Chưa có'} ({effectivePo.bankName || 'Chưa có'}) · Đính kèm:{' '}
-                      {attachments.length > 0 ? `${attachments.length} tệp` : 'Chưa đính kèm'}
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-200 hover:border-amber-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="purchasing-checklist-step-2"
-                    checked={checklistSteps[1]}
-                    onChange={() => toggleChecklistStep(1)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900">
-                      Bước 2: Kiểm tra đơn giá, VAT / Thuế TNCN, khối lượng &amp; điều kiện thanh toán
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      Giá trị sau thuế: <strong className="font-mono-tabular">{formatVND(fin?.totalAmount ?? 0)}</strong> ·{' '}
-                      {effectivePoPaidFromAdvance
-                        ? 'Chi từ Tạm ứng công trường (không lập ĐNTT)'
-                        : `${installments.length} đợt thanh toán`}{' '}
-                      · {fin?.needsContract ? 'Có lập Hợp đồng' : 'Miễn Hợp đồng'}
-                    </div>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-amber-200 hover:border-amber-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="purchasing-checklist-step-3"
-                    checked={checklistSteps[2]}
-                    onChange={() => toggleChecklistStep(2)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900">
-                      Bước 3: Xác nhận không lập trùng PO cùng nhà thầu &amp; phù hợp phạm vi dự toán
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-0.5">
-                      {siblingActivePos.length > 0
-                        ? `⚠️ Lưu ý: Đã phát hiện ${siblingActivePos.length} PO khác cùng nhà thầu trong dự án — hãy xác nhận đây là đơn tách riêng hợp lệ trước khi duyệt.`
-                        : 'Chưa phát hiện PO trùng nhà thầu trong dự án.'}
-                    </div>
-                  </div>
-                </label>
-
-                {onCompletePo && (
-                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-amber-900">
-                      {allChecklistChecked
-                        ? '✓ Đã đủ 3/3 bước kiểm tra — sẵn sàng gửi Giám đốc duyệt PO.'
-                        : 'Vui lòng tick đủ cả 3 bước kiểm tra để mở khóa nút "✓ Chốt & Gửi duyệt PO".'}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="purchasing-checklist-submit-btn"
-                      disabled={!allChecklistChecked || busyAction !== null}
-                      onClick={async () => {
-                        if (!allChecklistChecked) return;
-                        setBanner(null);
-                        setBusyAction('SUBMIT');
-                        try {
-                          const res = await onCompletePo(editingPo.id);
-                          if (!res.ok) {
-                            setBanner({
-                              type: 'err',
-                              text: res.error || 'Không thể chốt & gửi duyệt PO.',
-                            });
-                          } else {
-                            setIsEditingMode(false);
-                            setBanner({
-                              type: 'ok',
-                              text: 'Đã hoàn tất Checklist 3 bước, chốt PO và chuyển thẳng Giám đốc phê duyệt.',
-                            });
-                          }
-                        } finally {
-                          setBusyAction(null);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
-                    >
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>✓ Chốt &amp; Gửi duyệt PO</span>
-                    </button>
-                  </div>
-                )}
-              </div>
             </div>
           </div>
         )}
@@ -1650,21 +1483,43 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                   }
                   onApprovePoTier={
                     editingPo && onApprovePoTier
-                      ? (tier) => onApprovePoTier(editingPo.id, tier)
+                      ? async (tier) => {
+                          const res = await onApprovePoTier(editingPo.id, tier);
+                          if (res.ok && tier === 'DIRECTOR') {
+                            const nextNeedsContract = Boolean(
+                              fin?.needsContract && !effectivePo?.skipContract
+                            );
+                            if (nextNeedsContract) {
+                              setActiveTab('CONTRACT');
+                            } else {
+                              if (!selectedInstallmentId && effectivePo?.installments?.[0]?.id) {
+                                setSelectedInstallmentId(effectivePo.installments[0].id);
+                              }
+                              setActiveTab('DNTT');
+                            }
+                            scrollContainerRef.current?.scrollTo({ top: 0 });
+                          }
+                          return res;
+                        }
                       : undefined
                   }
                   canAdjustPo={
                     !isPoCancelled &&
                     !isUnsavedDraft &&
-                    Boolean(onAdjustPo) &&
+                    Boolean(onSavePoAdjustment || onAdjustPo) &&
                     canAdjustExistingPo(currentUser, effectivePo)
                   }
                   onOpenAdjustPo={
                     editingPo && onAdjustPo ? () => onAdjustPo(editingPo) : undefined
                   }
+                  onSaveInlineAdjustment={
+                    editingPo && onSavePoAdjustment
+                      ? (payload) => onSavePoAdjustment(editingPo.id, payload)
+                      : undefined
+                  }
+                  externalInlineEditTrigger={inlinePoEditTrigger}
                   isUnsavedDraft={isUnsavedDraft}
                   isPrStage={isPrStage}
-                  submitBlockedReason={poSubmitBlockedReason}
                   onClose={onClose}
                 />
               </ZoomableDocumentViewport>
@@ -2367,7 +2222,7 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
                         data-testid="inline-addendum-po-number-input"
                         value={inlineAddPoNumber}
                         onChange={(e) => setInlineAddPoNumber(e.target.value)}
-                        placeholder={`${rootPoForSummary.poNumber}-PS01`}
+                        placeholder={`${rootPoForSummary.poNumber}-VO-01`}
                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tabular font-semibold text-slate-900"
                       />
                     </div>
@@ -3309,12 +3164,21 @@ export const UnifiedPoWorkspaceModal: React.FC<UnifiedPoWorkspaceModalProps> = (
             ) : (
               editingPo &&
               !isPoCancelled &&
-              onAdjustPo &&
+              (onSavePoAdjustment || onAdjustPo) &&
               canAdjustExistingPo(currentUser, editingPo) && (
                 <button
                   type="button"
                   data-testid="unified-adjust-po-btn"
-                  onClick={() => onAdjustPo(editingPo)}
+                  onClick={() => {
+                    if (onSavePoAdjustment) {
+                      setIsEditingMode(false);
+                      setActiveTab('PO');
+                      setInlinePoEditTrigger((n) => n + 1);
+                      scrollContainerRef.current?.scrollTo({ top: 0 });
+                    } else if (onAdjustPo) {
+                      onAdjustPo(editingPo);
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   <Pencil className="w-3.5 h-3.5 shrink-0" />

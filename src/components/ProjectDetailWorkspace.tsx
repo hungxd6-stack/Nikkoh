@@ -636,6 +636,7 @@ interface ProjectDetailWorkspaceProps {
       hdgktgData?: HdgktgContractData;
       contractCustomText?: string;
       contractBaselineText?: string;
+      contractInlineHtml?: string;
     }
   ) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onCompleteLinkedContract?: (
