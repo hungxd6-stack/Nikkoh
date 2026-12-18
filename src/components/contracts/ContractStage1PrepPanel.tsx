@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  CalendarClock,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -14,6 +17,7 @@ import {
   FileText,
   Loader2,
   Lock,
+  Paperclip,
   Plus,
   Printer,
   RefreshCw,
@@ -27,6 +31,7 @@ import {
 } from 'lucide-react';
 import {
   ClientPaymentTerms,
+  ContractAppendixItem,
   ContractDraftWorkspaceData,
   DocumentTextReplacement,
   Project,
@@ -40,7 +45,9 @@ import {
   WinningQuotationData,
 } from '../../types/nikkoh';
 import {
+  buildBoqAppendixContent,
   buildProposedStageFormsFromContractTerms,
+  buildScheduleAppendixContent,
   computeStage1ContractGradient,
   downloadQaErrorReportFile,
   exportStandardDocumentToPdfPrint,
@@ -79,6 +86,7 @@ import {
 } from '../../utils/formatPreservingExport';
 import {
   analyzePartnerSingleDocumentWithAi,
+  applyAutoFillToContractDraftText,
   auditContractDraftWithAi,
   auditReportToInlineIssues,
   extractTemplateTextFromFile,
@@ -196,7 +204,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
   // Busy flags & feedback
   const [busyQuotation, setBusyQuotation] = useState(false);
   const [busyDraftTemplate, setBusyDraftTemplate] = useState(false);
-  const [busyAuditDraft, setBusyAuditDraft] = useState(false);
+  const [busyAppendixUpload, setBusyAppendixUpload] = useState(false);
+  const [expandedAppendixId, setExpandedAppendixId] = useState<string | null>(null);
+  const [appendixDrafts, setAppendixDrafts] = useState<
+    Record<string, { title?: string; content?: string }>
+  >({});
   const [busySignedUpload, setBusySignedUpload] = useState(false);
   const [aiProgressText, setAiProgressText] = useState('');
   const [signedFileNameLocal, setSignedFileNameLocal] = useState<string>(cm.signedFileName || '');
@@ -226,7 +238,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
   const quotationInputRef = useRef<HTMLInputElement | null>(null);
   const draftTemplateInputRef = useRef<HTMLInputElement | null>(null);
-  const clientDraftAuditInputRef = useRef<HTMLInputElement | null>(null);
+  const appendixFileInputRef = useRef<HTMLInputElement | null>(null);
   const signedContractInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -535,12 +547,13 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     );
   };
 
-  // 3. Upload Hợp đồng mẫu hoặc chọn từ Kho Ô 04 -> Giữ 100% nguyên văn gốc, AI tự rà soát highlight & đề xuất danh mục hồ sơ 3 giai đoạn
+  // 3. Upload Hợp đồng mẫu / Dự thảo hoặc chọn từ Kho -> Tự động điền DB Nikkoh + CĐT + Dự án, highlight & mở Popup rà soát
   const handleAutoFillContractFromTemplate = async (params: {
     file?: File;
     savedTemplate?: ProjectDocumentTemplate;
   }) => {
     setBusyDraftTemplate(true);
+    setAiProgressText('');
     setFeedback(null);
     try {
       let format = params.savedTemplate?.originalFileFormat ?? null;
@@ -578,6 +591,8 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         fileUrl,
         preparedBy: prepSteps.draftPreparedBy ?? 'NIKKOH',
         project,
+        users,
+        autoFillFromDatabase: true,
         onProgress: (p) => setAiProgressText(p.message),
       });
 
@@ -594,30 +609,53 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           ? localRawText
           : aiRes.data.extractedText || aiRes.data.draftTextPreview || localRawText;
 
+      // Tự động thay thế thông tin chủ thể / dự án cũ bằng dữ liệu chuẩn từ Database (Nikkoh + CĐT + Dự án)
+      const autoFilledRes = applyAutoFillToContractDraftText({
+        rawText: verbatimContent,
+        autoReplacements: aiRes.data.autoReplacements,
+      });
+      const filledContent = autoFilledRes.filledContent || verbatimContent;
+      const appliedOldLower = new Set(
+        autoFilledRes.appliedReplacements.map((r) => r.oldText.trim().toLowerCase())
+      );
+
       const fromAudit = auditReportToInlineIssues(aiRes.data);
-      const blankIssues = buildInlineHighlightIssues(verbatimContent, [], [], []);
+      const blankIssues = buildInlineHighlightIssues(filledContent, [], [], []);
+      const filteredAuditIssues = fromAudit.filter((it) => {
+        const snippet = (it.originalSnippet || it.excerpt || '').trim().toLowerCase();
+        if (!snippet) return true;
+        for (const replacedOld of appliedOldLower) {
+          if (replacedOld && (snippet === replacedOld || snippet.includes(replacedOld))) {
+            return false;
+          }
+        }
+        return true;
+      });
       const seenKeys = new Set(
-        fromAudit.map((it) => `${it.location.toLowerCase()}::${it.excerpt.toLowerCase()}`)
+        filteredAuditIssues.map((it) => `${it.location.toLowerCase()}::${it.excerpt.toLowerCase()}`)
       );
       const issues: StageFormCheckIssue[] = [
-        ...fromAudit,
+        ...autoFilledRes.autoFilledIssues,
+        ...filteredAuditIssues,
         ...blankIssues.filter(
           (b) => !seenKeys.has(`${b.location.toLowerCase()}::${b.excerpt.toLowerCase()}`)
         ),
       ];
 
       const nowIso = new Date().toISOString();
+      const existingAppendices = latestCmRef.current.draftWorkspace?.appendices ?? [];
       const nextWorkspace: ContractDraftWorkspaceData = {
         fileName,
         fileUrl,
         originalFileBase64,
         originalFileMimeType,
         originalFileFormat: format ?? undefined,
-        content: verbatimContent,
+        content: filledContent,
         baselineContent: verbatimContent,
         trackChangesHistory: [],
-        textReplacements: [],
+        textReplacements: autoFilledRes.appliedReplacements,
         inlineIssues: issues,
+        appendices: existingAppendices,
         lastAuditAt: nowIso,
         auditSummary: aiRes.data.summary,
         updatedAt: nowIso,
@@ -765,8 +803,11 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         }
       }
 
-      setDraftManualText(verbatimContent);
+      setDraftManualText(filledContent);
       const pendingCount = countPendingInlineIssues(issues);
+      const autoCount = autoFilledRes.appliedReplacements.length;
+      const autoNote =
+        autoCount > 0 ? ` · Đã tự điền ${autoCount} trường từ Database Nikkoh/CĐT` : '';
 
       const okSave = await persistCm(
         {
@@ -781,15 +822,16 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           },
         },
         pendingCount === 0
-          ? `AI đã rà soát giữ nguyên 100% văn bản Hợp đồng mẫu (Đạt 0 lỗi)${checklistMsg}!`
-          : `AI đã tự động rà soát & phát hiện ${pendingCount} điểm cần kiểm tra${checklistMsg} — đã mở Form chuẩn để Kế toán rà soát.`
+          ? `AI đã rà soát Hợp đồng mẫu (Đạt 0 lỗi${autoNote})${checklistMsg}!`
+          : `AI đã quét Hợp đồng mẫu (${pendingCount} vị trí cần kiểm tra${autoNote})${checklistMsg} — đã mở Form chuẩn để Kế toán / Giám đốc duyệt.`
       );
-      if (okSave && pendingCount > 0) {
+      if (okSave && (pendingCount > 0 || autoCount > 0)) {
         setSignedReviewModalData(null);
         setReviewModalOpen(true);
       }
     } finally {
       setBusyDraftTemplate(false);
+      setAiProgressText('');
       if (draftTemplateInputRef.current) draftTemplateInputRef.current.value = '';
     }
   };
@@ -864,79 +906,198 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
     );
   };
 
-  const buildBoqAddendumText = (
-    items: WinningBidBoqItem[],
-    totalValue: number
-  ): string => {
-    if (items.length === 0) return '';
-    const rowsText = items
-      .map(
-        (it) =>
-          `${it.stt}. ${it.description} | ĐVT: ${it.unit} | KL: ${it.quantity} | Đơn giá: ${formatVND(
-            it.unitPrice
-          )} | Thành tiền: ${formatVND(it.totalPrice)}`
-      )
-      .join('\n');
-    const sum = items.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0);
-    return [
-      '\n\n================================================================',
-      'PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG & ĐƠN GIÁ TRÚNG THẦU (BOQ)',
-      `Dự án: ${project.name} (${project.code})`,
-      '================================================================',
-      rowsText,
-      '----------------------------------------------------------------',
-      `TỔNG CỘNG BẢNG BOQ: ${formatVND(totalValue || sum)}`,
-    ].join('\n');
-  };
-
-  const handleAppendBoqToDraft = async () => {
-    const ws = cm.draftWorkspace;
-    if (!ws || boqItems.length === 0) return;
-    const appendix = buildBoqAddendumText(boqItems, winningBidValue || boqSumTotal);
-    const nextContent = ws.content.includes('PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG')
-      ? ws.content.replace(
-          /\n*={10,}\nPHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG[\s\S]*$/m,
-          appendix
-        )
-      : `${ws.content.trim()}${appendix}`;
-    setDraftManualText(nextContent);
+  const saveAppendicesList = async (
+    nextList: ContractAppendixItem[],
+    okMsg?: string
+  ) => {
+    const normalized = nextList.map((item, idx) => ({ ...item, order: idx + 1 }));
+    const ws = latestCmRef.current.draftWorkspace;
+    const nowIso = new Date().toISOString();
+    const baseWorkspace: ContractDraftWorkspaceData = ws ?? {
+      fileName: `Du_thao_HD_${project.code}.docx`,
+      content: draftManualText || '',
+      baselineContent: draftManualText || '',
+      trackChangesHistory: [],
+      inlineIssues: [],
+      updatedAt: nowIso,
+      updatedByName: currentUser.name,
+    };
     await persistCm(
       {
         draftWorkspace: {
-          ...ws,
-          content: nextContent,
-          updatedAt: new Date().toISOString(),
+          ...baseWorkspace,
+          appendices: normalized,
+          updatedAt: nowIso,
           updatedByName: currentUser.name,
         },
       },
-      `Đã cập nhật Bảng Phụ lục BOQ (${boqItems.length} hạng mục) vào Dự thảo Hợp đồng!`
+      okMsg
+    );
+  };
+
+  const handleAttachProjectBoqAppendix = async () => {
+    if (boqItems.length === 0) return;
+    const virtualProject: Project = {
+      ...project,
+      contractManagement: {
+        ...cm,
+        winningQuotation: {
+          ...(cm.winningQuotation ?? {
+            winningBidValue: winningBidValue || boqSumTotal,
+            boqItems,
+            uploadedAt: new Date().toISOString(),
+            uploadedByName: currentUser.name,
+          }),
+          boqItems,
+          winningBidValue: winningBidValue || boqSumTotal,
+          totalAfterVat: winningBidValue || boqSumTotal,
+          scopeOfWork,
+        },
+      },
+    };
+    const boqContent = buildBoqAppendixContent(virtualProject);
+    const current = latestCmRef.current.draftWorkspace?.appendices ?? [];
+    const existingIdx = current.findIndex((a) => a.sourceType === 'BOQ');
+    const nowIso = new Date().toISOString();
+    const boqItem: ContractAppendixItem = {
+      id: existingIdx >= 0 ? current[existingIdx].id : `app-boq-${Date.now()}`,
+      order: existingIdx >= 0 ? current[existingIdx].order : current.length + 1,
+      title: 'Bảng khối lượng & Đơn giá trúng thầu (BOQ)',
+      sourceType: 'BOQ',
+      content: boqContent,
+      updatedAt: nowIso,
+      updatedByName: currentUser.name,
+    };
+    const nextList =
+      existingIdx >= 0
+        ? current.map((it, idx) => (idx === existingIdx ? boqItem : it))
+        : [...current, boqItem];
+    await saveAppendicesList(
+      nextList,
+      `Đã đính kèm Phụ lục Bảng BOQ trúng thầu (${boqItems.length} hạng mục).`
+    );
+  };
+
+  const handleAttachProjectScheduleAppendix = async () => {
+    const scheduleContent = buildScheduleAppendixContent(project);
+    const current = latestCmRef.current.draftWorkspace?.appendices ?? [];
+    const existingIdx = current.findIndex((a) => a.sourceType === 'SCHEDULE');
+    const nowIso = new Date().toISOString();
+    const schedItem: ContractAppendixItem = {
+      id: existingIdx >= 0 ? current[existingIdx].id : `app-sched-${Date.now()}`,
+      order: existingIdx >= 0 ? current[existingIdx].order : current.length + 1,
+      title: 'Bảng Tiến độ thi công công trình',
+      sourceType: 'SCHEDULE',
+      content: scheduleContent,
+      updatedAt: nowIso,
+      updatedByName: currentUser.name,
+    };
+    const nextList =
+      existingIdx >= 0
+        ? current.map((it, idx) => (idx === existingIdx ? schedItem : it))
+        : [...current, schedItem];
+    await saveAppendicesList(nextList, 'Đã đính kèm Phụ lục Tiến độ thi công từ dữ liệu dự án.');
+  };
+
+  const handleUploadAppendixFile = async (file: File) => {
+    setBusyAppendixUpload(true);
+    setFeedback(null);
+    try {
+      const isImage =
+        /\.(png|jpg|jpeg|webp)$/i.test(file.name) || file.type.startsWith('image/');
+      let imageDataUrl: string | undefined;
+      if (isImage && file.size <= 1_200_000) {
+        imageDataUrl = await new Promise<string | undefined>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () =>
+            resolve(typeof reader.result === 'string' ? reader.result : undefined);
+          reader.onerror = () => resolve(undefined);
+          reader.readAsDataURL(file);
+        });
+      }
+      const extracted = isImage ? '' : await extractTemplateTextFromFile(file);
+      let fileUrl: string | undefined;
+      try {
+        const up = await uploadFileToNikkohStorage(file, 'contract-drafts');
+        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
+      } catch {
+        // Tiếp tục lưu metadata cục bộ
+      }
+      const baseTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      const current = latestCmRef.current.draftWorkspace?.appendices ?? [];
+      const newApp: ContractAppendixItem = {
+        id: `app-file-${Date.now()}`,
+        order: current.length + 1,
+        title: baseTitle || 'Phụ lục đính kèm',
+        sourceType: 'UPLOADED_FILE',
+        fileName: file.name,
+        fileUrl,
+        mimeType: file.type || undefined,
+        imageDataUrl,
+        content:
+          extracted && !extracted.startsWith('[Vui lòng')
+            ? extracted
+            : isImage
+            ? ''
+            : `[Tài liệu đính kèm: ${file.name}]`,
+        updatedAt: new Date().toISOString(),
+        updatedByName: currentUser.name,
+      };
+      await saveAppendicesList(
+        [...current, newApp],
+        `Đã thêm Phụ lục "${newApp.title}" từ tệp ${file.name}.`
+      );
+      setExpandedAppendixId(newApp.id);
+    } finally {
+      setBusyAppendixUpload(false);
+      if (appendixFileInputRef.current) appendixFileInputRef.current.value = '';
+    }
+  };
+
+  const handleMoveAppendix = async (id: string, dir: -1 | 1) => {
+    const current = [...(latestCmRef.current.draftWorkspace?.appendices ?? [])].sort(
+      (a, b) => a.order - b.order
+    );
+    const idx = current.findIndex((a) => a.id === id);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= current.length) return;
+    const swapped = [...current];
+    const tmp = swapped[idx];
+    swapped[idx] = swapped[targetIdx];
+    swapped[targetIdx] = tmp;
+    await saveAppendicesList(swapped);
+  };
+
+  const handleDeleteAppendix = async (id: string) => {
+    const current = latestCmRef.current.draftWorkspace?.appendices ?? [];
+    await saveAppendicesList(
+      current.filter((a) => a.id !== id),
+      'Đã xóa Phụ lục đính kèm.'
     );
   };
 
   const handleExportDraftContract = async (mode: 'original' | 'doc' | 'pdf') => {
     const ws = cm.draftWorkspace;
     if (!ws) return;
-    const boqAppendix =
-      boqItems.length > 0 && !ws.content.includes('PHỤ LỤC HỢP ĐỒNG — BẢNG KHỐI LƯỢNG')
-        ? buildBoqAddendumText(boqItems, winningBidValue || boqSumTotal)
-        : '';
-    const fullExportContent = `${ws.content}${boqAppendix}`;
+    const appendices = ws.appendices ?? [];
 
     if (mode === 'pdf') {
       exportStandardDocumentToPdfPrint({
         title: `Hợp đồng Thi công — ${project.name}`,
         subtitle: `Số HĐ: ${contractNumber || 'Dự thảo'}`,
-        content: fullExportContent,
+        content: ws.content,
         project,
         verifiedAt: new Date().toISOString(),
+        appendices,
       });
       return;
     }
     if (mode === 'doc') {
       downloadWordRtfFallbackFile({
         title: `Hop_Dong_${project.code}`,
-        content: fullExportContent,
+        content: ws.content,
         projectCode: project.code,
+        appendices,
       });
       return;
     }
@@ -953,246 +1114,30 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         inlineIssues: ws.inlineIssues,
       },
       projectCode: project.code,
+      appendices,
     });
     if (!res.ok) {
       downloadWordRtfFallbackFile({
         title: `Hop_Dong_${project.code}`,
-        content: fullExportContent,
+        content: ws.content,
         projectCode: project.code,
+        appendices,
       });
       setFeedback({
         type: 'ok',
-        text: 'Đã tải về file Word (.rtf) kèm Phụ lục BOQ.',
+        text:
+          appendices.length > 0
+            ? `Đã tải về file Word (.rtf) kèm ${appendices.length} Phụ lục ngắt trang riêng.`
+            : 'Đã tải về file Word (.rtf).',
       });
     } else {
       setFeedback({
         type: 'ok',
-        text: `Đã xuất file chuẩn "${res.fileName}" giữ nguyên 100% định dạng gốc!`,
+        text:
+          appendices.length > 0
+            ? `Đã xuất file chuẩn "${res.fileName}" kèm ${appendices.length} Phụ lục ngắt trang & khóa chữ ký 2 bên!`
+            : `Đã xuất file chuẩn "${res.fileName}" giữ nguyên định dạng gốc!`,
       });
-    }
-  };
-
-  // 4. AI tự động quét Dự thảo Hợp đồng ngay khi upload & tự mở Popup Form chuẩn nếu có điểm cần rà soát
-  const handleAuditClientContractDraft = async (file: File) => {
-    setBusyAuditDraft(true);
-    setAiProgressText('');
-    setFeedback(null);
-    const activePreparedBy = prepSteps.draftPreparedBy ?? 'NIKKOH';
-    try {
-      const workspaceCacheId = `contract-draft-${project.id}`;
-      const format = detectOfficeFormat(file.name, file.type);
-      let originalFileBase64: string | undefined;
-      if (format) {
-        const buf = await file.arrayBuffer();
-        cacheOriginalFileBuffer(workspaceCacheId, buf);
-        if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
-          originalFileBase64 = arrayBufferToBase64(buf);
-        }
-      }
-
-      let fileUrl: string | undefined;
-      try {
-        const up = await uploadFileToNikkohStorage(file, 'contract-templates');
-        if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
-      } catch {
-        // Bỏ qua nếu Storage bận
-      }
-      const res = await auditContractDraftWithAi({
-        file,
-        fileUrl,
-        preparedBy: activePreparedBy,
-        project,
-        onProgress: (p) => setAiProgressText(p.message),
-      });
-      if (!res.ok || !res.data) {
-        setFeedback({ type: 'err', text: res.error || 'AI chưa kiểm tra được dự thảo Hợp đồng.' });
-        return;
-      }
-
-      const localRawText = await extractTemplateTextFromFile(file);
-      const rawText =
-        localRawText && !localRawText.startsWith('[Vui lòng')
-          ? localRawText
-          : res.data.extractedText || res.data.draftTextPreview || localRawText;
-
-      // Tự động trích xuất & lưu/cập nhật hồ sơ CĐT / Tổng thầu vào Danh bạ trên Supabase
-      const extP = res.data.extractedPartner;
-      let autoSyncedPartnerNote = '';
-      if (extP) {
-        const upserted = upsertPartnerProfileFromContractExtraction({
-          fallbackPartnerName: project.client,
-          partnerName: extP.partnerName,
-          partnerType: extP.partnerType,
-          partnerLegal: extP.partnerLegal,
-          nikkohLegal: extP.nikkohLegal,
-          signatories: extP.signatories,
-          templateToAttach: {
-            id: `tpl-draft-${Date.now()}`,
-            owner: 'CLIENT',
-            phase: 'BOTH',
-            category: 'CONTRACT',
-            workCategory: extP.workCategory || scopeOfWork.trim() || 'Thi công Fit-out tổng thể',
-            title: `Hợp đồng mẫu — ${file.name.replace(/\.[^.]+$/, '')}`,
-            clientName: extP.partnerName || project.client,
-            fileName: file.name,
-            fileUrl,
-            originalFileBase64,
-            originalFileMimeType: file.type || undefined,
-            originalFileFormat: format ?? undefined,
-            content: rawText,
-            placeholders: extractTemplatePlaceholders(rawText),
-            uploadedByName: currentUser.name,
-            uploadedAt: new Date().toISOString(),
-          },
-          actorName: currentUser.name,
-        });
-        if (upserted) {
-          autoSyncedPartnerNote = ` · Đã tự động cập nhật hồ sơ "${upserted.partnerName}" vào Danh bạ CĐT.`;
-          if (extP.partnerLegal?.taxCode && !clientTaxCode) setClientTaxCode(extP.partnerLegal.taxCode);
-          if (extP.partnerLegal?.address && !clientAddress) setClientAddress(extP.partnerLegal.address);
-          if (extP.partnerLegal?.representative && !clientRepresentative) {
-            setClientRepresentative(extP.partnerLegal.representative);
-          }
-          if (extP.partnerLegal?.bankAccount && !clientBankAccount) {
-            setClientBankAccount(extP.partnerLegal.bankAccount);
-          }
-          if (extP.partnerLegal?.bankName && !clientBankName) {
-            setClientBankName(extP.partnerLegal.bankName);
-          }
-        }
-      }
-
-      const fromAudit = auditReportToInlineIssues(res.data);
-      const blankIssues = buildInlineHighlightIssues(rawText, [], [], []);
-      const seenKeys = new Set(
-        fromAudit.map((it) => `${it.location.toLowerCase()}::${it.excerpt.toLowerCase()}`)
-      );
-      const unifiedIssues: StageFormCheckIssue[] = [
-        ...fromAudit,
-        ...blankIssues.filter(
-          (b) => !seenKeys.has(`${b.location.toLowerCase()}::${b.excerpt.toLowerCase()}`)
-        ),
-      ];
-      const nowIso = new Date().toISOString();
-      const nextWorkspace: ContractDraftWorkspaceData = {
-        fileName: file.name,
-        fileUrl,
-        originalFileBase64,
-        originalFileMimeType: file.type || undefined,
-        originalFileFormat: format ?? undefined,
-        content: rawText,
-        baselineContent: rawText,
-        trackChangesHistory: [],
-        textReplacements: [],
-        inlineIssues: unifiedIssues,
-        lastAuditAt: nowIso,
-        auditSummary: res.data.summary,
-        updatedAt: nowIso,
-        updatedByName: currentUser.name,
-      };
-      setDraftManualText(rawText);
-
-      void syncUploadedDocumentToAiTraining({
-        clientName: project.client,
-        partnerType: res.data.extractedPartner?.partnerType ?? matchedPartnerProfile?.partnerType ?? 'CLIENT',
-        packageType:
-          project.packageType ||
-          res.data.extractedPartner?.workCategory ||
-          scopeOfWork.trim() ||
-          'Fit-out',
-        slot: 'CONTRACT',
-        fileName: file.name,
-        mimeType: file.type || undefined,
-        fileUrl,
-        originalFileBase64,
-        extractedText: rawText,
-        actorName: currentUser.name,
-        partnerLegal: res.data.extractedPartner?.partnerLegal,
-      });
-
-      // Tự động đề xuất danh mục hồ sơ thanh quyết toán 3 giai đoạn từ Điều 3.2 Hợp đồng
-      const terms = res.data.contractTerms;
-      let checklistPatch: Partial<ProjectContractManagement> = {};
-      let checklistNote = '';
-      if (terms) {
-        const currentTerms = normalizeClientPaymentTerms(project);
-        const nextTerms: ClientPaymentTerms = {
-          ...currentTerms,
-          advance1Percent: terms.advance1Percent ?? currentTerms.advance1Percent,
-          payment2Percent: terms.payment2Percent ?? currentTerms.payment2Percent,
-          expectedAdvance1Date: terms.expectedAdvance1Date || currentTerms.expectedAdvance1Date,
-          expectedPayment2Date: terms.expectedPayment2Date || currentTerms.expectedPayment2Date,
-          expectedSettlementDate: terms.expectedSettlementDate || currentTerms.expectedSettlementDate,
-        };
-        if (onUpdateClientPaymentTerms) {
-          await onUpdateClientPaymentTerms(project.id, {
-            terms: nextTerms,
-            warrantyRetentionPercent:
-              terms.warrantyRetentionPercent ?? project.warrantyRetentionPercent,
-          });
-        }
-        const projectWithTerms: Project = { ...project, clientPaymentTerms: nextTerms };
-        const proposed = buildProposedStageFormsFromContractTerms({
-          project: projectWithTerms,
-          existingForms: cm.stageForms,
-          clientTemplates: cm.templates,
-          terms,
-          actorName: currentUser.name,
-        });
-        const aiEnriched = enrichProposedFormsWithAiTraining(
-          projectWithTerms,
-          proposed.mergedForms,
-          cm.templates,
-          currentUser.name
-        );
-        checklistPatch = {
-          templates: aiEnriched.templates,
-          stageForms: aiEnriched.forms,
-          paymentScenario: terms.paymentScenario,
-          extractedPaymentSummary: terms.summary || cm.extractedPaymentSummary,
-          contractNumber: terms.contractNumber || contractNumber || cm.contractNumber,
-          signedDate: terms.signedDate || signedDate || cm.signedDate,
-        };
-        if (terms.contractNumber && !contractNumber) setContractNumber(terms.contractNumber);
-        if (terms.signedDate && !signedDate) setSignedDate(terms.signedDate);
-        if (proposed.proposedCount > 0) {
-          const matchLabel =
-            aiEnriched.matchedAiTrainingCount > 0
-              ? `⚡ ${aiEnriched.matchedAiTrainingCount} mẫu chuẩn AI Training`
-              : `${proposed.matchedWarehouseCount} khớp sẵn kho CĐT`;
-          checklistNote = ` · Đã tự đề xuất ${proposed.proposedCount} đầu mục hồ sơ thanh toán (${matchLabel}).`;
-        }
-      }
-
-      const savedOk = await persistCm(
-        {
-          draftAuditReport: res.data,
-          draftWorkspace: nextWorkspace,
-          ...checklistPatch,
-          clientTaxCode: extP?.partnerLegal?.taxCode || clientTaxCode || undefined,
-          clientAddress: extP?.partnerLegal?.address || clientAddress || undefined,
-          clientRepresentative:
-            extP?.partnerLegal?.representative || clientRepresentative || undefined,
-          clientBankAccount: extP?.partnerLegal?.bankAccount || clientBankAccount || undefined,
-          clientBankName: extP?.partnerLegal?.bankName || clientBankName || undefined,
-          prepSteps: {
-            ...prepSteps,
-            negotiated: true,
-            drafted: true,
-            draftedAt: nowIso,
-          },
-        },
-        unifiedIssues.length === 0
-          ? `AI Rà soát dự thảo CĐT: Đạt chuẩn 0 lỗi pháp lý & chính tả!${autoSyncedPartnerNote}${checklistNote}`
-          : `AI tự động phát hiện ${unifiedIssues.length} điểm cần rà soát — đang mở cửa sổ Form chuẩn.${autoSyncedPartnerNote}${checklistNote}`
-      );
-      if (savedOk && unifiedIssues.length > 0) {
-        setSignedReviewModalData(null);
-        setReviewModalOpen(true);
-      }
-    } finally {
-      setBusyAuditDraft(false);
-      if (clientDraftAuditInputRef.current) clientDraftAuditInputRef.current.value = '';
     }
   };
 
@@ -1472,129 +1417,19 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           ))}
         </div>
 
-        {/* Chọn bên soạn thảo HĐ + LUÔN hiển thị AI Kiểm tra Hợp đồng trước khi in (cả Nikkoh lẫn CĐT) */}
-        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold text-slate-600">Bên chuẩn bị dự thảo HĐ:</span>
-            <button
-              type="button"
-              onClick={() => void setDraftPreparedBy('NIKKOH')}
-              className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
-                (prepSteps.draftPreparedBy ?? 'NIKKOH') === 'NIKKOH'
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              Nikkoh chuẩn bị
-            </button>
-            <button
-              type="button"
-              onClick={() => void setDraftPreparedBy('CLIENT')}
-              className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
-                prepSteps.draftPreparedBy === 'CLIENT'
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              CĐT chuẩn bị (AI rà soát rủi ro)
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <input
-              ref={clientDraftAuditInputRef}
-              type="file"
-              accept=".docx,.doc,.rtf,.pdf,.txt,.png,.jpg,.jpeg,.webp"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleAuditClientContractDraft(f);
-              }}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={busyAuditDraft}
-              onClick={() => clientDraftAuditInputRef.current?.click()}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer transition-colors ${
-                prepSteps.draftPreparedBy === 'CLIENT'
-                  ? 'bg-amber-600 hover:bg-amber-700'
-                  : 'bg-indigo-600 hover:bg-indigo-700'
-              }`}
-            >
-              {busyAuditDraft ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              {busyAuditDraft
-                ? aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
-                : prepSteps.draftPreparedBy === 'CLIENT'
-                ? '📤 Upload Dự thảo HĐ CĐT (AI tự quét rủi ro)'
-                : '📤 Upload Dự thảo HĐ Nikkoh (AI tự quét chuẩn)'}
-            </button>
-          </div>
-        </div>
-
-        {/* Kết quả AI rà soát dự thảo CĐT (nếu có) */}
-        {cm.draftAuditReport && (
-          <div
-            className={`rounded-xl border p-3 space-y-2 ${
-              cm.draftAuditReport.passed
-                ? 'bg-emerald-50/70 border-emerald-200'
-                : 'bg-amber-50/70 border-amber-200'
-            }`}
+        <div className="pt-1.5 border-t border-slate-100 flex justify-end">
+          <button
+            type="button"
+            onClick={() =>
+              document
+                .getElementById('contract-step-3a')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            }
+            className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 hover:text-indigo-900 hover:underline cursor-pointer"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                {cm.draftAuditReport.passed ? (
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-amber-600" />
-                )}
-                Kết quả AI Rà soát ({cm.draftAuditReport.fileName}): {cm.draftAuditReport.summary}
-              </div>
-              {!cm.draftAuditReport.passed && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadQaErrorReportFile({
-                      title: 'Dự thảo Hợp đồng CĐT',
-                      fileName: cm.draftAuditReport!.fileName,
-                      projectCode: project.code,
-                      projectName: project.name,
-                      clientName: project.client,
-                      scannedAt: cm.draftAuditReport!.scannedAt,
-                      summary: cm.draftAuditReport!.summary,
-                      groups: [
-                        { label: 'Điều khoản bất lợi / Rủi ro', items: cm.draftAuditReport!.unfavorableClauses },
-                        { label: 'Sai lệch số liệu / Mâu thuẫn', items: cm.draftAuditReport!.mismatchErrors },
-                        { label: 'Lỗi chính tả', items: cm.draftAuditReport!.spellingErrors },
-                        { label: 'Lỗi định dạng', items: cm.draftAuditReport!.formatErrors },
-                      ],
-                    })
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-[11px] font-bold text-amber-900 hover:bg-amber-50"
-                >
-                  <Download className="w-3 h-3" /> Tải báo cáo lỗi (.doc)
-                </button>
-              )}
-            </div>
-            {cm.draftAuditReport.unfavorableClauses.length > 0 && (
-              <div className="space-y-1">
-                {cm.draftAuditReport.unfavorableClauses.slice(0, 4).map((it, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-lg bg-white/90 border border-amber-200/80 px-2.5 py-1.5 text-[11px]"
-                  >
-                    <span className="font-extrabold text-rose-700">[{it.location}]</span>{' '}
-                    <span className="text-slate-700">{it.excerpt}</span>{' '}
-                    <span className="font-semibold text-indigo-700">→ {it.suggestion}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+            ↓ Chuyển xuống Bước 3A để soạn &amp; rà soát dự thảo
+          </button>
+        </div>
       </div>
 
       {/* KHỐI 2: Dữ liệu Báo giá Trúng thầu (Đồng bộ 1 đầu mối từ Khởi tạo dự án) & Bảng Phụ lục Hợp đồng (BOQ) */}
@@ -1930,8 +1765,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
 
       {/* KHỐI 3: Soạn thảo Hợp đồng từ Mẫu & Tải Bản Hợp đồng đã ký */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Cột trái (7/12): Soạn thảo Hợp đồng mẫu + AI tự điền + Highlight + Xuất giữ nguyên định dạng */}
+        {/* Cột trái (7/12): Soạn thảo Hợp đồng Mẫu + AI Tự điền DB + Highlight + Phụ lục Đính kèm + Xuất giữ nguyên định dạng */}
         <div
+          id="contract-step-3a"
           onDragOver={(e) => {
             e.preventDefault();
             if (!busyDraftTemplate) setIsDraggingDraftFile(true);
@@ -1951,10 +1787,39 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
-              Bước 3A · Soạn thảo Hợp đồng &amp; Phụ lục BOQ
+            <div>
+              <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700">
+                Bước 3A · Soạn thảo &amp; Rà soát Hợp đồng Mẫu
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Tự quét &amp; thay thế thông tin Nikkoh, Chủ đầu tư, Dự án và Giá trị trúng thầu từ Database
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => void setDraftPreparedBy('NIKKOH')}
+                  className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                    (prepSteps.draftPreparedBy ?? 'NIKKOH') === 'NIKKOH'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Nikkoh soạn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void setDraftPreparedBy('CLIENT')}
+                  className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                    prepSteps.draftPreparedBy === 'CLIENT'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  CĐT gửi
+                </button>
+              </div>
               <input
                 ref={draftTemplateInputRef}
                 type="file"
@@ -1977,33 +1842,76 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                   <Upload className="w-3.5 h-3.5" />
                 )}
                 {busyDraftTemplate
-                  ? '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
-                  : 'Upload Hợp đồng mẫu (.docx)'}
+                  ? aiProgressText || '🤖 AI đang quét mẫu & đồng bộ dữ liệu Nikkoh / CĐT...'
+                  : '📤 Upload Hợp đồng Dự thảo / Mẫu (.docx, .pdf)'}
               </button>
             </div>
           </div>
 
-          {/* Liên kết tự động Bảng Phụ lục BOQ trúng thầu sang Hợp đồng & đối chiếu Nghiệm thu/Quyết toán */}
-          {boqItems.length > 0 && (
-            <div className="rounded-xl bg-sky-50/80 border border-sky-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-sky-900">
-                <FileSpreadsheet className="w-4 h-4 text-sky-600 shrink-0" />
-                <span>
-                  Phụ lục BOQ liên kết: <strong>{boqItems.length} hạng mục</strong> ·{' '}
-                  <span className="font-mono-tabular">{formatVND(winningBidValue || boqSumTotal)}</span>
-                  <span className="text-[11px] font-normal text-sky-700 ml-1.5">
-                    (Tự động đính kèm khi xuất HĐ &amp; làm chuẩn AI soi Nghiệm thu / Quyết toán)
+          {/* Tóm tắt kết quả rà soát & đồng bộ AI */}
+          {cm.draftAuditReport && (
+            <div
+              className={`rounded-xl border p-2.5 space-y-1.5 ${
+                cm.draftAuditReport.passed
+                  ? 'bg-emerald-50/70 border-emerald-200'
+                  : 'bg-amber-50/70 border-amber-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-extrabold text-slate-900 flex flex-wrap items-center gap-1.5">
+                  {cm.draftAuditReport.passed ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  )}
+                  <span>
+                    {cm.draftAuditReport.fileName}: {cm.draftAuditReport.summary}
                   </span>
-                </span>
+                  {(cm.draftAuditReport.autoFilledCount ?? 0) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-bold">
+                      ✨ Đã tự điền {cm.draftAuditReport.autoFilledCount} vị trí từ DB
+                    </span>
+                  )}
+                </div>
+                {!cm.draftAuditReport.passed && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadQaErrorReportFile({
+                        title: 'Dự thảo Hợp đồng',
+                        fileName: cm.draftAuditReport!.fileName,
+                        projectCode: project.code,
+                        projectName: project.name,
+                        clientName: project.client,
+                        scannedAt: cm.draftAuditReport!.scannedAt,
+                        summary: cm.draftAuditReport!.summary,
+                        groups: [
+                          { label: 'Điều khoản bất lợi / Rủi ro', items: cm.draftAuditReport!.unfavorableClauses },
+                          { label: 'Sai lệch số liệu / Mâu thuẫn', items: cm.draftAuditReport!.mismatchErrors },
+                          { label: 'Lỗi chính tả', items: cm.draftAuditReport!.spellingErrors },
+                          { label: 'Lỗi định dạng', items: cm.draftAuditReport!.formatErrors },
+                        ],
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-amber-300 text-[10px] font-bold text-amber-900 hover:bg-amber-50"
+                  >
+                    <Download className="w-3 h-3" /> Báo cáo lỗi (.doc)
+                  </button>
+                )}
               </div>
-              {cm.draftWorkspace?.content && (
-                <button
-                  type="button"
-                  onClick={() => void handleAppendBoqToDraft()}
-                  className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-extrabold cursor-pointer"
-                >
-                  Chèn bảng BOQ vào dự thảo
-                </button>
+              {cm.draftAuditReport.unfavorableClauses.length > 0 && (
+                <div className="space-y-1">
+                  {cm.draftAuditReport.unfavorableClauses.slice(0, 3).map((it, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg bg-white/90 border border-amber-200/80 px-2 py-1 text-[11px]"
+                    >
+                      <span className="font-extrabold text-rose-700">[{it.location}]</span>{' '}
+                      <span className="text-slate-700">{it.excerpt}</span>{' '}
+                      <span className="font-semibold text-indigo-700">→ {it.suggestion}</span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
@@ -2066,7 +1974,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 cursor-pointer"
                   >
                     <Edit3 className="w-3 h-3" />
-                    📝 Mở Form Rà soát &amp; Track-Changes
+                    📝 Mở Popup Rà soát &amp; Sửa trực tiếp
                   </button>
                   <button
                     type="button"
@@ -2085,7 +1993,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     }`}
                   >
                     <Edit3 className="w-3 h-3" />
-                    {draftEditMode ? 'Lưu nội dung đã sửa' : 'Toàn quyền sửa nội dung'}
+                    {draftEditMode ? 'Lưu nội dung đã sửa' : 'Sửa toàn văn'}
                   </button>
                   {cm.draftWorkspace.originalFileFormat && (
                     <button
@@ -2094,7 +2002,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                       title={
                         draftPendingCount > 0
                           ? `Xử lý hoặc xác nhận hợp lệ ${draftPendingCount} vị trí highlight để mở khóa xuất bản chuẩn đi in`
-                          : 'Xuất file chuẩn giữ nguyên định dạng gốc'
+                          : 'Xuất file chuẩn giữ nguyên định dạng gốc (tự ghép Phụ lục)'
                       }
                       onClick={() => void handleExportDraftContract('original')}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold ${
@@ -2108,7 +2016,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                       ) : (
                         <Lock className="w-3 h-3" />
                       )}{' '}
-                      Xuất .{cm.draftWorkspace.originalFileFormat} chuẩn
+                      Xuất .{cm.draftWorkspace.originalFileFormat}
                     </button>
                   )}
                   <button
@@ -2117,7 +2025,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     title={
                       draftPendingCount > 0
                         ? `Xử lý hoặc xác nhận hợp lệ ${draftPendingCount} vị trí highlight để mở khóa`
-                        : 'Tải file Word (.rtf)'
+                        : 'Tải file Word (.rtf) kèm Phụ lục'
                     }
                     onClick={() => void handleExportDraftContract('doc')}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
@@ -2139,7 +2047,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     title={
                       draftPendingCount > 0
                         ? `Xử lý hoặc xác nhận hợp lệ ${draftPendingCount} vị trí highlight để mở khóa Xuất bản chuẩn đi in`
-                        : 'Xuất bản chuẩn đi in (PDF)'
+                        : 'Xuất PDF / In bản hoàn chỉnh (tự ghép Phụ lục)'
                     }
                     onClick={() => void handleExportDraftContract('pdf')}
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
@@ -2153,7 +2061,7 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     ) : (
                       <Lock className="w-3 h-3" />
                     )}{' '}
-                    🖨️ Xuất bản chuẩn đi in
+                    🖨️ PDF / In
                   </button>
                 </div>
               </div>
@@ -2173,8 +2081,9 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                     }
                     const issue = seg.issue;
                     const isEditing = editingDraftIssueId === issue.id;
+                    const isAutoFilled = issue.kind === 'auto_filled';
                     const isPending = (issue.status ?? 'pending') === 'pending';
-                    if (!isPending) {
+                    if (!isPending && !isAutoFilled) {
                       return (
                         <span
                           key={i}
@@ -2191,12 +2100,14 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                           type="button"
                           onClick={() => {
                             setEditingDraftIssueId(isEditing ? null : issue.id || null);
-                            setEditingDraftIssueValue(issue.excerpt || seg.text);
+                            setEditingDraftIssueValue(issue.fixedValue || issue.excerpt || seg.text);
                           }}
-                          className={`px-1 py-0.5 rounded font-semibold underline decoration-wavy ${
-                            issue.kind === 'missing'
-                              ? 'bg-amber-100 text-amber-950 decoration-amber-500'
-                              : 'bg-rose-100 text-rose-950 decoration-rose-500'
+                          className={`px-1 py-0.5 rounded font-semibold ${
+                            isAutoFilled
+                              ? 'bg-sky-100 text-sky-900 border-b border-sky-400'
+                              : issue.kind === 'missing'
+                              ? 'bg-amber-100 text-amber-950 underline decoration-wavy decoration-amber-500'
+                              : 'bg-rose-100 text-rose-950 underline decoration-wavy decoration-rose-500'
                           }`}
                           title={issue.suggestion}
                         >
@@ -2217,13 +2128,15 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
                             >
                               Lưu sửa
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleConfirmDraftInlineValid(issue)}
-                              className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 font-bold"
-                            >
-                              <Check className="w-3 h-3" /> Giữ nguyên (Hợp lệ)
-                            </button>
+                            {!isAutoFilled && (
+                              <button
+                                type="button"
+                                onClick={() => void handleConfirmDraftInlineValid(issue)}
+                                className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 font-bold"
+                              >
+                                <Check className="w-3 h-3" /> Giữ nguyên (Hợp lệ)
+                              </button>
+                            )}
                           </span>
                         )}
                       </span>
@@ -2234,9 +2147,200 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-xs text-slate-500">
-              Upload Hợp đồng mẫu (.docx/.xlsx) hoặc bấm chọn mẫu đã lưu từ Ô 04 để AI tự động rà soát lỗi, đối chiếu Báo giá BOQ và đề xuất danh mục hồ sơ các đợt.
+              Upload Hợp đồng mẫu (.docx, .pdf) hoặc bấm chọn mẫu đã lưu từ Danh bạ CĐT để AI tự động điền thông tin Nikkoh + CĐT + Dự án, rà soát lỗi &amp; đối chiếu BOQ.
             </div>
           )}
+
+          {/* PHỤ LỤC HỢP ĐỒNG ĐÍNH KÈM — tự động ngắt trang riêng & khóa chữ ký 2 bên cuối mỗi phụ lục khi xuất file */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                <Paperclip className="w-3.5 h-3.5 text-indigo-600" />
+                <span>
+                  📎 Phụ lục Hợp đồng đính kèm ({(cm.draftWorkspace?.appendices ?? []).length})
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={boqItems.length === 0}
+                  onClick={() => void handleAttachProjectBoqAppendix()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3 h-3" />
+                  + Bảng BOQ trúng thầu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleAttachProjectScheduleAppendix()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-[11px] font-bold cursor-pointer"
+                >
+                  <CalendarClock className="w-3 h-3 text-indigo-600" />
+                  + Tiến độ thi công
+                </button>
+                <input
+                  ref={appendixFileInputRef}
+                  type="file"
+                  accept=".docx,.doc,.rtf,.xlsx,.xls,.csv,.pdf,.txt,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadAppendixFile(f);
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={busyAppendixUpload}
+                  onClick={() => appendixFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {busyAppendixUpload ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Plus className="w-3 h-3" />
+                  )}
+                  Tải tệp Phụ lục
+                </button>
+              </div>
+            </div>
+
+            {(cm.draftWorkspace?.appendices ?? []).length === 0 ? (
+              <div className="text-[11px] text-slate-500">
+                Chọn nhanh <strong>Bảng BOQ</strong> / <strong>Tiến độ</strong> hoặc tải thêm tệp Phụ lục (.docx, .xlsx, .pdf, ảnh). Khi xuất file, từng Phụ lục sẽ tự động sang trang mới với khung ký 2 bên (khóa chống rớt trang).
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {[...(cm.draftWorkspace?.appendices ?? [])]
+                  .sort((a, b) => a.order - b.order)
+                  .map((app, idx, arr) => {
+                    const isExpanded = expandedAppendixId === app.id;
+                    const sourceBadge =
+                      app.sourceType === 'BOQ'
+                        ? 'BOQ dự án'
+                        : app.sourceType === 'SCHEDULE'
+                        ? 'Tiến độ dự án'
+                        : app.fileName || 'File tải lên';
+                    return (
+                      <div
+                        key={app.id}
+                        className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-extrabold shrink-0">
+                              Phụ lục {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <input
+                              type="text"
+                              value={appendixDrafts[app.id]?.title ?? app.title}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setAppendixDrafts((prev) => ({
+                                  ...prev,
+                                  [app.id]: { ...prev[app.id], title: val },
+                                }));
+                              }}
+                              onBlur={() => {
+                                const draftTitle = appendixDrafts[app.id]?.title;
+                                if (draftTitle !== undefined && draftTitle !== app.title) {
+                                  const next = arr.map((it) =>
+                                    it.id === app.id
+                                      ? { ...it, title: draftTitle.trim() || it.title }
+                                      : it
+                                  );
+                                  void saveAppendicesList(next);
+                                }
+                              }}
+                              aria-label={`Tiêu đề Phụ lục ${idx + 1}`}
+                              className="min-w-[160px] flex-1 rounded border border-slate-200 px-2 py-1 text-xs font-bold text-slate-900 focus:border-indigo-400 focus:outline-none"
+                            />
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold shrink-0 max-w-[140px] truncate">
+                              {sourceBadge}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => void handleMoveAppendix(app.id, -1)}
+                              title="Chuyển lên trên"
+                              className="p-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === arr.length - 1}
+                              onClick={() => void handleMoveAppendix(app.id, 1)}
+                              title="Chuyển xuống dưới"
+                              className="p-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedAppendixId((prev) =>
+                                  prev === app.id ? null : app.id
+                                )
+                              }
+                              className="px-2 py-1 rounded border border-slate-200 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                            >
+                              {isExpanded ? 'Thu gọn' : 'Xem / Sửa'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteAppendix(app.id)}
+                              title="Xóa phụ lục"
+                              className="p-1 rounded border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="space-y-2 pt-1 border-t border-slate-100">
+                            {app.imageDataUrl && (
+                              <img
+                                src={app.imageDataUrl}
+                                alt={app.title}
+                                className="max-h-48 rounded border border-slate-200 object-contain"
+                              />
+                            )}
+                            <textarea
+                              rows={6}
+                              value={appendixDrafts[app.id]?.content ?? app.content}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setAppendixDrafts((prev) => ({
+                                  ...prev,
+                                  [app.id]: { ...prev[app.id], content: val },
+                                }));
+                              }}
+                              onBlur={() => {
+                                const draftContent = appendixDrafts[app.id]?.content;
+                                if (draftContent !== undefined && draftContent !== app.content) {
+                                  const next = arr.map((it) =>
+                                    it.id === app.id ? { ...it, content: draftContent } : it
+                                  );
+                                  void saveAppendicesList(next);
+                                }
+                              }}
+                              placeholder="Nội dung / bảng biểu của Phụ lục (dùng dấu | để ngăn cách cột bảng)..."
+                              className="w-full rounded-lg border border-slate-200 bg-slate-50/50 p-2 text-[11px] font-mono leading-relaxed text-slate-800 focus:bg-white focus:border-indigo-400 focus:outline-none"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                <div className="text-[10px] text-slate-500 italic">
+                  ✓ Xuất file (.docx, .rtf, PDF) sẽ tự động ngắt trang riêng sau Hợp đồng chính và chèn khung ký 2 bên cuối mỗi Phụ lục.
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Cột phải (5/12): Upload Bản Hợp đồng đã ký & Thông tin pháp lý đồng bộ sang toàn bộ biểu mẫu */}
@@ -2668,6 +2772,31 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
           signedReviewModalData
             ? signedReviewModalData.summary
             : cm.draftWorkspace?.auditSummary || cm.draftAuditReport?.summary
+        }
+        appendices={signedReviewModalData ? undefined : cm.draftWorkspace?.appendices}
+        onSyncToAiTraining={
+          signedReviewModalData
+            ? undefined
+            : async (payload) => {
+                const ws = cm.draftWorkspace;
+                if (!ws) return;
+                await syncUploadedDocumentToAiTraining({
+                  clientName: project.client,
+                  partnerType: matchedPartnerProfile?.partnerType ?? 'CLIENT',
+                  packageType:
+                    project.packageType ||
+                    scopeOfWork.trim() ||
+                    'Fit-out',
+                  slot: 'CONTRACT',
+                  fileName: ws.fileName || `Hop_Dong_${project.code}.docx`,
+                  mimeType: ws.originalFileMimeType,
+                  fileUrl: ws.fileUrl,
+                  originalFileBase64: ws.originalFileBase64,
+                  extractedText: payload.content,
+                  actorName: currentUser.name,
+                  partnerLegal: matchedPartnerProfile?.partnerLegal,
+                });
+              }
         }
         onSaveRevision={async (payload: DocumentReviewSavePayload) => {
           const nowIso = new Date().toISOString();

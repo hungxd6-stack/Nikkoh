@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ContractAppendixItem,
   DocumentTextReplacement,
   DocumentTrackChangeEntry,
   OfficeTemplateFormat,
@@ -93,6 +94,8 @@ export interface DocumentReviewEditorModalProps {
   initialTextReplacements?: DocumentTextReplacement[];
   savedStandardAt?: string;
   aiSummary?: string;
+  appendices?: ContractAppendixItem[];
+  onSyncToAiTraining?: (payload: DocumentReviewSavePayload) => Promise<void> | void;
   onSaveRevision: (
     payload: DocumentReviewSavePayload
   ) => Promise<{ ok: boolean; error?: string } | void>;
@@ -195,6 +198,8 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
   initialTextReplacements,
   savedStandardAt,
   aiSummary,
+  appendices,
+  onSyncToAiTraining,
   onSaveRevision,
 }) => {
   const normalizeIssueList = (list: StageFormCheckIssue[]): StageFormCheckIssue[] =>
@@ -892,10 +897,14 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           content: latestPayload.content,
           project,
           verifiedAt: new Date().toISOString(),
+          appendices,
         });
         setStatusNotice({
           type: 'success',
-          message: 'Đã mở hộp thoại in / xuất PDF chuẩn A4 (bản sạch 0 highlight, tiếng Việt liền dấu NFC).',
+          message:
+            appendices && appendices.length > 0
+              ? `Đã mở hộp thoại in / xuất PDF chuẩn A4 (gồm Hợp đồng chính + ${appendices.length} Phụ lục ngắt trang riêng & khóa chữ ký 2 bên).`
+              : 'Đã mở hộp thoại in / xuất PDF chuẩn A4 (bản sạch 0 highlight, tiếng Việt liền dấu NFC).',
         });
         return;
       }
@@ -905,10 +914,14 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           title: cleanVietnameseDiacritics(documentTitle),
           content: latestPayload.content,
           projectCode: project.code,
+          appendices,
         });
         setStatusNotice({
           type: 'success',
-          message: 'Đã xuất file Word (.rtf) bản chuẩn thành công (tiếng Việt liền dấu NFC).',
+          message:
+            appendices && appendices.length > 0
+              ? `Đã xuất file Word (.rtf) bản chuẩn kèm ${appendices.length} Phụ lục ngắt trang riêng.`
+              : 'Đã xuất file Word (.rtf) bản chuẩn thành công (tiếng Việt liền dấu NFC).',
         });
         return;
       }
@@ -975,14 +988,15 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
           },
           template: linkedTemplate,
           projectCode: project.code,
+          appendices,
         });
         if (res.ok) {
           setStatusNotice({
             type: 'success',
             message:
               latestPayload.textReplacements.length === 0
-                ? `Đã xuất ${res.fileName} — giữ nguyên 100% bản Word gốc (0 thay đổi).`
-                : `Đã xuất ${res.fileName} — chỉ ghi đè ${latestPayload.textReplacements.length} vị trí đã xác nhận, giữ nguyên 100% bố cục, font chữ & bảng biểu Word gốc.`,
+                ? `Đã xuất ${res.fileName} — giữ nguyên bản Word gốc${appendices && appendices.length > 0 ? ` + ghép ${appendices.length} Phụ lục ngắt trang riêng` : ''}.`
+                : `Đã xuất ${res.fileName} — ghi đè ${latestPayload.textReplacements.length} vị trí đã xác nhận${appendices && appendices.length > 0 ? ` + ghép ${appendices.length} Phụ lục ngắt trang riêng` : ''}, giữ nguyên font chữ & bảng biểu Word gốc.`,
           });
           return;
         }
@@ -992,6 +1006,7 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
         title: documentTitle,
         content: latestPayload.content,
         projectCode: project.code,
+        appendices,
       });
       setStatusNotice({
         type: 'info',
@@ -1904,12 +1919,32 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
                         )}
 
                         {status === 'fixed' && iss.fixedValue && (
-                          <div className="px-2 py-1.5 rounded bg-emerald-100/70 border border-emerald-200 text-[11px] text-emerald-900 font-medium break-words">
-                            <span className="font-bold">→ Đã thay thành:</span> {iss.fixedValue}
+                          <div className="px-2 py-1.5 rounded bg-emerald-100/70 border border-emerald-200 text-[11px] text-emerald-900 font-medium break-words flex items-start justify-between gap-2">
+                            <div>
+                              <span className="font-bold">→ Đã thay thành:</span> {iss.fixedValue}
+                            </div>
+                            {isAutoFilled && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCardFixInputs((prev) => ({
+                                    ...prev,
+                                    [issueKey]: iss.fixedValue || '',
+                                  }));
+                                  setOpenCardFixId((prev) =>
+                                    prev === issueKey ? null : issueKey
+                                  );
+                                }}
+                                className="shrink-0 text-[10px] font-bold text-sky-700 hover:underline"
+                              >
+                                ✏️ Sửa
+                              </button>
+                            )}
                           </div>
                         )}
 
-                        {status === 'pending' && (
+                        {(status === 'pending' || (isAutoFilled && openCardFixId === issueKey)) && (
                           <div
                             className="space-y-2 pt-1"
                             onClick={(e) => e.stopPropagation()}
@@ -2032,6 +2067,26 @@ export const DocumentReviewEditorModal: React.FC<DocumentReviewEditorModalProps>
               <Save className="w-4 h-4" />
               {saving ? 'Đang lưu...' : '💾 Lưu bản chỉnh sửa'}
             </button>
+            {onSyncToAiTraining && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  const saved = await handleSave();
+                  const payload = saved ?? buildSavePayload();
+                  await onSyncToAiTraining(payload);
+                  setStatusNotice({
+                    type: 'success',
+                    message:
+                      '✓ Đã đồng bộ mẫu Hợp đồng & các hiệu chỉnh mới nhất vào kho AI Training!',
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                🧠 Lưu mẫu vào AI Training
+              </button>
+            )}
             {isDirty && (
               <span className="text-xs font-semibold text-amber-700">
                 Có thay đổi chưa lưu

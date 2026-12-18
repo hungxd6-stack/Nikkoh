@@ -826,6 +826,9 @@ export const ClientContractHubTab: React.FC<ClientContractHubTabProps> = ({
             undefined
           }
           aiSummary={`Đã tự động điền ${quickReviewDoc.replacements.length} trường từ dữ liệu thực tế dự án ${project.code}. Các vị trí màu xanh lam là dữ liệu AI tự điền — bấm trực tiếp vào bất kỳ dòng nào để chỉnh sửa trước khi tải xuống.`}
+          appendices={
+            quickReviewDoc.doc.slot === 'CONTRACT' ? cm.draftWorkspace?.appendices : undefined
+          }
           onSaveRevision={async (payload) => {
             setQuickReviewDoc((prev) =>
               prev
