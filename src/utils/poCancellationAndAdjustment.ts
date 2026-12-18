@@ -23,6 +23,7 @@ import {
   getLaborTncnRateForNet,
   LABOR_TNCN_EXEMPT_THRESHOLD_VND,
   LaborWorkItemInput,
+  recalculateFinalInstallmentForSettlement,
   syncPurchaseOrderToKt02,
 } from './purchaseOrders';
 import {
@@ -599,6 +600,9 @@ export interface PoAdjustmentPayload {
     percent: number;
     amount: number;
     dueCondition?: string;
+    isPaid?: boolean;
+    paidDate?: string;
+    voucherNumber?: string;
   }>;
   bankAccountNumber?: string;
   bankName?: string;
@@ -919,29 +923,7 @@ export function applyPoAdjustmentWithRevision(
       ? nextPreTax
       : Math.round(nextPreTax * (1 + nextVatPercent / 100));
 
-  const nextInstallments =
-    payload.installments && payload.installments.length > 0
-      ? existing.installments.map((inst) => {
-          const edited = payload.installments!.find((e) => e.id === inst.id);
-          if (!edited) return inst;
-          return {
-            ...inst,
-            label: edited.label?.trim() || inst.label,
-            percent: Number.isFinite(edited.percent) ? edited.percent : inst.percent,
-            amount: Math.max(0, Math.round(Number(edited.amount) || 0)),
-            dueCondition:
-              typeof edited.dueCondition === 'string'
-                ? edited.dueCondition.trim()
-                : inst.dueCondition,
-          };
-        })
-      : rescaleInstallmentsToTotal(
-          existing.installments,
-          oldTotalAmount,
-          newTotalAmount
-        );
-
-  // Điều chỉnh giá trị quyết toán cuối cùng nếu được truyền trực tiếp hoặc trước đó đã chốt theo giá trị cũ
+  // Điều chỉnh giá trị quyết toán cuối cùng trước khi tính lại đợt thanh toán
   let nextFinalSettlementAmount = existing.finalSettlementAmount;
   if (payload.finalSettlementAmount === null) {
     nextFinalSettlementAmount = undefined;
@@ -961,6 +943,49 @@ export function applyPoAdjustmentWithRevision(
       nextFinalSettlementAmount = newTotalAmount;
     }
   }
+
+  const rawNextInstallments: PoPaymentInstallment[] =
+    payload.installments && payload.installments.length > 0
+      ? existing.installments.map((inst) => {
+          const edited = payload.installments!.find((e) => e.id === inst.id);
+          if (!edited) return inst;
+          const nextIsPaid =
+            typeof edited.isPaid === 'boolean' ? edited.isPaid : Boolean(inst.isPaid);
+          return {
+            ...inst,
+            label: edited.label?.trim() || inst.label,
+            percent: Number.isFinite(edited.percent) ? edited.percent : inst.percent,
+            amount: Math.max(0, Math.round(Number(edited.amount) || 0)),
+            dueCondition:
+              typeof edited.dueCondition === 'string'
+                ? edited.dueCondition.trim()
+                : inst.dueCondition,
+            isPaid: nextIsPaid,
+            paidDate: nextIsPaid
+              ? edited.paidDate?.trim() || inst.paidDate || nowIso.slice(0, 10)
+              : undefined,
+            voucherNumber: nextIsPaid
+              ? edited.voucherNumber !== undefined
+                ? edited.voucherNumber.trim()
+                : inst.voucherNumber
+              : undefined,
+            paidByName: nextIsPaid ? inst.paidByName || actor.name : undefined,
+          };
+        })
+      : rescaleInstallmentsToTotal(
+          existing.installments,
+          oldTotalAmount,
+          newTotalAmount
+        );
+
+  const nextInstallments: PoPaymentInstallment[] =
+    !payload.installments && typeof nextFinalSettlementAmount === 'number'
+      ? recalculateFinalInstallmentForSettlement(
+          rawNextInstallments,
+          nextFinalSettlementAmount,
+          newTotalAmount
+        )
+      : rawNextInstallments;
 
   // Đồng bộ dữ liệu Hợp đồng HĐTC & HĐGKTG (kèm BBNT & BBTL) theo PO mới
   const effectiveSettlementForContract =
@@ -1109,20 +1134,34 @@ export function applyPoAdjustmentWithRevision(
       `Tổng PO: ${formatVND(oldTotalAmount)} → ${formatVND(newTotalAmount)}`
     );
   }
+  const paidStatusChanges: string[] = [];
   const installmentsManuallyChanged =
     Boolean(payload.installments) &&
     nextInstallments.some((ni, idx) => {
       const oi = existing.installments[idx];
       if (!oi) return true;
+      if (Boolean(ni.isPaid) !== Boolean(oi.isPaid)) {
+        paidStatusChanges.push(
+          ni.isPaid
+            ? `Đánh dấu Đã thanh toán ${ni.label}`
+            : `Bỏ đánh dấu thanh toán ${ni.label}`
+        );
+      }
       return (
         ni.percent !== oi.percent ||
         ni.amount !== oi.amount ||
+        Boolean(ni.isPaid) !== Boolean(oi.isPaid) ||
+        (ni.paidDate ?? '') !== (oi.paidDate ?? '') ||
         (ni.dueCondition ?? '') !== (oi.dueCondition ?? '')
       );
     });
   if (installmentsManuallyChanged && !changedFields.includes('installments')) {
     changedFields.push('installments');
-    summaryParts.push('Điều chỉnh phân bổ / điều kiện các đợt thanh toán');
+    if (paidStatusChanges.length > 0) {
+      summaryParts.push(paidStatusChanges.join(', '));
+    } else {
+      summaryParts.push('Điều chỉnh phân bổ / điều kiện các đợt thanh toán');
+    }
   }
   if ((nextBankAccountNumber ?? '') !== (existing.bankAccountNumber ?? '')) {
     changedFields.push('bankAccountNumber');
@@ -1401,15 +1440,60 @@ export function applyPoAdjustmentWithRevision(
     p.id === poId ? updatedPo : p
   );
 
-  // Đồng bộ 100% tất cả Phiếu ĐNTT liên kết (Số HĐ, Ngày, Tài khoản NH, Giá trị HĐ, Đợt quyết toán)
+  // Đồng bộ 100% tất cả Phiếu ĐNTT liên kết (Số HĐ, Ngày, Tài khoản NH, Giá trị HĐ, Trạng thái Đã thanh toán & Đợt quyết toán)
   const basis = getPoBasisInfo(updatedPo);
   const updatedFin = computePoFinancials(updatedPo);
+
+  // Bước 1: Đồng bộ trước trạng thái PAID / chưa PAID của từng phiếu ĐNTT theo tick "☑ Đã thanh toán" trên PO
+  // để computePoLivePaymentProgress tính chính xác 100% số đã chi & còn lại phải thanh toán
+  const preSyncedPaymentRequests: PaymentRequest[] = (project.paymentRequests ?? []).map(
+    (req) => {
+      if (req.poId !== poId) return req;
+      const inst = updatedPo.installments.find(
+        (i) => i.id === req.installmentId || i.linkedPaymentRequestId === req.id
+      );
+      if (!inst) return req;
+      const wasExplicitlyEdited = Boolean(
+        payload.installments?.some((e) => e.id === inst.id && typeof e.isPaid === 'boolean')
+      );
+      if (!wasExplicitlyEdited) return req;
+
+      if (inst.isPaid && req.status !== 'PAID') {
+        return {
+          ...req,
+          status: 'PAID' as const,
+          paidDate: inst.paidDate || nowIso.slice(0, 10),
+          paidById: actor.id,
+          paidByName: actor.name,
+          paidAt: nowIso,
+          voucherNumber: inst.voucherNumber ?? req.voucherNumber,
+        };
+      }
+      if (!inst.isPaid && req.status === 'PAID') {
+        const revertedStatus = req.directorApproval
+          ? ('APPROVED_WAITING_PAYMENT' as const)
+          : req.accountantApproval
+          ? ('COMPLETED' as const)
+          : ('DRAFT' as const);
+        return {
+          ...req,
+          status: revertedStatus,
+          paidDate: undefined,
+          paidById: undefined,
+          paidByName: undefined,
+          paidAt: undefined,
+        };
+      }
+      return req;
+    }
+  );
+
   const updatedLiveProgress = computePoLivePaymentProgress(
     updatedPo,
-    project.paymentRequests,
+    preSyncedPaymentRequests,
     nextPos
   );
-  const nextPaymentRequests: PaymentRequest[] = (project.paymentRequests ?? []).map(
+  const nextPaymentRequests: PaymentRequest[] = preSyncedPaymentRequests.map(
     (req) => {
       if (req.poId !== poId) return req;
       const instIdx = updatedPo.installments.findIndex(
@@ -1425,6 +1509,8 @@ export function applyPoAdjustmentWithRevision(
         (oldTotalAmount > 0
           ? Math.round(((req.laborGrossAmount || req.actualPaymentAmount) * newTotalAmount) / oldTotalAmount)
           : newTotalAmount);
+      const originalReq = (project.paymentRequests ?? []).find((r) => r.id === req.id);
+      const justMarkedPaidFromPo = originalReq?.status !== 'PAID' && req.status === 'PAID';
 
       const commonSyncedFields = {
         poNumberDisplay: basis.poDisplay,
@@ -1468,6 +1554,7 @@ export function applyPoAdjustmentWithRevision(
           requestedAmount: nextNet,
           actualPaymentAmount:
             req.status === 'PAID' &&
+            !justMarkedPaidFromPo &&
             req.actualPaymentAmount > 0 &&
             oldTncnTax === (nextLaborTncnTax ?? 0) &&
             oldTotalAmount === newTotalAmount
@@ -1484,9 +1571,9 @@ export function applyPoAdjustmentWithRevision(
       return {
         ...req,
         ...commonSyncedFields,
-        requestedAmount: req.status === 'PAID' ? req.requestedAmount : instGross,
+        requestedAmount: req.status === 'PAID' && !justMarkedPaidFromPo ? req.requestedAmount : instGross,
         actualPaymentAmount:
-          req.status === 'PAID'
+          req.status === 'PAID' && !justMarkedPaidFromPo
             ? req.actualPaymentAmount === oldTotalAmount && oldTotalAmount !== newTotalAmount
               ? instGross
               : req.actualPaymentAmount

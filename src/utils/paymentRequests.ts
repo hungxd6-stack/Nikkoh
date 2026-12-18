@@ -20,6 +20,7 @@ import {
   formatPoDisplayNumber,
   needsFormalContract,
   normalizeLaborSettlementToGross,
+  recalculateFinalInstallmentForSettlement,
   resolveLaborTncnRateForPo,
   suggestContractNumber,
   syncPurchaseOrderToKt02,
@@ -1199,10 +1200,23 @@ export function confirmPaymentRequestPaid(
     }
   }
 
+  const balancedInstallments =
+    typeof targetPo.finalSettlementAmount === 'number'
+      ? recalculateFinalInstallmentForSettlement(
+          nextInstallments,
+          targetPo.finalSettlementAmount,
+          poTotal
+        )
+      : nextInstallments;
+
   // Keep original poNumber and revision completely untouched!
   const updatedPo: PurchaseOrder = {
     ...targetPo,
-    installments: nextInstallments,
+    installments: balancedInstallments,
+    paymentStages: balancedInstallments,
+    contractInlineHtml: undefined,
+    contractInlineEditedBy: undefined,
+    contractInlineEditedAt: undefined,
     updatedAt: nowIso,
   };
 

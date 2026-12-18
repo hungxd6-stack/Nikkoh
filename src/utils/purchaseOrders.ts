@@ -967,18 +967,25 @@ export function computePoLivePaymentProgress(
     0
   );
   const hasInvalidPercentSum = Math.abs(totalPercentSum - 100) > 0.5;
-  const lastUnpaidIdx = (() => {
-    for (let i = baseInstMeta.length - 1; i >= 0; i--) {
-      if (!baseInstMeta[i].isPaid) return i;
-    }
-    return -1;
-  })();
-
+  let priorInstallmentsDisplaySum = 0;
   const installments: PoLiveInstallmentDisplay[] = baseInstMeta.map((meta, idx) => {
     const { inst, matchedPaidPr, isPaid, paidAmountNetOrStd, paidAmountGross } = meta;
     const isLastInstallment = idx === baseInstMeta.length - 1;
     const isFinalUnpaidSettlement =
-      !isPaid && idx === lastUnpaidIdx && hasSettlementOrVariation;
+      !isPaid && isLastInstallment && hasSettlementOrVariation;
+
+    let displayAmount: number;
+    if (isPaid) {
+      displayAmount = isLabor && tncnRate > 0 ? paidAmountGross : paidAmountNetOrStd;
+    } else if (isFinalUnpaidSettlement) {
+      // Đợt cuối (Quyết toán) = Giá trị Quyết toán cuối cùng - Tổng tất cả các đợt trước đó
+      // (Không phụ thuộc Đợt 1 đã bấm thanh toán hay chưa; VD: 55.293.840 - 24.298.920 = 30.994.920)
+      displayAmount = Math.max(0, finalSettlementGross - priorInstallmentsDisplaySum);
+    } else {
+      displayAmount = inst.computedAmount;
+    }
+
+    priorInstallmentsDisplaySum += displayAmount;
 
     const rawPct = Number(inst.percent) || 0;
     const isBogusPct =
@@ -986,7 +993,7 @@ export function computePoLivePaymentProgress(
       hasInvalidPercentSum ||
       (baseContractAmount > 0 &&
         rawPct > 0 &&
-        Math.abs(inst.computedAmount - Math.round((baseContractAmount * rawPct) / 100)) > 1000 &&
+        Math.abs(displayAmount - Math.round((baseContractAmount * rawPct) / 100)) > 1000 &&
         isLastInstallment);
 
     const isSettlementRemainderTerm =
@@ -994,15 +1001,6 @@ export function computePoLivePaymentProgress(
       (hasSettlementOrVariation ||
         isBogusPct ||
         (/quy[eế]t\s*to[aá]n/i.test(inst.label) && (hasSettlementOrVariation || hasInvalidPercentSum)));
-
-    let displayAmount: number;
-    if (isPaid) {
-      displayAmount = isLabor && tncnRate > 0 ? paidAmountGross : paidAmountNetOrStd;
-    } else if (isFinalUnpaidSettlement) {
-      displayAmount = isLabor && tncnRate > 0 ? remainingPayableGross : remainingPayable;
-    } else {
-      displayAmount = inst.computedAmount;
-    }
 
     const termBracketText = isSettlementRemainderTerm
       ? `(Phần còn lại theo quyết toán — ${displayAmount.toLocaleString('vi-VN')} VND)`
@@ -1039,6 +1037,52 @@ export function computePoLivePaymentProgress(
     remainingPayableInWords: numberToVietnameseWords(remainingPayable),
     installments,
   };
+}
+
+/**
+ * Tự động tính lại Đợt cuối (Quyết toán) = Math.max(0, Tổng giá trị hiệu lực - Tổng các đợt trước đó)
+ * nếu Đợt cuối chưa thanh toán. Đảm bảo tuyệt đối không bao giờ gán cả 100% giá trị quyết toán vào Đợt cuối
+ * và không hiển thị tỷ lệ % ảo vượt 100%.
+ */
+export function recalculateFinalInstallmentForSettlement<
+  T extends { amount: number; percent: number; isPaid?: boolean }
+>(
+  installments: T[],
+  finalSettlementAmount: number | undefined | null,
+  baseTotalAmount: number
+): T[] {
+  if (installments.length === 0) return [];
+  const hasSettlement =
+    typeof finalSettlementAmount === 'number' &&
+    Number.isFinite(finalSettlementAmount) &&
+    finalSettlementAmount >= 0;
+  const effectiveTotal = hasSettlement
+    ? Math.max(0, Math.round(finalSettlementAmount!))
+    : Math.max(0, Math.round(baseTotalAmount || 0));
+
+  const lastIdx = installments.length - 1;
+  if (installments[lastIdx]?.isPaid) {
+    return installments;
+  }
+
+  const priorSum = installments
+    .slice(0, lastIdx)
+    .reduce((sum, item) => sum + Math.max(0, Math.round(Number(item.amount) || 0)), 0);
+  const nextLastAmount = Math.max(0, effectiveTotal - priorSum);
+  const nextLastPercent =
+    effectiveTotal > 0
+      ? Math.min(100, Math.round((nextLastAmount / effectiveTotal) * 1000) / 10)
+      : 0;
+
+  return installments.map((item, idx) =>
+    idx === lastIdx
+      ? {
+          ...item,
+          amount: nextLastAmount,
+          percent: nextLastPercent,
+        }
+      : item
+  );
 }
 
 export interface HdgktgLiquidationSummary {
