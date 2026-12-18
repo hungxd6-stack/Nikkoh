@@ -2120,6 +2120,12 @@ export interface PurchaseOrder {
   laborTotalGross?: number;
   preTaxAmount: number;
   vatPercent: number;
+  /** Tổng giá trị HĐ gốc sau thuế (Gross / đã gồm VAT) — đồng bộ chuẩn hóa từ công thức PO */
+  totalAmount?: number;
+  /** Tổng số tiền thực tế đã thanh toán các đợt (Net cho HĐGKTG có TNCN, Gross/VAT cho NCC/NTP) */
+  paidAmount?: number;
+  /** Số tiền còn lại phải thanh toán (= Quyết toán cuối cùng - Đã thanh toán cùng hệ quy chiếu) */
+  remainingAmount?: number;
   /** Giá chào cho Chủ đầu tư (tùy chọn do PM nhập để đối chiếu chênh lệch lãi/lỗ) */
   clientQuotedAmount?: number;
   contractNumber: string;

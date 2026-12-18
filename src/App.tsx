@@ -77,6 +77,7 @@ import {
   sanitizeProjectTeamAndBonus,
 } from './utils/projectTeamSanitizer';
 import { sanitizeAllProjectDocuments } from './utils/documentSignatureSanitizer';
+import { recalculateAndSyncAllProjects } from './utils/projectFinancialSync';
 import {
   applyMaterialApprovalDecision,
   resolveSampleDecision,
@@ -709,9 +710,11 @@ export default function App() {
       }
 
       // Tự động rà soát & làm sạch toàn bộ chữ ký chứng từ lịch sử (PO, ĐNTT, Hoàn ứng, Chi phí khác)
-      // trên TẤT CẢ dự án (kể cả COMPLETED) và đồng bộ ngược lại Supabase một lần duy nhất
+      // và chuẩn hóa công thức PO -> ĐNTT -> KT-02 trên 100% dự án (kể cả COMPLETED),
+      // sau đó đồng bộ ngược bản gọn nhẹ về Supabase một lần duy nhất
       const sigAudit = sanitizeAllProjectDocuments(hydrated.projects, nextUsers);
-      const cleanedInitialProjects = sigAudit.projects;
+      const finAudit = recalculateAndSyncAllProjects(sigAudit.projects);
+      const cleanedInitialProjects = finAudit.projects;
 
       setState({
         ...hydrated,
@@ -724,9 +727,29 @@ export default function App() {
       }
       setIsHydrating(false);
 
-      if (sigAudit.changedProjects.length > 0) {
+      if (sigAudit.changedProjects.length > 0 || finAudit.changedProjects.length > 0) {
         void (async () => {
+          const projectMapToPersist = new Map<
+            string,
+            { project: Project; changedExpenseIds: string[] }
+          >();
           for (const item of sigAudit.changedProjects) {
+            const latestProj =
+              cleanedInitialProjects.find((p) => p.id === item.project.id) ?? item.project;
+            projectMapToPersist.set(item.project.id, {
+              project: latestProj,
+              changedExpenseIds: item.changedExpenseIds,
+            });
+          }
+          for (const proj of finAudit.changedProjects) {
+            const existing = projectMapToPersist.get(proj.id);
+            if (existing) {
+              existing.project = proj;
+            } else {
+              projectMapToPersist.set(proj.id, { project: proj, changedExpenseIds: [] });
+            }
+          }
+          for (const item of projectMapToPersist.values()) {
             await updateDuAnDirect(item.project);
             for (const expId of item.changedExpenseIds) {
               const cleanExp = item.project.expenses.find((e) => e.id === expId);
@@ -746,8 +769,10 @@ export default function App() {
         for (const n of fresh.notifications) {
           seenNotifIdsRef.current.add(n.id);
         }
+        const syncedFreshProjects = recalculateAndSyncAllProjects(fresh.projects).projects;
         setState((prev) => ({
           ...fresh,
+          projects: syncedFreshProjects,
           notifications: mergeAppNotifications(prev.notifications, fresh.notifications),
         }));
       },

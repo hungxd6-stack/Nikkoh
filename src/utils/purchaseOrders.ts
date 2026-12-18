@@ -813,8 +813,14 @@ export function computePoFinancials(
 }
 
 export interface PoLiveInstallmentDisplay extends ComputedPoInstallment {
+  /** Giá trị đợt thanh toán trên hệ quy chiếu Gross (với VAT là giá trị sau VAT) */
   displayAmount: number;
+  /** Số tiền thực chi trả thực tế (Net cho HĐGKTG có TNCN 10%; bằng displayAmount cho NCC/NTP VAT) */
+  displayNetAmount: number;
+  /** Thuế TNCN khấu trừ của riêng đợt này (0 cho NCC/NTP VAT) */
+  displayTncnAmount: number;
   displayAmountInWords: string;
+  displayNetAmountInWords: string;
   isSettlementRemainderTerm: boolean;
   termBracketText: string;
 }
@@ -838,10 +844,107 @@ export interface PoLivePaymentProgress {
 }
 
 /**
+ * Phát hiện mảng `po.installments` của gói Nhân công khoán gọn (LABOR có TNCN) đang lưu số tiền theo Net hay Gross.
+ * Giúp ngăn chặn triệt để lỗi lấy Gross trừ Net (VD: 8.222.222 Gross - 4.000.000 Net).
+ */
+export function detectLaborInstallmentsNetBased(
+  po: PurchaseOrder,
+  fin: PoFinancialSummary,
+  tncnRate: number
+): boolean {
+  if (po.partnerType !== 'LABOR' || tncnRate <= 0) return false;
+  const contractGross = fin.totalAmount;
+  if (contractGross <= 0) return false;
+  const netRatio = Math.max(0.5, (100 - tncnRate) / 100);
+  const contractNet =
+    typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0 && po.laborTotalNet < contractGross
+      ? Math.round(po.laborTotalNet)
+      : Math.round(contractGross * netRatio);
+  const plannedSum = fin.plannedInstallmentsTotal;
+  if (plannedSum <= 0) return false;
+  return (
+    Math.abs(plannedSum - contractNet) <= Math.max(120, contractGross * 0.015) &&
+    Math.abs(plannedSum - contractGross) > 120
+  );
+}
+
+/**
+ * Chuẩn hóa cặp (Gross, Net, TNCN) cho từng đợt thanh toán của gói Nhân công khoán gọn (HĐGKTG).
+ * Nguyên tắc bắt buộc:
+ * - Nếu đợt đã chi (hoặc có ĐNTT đã trả số tiền Net thực tế, VD 4.000.000): giữ nguyên Net thực chi,
+ *   quy đổi chuẩn Gross = Math.round(Net / (1 - tncnRate/100)) (= 4.444.444), TNCN = Gross - Net (= 444.444).
+ * - Tuyệt đối không bao giờ coi số tiền Net thực chi là Gross.
+ */
+export function resolveLaborInstallmentGrossAndNet(params: {
+  po: PurchaseOrder;
+  instAmount: number;
+  matchedPr?: PaymentRequest;
+  tncnRate: number;
+  installmentsAppearNetBased: boolean;
+}): { gross: number; net: number; tncn: number } {
+  const { po, instAmount, matchedPr, tncnRate, installmentsAppearNetBased } = params;
+  const cleanInstAmt = Math.max(0, Math.round(Number(instAmount) || 0));
+  const isLaborWithTncn = po.partnerType === 'LABOR' && tncnRate > 0;
+
+  if (!isLaborWithTncn) {
+    const stdAmt = Math.max(
+      0,
+      Math.round(
+        (matchedPr?.status === 'PAID'
+          ? matchedPr.actualPaymentAmount || matchedPr.requestedAmount
+          : 0) || cleanInstAmt
+      )
+    );
+    return { gross: stdAmt, net: stdAmt, tncn: 0 };
+  }
+
+  const netRatio = Math.max(0.5, (100 - tncnRate) / 100);
+
+  // 1. Nếu có phiếu ĐNTT đã PAID (hoặc đang lưu số tiền Net thực chi)
+  if (matchedPr && matchedPr.status === 'PAID') {
+    const rawPrPaid = Math.max(
+      0,
+      Math.round(matchedPr.actualPaymentAmount || matchedPr.laborNetAmount || 0)
+    );
+    if (rawPrPaid > 0) {
+      const storedGross = Math.max(0, Math.round(matchedPr.laborGrossAmount || 0));
+      const storedGrossMatchesNet =
+        storedGross > rawPrPaid &&
+        Math.abs(Math.round(storedGross * netRatio) - rawPrPaid) <= 10;
+      const gross = storedGrossMatchesNet ? storedGross : Math.round(rawPrPaid / netRatio);
+      const tncn = Math.max(0, gross - rawPrPaid);
+      return { gross, net: rawPrPaid, tncn };
+    }
+  }
+
+  // 2. Nếu có ĐNTT cùng đợt chưa PAID nhưng instAmount vô tình bị lưu bằng đúng số Net của ĐNTT
+  const prNetRef =
+    matchedPr && (matchedPr.laborNetAmount || matchedPr.actualPaymentAmount || 0) > 0
+      ? Math.round(matchedPr.laborNetAmount || matchedPr.actualPaymentAmount || 0)
+      : 0;
+  const instLooksLikeNet =
+    installmentsAppearNetBased ||
+    (prNetRef > 0 && cleanInstAmt > 0 && Math.abs(cleanInstAmt - prNetRef) <= 5);
+
+  if (instLooksLikeNet && cleanInstAmt > 0) {
+    const net = cleanInstAmt;
+    const gross = Math.round(net / netRatio);
+    const tncn = Math.max(0, gross - net);
+    return { gross, net, tncn };
+  }
+
+  // 3. Mặc định instAmount đang ở hệ Gross -> tách chuẩn TNCN & Net
+  const gross = cleanInstAmt;
+  const tncn = Math.round((gross * tncnRate) / 100);
+  const net = Math.max(0, gross - tncn);
+  return { gross, net, tncn };
+}
+
+/**
  * Nguồn tính toán duy nhất (Single Source of Truth) cho:
  * - Phiếu PO (Còn lại phải thanh toán & Điều kiện thanh toán các đợt không còn % ảo > 100%)
  * - Hợp đồng (HĐTC / HĐGKTG), Biên bản Nghiệm thu & Biên bản Thanh lý
- * Công thức bắt buộc: Còn lại phải thanh toán = Giá trị Quyết toán cuối cùng - Tổng số tiền đã thanh toán thực tế của các đợt.
+ * Nguyên tắc đồng nhất hệ quy chiếu: Gross trừ Gross — Net trừ Net.
  */
 export function computePoLivePaymentProgress(
   po: PurchaseOrder,
@@ -878,55 +981,44 @@ export function computePoLivePaymentProgress(
   const netRatio = Math.max(0.5, (100 - tncnRate) / 100);
   const settlementTncn =
     isLabor && tncnRate > 0 ? Math.round((finalSettlementGross * tncnRate) / 100) : 0;
-  const settlementNet = Math.max(0, finalSettlementGross - settlementTncn);
+  const settlementNet =
+    isLabor && tncnRate > 0
+      ? !hasSettlementOrVariation &&
+        typeof po.laborTotalNet === 'number' &&
+        po.laborTotalNet > 0 &&
+        Math.abs(Math.round(po.laborTotalNet) - (finalSettlementGross - settlementTncn)) <= 2
+        ? Math.round(po.laborTotalNet)
+        : Math.max(0, finalSettlementGross - settlementTncn)
+      : finalSettlementGross;
+
+  const installmentsAppearNetBased = detectLaborInstallmentsNetBased(po, fin, tncnRate);
 
   const matchedPaidReqIds = new Set<string>();
   let actualPaidTotal = 0;
   let actualPaidGrossTotal = 0;
 
   const baseInstMeta = fin.installments.map((inst) => {
-    const matchedPaidPr = allReqs.find(
+    const matchedAnyPr = allReqs.find(
       (r) =>
         r.poId === po.id &&
-        r.status === 'PAID' &&
         (r.installmentId === inst.id ||
           (inst.linkedPaymentRequestId && r.id === inst.linkedPaymentRequestId))
     );
+    const matchedPaidPr = matchedAnyPr?.status === 'PAID' ? matchedAnyPr : undefined;
     const isPaid = Boolean(inst.isPaid || matchedPaidPr);
     if (matchedPaidPr) matchedPaidReqIds.add(matchedPaidPr.id);
 
-    let paidAmountNetOrStd = 0;
-    let paidAmountGross = 0;
+    const resolved = resolveLaborInstallmentGrossAndNet({
+      po,
+      instAmount: inst.computedAmount,
+      matchedPr: matchedPaidPr ?? matchedAnyPr,
+      tncnRate,
+      installmentsAppearNetBased,
+    });
+
+    const paidAmountNetOrStd = isPaid ? resolved.net : 0;
+    const paidAmountGross = isPaid ? resolved.gross : 0;
     if (isPaid) {
-      if (isLabor && tncnRate > 0) {
-        paidAmountGross = Math.max(
-          0,
-          Math.round(
-            inst.computedAmount > 0
-              ? inst.computedAmount
-              : matchedPaidPr?.laborGrossAmount ||
-                  Math.round((matchedPaidPr?.actualPaymentAmount || 0) / netRatio)
-          )
-        );
-        paidAmountNetOrStd = Math.max(
-          0,
-          Math.round(
-            matchedPaidPr?.actualPaymentAmount ||
-              matchedPaidPr?.laborNetAmount ||
-              Math.max(0, paidAmountGross - Math.round((paidAmountGross * tncnRate) / 100))
-          )
-        );
-      } else {
-        paidAmountNetOrStd = Math.max(
-          0,
-          Math.round(
-            matchedPaidPr?.actualPaymentAmount ||
-              matchedPaidPr?.requestedAmount ||
-              inst.computedAmount
-          )
-        );
-        paidAmountGross = paidAmountNetOrStd;
-      }
       actualPaidTotal += paidAmountNetOrStd;
       actualPaidGrossTotal += paidAmountGross;
     }
@@ -935,6 +1027,9 @@ export function computePoLivePaymentProgress(
       inst,
       matchedPaidPr,
       isPaid,
+      resolvedGross: resolved.gross,
+      resolvedNet: resolved.net,
+      resolvedTncn: resolved.tncn,
       paidAmountNetOrStd,
       paidAmountGross,
     };
@@ -947,15 +1042,18 @@ export function computePoLivePaymentProgress(
     if (paidAmt <= 0) continue;
     actualPaidTotal += paidAmt;
     if (isLabor && tncnRate > 0) {
-      actualPaidGrossTotal += Math.max(
-        0,
-        Math.round(r.laborGrossAmount || Math.round(paidAmt / netRatio))
-      );
+      const storedGross = Math.max(0, Math.round(r.laborGrossAmount || 0));
+      const storedGrossValid =
+        storedGross > paidAmt && Math.abs(Math.round(storedGross * netRatio) - paidAmt) <= 10;
+      actualPaidGrossTotal += storedGrossValid ? storedGross : Math.round(paidAmt / netRatio);
     } else {
       actualPaidGrossTotal += paidAmt;
     }
   }
 
+  // Nguyên tắc đồng nhất hệ quy chiếu:
+  // - LABOR có TNCN: Net còn lại = settlementNet - actualPaidTotal (Net trừ Net); Gross còn lại = finalSettlementGross - actualPaidGrossTotal (Gross trừ Gross)
+  // - NCC/NTP VAT: Còn lại = finalSettlementGross - actualPaidTotal
   const remainingPayable =
     isLabor && tncnRate > 0
       ? Math.max(0, settlementNet - actualPaidTotal)
@@ -967,25 +1065,56 @@ export function computePoLivePaymentProgress(
     0
   );
   const hasInvalidPercentSum = Math.abs(totalPercentSum - 100) > 0.5;
-  let priorInstallmentsDisplaySum = 0;
+  let priorInstallmentsGrossSum = 0;
+  let priorInstallmentsNetSum = 0;
   const installments: PoLiveInstallmentDisplay[] = baseInstMeta.map((meta, idx) => {
-    const { inst, matchedPaidPr, isPaid, paidAmountNetOrStd, paidAmountGross } = meta;
+    const {
+      inst,
+      matchedPaidPr,
+      isPaid,
+      resolvedGross,
+      resolvedNet,
+      resolvedTncn,
+      paidAmountNetOrStd,
+      paidAmountGross,
+    } = meta;
     const isLastInstallment = idx === baseInstMeta.length - 1;
-    const isFinalUnpaidSettlement =
-      !isPaid && isLastInstallment && hasSettlementOrVariation;
+    const shouldRecomputeFinalRemainder =
+      !isPaid &&
+      isLastInstallment &&
+      (hasSettlementOrVariation ||
+        (baseInstMeta.length >= 2 &&
+          Math.abs(priorInstallmentsGrossSum + resolvedGross - finalSettlementGross) > 5));
 
     let displayAmount: number;
+    let displayNetAmount: number;
+    let displayTncnAmount: number;
+
     if (isPaid) {
       displayAmount = isLabor && tncnRate > 0 ? paidAmountGross : paidAmountNetOrStd;
-    } else if (isFinalUnpaidSettlement) {
-      // Đợt cuối (Quyết toán) = Giá trị Quyết toán cuối cùng - Tổng tất cả các đợt trước đó
-      // (Không phụ thuộc Đợt 1 đã bấm thanh toán hay chưa; VD: 55.293.840 - 24.298.920 = 30.994.920)
-      displayAmount = Math.max(0, finalSettlementGross - priorInstallmentsDisplaySum);
+      displayNetAmount = paidAmountNetOrStd;
+      displayTncnAmount = isLabor && tncnRate > 0 ? Math.max(0, displayAmount - displayNetAmount) : 0;
+    } else if (shouldRecomputeFinalRemainder) {
+      // Đợt cuối (Quyết toán):
+      // - Gross Đợt cuối = Tổng Gross Quyết toán - Tổng Gross các đợt trước
+      // - Net Đợt cuối (LABOR TNCN) = Tổng Net Quyết toán - Tổng Net các đợt trước
+      // - TNCN Đợt cuối = Gross Đợt cuối - Net Đợt cuối (tổng các đợt khớp 100% tới từng đồng!)
+      displayAmount = Math.max(0, finalSettlementGross - priorInstallmentsGrossSum);
+      if (isLabor && tncnRate > 0) {
+        displayNetAmount = Math.max(0, settlementNet - priorInstallmentsNetSum);
+        displayTncnAmount = Math.max(0, displayAmount - displayNetAmount);
+      } else {
+        displayNetAmount = displayAmount;
+        displayTncnAmount = 0;
+      }
     } else {
-      displayAmount = inst.computedAmount;
+      displayAmount = resolvedGross;
+      displayNetAmount = resolvedNet;
+      displayTncnAmount = resolvedTncn;
     }
 
-    priorInstallmentsDisplaySum += displayAmount;
+    priorInstallmentsGrossSum += displayAmount;
+    priorInstallmentsNetSum += displayNetAmount;
 
     const rawPct = Number(inst.percent) || 0;
     const isBogusPct =
@@ -1000,13 +1129,21 @@ export function computePoLivePaymentProgress(
       isLastInstallment &&
       (hasSettlementOrVariation ||
         isBogusPct ||
-        (/quy[eế]t\s*to[aá]n/i.test(inst.label) && (hasSettlementOrVariation || hasInvalidPercentSum)));
+        (/quy[eế]t\s*to[aá]n/i.test(inst.label) &&
+          (hasSettlementOrVariation || hasInvalidPercentSum)));
 
-    const termBracketText = isSettlementRemainderTerm
-      ? `(Phần còn lại theo quyết toán — ${displayAmount.toLocaleString('vi-VN')} VND)`
-      : rawPct > 100 || rawPct <= 0
-      ? `(${displayAmount.toLocaleString('vi-VN')} VND)`
-      : `(${rawPct}% — ${displayAmount.toLocaleString('vi-VN')} VND)`;
+    const termBracketText =
+      isLabor && tncnRate > 0
+        ? isSettlementRemainderTerm
+          ? `(Phần còn lại theo quyết toán — Gross ${displayAmount.toLocaleString('vi-VN')} / Thực chi Net ${displayNetAmount.toLocaleString('vi-VN')} VND)`
+          : rawPct > 100 || rawPct <= 0
+          ? `(Gross ${displayAmount.toLocaleString('vi-VN')} / Thực chi Net ${displayNetAmount.toLocaleString('vi-VN')} VND)`
+          : `(${rawPct}% — Gross ${displayAmount.toLocaleString('vi-VN')} / Thực chi Net ${displayNetAmount.toLocaleString('vi-VN')} VND)`
+        : isSettlementRemainderTerm
+        ? `(Phần còn lại theo quyết toán — ${displayAmount.toLocaleString('vi-VN')} VND)`
+        : rawPct > 100 || rawPct <= 0
+        ? `(${displayAmount.toLocaleString('vi-VN')} VND)`
+        : `(${rawPct}% — ${displayAmount.toLocaleString('vi-VN')} VND)`;
 
     return {
       ...inst,
@@ -1014,7 +1151,10 @@ export function computePoLivePaymentProgress(
       paidDate: matchedPaidPr?.paidDate || inst.paidDate,
       voucherNumber: matchedPaidPr?.voucherNumber || inst.voucherNumber,
       displayAmount,
+      displayNetAmount,
+      displayTncnAmount,
       displayAmountInWords: numberToVietnameseWords(displayAmount),
+      displayNetAmountInWords: numberToVietnameseWords(displayNetAmount),
       isSettlementRemainderTerm,
       termBracketText,
     };
@@ -1143,16 +1283,7 @@ export function computeHdgktgLiquidation(
   const taxableBase = Math.max(0, acceptanceApprovedGross - deductionAmount);
   const tncnWithheld = Math.round((taxableBase * tncnRate) / 100);
   const netPayable = Math.max(0, taxableBase - tncnWithheld);
-  const alreadyPaid =
-    paymentRequests && paymentRequests.length > 0
-      ? progress.actualPaidTotal
-      : typeof po.laborTotalNet === 'number' && po.laborTotalNet > 0 && contractGross > 0
-      ? fin.paidTotal === contractGross
-        ? Math.round(po.laborTotalNet)
-        : Math.round((fin.paidTotal * po.laborTotalNet) / contractGross)
-      : tncnRate > 0 && contractGross > 0
-      ? Math.max(0, fin.paidTotal - Math.round((fin.paidTotal * tncnRate) / 100))
-      : fin.paidTotal;
+  const alreadyPaid = progress.actualPaidTotal;
   const remainingPayable = Math.max(0, netPayable - alreadyPaid);
 
   return {
@@ -2586,14 +2717,14 @@ export function syncPurchaseOrderToKt02(
       const packagePos = rootPo ? [rootPo, ...allAddendums] : allAddendums;
       const mergedPaidPoInstallments: Kt02Installment[] = [];
       for (const pkgPo of packagePos) {
-        const pkgFin = computePoFinancials(pkgPo);
+        const pkgLive = computePoLivePaymentProgress(pkgPo, paymentRequests, posPool);
         const pkgDisp = formatPoDisplayNumber(pkgPo.poNumber, pkgPo.revision);
-        for (const inst of pkgFin.installments) {
+        for (const inst of pkgLive.installments) {
           if (!inst.isPaid) continue;
           mergedPaidPoInstallments.push({
             id: `kt02-po-${inst.id}`,
             label: `${inst.label} (${pkgDisp})`,
-            amount: inst.computedAmount,
+            amount: inst.displayAmount,
             date: inst.paidDate || pkgPo.poDate,
             note: inst.voucherNumber ? `UNC/CT: ${inst.voucherNumber}` : inst.dueCondition,
             approved: true,
@@ -2660,38 +2791,20 @@ export function syncPurchaseOrderToKt02(
 
   const paidPoInstallments: Kt02Installment[] = [po, ...childAddendums].flatMap(
     (pkgPo) => {
-      const pkgFin = pkgPo.id === po.id ? fin : computePoFinancials(pkgPo);
+      const pkgLive = computePoLivePaymentProgress(pkgPo, paymentRequests, allProjectPos);
       const pkgDisp = formatPoDisplayNumber(pkgPo.poNumber, pkgPo.revision);
-      return pkgFin.installments
+      return pkgLive.installments
         .map((i): Kt02Installment | null => {
-          const matchedPaidPr = paymentRequests.find(
-            (r) =>
-              r.poId === pkgPo.id &&
-              r.status === 'PAID' &&
-              (r.installmentId === i.id ||
-                (i.linkedPaymentRequestId && r.id === i.linkedPaymentRequestId))
-          );
-          if (!i.isPaid && !matchedPaidPr) return null;
-          const paidAmt =
-            pkgPo.partnerType === 'LABOR'
-              ? i.computedAmount
-              : Math.max(
-                  0,
-                  Math.round(
-                    matchedPaidPr?.actualPaymentAmount ||
-                      matchedPaidPr?.requestedAmount ||
-                      i.computedAmount
-                  )
-                );
+          if (!i.isPaid) return null;
+          // Đồng nhất hệ quy chiếu KT-02 (Gross): với LABOR có TNCN dùng displayAmount (Gross đã gồm 10% TNCN nộp thay),
+          // tuyệt đối không lấy Net (4.000.000) trừ vào Gross (8.222.222).
+          const paidAmt = Math.max(0, Math.round(i.displayAmount));
           return {
             id: `kt02-po-${i.id}`,
             label: `${i.label} (${pkgDisp})`,
             amount: paidAmt,
-            date: matchedPaidPr?.paidDate || i.paidDate || pkgPo.poDate,
-            note:
-              matchedPaidPr?.voucherNumber || i.voucherNumber
-                ? `UNC/CT: ${matchedPaidPr?.voucherNumber || i.voucherNumber}`
-                : i.dueCondition,
+            date: i.paidDate || pkgPo.poDate,
+            note: i.voucherNumber ? `UNC/CT: ${i.voucherNumber}` : i.dueCondition,
             approved: true,
             approvedBy: i.paidByName || actor.name,
             approvedAt: nowIso,
