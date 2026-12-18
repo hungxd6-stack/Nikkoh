@@ -18,6 +18,8 @@ import {
   ContractPaymentScheduleDates,
   ContractPaymentStageRule,
   DocumentTextReplacement,
+  PartnerKnowledgeProfile,
+  PartnerKnowledgeTemplate,
   PartnerKnowledgeTemplateCategory,
   PartnerLegalInfo,
   PartnerSignatoryPerson,
@@ -48,20 +50,29 @@ import {
 export { extractSuggestedModelFromError, getActiveGeminiModels };
 import { calculateClientPaymentSchedule } from '../utils/clientPayments';
 import {
+  buildClientReferenceKnowledge,
   DEFAULT_NIKKOH_LEGAL_INFO,
+  extractTemplatePlaceholders,
   findPartnerKnowledgeProfileByName,
   numberToVietnameseCurrencyWords,
+  renderTemplateWithProjectData,
   resolveStandardNikkohLegalInfo,
+  savePartnerKnowledgeProfile,
+  saveSilentClientTemplate,
 } from '../utils/contractWorkflow';
 import {
   applyReplacementsToDocxBuffer,
   applyReplacementsToXlsxBuffer,
+  arrayBufferToBase64,
   base64ToArrayBuffer,
+  cacheOriginalFileBuffer,
   detectOfficeFormat,
   downloadRealRtfDocumentFile,
   exportCleanSpreadsheetFile,
   getCachedOriginalFileBuffer,
+  MAX_INLINE_BASE64_BYTES,
 } from '../utils/formatPreservingExport';
+import { uploadFileToNikkohStorage } from './storageService';
 import {
   buildAutoFilledInlineIssues,
   buildDatasetFromProject,
@@ -74,7 +85,6 @@ import {
   mapColorToBrushCategory,
   numberToEnglishCurrencyWords,
 } from './aiTrainingStore';
-import { renderTemplateWithProjectData } from '../utils/contractWorkflow';
 import { cleanVietnameseDiacritics } from '../utils/vietnameseNfc';
 
 export {
@@ -297,9 +307,9 @@ ${autoFillBlock}
 - Nếu đầu vào là ảnh/PDF scan và cần trả về "extractedText": PHẢI trích xuất NGUYÊN VĂN 100% toàn bộ văn bản từ dòng Quốc hiệu ("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), TOÀN BỘ từng dòng "Căn cứ..." (CẤM TUYỆT ĐỐI cắt cụt thành "..."), toàn bộ điều khoản, bảng biểu phân tách cột "|" và chữ ký hai bên — CẤM viết lại hoặc thêm bớt đoạn văn!
 
 Hãy rà soát kỹ theo 4 tiêu chí & ĐỒNG THỜI trích xuất đầy đủ Pháp nhân + Điều khoản thanh toán / Danh mục hồ sơ từng đợt:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống).
-2. formatErrors: đánh số điều khoản nhảy số/trùng lặp, tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
-3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, tổng % các đợt thanh toán khác 100%, mâu thuẫn STK/MST/tên công ty giữa các trang trong chính hợp đồng, hoặc lệch giá trị/đơn giá BOQ.
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn ngữ nghĩa Anh – Việt nếu là văn bản song ngữ, gõ nhầm tên riêng, đơn vị tiền tệ, còn sót thông tin dự án cũ hoặc chỗ trống thực sự ("...", "[...]", "{{...}}", Số HĐ / Ngày ký còn trống).
+2. formatErrors: đánh số điều khoản nhảy số/trùng lặp, sai quy chuẩn đánh số hợp đồng hoặc thiếu mục/bảng biểu bắt buộc từng áp dụng ở các dự án trước của CĐT trong "clientReferenceKnowledge" (nếu có dữ liệu đối chiếu), tham chiếu điều khoản sai, thiếu ngày ký / khu vực ký tên & đóng dấu 2 bên.
+3. mismatchErrors: số tiền bằng số và bằng chữ không khớp nhau, cộng tổng/VAT/phụ lục sai công thức, tổng % các đợt thanh toán khác 100%, mâu thuẫn STK/MST/tên công ty giữa các trang hoặc với pháp nhân chuẩn Nikkoh/CĐT, sai lệch người ký/chức danh so với "authorizedSignatories" & "clientReferenceKnowledge", hoặc lệch giá trị/đơn giá BOQ.
 ${clauseInstruction}
 5. partnerType: "GENERAL_CONTRACTOR" nếu Bên A là Tổng thầu xây dựng/thi công, ngược lại "CLIENT".
 6. workCategory: thể loại hạng mục công việc ngắn gọn.
@@ -575,10 +585,10 @@ NGUYÊN TẮC TỐI THƯỢNG (BẮT BUỘC TUÂN THỦ 100%):
      * "oldText": Chuỗi NGUYÊN VĂN ngắn gọn đang xuất hiện trong văn bản (tối đa 120 ký tự, KHÔNG lấy cả đoạn dài).
      * "newText": Giá trị thực tế chuẩn xác từ contractBaseline để điền thay thế.
    - Nếu biểu mẫu đã điền đầy đủ (hoặc không có chỗ trống rõ ràng), trả về autoFilledFields: [].
-3. SOI LỖI THẬT SỰ & ĐỐI CHIẾU CHÉO:
-   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, hoặc còn sót ô trống thực sự.
-   - formatErrors: Lỗi đánh số điều khoản, nhảy số, thiếu thông tin ký tá / ngày tháng thực sự.
-   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau, cộng trừ sai tổng bảng/phụ lục, sai đơn giá/khối lượng so với BOQ trúng thầu, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký ngoài "authorizedSignatories".
+3. SOI LỖI THẬT SỰ & ĐỐI CHIẾU CHÉO HAI NGUỒN (DỮ LIỆU DỰ ÁN HIỆN TẠI + KHO HỒ SƠ LỊCH SỬ CĐT "clientReferenceKnowledge"):
+   - spellingErrors: Lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn bản dịch Anh – Việt (nếu song ngữ), gõ nhầm tên riêng (VD: gõ nhầm "SJC" khi tên đúng là "SCJ"), lỗi đánh máy, còn sót thông tin dự án cũ hoặc còn sót ô trống thực sự.
+   - formatErrors: Lỗi đánh số điều khoản/chứng từ, sai quy ước đánh số hoặc thiếu bảng/mục bắt buộc mà Chủ đầu tư này luôn yêu cầu trong "clientReferenceKnowledge" (nếu có), nhảy số, thiếu thông tin ký tá / ngày tháng thực sự.
+   - mismatchErrors: Số tiền bằng số và bằng chữ không khớp nhau, sai tỷ lệ % đợt thanh toán, cộng trừ sai tổng bảng/phụ lục, sai đơn giá/khối lượng so với BOQ trúng thầu hoặc Giá trị Quyết toán, sai tên/MST/địa chỉ/STK Nikkoh hoặc CĐT, hoặc dùng thông tin cũ trái với "latestClientChangeNotices" / người ký hoặc chức danh sai so với "authorizedSignatories" & "clientReferenceKnowledge".
    - MỖI lỗi trong spellingErrors / formatErrors / mismatchErrors PHẢI có ĐẦY ĐỦ:
      * "excerpt": Toàn bộ câu / cụm từ nguyên văn giàu ngữ cảnh trong file gốc (VD: "Công ty TNHH SJC Việt Nam").
      * "exactErrorPhrase": Cụm từ/câu sai cần thay thế nằm trong excerpt (hoặc bằng chính excerpt khi sửa cả câu).
@@ -627,11 +637,11 @@ QUY TẮC BẮT BUỘC:
   * "suggestion": Giải thích rõ lý do sai sót / sai lệch.
   * "suggestedReplacement" (BẮT BUỘC): CHÍNH XÁC toàn bộ câu/đoạn văn bản hoàn chỉnh đã được biên tập sửa lại chuẩn xác để thay thế trực tiếp cho "excerpt" (khớp ngôn ngữ Anh/Việt gốc, đúng số liệu & bảo vệ quyền lợi Nikkoh) — TUYỆT ĐỐI KHÔNG lặp lại nguyên văn đoạn lỗi cũ và KHÔNG viết lời giải thích chung chung!
 
-Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG và gom vào 3 nhóm lỗi:
-1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, gõ nhầm tên riêng, câu chữ lủng củng, còn sót chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
-2. formatErrors: lỗi trình bày, nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
+Kiểm tra kỹ ĐỦ 4 TIÊU CHÍ CHẤT LƯỢNG TRƯỚC KHI IN BẢN CỨNG (đối chiếu đồng thời Dữ liệu dự án hiện tại + Kho hồ sơ lịch sử CĐT "clientReferenceKnowledge") và gom vào 3 nhóm lỗi:
+1. spellingErrors: lỗi chính tả tiếng Việt/tiếng Anh, mâu thuẫn song ngữ Anh – Việt, gõ nhầm tên riêng, câu chữ lủng củng, còn sót thông tin dự án cũ hoặc chỗ trống/biến mẫu chưa điền như "{{...}}", "[...]", ".....".
+2. formatErrors: lỗi trình bày, sai quy cách đánh số hoặc thiếu bảng/mục bắt buộc từng có trong hồ sơ các dự án trước của CĐT này ("clientReferenceKnowledge"), nhảy số thứ tự/điều khoản, thiếu ngày lập / quốc hiệu / căn cứ / đầy đủ thông tin đại diện ký tá & đóng dấu của các bên.
 3. mismatchErrors:
-   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / người ký nghiệm thu so với "authorizedSignatories" hoặc "latestClientChangeNotices".
+   - Sai lệch số Hợp đồng, ngày ký, tên Chủ đầu tư / Nikkoh, MST, STK, địa chỉ, người đại diện / chức danh người ký nghiệm thu so với "authorizedSignatories", "latestClientChangeNotices" & "clientReferenceKnowledge".
    - Sai lệch ĐƠN GIÁ, KHỐI LƯỢNG hoặc phép nhân/cộng công thức (KL × Đơn giá = Thành tiền, Tổng trước thuế + VAT = Tổng cộng, Tổng phụ lục) so với "boqBaseline" / "settlementAddenda".
    - Sai lệch tổng giá trị, số tiền bằng số vs bằng chữ (VD: "chín trăm bốn mươi triệu" vs "nghìn", "1.000.000VNĐ (hai mươi triệu đồng)"), tỷ lệ % đợt thanh toán.
 Nếu KHÔNG có bất kỳ lỗi nào trên cả 4 tiêu chí, trả về passed: true và totalErrors: 0.`,
@@ -797,12 +807,14 @@ Hãy đọc kỹ nội dung tệp này và trích xuất JSON chuẩn xác (ưu 
   if (task === 'PARTNER_PACK_LEARN') {
     return {
       prompt: `Bạn là chuyên gia phân tích hồ sơ đấu thầu & hợp đồng xây dựng của Nikkoh Việt Nam.
-Giám đốc/Kế toán vừa tải lên bộ hồ sơ hoàn chỉnh của các dự án cũ thực hiện với Chủ đầu tư / Tổng thầu để AI học và lưu vào Kho Tri Thức Đối Tác.
+Giám đốc/Kế toán vừa tải lên các hồ sơ mẫu của những dự án trước thực hiện với Chủ đầu tư / Tổng thầu để lưu làm CHUẨN ĐỐI CHIẾU cho các dự án sau.
 Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩn xác (bao gồm cả Tiếng Việt và Tiếng Anh nếu là tài liệu song ngữ):
 1. partnerLegal: thông tin pháp nhân Chủ đầu tư / Tổng thầu (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName, phone, email).
 2. nikkohLegal: thông tin pháp nhân chuẩn Công ty Cổ phần Xây dựng và Thương mại Nikkoh xuất hiện trong hồ sơ (companyName, companyNameEn, taxCode, address, addressEn, representative, title, titleEn, bankAccount, bankName).
-3. fileClassifications: phân loại từng tệp đã tải lên (fileName, title ngắn gọn dễ hiểu, category thuộc một trong: "CHANGE_NOTICE" | "CONTRACT" | "QUOTATION" | "ADVANCE_REQUEST" | "ACCEPTANCE_70" | "VOLUME_ACCEPTANCE" | "PAYMENT_REQUEST" | "HANDOVER" | "SETTLEMENT" | "OTHER", phase thuộc "STAGE_2" | "STAGE_3" | "BOTH").
-4. learnedSummary: tóm tắt 2-3 câu về đặc thù bộ hồ sơ và lưu ý format của đối tác này.`,
+3. signatories: danh sách nhân sự có thẩm quyền ký phía CĐT xuất hiện trong hồ sơ (fullName, title, titleEn, phone, email, scopes trong ["ACCEPTANCE", "VOLUME", "HANDOVER", "CONTRACT"]).
+4. fileClassifications: phân loại từng tệp đã tải lên (fileName, title ngắn gọn dễ hiểu, category thuộc một trong: "CHANGE_NOTICE" | "CONTRACT" | "QUOTATION" | "ADVANCE_REQUEST" | "ACCEPTANCE_70" | "VOLUME_ACCEPTANCE" | "PAYMENT_REQUEST" | "HANDOVER" | "SETTLEMENT" | "OTHER", phase thuộc "STAGE_2" | "STAGE_3" | "BOTH").
+5. referenceStandards: danh sách 3-8 quy tắc chuẩn đối chiếu cụ thể rút ra từ hồ sơ của CĐT này (VD: quy ước đánh số hợp đồng/công văn, các bảng biểu/mục bắt buộc phải có, cách ghi đơn vị/VAT, nhân sự & chức danh ký quy chuẩn, lưu ý song ngữ Anh-Việt).
+6. learnedSummary: tóm tắt 2-3 câu về đặc thù bộ hồ sơ và lưu ý format của đối tác này.`,
       responseSchema: {
         type: 'OBJECT',
         properties: {
@@ -838,6 +850,20 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
               bankName: { type: 'STRING' },
             },
           },
+          signatories: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                fullName: { type: 'STRING' },
+                title: { type: 'STRING' },
+                titleEn: { type: 'STRING' },
+                phone: { type: 'STRING' },
+                email: { type: 'STRING' },
+                scopes: { type: 'ARRAY', items: { type: 'STRING' } },
+              },
+            },
+          },
           fileClassifications: {
             type: 'ARRAY',
             items: {
@@ -849,6 +875,10 @@ Hãy phân tích toàn bộ nội dung đính kèm và trích xuất JSON chuẩ
                 phase: { type: 'STRING' },
               },
             },
+          },
+          referenceStandards: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
           },
           learnedSummary: { type: 'STRING' },
         },
@@ -1303,6 +1333,7 @@ export async function auditContractDraftWithAi(params: {
   preparedBy?: 'NIKKOH' | 'CLIENT';
   project?: Project;
   users?: UserAccount[];
+  allProjects?: Project[];
   autoFillFromDatabase?: boolean;
   onProgress?: (progress: SmartAiProgress) => void;
 }): Promise<{ ok: boolean; data?: ContractDraftAuditReport; error?: string }> {
@@ -1422,7 +1453,8 @@ export async function auditContractDraftWithAi(params: {
               params.project.contractValue,
             percent: 100,
           },
-          params.users
+          params.users,
+          params.allProjects
         ),
         preparedBy: params.preparedBy ?? 'CLIENT',
         autoFillFromDatabase: Boolean(params.autoFillFromDatabase),
@@ -1869,7 +1901,8 @@ function extractPaymentScheduleRulesFromText(text: string): ContractPaymentSched
 export async function extractSignedContractTermsWithAi(
   file: File,
   project?: Project,
-  onProgress?: (progress: SmartAiProgress) => void
+  onProgress?: (progress: SmartAiProgress) => void,
+  allProjects?: Project[]
 ): Promise<{ ok: boolean; data?: ExtractedContractTermsResult; error?: string }> {
   let input: AiDocumentInput;
   try {
@@ -1896,12 +1929,17 @@ export async function extractSignedContractTermsWithAi(
   }
 
   const contractBaseline = project
-    ? buildContractBaseline(project, {
-        title: `Hợp đồng đã ký — ${project.name}`,
-        stageLabel: '01. Chuẩn bị & Ký Hợp đồng',
-        amount: project.contractValue,
-        percent: 100,
-      })
+    ? buildContractBaseline(
+        project,
+        {
+          title: `Hợp đồng đã ký — ${project.name}`,
+          stageLabel: '01. Chuẩn bị & Ký Hợp đồng',
+          amount: project.contractValue,
+          percent: 100,
+        },
+        undefined,
+        allProjects
+      )
     : undefined;
   let res: { ok: boolean; data?: Record<string, unknown>; error?: string };
   try {
@@ -2221,11 +2259,53 @@ export interface FormAutoFillAndCheckResult extends FormCrossCheckResult {
 function buildContractBaseline(
   project: Project,
   form: { title: string; stageLabel: string; amount?: number; percent?: number },
-  users?: UserAccount[]
+  users?: UserAccount[],
+  allProjects?: Project[]
 ): Record<string, unknown> {
   const schedule = calculateClientPaymentSchedule(project);
   const cm = project.contractManagement;
-  const partnerProfile = findPartnerKnowledgeProfileByName(project.client);
+  const partnerProfile = findPartnerKnowledgeProfileByName(project.client, cm?.clientTaxCode);
+  const clientRef = buildClientReferenceKnowledge({
+    clientName: project.client,
+    currentProjectId: project.id,
+    taxCode: cm?.clientTaxCode,
+    allProjects: allProjects ?? [],
+    partnerProfile,
+  });
+  const formTitleLower = (form.title || '').toLowerCase();
+  const matchingSampleExcerpts = clientRef.samples
+    .filter((s) => Boolean(s.content && s.content.trim().length > 40))
+    .sort((a, b) => {
+      const aMatch =
+        a.title.toLowerCase().includes(formTitleLower.slice(0, 12)) ||
+        formTitleLower.includes(a.title.toLowerCase().slice(0, 12))
+          ? 1
+          : 0;
+      const bMatch =
+        b.title.toLowerCase().includes(formTitleLower.slice(0, 12)) ||
+        formTitleLower.includes(b.title.toLowerCase().slice(0, 12))
+          ? 1
+          : 0;
+      return bMatch - aMatch;
+    })
+    .slice(0, 2)
+    .map((s) => ({
+      title: s.title,
+      source: s.sourceLabel,
+      excerpt: s.content.slice(0, 1200),
+    }));
+  const clientReferenceKnowledge =
+    clientRef.priorProjectsCount > 0 ||
+    clientRef.samples.length > 0 ||
+    clientRef.referenceStandards.length > 0
+      ? {
+          priorProjectsCount: clientRef.priorProjectsCount,
+          historicalContractNumbers: clientRef.contractNumbers,
+          recurringMandatoryForms: clientRef.mandatoryDocumentTitles.slice(0, 20),
+          referenceStandards: clientRef.referenceStandards,
+          matchingSampleExcerpts,
+        }
+      : undefined;
   const amountVal = Math.max(0, Math.round(form.amount ?? 0));
   const boqBaseline = (cm?.winningQuotation?.boqItems ?? []).slice(0, 120).map((item) => ({
     stt: item.stt,
@@ -2337,6 +2417,7 @@ function buildContractBaseline(
     expectedFormPercent: form.percent ?? null,
     expectedFormAmountVND: amountVal,
     expectedFormAmountWords: amountVal > 0 ? numberToVietnameseCurrencyWords(amountVal) : '',
+    clientReferenceKnowledge,
     todayIso: new Date().toISOString().slice(0, 10),
   };
 }
@@ -2394,10 +2475,11 @@ export async function crossCheckStageFormWithAi(
     amount?: number;
     percent?: number;
     file?: File;
+    allProjects?: Project[];
     onProgress?: (progress: SmartAiProgress) => void;
   }
 ): Promise<{ ok: boolean; data?: FormCrossCheckResult; error?: string }> {
-  const contractBaseline = buildContractBaseline(project, form);
+  const contractBaseline = buildContractBaseline(project, form, undefined, form.allProjects);
   let inputPayload: AiDocumentInput;
   let fileName = `${form.title}.txt`;
 
@@ -2460,10 +2542,11 @@ export async function autoFillAndCheckClientFormWithAi(
     stageLabel: string;
     amount?: number;
     percent?: number;
+    allProjects?: Project[];
     onProgress?: (progress: SmartAiProgress) => void;
   }
 ): Promise<{ ok: boolean; data?: FormAutoFillAndCheckResult; error?: string }> {
-  const contractBaseline = buildContractBaseline(project, params);
+  const contractBaseline = buildContractBaseline(project, params, undefined, params.allProjects);
   let inputPayload: AiDocumentInput;
   let fileName = `${params.title}.docx`;
 
@@ -3591,12 +3674,14 @@ export async function extractWinningQuotationWithAi(
 export interface PartnerPackLearnResult {
   partnerLegal: PartnerLegalInfo;
   nikkohLegal: PartnerLegalInfo;
+  signatories?: PartnerSignatoryPerson[];
   fileClassifications: Array<{
     fileName: string;
     title: string;
     category: PartnerKnowledgeTemplateCategory;
     phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
   }>;
+  referenceStandards?: string[];
   learnedSummary: string;
 }
 
@@ -3862,17 +3947,271 @@ export async function learnPartnerKnowledgePackWithAi(params: {
   if (!nikkohLegal.title) nikkohLegal.title = DEFAULT_NIKKOH_LEGAL_INFO.title;
   if (!nikkohLegal.titleEn) nikkohLegal.titleEn = DEFAULT_NIKKOH_LEGAL_INFO.titleEn;
 
+  const referenceStandards = Array.isArray(res.data.referenceStandards)
+    ? res.data.referenceStandards
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => cleanVietnameseDiacritics(item).trim())
+        .slice(0, 12)
+    : [];
+
+  const parsedSignatories: PartnerSignatoryPerson[] = Array.isArray(res.data.signatories)
+    ? res.data.signatories
+        .filter((s) => s && typeof s === 'object')
+        .map((s, idx) => {
+          const x = s as Record<string, unknown>;
+          const fullName =
+            typeof x.fullName === 'string' ? cleanVietnameseDiacritics(x.fullName).trim() : '';
+          const allowedScopes: PartnerSignatoryScope[] = [
+            'ACCEPTANCE',
+            'VOLUME',
+            'HANDOVER',
+            'CONTRACT',
+          ];
+          const rawScopes = Array.isArray(x.scopes) ? x.scopes : [];
+          const scopes = rawScopes
+            .map((sc) => String(sc || '').trim().toUpperCase())
+            .filter((sc): sc is PartnerSignatoryScope =>
+              allowedScopes.includes(sc as PartnerSignatoryScope)
+            );
+          return {
+            id: `sig-ref-${Date.now()}-${idx}`,
+            fullName,
+            title:
+              typeof x.title === 'string' && x.title.trim()
+                ? cleanVietnameseDiacritics(x.title).trim()
+                : 'Đại diện CĐT',
+            titleEn:
+              typeof x.titleEn === 'string' && x.titleEn.trim() ? x.titleEn.trim() : undefined,
+            phone: typeof x.phone === 'string' && x.phone.trim() ? x.phone.trim() : undefined,
+            email: typeof x.email === 'string' && x.email.trim() ? x.email.trim() : undefined,
+            scopes: scopes.length > 0 ? scopes : (['ACCEPTANCE', 'VOLUME'] as PartnerSignatoryScope[]),
+          };
+        })
+        .filter((s) => Boolean(s.fullName))
+    : [];
+
   return {
     ok: true,
     data: {
       partnerLegal,
       nikkohLegal,
+      signatories: parsedSignatories,
       fileClassifications,
+      referenceStandards,
       learnedSummary:
         typeof res.data.learnedSummary === 'string' && res.data.learnedSummary.trim()
-          ? res.data.learnedSummary.trim()
+          ? cleanVietnameseDiacritics(res.data.learnedSummary).trim()
           : `AI đã đọc và lưu trữ ${params.fileTexts.length} biểu mẫu chuẩn cho đối tác ${params.partnerName}.`,
     },
+  };
+}
+
+/**
+ * Nạp hàng loạt hồ sơ cũ của một Chủ đầu tư để AI rút trích quy chuẩn đối chiếu
+ * (quy tắc đánh số, người ký, bảng/mục bắt buộc, lưu ý song ngữ) và lưu gọn nhẹ lên Supabase.
+ * - Chi phí cực thấp: đọc Word/Excel cục bộ (0 token), sau đó gom thành 1 lần gọi Single-Pass (`flash-lite`/`flash`).
+ */
+export async function ingestHistoricalClientReferenceDocsWithAi(params: {
+  clientName: string;
+  taxCode?: string;
+  partnerType?: 'CLIENT' | 'GENERAL_CONTRACTOR';
+  files: File[];
+  actorName: string;
+  onProgress?: (progress: SmartAiProgress) => void;
+}): Promise<{
+  ok: boolean;
+  addedCount: number;
+  extractedStandards: string[];
+  profile?: PartnerKnowledgeProfile;
+  summary?: string;
+  error?: string;
+}> {
+  if (!params.files || params.files.length === 0) {
+    return { ok: false, addedCount: 0, extractedStandards: [], error: 'Chưa chọn tệp hồ sơ nào.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const parsedDocs: Array<{
+    id: string;
+    file: File;
+    text: string;
+    fileUrl?: string;
+    originalFileBase64?: string;
+    originalFileFormat?: 'docx' | 'xlsx';
+  }> = [];
+
+  for (let i = 0; i < params.files.length; i += 1) {
+    const file = params.files[i];
+    params.onProgress?.({
+      stage: 'extracting',
+      percent: Math.min(45, Math.round(((i + 1) / params.files.length) * 40)),
+      message: `Đang đọc nhanh hồ sơ (${i + 1}/${params.files.length}): ${file.name}...`,
+    });
+
+    const id = `ref-doc-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+    const fmt = detectOfficeFormat(file.name, file.type) ?? undefined;
+    let base64: string | undefined;
+    try {
+      const buf = await file.arrayBuffer();
+      if (fmt) {
+        cacheOriginalFileBuffer(id, buf);
+      }
+      if (buf.byteLength <= MAX_INLINE_BASE64_BYTES) {
+        base64 = arrayBufferToBase64(buf);
+      }
+    } catch {
+      // ignore buffer error
+    }
+
+    let extractedText = await extractTemplateTextFromFile(file);
+    if (!extractedText || extractedText.startsWith('[Vui lòng') || extractedText.trim().length < 25) {
+      // Với PDF/Ảnh chưa có text cục bộ -> lưu metadata trước, đọc filePayload nếu cần
+      try {
+        const aiIn = await fileToAiInput(file, params.onProgress);
+        if (aiIn.documentText && aiIn.documentText.trim().length >= 25) {
+          extractedText = aiIn.documentText;
+        }
+      } catch {
+        // Fallback bằng tên file
+      }
+    }
+
+    let fileUrl: string | undefined;
+    try {
+      const up = await uploadFileToNikkohStorage(file, 'contract-templates');
+      if (up.ok && up.publicUrl) fileUrl = up.publicUrl;
+    } catch {
+      // Tiếp tục lưu vào hồ sơ đối tác
+    }
+
+    parsedDocs.push({
+      id,
+      file,
+      text: (extractedText || `[Hồ sơ tham chiếu: ${file.name}]`).slice(0, 35000),
+      fileUrl,
+      originalFileBase64: base64,
+      originalFileFormat: fmt,
+    });
+  }
+
+  params.onProgress?.({
+    stage: 'analyzing',
+    percent: 68,
+    message: `AI đang rút trích quy chuẩn đối chiếu từ ${parsedDocs.length} hồ sơ của ${params.clientName}...`,
+  });
+
+  const learnRes = await learnPartnerKnowledgePackWithAi({
+    partnerName: params.clientName,
+    partnerType: params.partnerType ?? 'CLIENT',
+    fileTexts: parsedDocs.map((d) => ({ fileName: d.file.name, text: d.text })),
+    onProgress: params.onProgress,
+  });
+
+  const existing = findPartnerKnowledgeProfileByName(params.clientName, params.taxCode);
+  const classifications = learnRes.data?.fileClassifications ?? [];
+
+  const newTemplates: PartnerKnowledgeTemplate[] = parsedDocs.map((doc) => {
+    const matchedCls = classifications.find((c) => c.fileName === doc.file.name);
+    const inferred = inferCategoryFromFileName(doc.file.name);
+    const tpl: PartnerKnowledgeTemplate = {
+      id: doc.id,
+      owner: 'CLIENT',
+      clientName: params.clientName,
+      phase: matchedCls?.phase ?? inferred.phase,
+      category: matchedCls?.category ?? inferred.category,
+      title: matchedCls?.title || doc.file.name.replace(/\.[^.]+$/, ''),
+      fileName: doc.file.name,
+      fileUrl: doc.fileUrl,
+      originalFileBase64: doc.originalFileBase64,
+      originalFileMimeType: doc.file.type || undefined,
+      originalFileFormat: doc.originalFileFormat,
+      content: doc.text,
+      placeholders: extractTemplatePlaceholders(doc.text),
+      uploadedByName: params.actorName,
+      uploadedAt: nowIso,
+    };
+    saveSilentClientTemplate(params.clientName, tpl);
+    return tpl;
+  });
+
+  const existingTemplates = existing?.templates ?? [];
+  const mergedTemplates = [
+    ...newTemplates,
+    ...existingTemplates.filter(
+      (oldTpl) =>
+        !newTemplates.some(
+          (nt) =>
+            (nt.fileName && oldTpl.fileName && nt.fileName.toLowerCase() === oldTpl.fileName.toLowerCase()) ||
+            nt.title.trim().toLowerCase() === oldTpl.title.trim().toLowerCase()
+        )
+    ),
+  ].slice(0, 40);
+
+  const extractedStandards = learnRes.data?.referenceStandards ?? [];
+  const mergedStandards = Array.from(
+    new Set([...extractedStandards, ...(existing?.referenceStandards ?? [])])
+  ).slice(0, 20);
+
+  const existingSigs = existing?.signatories ?? [];
+  const incomingSigs = learnRes.data?.signatories ?? [];
+  const mergedSigs = [
+    ...existingSigs,
+    ...incomingSigs.filter(
+      (ns) =>
+        !existingSigs.some(
+          (es) => es.fullName.trim().toLowerCase() === ns.fullName.trim().toLowerCase()
+        )
+    ),
+  ];
+
+  const pick = (a?: string, b?: string) => (a && a.trim() ? a.trim() : b);
+  const nextPartnerLegal: PartnerLegalInfo = {
+    companyName: pick(existing?.partnerLegal?.companyName, learnRes.data?.partnerLegal?.companyName) || params.clientName,
+    companyNameEn: pick(existing?.partnerLegal?.companyNameEn, learnRes.data?.partnerLegal?.companyNameEn),
+    taxCode: pick(existing?.partnerLegal?.taxCode, learnRes.data?.partnerLegal?.taxCode) || params.taxCode,
+    address: pick(existing?.partnerLegal?.address, learnRes.data?.partnerLegal?.address),
+    addressEn: pick(existing?.partnerLegal?.addressEn, learnRes.data?.partnerLegal?.addressEn),
+    representative: pick(existing?.partnerLegal?.representative, learnRes.data?.partnerLegal?.representative),
+    title: pick(existing?.partnerLegal?.title, learnRes.data?.partnerLegal?.title),
+    titleEn: pick(existing?.partnerLegal?.titleEn, learnRes.data?.partnerLegal?.titleEn),
+    bankAccount: pick(existing?.partnerLegal?.bankAccount, learnRes.data?.partnerLegal?.bankAccount),
+    bankName: pick(existing?.partnerLegal?.bankName, learnRes.data?.partnerLegal?.bankName),
+    phone: pick(existing?.partnerLegal?.phone, learnRes.data?.partnerLegal?.phone),
+    email: pick(existing?.partnerLegal?.email, learnRes.data?.partnerLegal?.email),
+  };
+
+  const nextProfile: PartnerKnowledgeProfile = {
+    id:
+      existing?.id ||
+      `partner-kb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    partnerName: nextPartnerLegal.companyName || params.clientName,
+    partnerType: existing?.partnerType ?? params.partnerType ?? 'CLIENT',
+    partnerLegal: nextPartnerLegal,
+    nikkohLegal: existing?.nikkohLegal ?? learnRes.data?.nikkohLegal ?? { ...DEFAULT_NIKKOH_LEGAL_INFO },
+    signatories: mergedSigs,
+    changeNotices: existing?.changeNotices ?? [],
+    latestChangeNoticeSummary: existing?.latestChangeNoticeSummary,
+    templates: mergedTemplates,
+    learnedSummary: learnRes.data?.learnedSummary || existing?.learnedSummary,
+    referenceStandards: mergedStandards,
+    updatedAt: nowIso,
+    updatedByName: params.actorName,
+  };
+
+  savePartnerKnowledgeProfile(nextProfile, { syncRemote: true });
+
+  params.onProgress?.({
+    stage: 'done',
+    percent: 100,
+    message: `Đã nạp xong ${parsedDocs.length} hồ sơ đối chiếu của ${params.clientName}.`,
+  });
+
+  return {
+    ok: true,
+    addedCount: parsedDocs.length,
+    extractedStandards,
+    profile: nextProfile,
+    summary: learnRes.data?.learnedSummary,
   };
 }
 

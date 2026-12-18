@@ -1492,6 +1492,7 @@ export interface PartnerKnowledgeProfile {
   latestChangeNoticeSummary?: string;
   templates: PartnerKnowledgeTemplate[];
   learnedSummary?: string;
+  referenceStandards?: string[];
   updatedAt: string;
   updatedByName?: string;
 }

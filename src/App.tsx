@@ -10639,9 +10639,7 @@ export default function App() {
           setIsClientContractActive(false);
           handleOpenGlobalPopup('accounts');
         }}
-        showAiTrainingBtn={
-          currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ACCOUNTANT'
-        }
+        showAiTrainingBtn={false}
         isAiTrainingActive={showAiTraining}
         onToggleAiTraining={() => {
           setActiveGlobalPopup(null);

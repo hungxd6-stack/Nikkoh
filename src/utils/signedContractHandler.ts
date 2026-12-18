@@ -59,6 +59,7 @@ export interface SignedContractReviewPayload {
 export interface SignedContractUploadParams {
   file: File;
   project: Project;
+  allProjects?: Project[];
   currentCm: ProjectContractManagement;
   actorName: string;
   scopeOfWork?: string;
@@ -188,8 +189,11 @@ export async function handleSignedContractUpload(
     }
 
     // 4) Gọi AI 1 lần duy nhất (Single-Pass JSON) đọc Hợp đồng đã ký
-    const aiRes = await extractSignedContractTermsWithAi(file, project, (p) =>
-      onProgress?.(p.message)
+    const aiRes = await extractSignedContractTermsWithAi(
+      file,
+      project,
+      (p) => onProgress?.(p.message),
+      params.allProjects
     );
 
     if (!aiRes.ok || !aiRes.data) {

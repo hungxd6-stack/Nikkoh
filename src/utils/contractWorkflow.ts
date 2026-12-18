@@ -689,25 +689,127 @@ export function saveSilentClientTemplate(
   }
 }
 
+function collectHistoricalClientTemplatesFromProjects(
+  clientName: string,
+  allProjects: Project[] = [],
+  currentProjectId?: string,
+  taxCode?: string
+): ProjectDocumentTemplate[] {
+  const targetKey = normalizeClientTemplateKey(clientName);
+  const normTax = (taxCode || '').replace(/\D/g, '');
+  if (!targetKey && normTax.length < 8) return [];
+
+  const matchedProjects = allProjects.filter((p) => {
+    if (currentProjectId && p.id === currentProjectId) return false;
+    const pTax = (p.contractManagement?.clientTaxCode || '').replace(/\D/g, '');
+    if (normTax.length >= 8 && pTax === normTax) return true;
+    const pKey = normalizeClientTemplateKey(p.client);
+    if (!pKey || !targetKey) return false;
+    return (
+      pKey === targetKey ||
+      (pKey.length >= 4 && targetKey.length >= 4 && (pKey.includes(targetKey) || targetKey.includes(pKey)))
+    );
+  });
+
+  const collected: ProjectDocumentTemplate[] = [];
+  for (const proj of matchedProjects) {
+    const pcm = proj.contractManagement;
+    if (!pcm) continue;
+
+    // Ưu tiên các biểu mẫu giai đoạn đã kiểm tra đạt chuẩn hoặc có tệp / nội dung thực tế
+    const forms = [...(pcm.stageForms ?? [])].sort(
+      (a, b) => Number(Boolean(b.auditPassed)) - Number(Boolean(a.auditPassed))
+    );
+    for (const f of forms) {
+      const hasUsableBody =
+        Boolean(f.sourceFileName) ||
+        Boolean(f.sourceFileUrl) ||
+        Boolean(f.content && f.content.trim().length > 30 && !f.content.startsWith('[Vui lòng'));
+      if (!hasUsableBody) continue;
+      collected.push({
+        id: `hist-${proj.id}-${f.id}`,
+        owner: 'CLIENT',
+        clientName: proj.client,
+        phase: f.phase,
+        title: f.title,
+        fileName: f.sourceFileName || `${f.title}.docx`,
+        fileUrl: f.sourceFileUrl,
+        originalFileBase64: f.originalFileBase64,
+        originalFileMimeType: f.originalFileMimeType,
+        originalFileFormat: f.originalFileFormat,
+        content: f.content || '',
+        placeholders: extractTemplatePlaceholders(f.content || ''),
+        uploadedByName: f.updatedByName || `${proj.code}`,
+        uploadedAt: f.updatedAt || pcm.updatedAt || new Date().toISOString(),
+      });
+    }
+
+    // Các template CĐT đã lưu trong dự án trước
+    for (const tpl of pcm.templates ?? []) {
+      if (tpl.owner === 'CLIENT') {
+        collected.push(tpl);
+      }
+    }
+
+    // Bản Hợp đồng mẫu / đã ký có nội dung text của dự án trước
+    if (
+      pcm.draftWorkspace?.content &&
+      pcm.draftWorkspace.content.trim().length > 60 &&
+      !pcm.draftWorkspace.content.startsWith('[Vui lòng')
+    ) {
+      collected.push({
+        id: `hist-contract-${proj.id}`,
+        owner: 'CLIENT',
+        clientName: proj.client,
+        phase: 'BOTH',
+        title: `Hợp đồng (${proj.code})`,
+        fileName: pcm.draftWorkspace.fileName || pcm.signedFileName || `Hop_dong_${proj.code}.docx`,
+        fileUrl: pcm.draftWorkspace.fileUrl || pcm.signedFileUrl,
+        originalFileBase64: pcm.draftWorkspace.originalFileBase64,
+        originalFileMimeType: pcm.draftWorkspace.originalFileMimeType,
+        originalFileFormat: pcm.draftWorkspace.originalFileFormat,
+        content: pcm.draftWorkspace.content,
+        placeholders: extractTemplatePlaceholders(pcm.draftWorkspace.content),
+        uploadedByName: proj.code,
+        uploadedAt: pcm.signedUploadedAt || pcm.updatedAt || new Date().toISOString(),
+      });
+    }
+  }
+  return collected;
+}
+
 export function getSilentClientTemplates(
   clientName: string,
-  projectTemplates: ProjectDocumentTemplate[] = []
+  projectTemplates: ProjectDocumentTemplate[] = [],
+  allProjects: Project[] = [],
+  currentProjectId?: string
 ): ProjectDocumentTemplate[] {
   const key = normalizeClientTemplateKey(clientName);
   const fromProject = projectTemplates.filter((t) => t.owner === 'CLIENT');
   const partnerProfile = findPartnerKnowledgeProfileByName(clientName);
   const fromPartnerKb = partnerProfile?.templates ?? [];
+  const fromPriorProjects = collectHistoricalClientTemplatesFromProjects(
+    clientName,
+    allProjects,
+    currentProjectId,
+    partnerProfile?.partnerLegal?.taxCode
+  );
 
   if (!key || typeof window === 'undefined') {
-    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb]);
+    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb, ...fromPriorProjects]);
   }
   try {
     const raw = window.localStorage.getItem(SILENT_CLIENT_TEMPLATE_STORAGE_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, ProjectDocumentTemplate[]>) : {};
     const stored = Array.isArray(map[key]) ? map[key] : [];
-    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb, ...stored]);
+    return mergeUniqueTemplates([
+      ...fromProject,
+      ...fromPartnerKb,
+      ...fromPriorProjects,
+      ...stored,
+    ]);
   } catch {
-    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb]);
+    return mergeUniqueTemplates([...fromProject, ...fromPartnerKb, ...fromPriorProjects]);
   }
 }
 
@@ -721,6 +823,191 @@ function mergeUniqueTemplates(list: ProjectDocumentTemplate[]): ProjectDocumentT
     merged.push(item);
   }
   return merged;
+}
+
+export interface ClientHistoricalFormSample {
+  id: string;
+  title: string;
+  phase: 'STAGE_2' | 'STAGE_3' | 'BOTH';
+  stageLabel?: string;
+  sourceProjectCode?: string;
+  sourceProjectName?: string;
+  sourceLabel: string;
+  auditPassed?: boolean;
+  fileName: string;
+  fileUrl?: string;
+  originalFileBase64?: string;
+  originalFileMimeType?: string;
+  originalFileFormat?: 'docx' | 'xlsx';
+  content: string;
+  uploadedAt?: string;
+}
+
+export interface ClientReferenceKnowledge {
+  clientName: string;
+  priorProjectsCount: number;
+  contractNumbers: string[];
+  mandatoryDocumentTitles: string[];
+  referenceStandards: string[];
+  learnedSummary?: string;
+  samples: ClientHistoricalFormSample[];
+}
+
+export function buildClientReferenceKnowledge(params: {
+  clientName: string;
+  currentProjectId?: string;
+  taxCode?: string;
+  allProjects?: Project[];
+  partnerProfile?: PartnerKnowledgeProfile | null;
+}): ClientReferenceKnowledge {
+  const { clientName, currentProjectId, taxCode, allProjects = [] } = params;
+  const profile =
+    params.partnerProfile ?? findPartnerKnowledgeProfileByName(clientName, taxCode) ?? null;
+
+  const targetKey = normalizeClientTemplateKey(clientName);
+  const normTax = (taxCode || profile?.partnerLegal?.taxCode || '').replace(/\D/g, '');
+
+  const matchedProjects = allProjects.filter((p) => {
+    if (currentProjectId && p.id === currentProjectId) return false;
+    const pTax = (p.contractManagement?.clientTaxCode || '').replace(/\D/g, '');
+    if (normTax.length >= 8 && pTax === normTax) return true;
+    const pKey = normalizeClientTemplateKey(p.client);
+    if (!pKey || !targetKey) return false;
+    return (
+      pKey === targetKey ||
+      (pKey.length >= 4 && targetKey.length >= 4 && (pKey.includes(targetKey) || targetKey.includes(pKey)))
+    );
+  });
+
+  const contractNumbersSet = new Set<string>();
+  const mandatoryTitlesSet = new Set<string>();
+  const samples: ClientHistoricalFormSample[] = [];
+  const seenSampleSig = new Set<string>();
+
+  const pushSample = (item: ClientHistoricalFormSample) => {
+    const sig = `${item.title.trim().toLowerCase()}::${item.fileName.trim().toLowerCase()}`;
+    if (seenSampleSig.has(sig)) return;
+    seenSampleSig.add(sig);
+    samples.push(item);
+  };
+
+  for (const proj of matchedProjects) {
+    const pcm = proj.contractManagement;
+    if (!pcm) continue;
+    if (pcm.contractNumber?.trim()) {
+      contractNumbersSet.add(pcm.contractNumber.trim());
+    }
+    if (
+      pcm.draftWorkspace?.content &&
+      pcm.draftWorkspace.content.trim().length > 60 &&
+      !pcm.draftWorkspace.content.startsWith('[Vui lòng')
+    ) {
+      pushSample({
+        id: `ref-contract-${proj.id}`,
+        title: `Hợp đồng (${pcm.contractNumber || proj.code})`,
+        phase: 'BOTH',
+        stageLabel: '01. Hợp đồng',
+        sourceProjectCode: proj.code,
+        sourceProjectName: proj.name,
+        sourceLabel: `Dự án ${proj.code}`,
+        auditPassed: pcm.status === 'SIGNED',
+        fileName:
+          pcm.draftWorkspace.fileName || pcm.signedFileName || `Hop_dong_${proj.code}.docx`,
+        fileUrl: pcm.draftWorkspace.fileUrl || pcm.signedFileUrl,
+        originalFileBase64: pcm.draftWorkspace.originalFileBase64,
+        originalFileMimeType: pcm.draftWorkspace.originalFileMimeType,
+        originalFileFormat: pcm.draftWorkspace.originalFileFormat,
+        content: pcm.draftWorkspace.content,
+        uploadedAt: pcm.signedUploadedAt || pcm.updatedAt,
+      });
+    }
+
+    const sortedForms = [...(pcm.stageForms ?? [])].sort(
+      (a, b) => Number(Boolean(b.auditPassed)) - Number(Boolean(a.auditPassed))
+    );
+    for (const form of sortedForms) {
+      if (form.title?.trim()) {
+        mandatoryTitlesSet.add(form.title.trim());
+      }
+      const hasBody =
+        Boolean(form.sourceFileName) ||
+        Boolean(form.sourceFileUrl) ||
+        Boolean(
+          form.content &&
+            form.content.trim().length > 30 &&
+            !form.content.startsWith('[Vui lòng')
+        );
+      if (!hasBody) continue;
+      pushSample({
+        id: `ref-form-${proj.id}-${form.id}`,
+        title: form.title,
+        phase: form.phase,
+        stageLabel: form.stageLabel,
+        sourceProjectCode: proj.code,
+        sourceProjectName: proj.name,
+        sourceLabel: `Dự án ${proj.code}`,
+        auditPassed: form.auditPassed,
+        fileName: form.sourceFileName || `${form.title}.docx`,
+        fileUrl: form.sourceFileUrl,
+        originalFileBase64: form.originalFileBase64,
+        originalFileMimeType: form.originalFileMimeType,
+        originalFileFormat: form.originalFileFormat,
+        content: form.content || '',
+        uploadedAt: form.updatedAt || pcm.updatedAt,
+      });
+    }
+  }
+
+  for (const tpl of profile?.templates ?? []) {
+    if (tpl.title?.trim() && tpl.category !== 'CHANGE_NOTICE') {
+      mandatoryTitlesSet.add(tpl.title.trim());
+    }
+    pushSample({
+      id: `ref-kb-${tpl.id}`,
+      title: tpl.title,
+      phase: tpl.phase,
+      stageLabel:
+        tpl.phase === 'STAGE_3'
+          ? '03. Kết thúc / Quyết toán'
+          : tpl.phase === 'STAGE_2'
+          ? '02. Thanh toán đợt'
+          : '01. Hồ sơ chung',
+      sourceLabel: 'Hồ sơ đối chiếu CĐT đã nạp',
+      auditPassed: true,
+      fileName: tpl.fileName || `${tpl.title}.docx`,
+      fileUrl: tpl.fileUrl,
+      originalFileBase64: tpl.originalFileBase64,
+      originalFileMimeType: tpl.originalFileMimeType,
+      originalFileFormat: tpl.originalFileFormat,
+      content: tpl.content || '',
+      uploadedAt: tpl.uploadedAt,
+    });
+  }
+
+  const standardsSet = new Set<string>();
+  for (const rule of profile?.referenceStandards ?? []) {
+    if (rule && rule.trim()) standardsSet.add(rule.trim());
+  }
+  if (profile?.learnedSummary?.trim()) {
+    standardsSet.add(profile.learnedSummary.trim());
+  }
+  for (const cn of (profile?.changeNotices ?? []).slice(0, 5)) {
+    if (cn.summary?.trim()) {
+      standardsSet.add(
+        `${cn.title}${cn.effectiveDate ? ` (${cn.effectiveDate})` : ''}: ${cn.summary.trim()}`
+      );
+    }
+  }
+
+  return {
+    clientName: profile?.partnerLegal?.companyName || clientName,
+    priorProjectsCount: matchedProjects.length,
+    contractNumbers: Array.from(contractNumbersSet).slice(0, 10),
+    mandatoryDocumentTitles: Array.from(mandatoryTitlesSet).slice(0, 30),
+    referenceStandards: Array.from(standardsSet).slice(0, 20),
+    learnedSummary: profile?.learnedSummary,
+    samples,
+  };
 }
 
 const PARTNER_KNOWLEDGE_STORAGE_KEY = 'nikkoh_partner_knowledge_base_v1';

@@ -58,6 +58,10 @@ import {
 } from '../utils/partnerPortal';
 import { normalizeProjectPOAndContracts } from '../utils/projectPoNormalizer';
 import {
+  base64ToArrayBuffer,
+  cacheOriginalFileBuffer,
+} from '../utils/formatPreservingExport';
+import {
   createSeedNotifications,
   createSeedProjects,
   createSeedRequisitions,
@@ -519,8 +523,189 @@ interface DuAnRow {
   da_nghiem_thu_ban_giao: boolean;
 }
 
+const DU_AN_HEAVY_BINARY_KEYS = new Set([
+  'originalfilebase64',
+  'filedataurl',
+  'base64data',
+  'rawbinary',
+  'filebase64',
+  'binarydata',
+  'pdfbase64',
+  'imagebase64',
+  'signedfilebase64',
+  'signedfiledataurl',
+  'attachmentdataurl',
+  'photodataurl',
+  'imagedataurl',
+  'dataurl',
+]);
+
+const DU_AN_HEAVY_STRING_LIMIT = 48_000;
+const DU_AN_TARGET_PAYLOAD_BYTES = 50_000;
+
+function isLikelyRawBase64Blob(val: string): boolean {
+  if (val.length < 16_000) return false;
+  const sample = val.slice(0, 512).replace(/[\r\n]/g, '');
+  return /^[A-Za-z0-9+/=]{200,}$/.test(sample);
+}
+
+function tryCacheOriginalBinaryLocally(cacheId: string | undefined, rawVal: string): void {
+  if (!cacheId || rawVal.length < 64) return;
+  try {
+    cacheOriginalFileBuffer(cacheId, base64ToArrayBuffer(rawVal));
+  } catch {
+    // Bỏ qua nếu không phải base64 hợp lệ
+  }
+}
+
+export function slimJsonValueForDuAn<T>(
+  value: T,
+  maxStringChars = DU_AN_HEAVY_STRING_LIMIT,
+  parentId?: string
+): T {
+  if (value === null || value === undefined) return value;
+
+  if (typeof value === 'string') {
+    if (value.startsWith('data:') && value.length > 16_000) {
+      return undefined as unknown as T;
+    }
+    if (value.length > maxStringChars) {
+      if (isLikelyRawBase64Blob(value)) {
+        return undefined as unknown as T;
+      }
+      return value.slice(0, maxStringChars) as unknown as T;
+    }
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    const nextArr: unknown[] = [];
+    for (const item of value) {
+      const slimmed = slimJsonValueForDuAn(item, maxStringChars, parentId);
+      if (slimmed !== undefined) {
+        nextArr.push(slimmed);
+      }
+    }
+    return nextArr as unknown as T;
+  }
+
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const currentId = typeof obj.id === 'string' && obj.id ? obj.id : parentId;
+    const out: Record<string, unknown> = {};
+
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === undefined) continue;
+      if (typeof v === 'string') {
+        const lowerKey = k.toLowerCase();
+        const isHttpUrl = /^https?:\/\//i.test(v);
+        if (!isHttpUrl && DU_AN_HEAVY_BINARY_KEYS.has(lowerKey)) {
+          tryCacheOriginalBinaryLocally(currentId, v);
+          if (
+            v.startsWith('data:') ||
+            v.length > maxStringChars ||
+            lowerKey.includes('base64') ||
+            lowerKey === 'rawbinary'
+          ) {
+            continue;
+          }
+        }
+        if (!isHttpUrl && v.startsWith('data:') && v.length > maxStringChars) {
+          tryCacheOriginalBinaryLocally(currentId, v);
+          continue;
+        }
+      }
+      const slimmedVal = slimJsonValueForDuAn(v, maxStringChars, currentId);
+      if (slimmedVal !== undefined) {
+        out[k] = slimmedVal;
+      }
+    }
+    return out as T;
+  }
+
+  return value;
+}
+
+function slimContractManagementTextIfOversized(
+  cmRaw: unknown,
+  textCap: number
+): unknown {
+  if (!cmRaw || typeof cmRaw !== 'object') return cmRaw;
+  const cm = { ...(cmRaw as Record<string, unknown>) };
+
+  const trimDocArray = (arr: unknown) =>
+    Array.isArray(arr)
+      ? arr.map((item) => {
+          if (!item || typeof item !== 'object') return item;
+          const obj = { ...(item as Record<string, unknown>) };
+          if (typeof obj.content === 'string' && obj.content.length > textCap) {
+            obj.content = obj.content.slice(0, textCap);
+          }
+          if (typeof obj.baselineContent === 'string' && obj.baselineContent.length > textCap) {
+            obj.baselineContent = obj.baselineContent.slice(0, textCap);
+          }
+          return obj;
+        })
+      : arr;
+
+  cm.templates = trimDocArray(cm.templates);
+  cm.stageForms = trimDocArray(cm.stageForms);
+  if (cm.draftWorkspace && typeof cm.draftWorkspace === 'object') {
+    const ws = { ...(cm.draftWorkspace as Record<string, unknown>) };
+    if (typeof ws.content === 'string' && ws.content.length > textCap) {
+      ws.content = ws.content.slice(0, textCap);
+    }
+    cm.draftWorkspace = ws;
+  }
+  if (
+    typeof cm.extractedPaymentSummary === 'string' &&
+    cm.extractedPaymentSummary.length > textCap
+  ) {
+    cm.extractedPaymentSummary = cm.extractedPaymentSummary.slice(0, textCap);
+  }
+  return cm;
+}
+
+export function slimDuAnRowForSupabase(row: DuAnRow): DuAnRow {
+  const pass1: DuAnRow = {
+    ...row,
+    nha_cung_cap: slimJsonValueForDuAn(row.nha_cung_cap, 16_000, row.id),
+    vat_tu_hoan_thien: slimJsonValueForDuAn(row.vat_tu_hoan_thien, 16_000, row.id),
+    sample_header: slimJsonValueForDuAn(row.sample_header, 24_000, row.id),
+    trinh_duyet_mau: slimJsonValueForDuAn(row.trinh_duyet_mau, 12_000, row.id),
+    tien_do_chi_tiet: slimJsonValueForDuAn(row.tien_do_chi_tiet, 12_000, row.id),
+    bao_cao_ngay: slimJsonValueForDuAn(row.bao_cao_ngay, 12_000, row.id),
+    su_co_bao_hanh: slimJsonValueForDuAn(row.su_co_bao_hanh, 12_000, row.id),
+  };
+
+  try {
+    if (JSON.stringify(pass1).length <= DU_AN_TARGET_PAYLOAD_BYTES) {
+      return pass1;
+    }
+  } catch {
+    return pass1;
+  }
+
+  // Pass 2: Nếu tổng payload vẫn > 50KB (do nhiều file templates/stageForms), co gọn phần text xem trước
+  const headerObj = { ...(pass1.sample_header ?? {}) };
+  if (headerObj._contractManagement) {
+    headerObj._contractManagement = slimContractManagementTextIfOversized(
+      headerObj._contractManagement,
+      2_500
+    ) as ProjectContractManagement;
+  }
+
+  const pass2: DuAnRow = {
+    ...pass1,
+    sample_header: slimJsonValueForDuAn(headerObj, 8_000, row.id),
+    trinh_duyet_mau: slimJsonValueForDuAn(pass1.trinh_duyet_mau, 4_000, row.id),
+    bao_cao_ngay: slimJsonValueForDuAn(pass1.bao_cao_ngay, 4_000, row.id),
+  };
+  return pass2;
+}
+
 function toDuAnRow(p: Project): DuAnRow {
-  return {
+  return slimDuAnRowForSupabase({
     id: p.id,
     ma_du_an: p.code,
     ten_du_an: p.name,
@@ -635,7 +820,7 @@ function toDuAnRow(p: Project): DuAnRow {
     bao_cao_ngay: p.dailyReports ?? [],
     su_co_bao_hanh: p.warrantyIncidents ?? [],
     da_nghiem_thu_ban_giao: Boolean(p.handoverAccepted),
-  };
+  });
 }
 
 function fromDuAnRow(
@@ -1417,6 +1602,8 @@ export async function updateDuAnDirect(project: Project): Promise<SupabaseWriteR
   }
 }
 
+export const syncProjectToSupabase = updateDuAnDirect;
+
 export async function updateDuAnDailyReportsDirect(
   projectId: string,
   reports: DailyProgressReport[]
@@ -1425,10 +1612,11 @@ export async function updateDuAnDailyReportsDirect(
     return { ok: true };
   }
   try {
+    const slimReports = slimJsonValueForDuAn(reports, 12_000, projectId);
     const { error } = await supabase
       .from(SUPABASE_TABLES.duAn)
       .update({
-        bao_cao_ngay: reports,
+        bao_cao_ngay: slimReports,
         updated_at: new Date().toISOString(),
       })
       .eq('id', projectId);
@@ -1980,10 +2168,27 @@ async function upsertRows<T extends Record<string, unknown>>(
   rows: T[]
 ): Promise<void> {
   if (!supabase || rows.length === 0) return;
-  const payload = rows.map((r) => ({
-    ...r,
-    updated_at: new Date().toISOString(),
-  }));
+  const nowIso = new Date().toISOString();
+  const payload = rows.map((r) => {
+    const cleanRow =
+      table === SUPABASE_TABLES.duAn
+        ? (slimDuAnRowForSupabase(r as unknown as DuAnRow) as unknown as Record<string, unknown>)
+        : r;
+    return {
+      ...cleanRow,
+      updated_at: nowIso,
+    };
+  });
+
+  if (table === SUPABASE_TABLES.duAn && payload.length > 2) {
+    for (let i = 0; i < payload.length; i += 2) {
+      await supabase
+        .from(table)
+        .upsert(payload.slice(i, i + 2), { onConflict: 'id' });
+    }
+    return;
+  }
+
   await supabase.from(table).upsert(payload, { onConflict: 'id' });
 }
 
