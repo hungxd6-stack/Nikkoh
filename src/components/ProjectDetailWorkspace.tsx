@@ -2746,6 +2746,7 @@ export const ProjectDetailWorkspace: React.FC<ProjectDetailWorkspaceProps> = ({
                 {!isPartner && activeStage === 'client_contract' && onSaveContractManagement && (
                   <ClientContractHubTab
                     project={project}
+                    allProjects={allProjects}
                     currentUser={currentUser}
                     users={users}
                     onUpdateProjectInfo={onUpdateProjectInfo}

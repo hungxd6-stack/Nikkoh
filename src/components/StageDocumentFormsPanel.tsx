@@ -98,6 +98,7 @@ interface StageDocumentFormsPanelProps {
   excludeStageKeys?: string[];
   hidePhaseBanner?: boolean;
   project: Project;
+  allProjects?: Project[];
   currentUser: UserAccount;
   users: UserAccount[];
   onSaveContractManagement: (
@@ -121,6 +122,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   excludeStageKeys,
   hidePhaseBanner = false,
   project,
+  allProjects = [],
   currentUser,
   users,
   onSaveContractManagement,
@@ -168,10 +170,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
   // Mẫu lưu ngầm theo Tên Chủ đầu tư (tự gợi ý khi có sẵn)
   const silentClientTemplates = useMemo(
     () =>
-      getSilentClientTemplates(project.client, cm.templates).filter(
+      getSilentClientTemplates(project.client, cm.templates, allProjects, project.id).filter(
         (t) => t.phase === phase || t.phase === 'BOTH'
       ),
-    [project.client, cm.templates, phase]
+    [project.client, project.id, cm.templates, allProjects, phase]
   );
 
   // Mặc định KHÔNG tự chọn mục nào -> cột phải chỉ mở khi người dùng bấm chọn bên trái
@@ -486,6 +488,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         stageLabel: targetForm.stageLabel,
         amount: effectiveAmount,
         percent: effectivePercent,
+        allProjects,
       });
       if (!aiRes.ok || !aiRes.data) {
         setFeedback({
@@ -647,6 +650,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         stageLabel: targetForm.stageLabel,
         amount: effectiveAmount,
         percent: effectivePercent,
+        allProjects,
         onProgress: (p) => setAiProgressText(p.message),
       });
       if (!aiRes.ok || !aiRes.data) {
@@ -776,10 +780,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
         type: 'ok',
         text:
           nextPending === 0
-            ? `Đã quét & đồng bộ AI Training Form "${file.name}"${filledNote} — đạt chuẩn 0 lỗi${
+            ? `Đã kiểm tra sai sót chuyên sâu "${file.name}"${filledNote} — đạt chuẩn 0 lỗi${
                 officeFormat ? ` (.${officeFormat})` : ''
               }${reuseSuffix}`
-            : `Đã quét & đồng bộ AI Training Form "${file.name}"${filledNote} · ${nextPending} vị trí cần kiểm tra${reuseSuffix}`,
+            : `Đã kiểm tra sai sót chuyên sâu "${file.name}"${filledNote} · ${nextPending} vị trí cần rà soát & sửa${reuseSuffix}`,
       });
     } finally {
       setBusyAi(false);
@@ -1951,10 +1955,10 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                                   title={
                                     form.aiTrainingProfileName ||
                                     matchedWarehouseTpl?.aiTrainingProfileName ||
-                                    'Mẫu chuẩn đồng bộ từ AI Training'
+                                    'Mẫu chuẩn từ dự án trước của Chủ đầu tư'
                                   }
                                 >
-                                  ⚡ Mẫu chuẩn AI Training
+                                  ⚡ Mẫu chuẩn từ dự án trước
                                 </span>
                                 {canEditRow && (
                                   <button
@@ -2040,7 +2044,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                             ) : (
                               <>
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
-                                  Chưa có trong AI Training
+                                  Chưa có mẫu dự án trước
                                 </span>
                                 {canEditRow && (
                                   <label
@@ -2361,7 +2365,7 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                           ) : (
                             <Zap className="w-4 h-4" />
                           )}
-                          ⚡ Dùng mẫu đã lưu của {project.client}
+                          ⚡ Lấy mẫu đã duyệt từ dự án trước của {project.client}
                         </button>
                       </div>
                     )}
@@ -2398,12 +2402,12 @@ export const StageDocumentFormsPanel: React.FC<StageDocumentFormsPanelProps> = (
                         )}
                         <span>
                           {busyAi
-                            ? aiProgressText || '🤖 AI đang tự động rà soát & đối chiếu với Hợp đồng chính và Báo giá...'
-                            : '📤 Tải Form Mẫu CĐT (Word / Excel / PDF / Ảnh)'}
+                            ? aiProgressText || '🤖 AI đang kiểm tra sai sót chuyên sâu với HĐ, BOQ & Hồ sơ cũ CĐT...'
+                            : '📤 Upload mẫu Kế toán tự soạn (.docx, .xlsx, .pdf)'}
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-500">
-                        Kéo thả file vào đây hoặc bấm chọn từ máy · Tự động lưu ngầm mẫu cho {project.client}
+                        Kéo thả hoặc chọn file · AI tự đối chiếu 2 nguồn &amp; mở Popup rà soát sửa trực tiếp
                       </span>
                       <input
                         type="file"
