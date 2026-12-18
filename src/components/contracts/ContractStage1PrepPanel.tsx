@@ -85,7 +85,6 @@ import {
   normalizeReplacementList,
 } from '../../utils/formatPreservingExport';
 import {
-  analyzePartnerSingleDocumentWithAi,
   applyAutoFillToContractDraftText,
   auditContractDraftWithAi,
   auditReportToInlineIssues,
@@ -689,44 +688,16 @@ export const ContractStage1PrepPanel: React.FC<ContractStage1PrepPanelProps> = (
         saveSilentClientTemplate(project.client, baseTemplate);
 
         const extLegal = aiRes.data.extractedPartner;
-        if (extLegal) {
-          upsertPartnerProfileFromContractExtraction({
-            fallbackPartnerName: project.client,
-            partnerName: extLegal.partnerName || project.client,
-            partnerType: extLegal.partnerType,
-            partnerLegal: extLegal.partnerLegal,
-            nikkohLegal: extLegal.nikkohLegal,
-            signatories: extLegal.signatories,
-            templateToAttach: baseTemplate,
-            actorName: currentUser.name,
-          });
-        } else {
-          void analyzePartnerSingleDocumentWithAi({
-            file: params.file,
-            category: 'CONTRACT',
-            docTitle: baseTemplate.title,
-            partnerName: project.client,
-            partnerType: matchedPartnerProfile?.partnerType ?? 'CLIENT',
-          })
-            .then((docAi) => {
-              upsertPartnerProfileFromContractExtraction({
-                fallbackPartnerName: project.client,
-                partnerName: docAi.ok ? docAi.data?.partnerLegal?.companyName : project.client,
-                partnerLegal: docAi.ok ? docAi.data?.partnerLegal : undefined,
-                nikkohLegal: docAi.ok ? docAi.data?.nikkohLegal : undefined,
-                signatories: docAi.ok ? docAi.data?.signatories : undefined,
-                templateToAttach: baseTemplate,
-                actorName: currentUser.name,
-              });
-            })
-            .catch(() => {
-              upsertPartnerProfileFromContractExtraction({
-                fallbackPartnerName: project.client,
-                templateToAttach: baseTemplate,
-                actorName: currentUser.name,
-              });
-            });
-        }
+        upsertPartnerProfileFromContractExtraction({
+          fallbackPartnerName: project.client,
+          partnerName: extLegal?.partnerName || project.client,
+          partnerType: extLegal?.partnerType,
+          partnerLegal: extLegal?.partnerLegal,
+          nikkohLegal: extLegal?.nikkohLegal,
+          signatories: extLegal?.signatories,
+          templateToAttach: baseTemplate,
+          actorName: currentUser.name,
+        });
       }
 
       if (params.file) {

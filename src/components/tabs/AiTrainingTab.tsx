@@ -714,6 +714,14 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
         activeProfileRef.current = keptWithRetryProfile;
         setActiveProfile(keptWithRetryProfile);
       }
+
+      // Nếu tệp vừa gọi AI (PDF/Ảnh) và vẫn còn tệp kế tiếp -> nghỉ 1.5s để không dồn request gây 429
+      const isBinaryAiFile =
+        extractRes.fileFormat === 'pdf' ||
+        /\.(pdf|png|jpe?g|webp|gif|heic|heif)$/i.test(file.name);
+      if (isBinaryAiFile && i < stagedPairs.length - 1) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
     }
 
     setUploadingSlot(null);
@@ -917,6 +925,13 @@ export const AiTrainingTab: React.FC<AiTrainingTabProps> = ({
           }
           activeProfileRef.current = workingProfile;
           setActiveProfile(workingProfile);
+
+          const isBinaryAiTarget =
+            rescan.fileFormat === 'pdf' ||
+            /\.(pdf|png|jpe?g|webp|gif|heic|heif)$/i.test(target.fileName);
+          if (isBinaryAiTarget) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
         }
       }
 
